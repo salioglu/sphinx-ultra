@@ -8107,3 +8107,78 @@ fn an_annotated_assignment_binds_as_a_plain_one_does() {
     assert!(result.status.success(), "stderr: {}", stderr_of(&result));
     assert_eq!(written, logo);
 }
+
+// ---------------------------------------------------------------------------
+// The conf.py reader's logical lines through PEP 701 f-strings (wave 5a T19b1b)
+// ---------------------------------------------------------------------------
+
+/// The statements after a PEP 701 f-string read as Sphinx 9.1.0 reads
+/// them: a `#` in a string a replacement field nests starts no comment
+/// (scratch `t19b1/fix5/specs/fstring_hash_prolog.json`); a field spreads
+/// over lines with a comment on each, one holding the f-string's quote
+/// (`t19b1b/specs/call_lines_semi_prolog.json`,
+/// `t19b1-rereview-r5/specs/r5_field_comment_quote_prolog.json`); and a `;`
+/// before a quote a field nests splits the line as on its own
+/// (`t19b1-rereview-r5/specs/r5_guard_*`). Sphinx defines `|a|` from the
+/// prolog, and warns about the logo the generic spelling names: exit 0
+/// and the same `-w` stream each time.
+#[test]
+fn statements_after_a_pep_701_fstring_read_as_sphinx_reads_them() {
+    let undefined = |name: &str| {
+        format!("<SRCDIR>/index.rst:4: ERROR: Undefined substitution referenced: \"{name}\". [docutils]\n")
+    };
+    let read = undefined("b");
+    let logo = format!(
+        "WARNING: logo file 'missing.png' does not exist\n{}{}",
+        undefined("a"),
+        undefined("b")
+    );
+    let cases = [
+        (
+            "t19b1b-fstring-hash-prolog",
+            "extensions = []\nx = f\"{\"#\"}\"; rst_prolog = '.. |a| replace:: A\\n'\n",
+            &read,
+        ),
+        (
+            "t19b1b-call-lines-semi-prolog",
+            "extensions = []\nx = f\"{max(1,  # one \"\n        2,  # two }\n        \
+             3)  # three {\n}\"; rst_prolog = '.. |a| replace:: A\\n'\ny = 'q'\n",
+            &read,
+        ),
+        (
+            "t19b1b-field-comment-quote-prolog",
+            "extensions = []\nx = f\"{1 # \"\n}\"; rst_prolog = '.. |a| replace:: A\\n'\n",
+            &read,
+        ),
+        (
+            "t19b1b-guard-import-semi-prolog",
+            "extensions = []\nimport os; rst_prolog = '.. |a| replace:: A\\n'; \
+             x = f\"{\"'\"}\"\ny = 1\n",
+            &read,
+        ),
+        (
+            "t19b1b-guard-after-semi-prolog",
+            "extensions = []\nrst_prolog = '.. |a| replace:: A\\n'; x = f\"{\"'\"}\"\ny = 1\n",
+            &read,
+        ),
+        (
+            "t19b1b-guard-import-semi-generic",
+            "extensions = []\nimport os; html_logo = 'missing.png'; x = f\"{\"'\"}\"\ny = 1\n",
+            &logo,
+        ),
+    ];
+    for (name, conf, expected) in cases {
+        let src = temp_source(
+            name,
+            &[("conf.py", conf), ("index.rst", "T\n=\n\nText |a| |b|.\n")],
+        );
+        let (result, written) = warning_stream(&src, &out_dir(name), &[]);
+        assert_eq!(
+            result.status.code(),
+            Some(0),
+            "{name}: {}",
+            stderr_of(&result)
+        );
+        assert_eq!(&written, expected, "{name}");
+    }
+}

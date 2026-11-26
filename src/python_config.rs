@@ -1170,84 +1170,62 @@ fn snippet(s: &str) -> String {
     }
 }
 
-/// Split Python source into logical statements: physical lines joined while
-/// brackets are open, a string (incl. triple-quoted) is unterminated, or a
-/// trailing backslash continues the line. Comments outside strings are
-/// stripped. Yields `(1-based start line, statement text)`; a line of
-/// simple statements joined by `;` is one text ([`simple_statements`]).
+/// Split Python source into logical statements where CPython 3.12's
+/// tokenizer ends them: physical lines joined while brackets are open, a
+/// literal spans them, or a trailing backslash continues the line. A
+/// literal ends where [`skip_literal`] ends it: an f-string past what its
+/// replacement fields nest (PEP 701), a field's comments and line breaks
+/// among them. A literal that scan cannot end is one Python rejects (its
+/// nesting bound, [`MAX_FSTRING_NESTING`], lies past CPython's); it ends
+/// as [`skip_string`] reads it, as this reader read every literal before
+/// it knew f-strings, and [`simple_statements`] keeps its statement whole.
+/// Comments outside literals are stripped. Yields `(1-based start line,
+/// statement text)`; a line of simple statements joined by `;` is one text
+/// ([`simple_statements`]).
 fn logical_statements(content: &str) -> Vec<(usize, String)> {
-    let chars: Vec<char> = content.chars().collect();
+    let bytes = content.as_bytes();
     let mut statements = Vec::new();
 
     let mut buf = String::new();
     let mut start_line = 1usize;
     let mut line = 1usize;
     let mut depth = 0i32;
-    // (quote char, is_triple)
-    let mut string_state: Option<(char, bool)> = None;
-    let mut escaped = false;
 
     let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-
-        if let Some((quote, triple)) = string_state {
-            buf.push(c);
-            if c == '\n' {
-                line += 1;
+    while i < bytes.len() {
+        match bytes[i] {
+            quote @ (b'\'' | b'"') => {
+                let end =
+                    skip_literal(bytes, i, quote).unwrap_or_else(|| skip_string(bytes, i, quote));
+                let literal = &content[i..end];
+                line += literal.bytes().filter(|&byte| byte == b'\n').count();
+                buf.push_str(literal);
+                i = end;
+                continue;
             }
-            if escaped {
-                escaped = false;
-            } else if c == '\\' {
-                escaped = true;
-            } else if c == quote {
-                if triple {
-                    if i + 2 < chars.len() && chars[i + 1] == quote && chars[i + 2] == quote {
-                        buf.push(quote);
-                        buf.push(quote);
-                        i += 2;
-                        string_state = None;
-                    }
-                } else {
-                    string_state = None;
-                }
-            }
-            i += 1;
-            continue;
-        }
-
-        match c {
-            '\'' | '"' => {
-                let triple = i + 2 < chars.len() && chars[i + 1] == c && chars[i + 2] == c;
-                buf.push(c);
-                if triple {
-                    buf.push(c);
-                    buf.push(c);
-                    i += 2;
-                }
-                string_state = Some((c, triple));
-            }
-            '#' => {
+            b'#' => {
                 // Comment: skip to (but not past) end of line.
-                while i + 1 < chars.len() && chars[i + 1] != '\n' {
-                    i += 1;
-                }
+                i += bytes[i..]
+                    .iter()
+                    .position(|&byte| byte == b'\n')
+                    .unwrap_or(bytes.len() - i);
+                continue;
             }
-            '(' | '[' | '{' => {
+            bracket @ (b'(' | b'[' | b'{') => {
                 depth += 1;
-                buf.push(c);
+                buf.push(char::from(bracket));
             }
-            ')' | ']' | '}' => {
+            bracket @ (b')' | b']' | b'}') => {
                 depth -= 1;
-                buf.push(c);
+                buf.push(char::from(bracket));
             }
-            '\\' if i + 1 < chars.len() && chars[i + 1] == '\n' => {
+            b'\\' if bytes.get(i + 1) == Some(&b'\n') => {
                 // Explicit line continuation: join without the backslash.
                 buf.push(' ');
                 line += 1;
                 i += 1;
             }
-            '\n' => {
+            b'\n' => {
                 line += 1;
                 if depth > 0 {
                     buf.push('\n');
@@ -1261,10 +1239,12 @@ fn logical_statements(content: &str) -> Vec<(usize, String)> {
                 }
             }
             _ => {
-                if buf.trim().is_empty() && !c.is_whitespace() && buf.is_empty() {
-                    start_line = line;
-                }
+                // Any other character, whole: `i` is on a character
+                // boundary, past ASCII bytes and whole literals only.
+                let c = content[i..].chars().next().unwrap_or_default();
                 buf.push(c);
+                i += c.len_utf8();
+                continue;
             }
         }
         i += 1;
@@ -1288,11 +1268,15 @@ fn logical_statements(content: &str) -> Vec<(usize, String)> {
 /// before: a compound statement with a one-line body
 /// (`if x: a = 1; b = 2`), or a line Python rejects (`x = 1;; y = 2`,
 /// `x = 1; if y: z = 2`). Strings end where Python 3.12 ends them, an
-/// f-string past what its replacement fields nest ([`skip_literal`]). A
-/// line also stays one statement when it holds a literal that scan cannot
-/// end, or a line break outside strings and brackets: there
-/// [`logical_statements`], whose scan knows no f-string, joined physical
-/// lines that Python reads apart.
+/// f-string past what its replacement fields nest ([`skip_literal`]), as
+/// they end in [`logical_statements`]. A line also stays one statement
+/// when it holds a literal that scan cannot end, or a line break outside
+/// strings and brackets. Both are texts Python rejects:
+/// [`logical_statements`] ends a literal its scan cannot end as this
+/// reader did before it knew f-strings, so past that literal, whose end
+/// is unknown, the two scans may read the text apart, and a line break
+/// is left outside strings and brackets only there (scratch
+/// `t19b1b/out/fuzz-fallback-noguard.out`).
 fn simple_statements(stmt: &str) -> Vec<&str> {
     let bytes = stmt.as_bytes();
     let mut semicolons = Vec::new();
@@ -2512,15 +2496,16 @@ fn skip_string(bytes: &[u8], start: usize, quote: u8) -> usize {
 
 /// The index just past the Python string literal whose opening quote,
 /// `quote`, is at `start`, as CPython 3.12's tokenizer ends it (scratch
-/// `t19b1/fix5/out/fstring-edges*.out`), or `None` where the scan stops
-/// short. An f-string ([`is_fstring`]) ends at its own closing quote, past
-/// its replacement fields and what they nest ([`skip_field`]), `{{` and
-/// `}}` being literal braces there; any other literal ends as
-/// [`skip_string`] reads it. The scan stops at what Python rejects: no
-/// closing quote in `bytes`, a lone `}`, a line break in a single-quoted
-/// f-string's text, a field's unmatched bracket or stray backslash. It
-/// also stops at a line break in a single-quoted f-string's format spec,
-/// which Python takes for the spec's end.
+/// `t19b1/fix5/out/fstring-edges*.out`, `t19b1b/out/spec-edges.out`), or
+/// `None` where the scan stops short. An f-string ([`is_fstring`]) ends at
+/// its own closing quote, past its replacement fields and what they nest
+/// ([`skip_field`]), `{{` and `}}` being literal braces there; any other
+/// literal ends as [`skip_string`] reads it. The scan stops at what Python
+/// rejects: no closing quote in `bytes`, a lone `}`, a line break in a
+/// single-quoted f-string's text, a field's unmatched bracket or stray
+/// backslash, the f-string's quote in a format spec, text but blanks,
+/// comments and fields after a line break that ended a format spec, and
+/// nesting past [`MAX_FSTRING_NESTING`].
 fn skip_literal(bytes: &[u8], start: usize, quote: u8) -> Option<usize> {
     skip_literal_in(bytes, start, quote, 0)
 }
@@ -2611,15 +2596,30 @@ fn skip_escape(bytes: &[u8], i: usize) -> usize {
 /// and so do strings with any quote and f-strings (PEP 701); a comment
 /// runs to the end of its line, and a backslash before a line break
 /// continues the line. A `:` outside brackets starts the format spec
-/// ([`skip_format_spec`]). `None` at an unmatched bracket, a backslash
-/// before anything else, or a comment no line break ends.
+/// ([`skip_format_spec`]), and the field goes on where a line break ends
+/// the spec, outside brackets with blanks, line breaks, comments and
+/// fields only, as CPython 3.12's parser takes no other text there
+/// (scratch `t19b1b/out/spec-tail.out`). `None` at an unmatched bracket, a
+/// backslash before anything else, a comment no line break ends, or other
+/// text after a line break that ended the spec.
 fn skip_field(bytes: &[u8], start: usize, fstring: FStringQuote, level: usize) -> Option<usize> {
     if level >= MAX_FSTRING_NESTING {
         return None;
     }
     let mut brackets = Vec::new();
+    // Whether a line break ended the format spec.
+    let mut spec_broken = false;
     let mut i = start;
     while i < bytes.len() {
+        if spec_broken
+            && brackets.is_empty()
+            && !matches!(
+                bytes[i],
+                b' ' | b'\t' | b'\x0c' | b'\n' | b'\\' | b'#' | b'{' | b'}'
+            )
+        {
+            return None;
+        }
         match bytes[i] {
             quote @ (b'\'' | b'"') => {
                 i = skip_literal_in(bytes, i, quote, level + 1)?;
@@ -2634,7 +2634,11 @@ fn skip_field(bytes: &[u8], start: usize, fstring: FStringQuote, level: usize) -
                 (Some(b'('), b')') | (Some(b'['), b']') | (Some(b'{'), b'}') => {}
                 _ => return None,
             },
-            b':' if brackets.is_empty() => return skip_format_spec(bytes, i + 1, fstring, level),
+            b':' if brackets.is_empty() => {
+                i = skip_format_spec(bytes, i + 1, fstring, level)?;
+                spec_broken = bytes[i] == b'\n';
+                continue;
+            }
             _ => {}
         }
         i += 1;
@@ -2642,11 +2646,16 @@ fn skip_field(bytes: &[u8], start: usize, fstring: FStringQuote, level: usize) -
     None
 }
 
-/// The index past the `}` that ends the format spec of a replacement field
-/// of `fstring`, the spec starting at `start`: literal text, as the
+/// The index of what ends the format spec of a replacement field of
+/// `fstring`, the spec starting at `start`: the `}` that closes the field,
+/// or a line break in a single-quoted f-string, after which CPython 3.12's
+/// tokenizer reads the rest of the field as its expression ([`skip_field`]),
+/// so blanks, comments (whose `}` closes nothing) and fields may come
+/// before the `}` (scratch `t19b1/fix5/out/fstring-edges4.out`,
+/// `t19b1b/out/spec-edges.out`). The spec is literal text, as the
 /// f-string's own is, but for its braces: each `{` opens a field of its own
 /// (`{{` too), and the first `}` ends the spec. `None` at the f-string's
-/// closing quote, or at a line break in a single-quoted f-string.
+/// closing quote.
 fn skip_format_spec(
     bytes: &[u8],
     start: usize,
@@ -2658,9 +2667,9 @@ fn skip_format_spec(
         match bytes[i] {
             b'\\' => i = skip_escape(bytes, i),
             b'{' => i = skip_field(bytes, i + 1, fstring, level + 1)?,
-            b'}' => return Some(i + 1),
+            b'}' => return Some(i),
             _ if fstring.closes_at(bytes, i) => return None,
-            b'\n' if !fstring.triple => return None,
+            b'\n' if !fstring.triple => return Some(i),
             _ => i += 1,
         }
     }
@@ -6234,24 +6243,26 @@ e = 'esc\n'
                     "unsupported value for 'x' dropped (trailing expression): 1 if\"{\"else 2",
                 )],
             ),
-            // A line break outside strings and brackets: `logical_statements`,
-            // whose scan ends the f-string at the nested quote, joined two
-            // lines Python reads apart. The text stays one statement, read as
-            // before, so the prolog Sphinx reads is missed, as it was (scratch
-            // `t19b1/fix5/specs/fstring_misjoined_concat_prolog.json`: Sphinx
-            // 9.1.0 defines `|a|` only). Split at the `;`, its second
-            // statement read both lines' strings as one literal, a prolog
-            // Sphinx never reads (`|a|` and `|b|`).
+            // A quote a field nests, then a `;`, and a string on the next
+            // line: `logical_statements` ends the line where Python does, so
+            // the next line's string is a statement of its own, and the
+            // prolog is the first line's literal alone, as Sphinx 9.1.0 reads
+            // it (scratch `t19b1/fix5/specs/fstring_misjoined_concat_prolog.json`:
+            // `|a|` defined, `|b|` not; ledger "Ruling (T19b1 round-5 concern
+            // 2 ...)").
             (
-                "a line break outside strings and brackets",
+                "a quote a field nests, then a `;` and a string on the next line",
                 "x = f\"{\"'\"}\"; rst_prolog = '.. |a| replace:: A\\n'\n'.. |b| replace:: B\\n'\n",
-                &[("x", None), ("rst_prolog", None)],
+                &[("x", None), ("rst_prolog", PROLOG)],
                 None,
-                &[(
-                    1,
-                    "unsupported value for 'x' dropped (unsupported expression): \
-                     f\"{\"'\"}\"; rst_prolog = '.. |a| replace:: A\\n'\n'.. |b| replac…",
-                )],
+                &[
+                    (
+                        1,
+                        "unsupported value for 'x' dropped (unsupported expression): \
+                         f\"{\"'\"}\"",
+                    ),
+                    (2, "unsupported statement dropped: '.. |b| replace:: B\\n'"),
+                ],
             ),
         ];
         for (label, content, names, unevaluable, notices) in rows {
@@ -6292,6 +6303,723 @@ e = 'esc\n'
         assert_eq!(simple_statements(&deep), ["y = 1", &deep[7..]]);
         let deeper = nested(100_000);
         assert_eq!(simple_statements(&deeper), [deeper.as_str()]);
+    }
+
+    /// [`logical_statements`] ends strings, comments and logical lines
+    /// where CPython 3.12.2's tokenizer ends them, through PEP 701
+    /// f-strings: a `#` in a string a replacement field nests starts no
+    /// comment, a quote nested there pairs with no quote outside the
+    /// f-string, and a field spans physical lines and holds comments, in a
+    /// single-quoted f-string too, past a line break that ends its format
+    /// spec. Each row's lines are CPython's logical lines (scratch
+    /// `t19b1b/out/cpython-ls-rows.out`, by `t19b1b/py/ls_rows_check.py`),
+    /// and each statement's text is its source, with the comments outside
+    /// literals stripped.
+    #[test]
+    fn logical_lines_end_where_cpython_ends_them_through_fstrings() {
+        /// A label, a `conf.py` text, and its logical statements as
+        /// `(first line, text)`.
+        type Row = (&'static str, &'static str, &'static [(usize, &'static str)]);
+        const EXTENSIONS: (usize, &str) = (1, "extensions = []");
+        let rows: [Row; 10] = [
+            (
+                "fstring_hash_prolog",
+                "extensions = []\nx = f\"{\"#\"}\"; rst_prolog = '.. |a| replace:: A\\n'\n",
+                &[
+                    EXTENSIONS,
+                    (2, "x = f\"{\"#\"}\"; rst_prolog = '.. |a| replace:: A\\n'"),
+                ],
+            ),
+            (
+                "fstring_misjoined_prolog",
+                "extensions = []\nx = f\"{\"'\"}\"; y = 1\nrst_prolog = '.. |a| replace:: A\\n'\n\
+                 z = 'q'\n",
+                &[
+                    EXTENSIONS,
+                    (2, "x = f\"{\"'\"}\"; y = 1"),
+                    (3, "rst_prolog = '.. |a| replace:: A\\n'"),
+                    (4, "z = 'q'"),
+                ],
+            ),
+            (
+                "fstring_misjoined_concat_prolog",
+                "extensions = []\nx = f\"{\"'\"}\"; rst_prolog = '.. |a| replace:: A\\n'\n\
+                 '.. |b| replace:: B\\n'\n",
+                &[
+                    EXTENSIONS,
+                    (2, "x = f\"{\"'\"}\"; rst_prolog = '.. |a| replace:: A\\n'"),
+                    (3, "'.. |b| replace:: B\\n'"),
+                ],
+            ),
+            (
+                "r5_guard_import_semi_prolog",
+                "extensions = []\nimport os; rst_prolog = '.. |a| replace:: A\\n'; \
+                 x = f\"{\"'\"}\"\ny = 1\n",
+                &[
+                    EXTENSIONS,
+                    (
+                        2,
+                        "import os; rst_prolog = '.. |a| replace:: A\\n'; x = f\"{\"'\"}\"",
+                    ),
+                    (3, "y = 1"),
+                ],
+            ),
+            // A call spread over lines in a field, a comment on each line
+            // holding the f-string's quote or a brace.
+            (
+                "call_lines_semi_prolog",
+                "extensions = []\nx = f\"{max(1,  # one \"\n        2,  # two }\n        \
+                 3)  # three {\n}\"; rst_prolog = '.. |a| replace:: A\\n'\ny = 'q'\n",
+                &[
+                    EXTENSIONS,
+                    (
+                        2,
+                        "x = f\"{max(1,  # one \"\n        2,  # two }\n        \
+                         3)  # three {\n}\"; rst_prolog = '.. |a| replace:: A\\n'",
+                    ),
+                    (6, "y = 'q'"),
+                ],
+            ),
+            (
+                "call_lines_next_prolog",
+                "extensions = []\ntitle = f\"v{'.'.join(map(str, (  # \"parts\n    \
+                 1,  # major }\n    2,  # minor '\n)))}\"\nrst_prolog = '.. |a| replace:: A\\n'\n",
+                &[
+                    EXTENSIONS,
+                    (
+                        2,
+                        "title = f\"v{'.'.join(map(str, (  # \"parts\n    \
+                         1,  # major }\n    2,  # minor '\n)))}\"",
+                    ),
+                    (6, "rst_prolog = '.. |a| replace:: A\\n'"),
+                ],
+            ),
+            (
+                "r5_field_comment_quote_prolog",
+                "extensions = []\nx = f\"{1 # \"\n}\"; rst_prolog = '.. |a| replace:: A\\n'\n",
+                &[
+                    EXTENSIONS,
+                    (
+                        2,
+                        "x = f\"{1 # \"\n}\"; rst_prolog = '.. |a| replace:: A\\n'",
+                    ),
+                ],
+            ),
+            // A line break ends a single-quoted f-string's format spec; the
+            // field goes on, a comment's `}` closing nothing.
+            (
+                "spec_nl_comment_brace_prolog",
+                "extensions = []\nx = f\"{1:\n# c }\n}\"; rst_prolog = '.. |a| replace:: A\\n'\n",
+                &[
+                    EXTENSIONS,
+                    (
+                        2,
+                        "x = f\"{1:\n# c }\n}\"; rst_prolog = '.. |a| replace:: A\\n'",
+                    ),
+                ],
+            ),
+            (
+                "spec_nl_next_line_prolog",
+                "extensions = []\nx = f\"{1:\n}\"\nrst_prolog = '.. |a| replace:: A\\n'\n",
+                &[
+                    EXTENSIONS,
+                    (2, "x = f\"{1:\n}\""),
+                    (4, "rst_prolog = '.. |a| replace:: A\\n'"),
+                ],
+            ),
+            // Text that is no ASCII, outside literals too.
+            (
+                "a name that is no ASCII",
+                "é = f\"{\"#\"}\"; ü = 1  # ß\n",
+                &[(1, "é = f\"{\"#\"}\"; ü = 1  ")],
+            ),
+        ];
+        for (label, content, expected) in rows {
+            let statements = logical_statements(content);
+            let got: Vec<(usize, &str)> = statements
+                .iter()
+                .map(|(line, text)| (*line, text.as_str()))
+                .collect();
+            assert_eq!(got, expected, "{label}");
+        }
+    }
+
+    /// The statements after a PEP 701 f-string read as Sphinx 9.1.0 reads
+    /// them (ledger "Ruling (T19b1 round-5 concern 2 ...)", "(T19b1
+    /// round-5 minor ...)", "(T19b1 round-5 concern 1 ...)"): on the same
+    /// line after a `;` and on the lines after it, whatever a `#` or a
+    /// quote in a string a replacement field nests, a field that spans
+    /// lines and holds comments, or a line break that ends a single-quoted
+    /// f-string's format spec. Sphinx binds each value a row pins, the
+    /// prolog's included (scratch `t19b1/fix5/specs/fstring_hash_prolog`,
+    /// `fstring_misjoined_*`, `fstring_spec_line_break*`;
+    /// `t19b1-rereview-r5/specs/r5_field_comment_quote_prolog`,
+    /// `r5_guard_*`; `t19b1b/specs/call_lines_*`, `spec_*`; outputs in
+    /// `t19b1b/out/probes-*.out`).
+    #[test]
+    fn statements_after_a_pep_701_fstring_read_as_sphinx_reads_them() {
+        /// A label, a `conf.py` text, what the namespace holds for some
+        /// names (as JSON), the binding of a key the reader cannot evaluate
+        /// as `(key, line, reason)`, and the reader's notices as
+        /// `(line, message)`.
+        type Row = (
+            &'static str,
+            &'static str,
+            &'static [(&'static str, Option<&'static str>)],
+            Option<(&'static str, usize, &'static str)>,
+            &'static [(usize, &'static str)],
+        );
+        const PROLOG: Option<&str> = Some("\".. |a| replace:: A\\n\"");
+        const LOGO: Option<&str> = Some("\"missing.png\"");
+        const X_NESTED_QUOTE: (usize, &str) = (
+            2,
+            "unsupported value for 'x' dropped (unsupported expression): f\"{\"'\"}\"",
+        );
+        const X_SPEC_LINE_BREAK: (usize, &str) = (
+            2,
+            "unsupported value for 'x' dropped (unsupported expression): f\"{1:\n}\"",
+        );
+        const X_CALL_LINES: (usize, &str) = (
+            2,
+            "unsupported value for 'x' dropped (unsupported expression): \
+             f\"{max(1,  # one \"\n        2,  # two }\n        3)  # three {…",
+        );
+        let rows: [Row; 22] = [
+            // A `#` in a string a field nests.
+            (
+                "fstring_hash_prolog",
+                "extensions = []\nx = f\"{\"#\"}\"; rst_prolog = '.. |a| replace:: A\\n'\n",
+                &[("x", None), ("rst_prolog", PROLOG)],
+                None,
+                &[(
+                    2,
+                    "unsupported value for 'x' dropped (unsupported expression): f\"{\"#\"}\"",
+                )],
+            ),
+            // A quote a field nests, then the line's statements and the
+            // next lines'.
+            (
+                "fstring_misjoined_prolog",
+                "extensions = []\nx = f\"{\"'\"}\"; y = 1\nrst_prolog = '.. |a| replace:: A\\n'\n\
+                 z = 'q'\n",
+                &[
+                    ("x", None),
+                    ("y", Some("1")),
+                    ("rst_prolog", PROLOG),
+                    ("z", Some("\"q\"")),
+                ],
+                None,
+                &[X_NESTED_QUOTE],
+            ),
+            (
+                "fstring_misjoined_concat_prolog",
+                "extensions = []\nx = f\"{\"'\"}\"; rst_prolog = '.. |a| replace:: A\\n'\n\
+                 '.. |b| replace:: B\\n'\n",
+                &[("x", None), ("rst_prolog", PROLOG)],
+                None,
+                &[
+                    X_NESTED_QUOTE,
+                    (3, "unsupported statement dropped: '.. |b| replace:: B\\n'"),
+                ],
+            ),
+            (
+                "fstring_misjoined_generic",
+                "extensions = []\nx = f\"{\"'\"}\"; y = 1\nhtml_logo = 'missing.png'\nz = 'q'\n",
+                &[
+                    ("x", None),
+                    ("y", Some("1")),
+                    ("html_logo", LOGO),
+                    ("z", Some("\"q\"")),
+                ],
+                None,
+                &[X_NESTED_QUOTE],
+            ),
+            // A field spread over lines, a comment on each.
+            (
+                "call_lines_semi_prolog",
+                "extensions = []\nx = f\"{max(1,  # one \"\n        2,  # two }\n        \
+                 3)  # three {\n}\"; rst_prolog = '.. |a| replace:: A\\n'\ny = 'q'\n",
+                &[("x", None), ("rst_prolog", PROLOG), ("y", Some("\"q\""))],
+                None,
+                &[X_CALL_LINES],
+            ),
+            (
+                "call_lines_semi_generic",
+                "extensions = []\nx = f\"{max(1,  # one \"\n        2,  # two }\n        \
+                 3)  # three {\n}\"; html_logo = 'missing.png'\ny = 'q'\n",
+                &[("x", None), ("html_logo", LOGO), ("y", Some("\"q\""))],
+                None,
+                &[X_CALL_LINES],
+            ),
+            (
+                "call_lines_next_prolog",
+                "extensions = []\ntitle = f\"v{'.'.join(map(str, (  # \"parts\n    \
+                 1,  # major }\n    2,  # minor '\n)))}\"\nrst_prolog = '.. |a| replace:: A\\n'\n",
+                &[("title", None), ("rst_prolog", PROLOG)],
+                None,
+                &[(
+                    2,
+                    "unsupported value for 'title' dropped (unsupported expression): \
+                     f\"v{'.'.join(map(str, (  # \"parts\n    1,  # major }\n    2,  …",
+                )],
+            ),
+            (
+                "r5_field_comment_quote_prolog",
+                "extensions = []\nx = f\"{1 # \"\n}\"; rst_prolog = '.. |a| replace:: A\\n'\n",
+                &[("x", None), ("rst_prolog", PROLOG)],
+                None,
+                &[(
+                    2,
+                    "unsupported value for 'x' dropped (unsupported expression): f\"{1 # \"\n}\"",
+                )],
+            ),
+            // A `;` before a quote a field nests; the line after it.
+            (
+                "r5_guard_import_semi_prolog",
+                "extensions = []\nimport os; rst_prolog = '.. |a| replace:: A\\n'; \
+                 x = f\"{\"'\"}\"\ny = 1\n",
+                &[("rst_prolog", PROLOG), ("x", None), ("y", Some("1"))],
+                None,
+                &[X_NESTED_QUOTE],
+            ),
+            (
+                "r5_guard_import_semi_generic",
+                "extensions = []\nimport os; html_logo = 'missing.png'; x = f\"{\"'\"}\"\ny = 1\n",
+                &[("html_logo", LOGO), ("x", None), ("y", Some("1"))],
+                None,
+                &[X_NESTED_QUOTE],
+            ),
+            (
+                "r5_guard_after_semi_prolog",
+                "extensions = []\nrst_prolog = '.. |a| replace:: A\\n'; x = f\"{\"'\"}\"\ny = 1\n",
+                &[("rst_prolog", PROLOG), ("x", None), ("y", Some("1"))],
+                None,
+                &[X_NESTED_QUOTE],
+            ),
+            (
+                "r5_guard_after_semi_prolog_str",
+                "extensions = []\nrst_prolog = '.. |a| replace:: A\\n'; x = f\"{\"'\"}\"\n\
+                 y = 'z'\n",
+                &[("rst_prolog", PROLOG), ("x", None), ("y", Some("\"z\""))],
+                None,
+                &[X_NESTED_QUOTE],
+            ),
+            (
+                "r5_guard_after_semi_generic",
+                "extensions = []\nhtml_logo = 'missing.png'; x = f\"{\"'\"}\"\ny = 1\n",
+                &[("html_logo", LOGO), ("x", None), ("y", Some("1"))],
+                None,
+                &[X_NESTED_QUOTE],
+            ),
+            // A line break ends a single-quoted f-string's format spec, and
+            // the field goes on to its `}`: past blanks, a comment (whose
+            // `}` closes nothing) or a field.
+            (
+                "fstring_spec_line_break",
+                "extensions = []\nrst_prolog = '.. |a| replace:: A\\n'; x = f\"{1:\n}\"\n",
+                &[("rst_prolog", PROLOG), ("x", None)],
+                None,
+                &[X_SPEC_LINE_BREAK],
+            ),
+            (
+                "fstring_spec_line_break_generic",
+                "extensions = []\nhtml_logo = 'missing.png'; x = f\"{1:\n}\"\n",
+                &[("html_logo", LOGO), ("x", None)],
+                None,
+                &[X_SPEC_LINE_BREAK],
+            ),
+            (
+                "spec_nl_next_line_prolog",
+                "extensions = []\nx = f\"{1:\n}\"\nrst_prolog = '.. |a| replace:: A\\n'\n",
+                &[("x", None), ("rst_prolog", PROLOG)],
+                None,
+                &[X_SPEC_LINE_BREAK],
+            ),
+            (
+                "spec_nl_comment_brace_prolog",
+                "extensions = []\nx = f\"{1:\n# c }\n}\"; rst_prolog = '.. |a| replace:: A\\n'\n",
+                &[("x", None), ("rst_prolog", PROLOG)],
+                None,
+                &[(
+                    2,
+                    "unsupported value for 'x' dropped (unsupported expression): \
+                     f\"{1:\n# c }\n}\"",
+                )],
+            ),
+            (
+                "spec_nl_field_prolog",
+                "extensions = []\nx = f\"{1:\n{\"3\"}}\"; rst_prolog = '.. |a| replace:: A\\n'\n",
+                &[("x", None), ("rst_prolog", PROLOG)],
+                None,
+                &[(
+                    2,
+                    "unsupported value for 'x' dropped (unsupported expression): \
+                     f\"{1:\n{\"3\"}}\"",
+                )],
+            ),
+            (
+                "spec_field_nl_prolog",
+                "extensions = []\nx = f\"{1:{2}\n}\"; rst_prolog = '.. |a| replace:: A\\n'\n",
+                &[("x", None), ("rst_prolog", PROLOG)],
+                None,
+                &[(
+                    2,
+                    "unsupported value for 'x' dropped (unsupported expression): f\"{1:{2}\n}\"",
+                )],
+            ),
+            (
+                "spec_nl_blank_prolog",
+                "extensions = []\nx = f\"{1:\n\n   }\"; rst_prolog = '.. |a| replace:: A\\n'\n",
+                &[("x", None), ("rst_prolog", PROLOG)],
+                None,
+                &[(
+                    2,
+                    "unsupported value for 'x' dropped (unsupported expression): f\"{1:\n\n   }\"",
+                )],
+            ),
+            (
+                "spec_text_nl_prolog",
+                "extensions = []\nx = f\"{1:>3\n }\"; rst_prolog = '.. |a| replace:: A\\n'\n",
+                &[("x", None), ("rst_prolog", PROLOG)],
+                None,
+                &[(
+                    2,
+                    "unsupported value for 'x' dropped (unsupported expression): f\"{1:>3\n }\"",
+                )],
+            ),
+            (
+                "spec_nl_blanks_continuation_prolog",
+                "extensions = []\nx = f\"{1:\n\t\x0c\\\n}\"; \
+                 rst_prolog = '.. |a| replace:: A\\n'\n",
+                &[("x", None), ("rst_prolog", PROLOG)],
+                None,
+                &[(
+                    2,
+                    "unsupported value for 'x' dropped (unsupported expression): \
+                     f\"{1:\n\t\x0c\\\n}\"",
+                )],
+            ),
+        ];
+        for (label, content, names, unevaluable, notices) in rows {
+            let p = parse(content);
+            for (name, value) in names {
+                let held = p.conf_namespace.get(*name).map(ToString::to_string);
+                assert_eq!(held.as_deref(), *value, "{label}: {name}");
+            }
+            let binding = p
+                .unevaluable()
+                .map(|binding| (binding.key, binding.line, binding.reason.as_str()));
+            assert_eq!(binding, unevaluable, "{label}");
+            let got: Vec<(usize, &str)> = p
+                .warnings()
+                .iter()
+                .map(|warning| (warning.line, warning.message.as_str()))
+                .collect();
+            assert_eq!(got, notices, "{label}");
+        }
+    }
+
+    /// A statement holding an f-string the scan cannot end ([`skip_literal`])
+    /// stays whole, read as before this reader knew f-strings: in each row
+    /// below, a key of [`MUST_EVALUATE`] bound before or after the
+    /// f-string fails closed, and any other key reads as it did. Not
+    /// `conf.py` rows: Python rejects each text with a `SyntaxError` (a
+    /// lone `}`, a line break in a single-quoted f-string's text, no
+    /// closing quote, a field's unmatched bracket, a backslash or an
+    /// unended comment in a field, the f-string's quote in its format spec,
+    /// text after a line break that ended a format spec, nesting past
+    /// [`MAX_FSTRING_NESTING`]), and Sphinx 9.1.0 stops with exit 2
+    /// (scratch `t19b1b/out/cpython-specs.out`, `t19b1b/rows/run-rejected.out`;
+    /// `t19b1/fix5/specs/fstring_lone_brace`, `t19b1b/specs/rej_*`, outputs
+    /// in `t19b1b/out/probes-*.out`).
+    #[test]
+    fn a_statement_holding_an_fstring_the_scan_cannot_end_stays_whole() {
+        /// A label, a text, what the namespace holds for some names (as
+        /// JSON), the binding of a key the reader cannot evaluate as `(key,
+        /// line, reason)`, and the reader's notices as `(line, message)`.
+        type Row = (
+            &'static str,
+            &'static str,
+            &'static [(&'static str, Option<&'static str>)],
+            Option<(&'static str, usize, &'static str)>,
+            &'static [(usize, &'static str)],
+        );
+        const CANNOT: Option<(&str, usize, &str)> =
+            Some(("rst_prolog", 2, "an assignment it cannot evaluate"));
+        let rows: [Row; 20] = [
+            (
+                "fstring_lone_brace",
+                "extensions = []\nrst_prolog = '.. |a| replace:: A\\n'; x = f\"{x}}\"\n",
+                &[("rst_prolog", None), ("x", None)],
+                CANNOT,
+                &[(
+                    2,
+                    "unsupported statement dropped: \
+                     rst_prolog = '.. |a| replace:: A\\n'; x = f\"{x}}\"",
+                )],
+            ),
+            (
+                "rej_lone_brace_after_prolog",
+                "extensions = []\nx = f\"{x}}\"; rst_prolog = '.. |a| replace:: A\\n'\n",
+                &[("rst_prolog", None), ("x", None)],
+                CANNOT,
+                &[(
+                    2,
+                    "unsupported statement dropped: \
+                     x = f\"{x}}\"; rst_prolog = '.. |a| replace:: A\\n'",
+                )],
+            ),
+            (
+                "rej_lone_brace_generic",
+                "extensions = []\nx = f\"{x}}\"; html_logo = 'missing.png'\n",
+                &[("html_logo", None), ("x", None)],
+                None,
+                &[(
+                    2,
+                    "unsupported value for 'x' dropped (unsupported expression): \
+                     f\"{x}}\"; html_logo = 'missing.png'",
+                )],
+            ),
+            // The f-string ends as it did, at its closing quote, so the next
+            // line is a statement of its own.
+            (
+                "rej_lone_brace_next_line_generic",
+                "extensions = []\nx = f\"{x}}\"\nhtml_logo = 'missing.png'\n",
+                &[("html_logo", Some("\"missing.png\"")), ("x", None)],
+                None,
+                &[(
+                    2,
+                    "unsupported value for 'x' dropped (unsupported expression): f\"{x}}\"",
+                )],
+            ),
+            (
+                "rej_text_nl_before_prolog",
+                "extensions = []\nrst_prolog = '.. |a| replace:: A\\n'; x = f\"a\nb\"\n",
+                &[("rst_prolog", None), ("x", None)],
+                CANNOT,
+                &[(
+                    2,
+                    "unsupported statement dropped: \
+                     rst_prolog = '.. |a| replace:: A\\n'; x = f\"a\nb\"",
+                )],
+            ),
+            (
+                "rej_text_nl_after_prolog",
+                "extensions = []\nx = f\"a\nb\"; rst_prolog = '.. |a| replace:: A\\n'\n",
+                &[("rst_prolog", None), ("x", None)],
+                CANNOT,
+                &[(
+                    2,
+                    "unsupported statement dropped: \
+                     x = f\"a\nb\"; rst_prolog = '.. |a| replace:: A\\n'",
+                )],
+            ),
+            (
+                "rej_text_nl_generic",
+                "extensions = []\nx = f\"a\nb\"; html_logo = 'missing.png'\n",
+                &[("html_logo", None), ("x", None)],
+                None,
+                &[(
+                    2,
+                    "unsupported value for 'x' dropped (unsupported expression): \
+                     f\"a\nb\"; html_logo = 'missing.png'",
+                )],
+            ),
+            (
+                "rej_eof_before_prolog",
+                "extensions = []\nrst_prolog = '.. |a| replace:: A\\n'; x = f\"a",
+                &[("rst_prolog", None), ("x", None)],
+                CANNOT,
+                &[(
+                    2,
+                    "unsupported statement dropped: \
+                     rst_prolog = '.. |a| replace:: A\\n'; x = f\"a",
+                )],
+            ),
+            (
+                "rej_bracket_before_prolog",
+                "extensions = []\nrst_prolog = '.. |a| replace:: A\\n'; x = f\"{(1}\"\n",
+                &[("rst_prolog", None), ("x", None)],
+                CANNOT,
+                &[(
+                    2,
+                    "unsupported statement dropped: \
+                     rst_prolog = '.. |a| replace:: A\\n'; x = f\"{(1}\"",
+                )],
+            ),
+            (
+                "rej_bracket_after_prolog",
+                "extensions = []\nx = f\"{(1}\"; rst_prolog = '.. |a| replace:: A\\n'\n",
+                &[("rst_prolog", None), ("x", None)],
+                CANNOT,
+                &[(
+                    2,
+                    "unsupported statement dropped: \
+                     x = f\"{(1}\"; rst_prolog = '.. |a| replace:: A\\n'",
+                )],
+            ),
+            (
+                "rej_bracket_generic",
+                "extensions = []\nx = f\"{(1}\"; html_logo = 'missing.png'\n",
+                &[("html_logo", None), ("x", None)],
+                None,
+                &[(
+                    2,
+                    "unsupported value for 'x' dropped (unsupported expression): \
+                     f\"{(1}\"; html_logo = 'missing.png'",
+                )],
+            ),
+            (
+                "rej_backslash_after_prolog",
+                "extensions = []\nx = f\"{x\\}\"; rst_prolog = '.. |a| replace:: A\\n'\n",
+                &[("rst_prolog", None), ("x", None)],
+                CANNOT,
+                &[(
+                    2,
+                    "unsupported statement dropped: \
+                     x = f\"{x\\}\"; rst_prolog = '.. |a| replace:: A\\n'",
+                )],
+            ),
+            (
+                "rej_backslash_generic",
+                "extensions = []\nx = f\"{x\\}\"; html_logo = 'missing.png'\n",
+                &[("html_logo", None), ("x", None)],
+                None,
+                &[(
+                    2,
+                    "unsupported value for 'x' dropped (unsupported expression): \
+                     f\"{x\\}\"; html_logo = 'missing.png'",
+                )],
+            ),
+            (
+                "rej_comment_eof_before_prolog",
+                "extensions = []\nrst_prolog = '.. |a| replace:: A\\n'; x = f\"{1 # c",
+                &[("rst_prolog", None), ("x", None)],
+                CANNOT,
+                &[(
+                    2,
+                    "unsupported statement dropped: \
+                     rst_prolog = '.. |a| replace:: A\\n'; x = f\"{1 # c",
+                )],
+            ),
+            (
+                "rej_spec_quote_before_prolog",
+                "extensions = []\nrst_prolog = '.. |a| replace:: A\\n'; x = f'{1:'>10}'\n",
+                &[("rst_prolog", None), ("x", None)],
+                CANNOT,
+                &[(
+                    2,
+                    "unsupported statement dropped: \
+                     rst_prolog = '.. |a| replace:: A\\n'; x = f'{1:'>10}'",
+                )],
+            ),
+            (
+                "rej_spec_quote_generic",
+                "extensions = []\nx = f'{1:'>10}'; html_logo = 'missing.png'\n",
+                &[("html_logo", None), ("x", None)],
+                None,
+                &[(
+                    2,
+                    "unsupported value for 'x' dropped (unsupported expression): \
+                     f'{1:'>10}'; html_logo = 'missing.png'",
+                )],
+            ),
+            (
+                "rej_lone_brace_nested_quote_generic",
+                "extensions = []\nx = f\"{\"'\"}}\"; html_logo = 'missing.png'\n",
+                &[("html_logo", None), ("x", None)],
+                None,
+                &[(
+                    2,
+                    "unsupported value for 'x' dropped (unsupported expression): \
+                     f\"{\"'\"}}\"; html_logo = 'missing.png'",
+                )],
+            ),
+            // Text after a line break that ended a format spec, which
+            // CPython's parser rejects there (`t19b1b/out/spec-tail.out`).
+            (
+                "rej_spec_break_text_before_prolog",
+                "extensions = []\nrst_prolog = '.. |a| replace:: A\\n'; x = f\"{1:\n>3}\"\n",
+                &[("rst_prolog", None), ("x", None)],
+                CANNOT,
+                &[(
+                    2,
+                    "unsupported statement dropped: \
+                     rst_prolog = '.. |a| replace:: A\\n'; x = f\"{1:\n>3}\"",
+                )],
+            ),
+            (
+                "rej_spec_break_text_generic",
+                "extensions = []\nhtml_logo = 'missing.png'; x = f\"{1:\n>3}\"\n",
+                &[("html_logo", None), ("x", None)],
+                None,
+                &[(
+                    2,
+                    "unsupported value for 'html_logo' dropped (trailing expression): \
+                     'missing.png'; x = f\"{1:\n>3}\"",
+                )],
+            ),
+            // The f-string's text after the escaped brace holds a field and a
+            // format spec a line break ends, then text the parser rejects:
+            // the scan cannot end it, and past `fr'\{'` the join reads
+            // `#}}':` as a comment and strips it. `simple_statements`' scan,
+            // which reads the stripped text as one f-string, would split the
+            // last line's `;`: the line-break guard keeps the statement
+            // whole (`t19b1b/specs/rej_guard_generic`).
+            (
+                "rej_guard_generic",
+                "extensions = []\nx = fr'\\{'{1 #}}':\n:>'! \n  }'\n\
+                 y = 1; html_logo = 'missing.png'\n",
+                &[("html_logo", None), ("x", None), ("y", None)],
+                None,
+                &[(
+                    2,
+                    "unsupported value for 'x' dropped (unsupported expression): \
+                     fr'\\{'{1 \n:>'! \n  }'\ny = 1; html_logo = 'missing.png'",
+                )],
+            ),
+        ];
+        for (label, content, names, unevaluable, notices) in rows {
+            let p = parse(content);
+            for (name, value) in names {
+                let held = p.conf_namespace.get(*name).map(ToString::to_string);
+                assert_eq!(held.as_deref(), *value, "{label}: {name}");
+            }
+            let binding = p
+                .unevaluable()
+                .map(|binding| (binding.key, binding.line, binding.reason.as_str()));
+            assert_eq!(binding, unevaluable, "{label}");
+            let got: Vec<(usize, &str)> = p
+                .warnings()
+                .iter()
+                .map(|warning| (warning.line, warning.message.as_str()))
+                .collect();
+            assert_eq!(got, notices, "{label}");
+        }
+
+        // Nesting past the bound, before and after the key, and for
+        // another key (`t19b1b/specs/rej_deep_*`).
+        let deep = format!(
+            "{}1{}",
+            "f\"{".repeat(MAX_FSTRING_NESTING + 1),
+            "}\"".repeat(MAX_FSTRING_NESTING + 1)
+        );
+        let prolog = "rst_prolog = '.. |a| replace:: A\\n'";
+        for (content, binding) in [
+            (format!("{prolog}; x = {deep}\n"), CANNOT),
+            (format!("x = {deep}; {prolog}\n"), CANNOT),
+            (format!("x = {deep}; html_logo = 'missing.png'\n"), None),
+        ] {
+            let p = parse(&format!("extensions = []\n{content}"));
+            assert_eq!(p.conf_namespace.get("rst_prolog"), None);
+            assert_eq!(p.conf_namespace.get("html_logo"), None);
+            let got = p
+                .unevaluable()
+                .map(|binding| (binding.key, binding.line, binding.reason.as_str()));
+            assert_eq!(got, binding);
+            let lines: Vec<usize> = p.warnings().iter().map(|warning| warning.line).collect();
+            assert_eq!(lines, [2]);
+        }
     }
 
     /// The conf.py reader's string literals, as CPython 3.12.2 compiles
