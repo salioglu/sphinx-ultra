@@ -6274,7 +6274,32 @@ fn unreadable_source_date_epoch_exits_two() {
     let role = "<SRCDIR>/index.rst:4: ERROR: Unknown interpreted text role \"nope\". [docutils]\n";
     // 4,301 digits, which `float()` reads as 1.
     let over_the_int_limit = format!("{}1", "0".repeat(4300));
+    let eoverflow = if cfg!(target_os = "macos") {
+        "[Errno 84] Value too large to be stored in data type"
+    } else {
+        "[Errno 75] Value too large for defined data type"
+    };
+    let gmtime_int = format!(
+        "{logo}{}",
+        crash_report(
+            Some("Extension error (sphinx.config)"),
+            &format!(
+                "sphinx.errors.ExtensionError: Handler <function correct_copyright_year at 0x...> \
+                 for event 'config-inited' threw an exception (exception: {eoverflow})"
+            ),
+            None,
+        )
+    );
     for (test, epoch, expected) in [
+        // `gmtime(int(value))` raises for a year `struct tm` does not
+        // hold, where the import's `gmtime(float(value))` read the rounded
+        // value (S/t19b8a/specs/epoch_*, epoch_notoday_*: also without
+        // `|today|` in the project).
+        (
+            "t19b8a-crash-epoch-gmtime-int",
+            "-67768040609740801",
+            gmtime_int.clone(),
+        ),
         (
             "t17a2-crash-epoch-float",
             "soon",

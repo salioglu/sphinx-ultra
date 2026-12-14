@@ -240,11 +240,26 @@ pub fn source_date_epoch_import_crash(value: &str) -> Option<SphinxCrash> {
 /// `correct_copyright_year` (`SP/sphinx/config.py:711-738`) takes
 /// `int(value)`, which raises for what `int()` rejects in base 10, a
 /// fraction or an exponent `float()` reads among them, and for more digits
-/// than it reads ([`pyformat::int`]). Sphinx reports the handler's
-/// exception as an `ExtensionError` naming the handler, and crashes
-/// (decision 13). The crash `value` makes, if any.
+/// than it reads ([`pyformat::int`]); and then `time.gmtime` of that exact
+/// int, which raises `OSError` naming `EOVERFLOW` in a year `struct tm`
+/// does not hold: the import's `gmtime(float(value))` accepts some of those
+/// values, which `float()` rounds into a year it holds
+/// (-67768040609740801 to -67768040609740804). Sphinx reports the
+/// handler's exception as an `ExtensionError` naming the handler, and
+/// crashes (decision 13). The crash `value` makes, if any.
 pub fn source_date_epoch_config_crash(value: &str) -> Option<SphinxCrash> {
-    let error = pyformat::int(value).err()?;
+    let error = match pyformat::int(value) {
+        Err(error) => error,
+        Ok((negative, digits)) => {
+            let seconds = format!("{}{digits}", if negative { "-" } else { "" });
+            match seconds.parse::<i64>() {
+                Ok(seconds) if struct_tm_holds(civil_year(seconds)) => return None,
+                Ok(_) => EOVERFLOW.to_string(),
+                // Past `time_t`, which the import rejects first.
+                Err(_) => "timestamp out of range for platform time_t".to_string(),
+            }
+        }
+    };
     Some(SphinxCrash::extension_error(
         "Extension error (sphinx.config)",
         "correct_copyright_year",
@@ -1132,6 +1147,23 @@ mod tests {
             "\x0b12\x0c",
         ] {
             assert_eq!(config(readable), None, "{readable:?}");
+        }
+        // `gmtime(int(value))` takes the exact int, whose year `struct tm`
+        // may not hold where the import's `gmtime(float(value))` accepted
+        // the value `float()` rounded: -67768040609740801 to
+        // -67768040609740804 pass the import and raise here; the next value
+        // past them crashes the import already (oracle: CPython 3.12.2,
+        // S/t19b8a/gmtime_probe.{py,out}).
+        assert_eq!(config("-67768040609740800"), None);
+        for epoch in [
+            "-67768040609740801",
+            "-67768040609740804",
+            "-67768040609740805",
+        ] {
+            assert_eq!(config(epoch), raised(EOVERFLOW), "{epoch}");
+        }
+        for epoch in ["-67768040609740801", "-67768040609740804"] {
+            assert_eq!(import(epoch), None, "{epoch}");
         }
     }
 
