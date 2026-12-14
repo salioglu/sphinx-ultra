@@ -786,7 +786,7 @@ async fn run_build(args: RunArgs) -> Result<i32> {
         if sphinx_mode {
             status(&summary);
         } else {
-            eprintln!("{summary}");
+            to_stderr(&format!("{summary}\n"));
         }
         return Ok(1);
     }
@@ -810,7 +810,7 @@ async fn run_build(args: RunArgs) -> Result<i32> {
         if sphinx_mode {
             status(&summary);
         } else {
-            eprintln!("{summary}");
+            to_stderr(&format!("{summary}\n"));
         }
         return Ok(1);
     }
@@ -862,7 +862,7 @@ async fn run_sphinx_build_mode(sb: SphinxBuildCli) -> i32 {
     // make-mode errors "is same as source directory!" / "directory contains
     // source directory!" with exit 1).
     if let Some(reason) = output_overlaps_source(&sb.sourcedir, &sb.outputdir) {
-        eprintln!("Error: {reason}");
+        to_stderr(&format!("Error: {reason}\n"));
         return 1;
     }
 
@@ -881,25 +881,25 @@ async fn run_sphinx_build_mode(sb: SphinxBuildCli) -> i32 {
                 if sb.outputdir.exists() {
                     println!("Removing everything under '{}'...", sb.outputdir.display());
                     if let Err(e) = remove_dir_contents(&sb.outputdir) {
-                        eprintln!("Error: {e:#}");
+                        to_stderr(&format!("Error: {e:#}\n"));
                         return 2;
                     }
                 }
                 return 0;
             }
             other => {
-                eprintln!(
-                    "make-mode target '{other}' is not supported yet — sphinx-ultra supports 'html' and 'clean' only"
-                );
+                to_stderr(&format!(
+                    "make-mode target '{other}' is not supported yet — sphinx-ultra supports 'html' and 'clean' only\n"
+                ));
                 return 2;
             }
         }
     } else {
         if sb.builder != "html" {
-            eprintln!(
-                "builder '{}' is not supported yet — sphinx-ultra supports 'html' only",
+            to_stderr(&format!(
+                "builder '{}' is not supported yet — sphinx-ultra supports 'html' only\n",
                 sb.builder
-            );
+            ));
             return 2;
         }
         (sb.outputdir.clone(), true)
@@ -952,9 +952,9 @@ async fn run_sphinx_build_mode(sb: SphinxBuildCli) -> i32 {
         Err(e) => {
             // sphinx-build exits 2 on exceptions; -T controls traceback detail.
             if sb.traceback {
-                eprintln!("Error: {e:?}");
+                to_stderr(&format!("Error: {e:?}\n"));
             } else {
-                eprintln!("Error: {e:#}");
+                to_stderr(&format!("Error: {e:#}\n"));
             }
             2
         }

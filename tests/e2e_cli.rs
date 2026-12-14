@@ -4220,6 +4220,29 @@ fn docutils_conf_notice_survives_a_closed_stderr() {
     assert!(out.join("index.html").is_file());
 }
 
+/// sphinx-build mode's own messages outside the warning stream are written
+/// as the warning stream writes stderr: a stderr whose reader is gone
+/// loses the refusal of a builder this crate does not have, and the exit
+/// status still says it, as it says it with stderr open.
+#[test]
+fn an_unsupported_builder_exits_two_with_a_closed_stderr() {
+    let src = temp_source(
+        "unsupported-builder-closed-stderr",
+        &[("index.rst", "Title\n=====\n\nBody.\n")],
+    );
+    let out = out_dir("unsupported-builder-closed-stderr");
+    let mut child = bin()
+        .args([src.to_str().unwrap(), out.to_str().unwrap(), "-b", "latex"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("binary should run");
+    // Close the pipe's read end before the refusal is written.
+    drop(child.stderr.take());
+    let status = child.wait().expect("the build ends");
+    assert_eq!(status.code(), Some(2), "a closed stderr does not panic");
+}
+
 #[test]
 fn nitpicky_flags_broken_refs() {
     let src = temp_source(
