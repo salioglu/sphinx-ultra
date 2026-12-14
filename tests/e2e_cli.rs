@@ -5214,22 +5214,23 @@ fn custom_roles_under_parallel_reads() {
     );
 }
 
-/// A build of `files` that Sphinx 9.1.0 crashes on (decision 13): exit
-/// status 2, and the report — on stderr and in the `-w` file
-/// ([`crash_stream`]) — naming the exception Sphinx raises, and where the
-/// input is.
-fn assert_crash_exits_two(test: &str, files: &[(&str, &str)], exception: &str, location: &str) {
-    let stderr = crash_stream(test, files, &[], &[]);
-    assert!(
-        stderr.contains(&format!("\n    {exception}\n")),
-        "the report names the crash: {stderr}"
-    );
-    assert!(
-        stderr.contains(&format!(
-            "{location}: Sphinx 9.1.0 crashes on this input; sphinx-ultra stops the build as \
-             it does."
-        )),
-        "the report says where: {stderr}"
+/// A build of `files` that Sphinx 9.1.0 crashes on (decision 13), with no
+/// record before the crash: exit status 2, and a stream — on stderr and in
+/// the `-w` file ([`crash_stream`]) — that is the report alone
+/// ([`crash_report`]), under `category`'s heading when Sphinx raises one of
+/// its own errors, naming the exception Sphinx raises and where the input
+/// is.
+fn assert_crash_exits_two(
+    test: &str,
+    files: &[(&str, &str)],
+    category: Option<&str>,
+    exception: &str,
+    location: &str,
+) {
+    assert_eq!(
+        crash_stream(test, files, &[], &[]),
+        crash_report(category, exception, Some(location)),
+        "{test}"
     );
 }
 
@@ -5240,6 +5241,7 @@ fn guilabel_trailing_ampersand_exits_two() {
     assert_crash_exits_two(
         "t17a-crash-guilabel",
         &[("index.rst", "Title\n=====\n\nPress :guilabel:`a&`.\n")],
+        None,
         "IndexError: string index out of range",
         "<SRCDIR>/index.rst:4",
     );
@@ -5257,6 +5259,7 @@ fn meta_field_named_by_whitespace_exits_two() {
     assert_crash_exits_two(
         "t18a-crash-meta",
         &[("index.rst", "Title\n=====\n\n.. meta::\n   :\u{1f}: x\n")],
+        None,
         "IndexError: list index out of range",
         "<SRCDIR>/index.rst:5",
     );
@@ -5518,6 +5521,7 @@ fn menuselection_trailing_ampersand_exits_two() {
             "index.rst",
             "Title\n=====\n\nOpen :menuselection:`File --> Save &`.\n",
         )],
+        None,
         "IndexError: string index out of range",
         "<SRCDIR>/index.rst:4",
     );
@@ -5534,6 +5538,7 @@ fn index_role_removed_entry_type_exits_two() {
             "index.rst",
             "Title\n=====\n\nSee :index:`os <module: os>`.\n",
         )],
+        None,
         "ValueError: 'module' is no longer supported for index entries (from entry 'module: \
          os'). Use 'pair: module; os' instead.",
         "<SRCDIR>/index.rst:4",
@@ -5566,6 +5571,7 @@ fn manpages_url_unknown_field_exits_two() {
                 ("conf.py", conf.as_str()),
                 ("index.rst", "Title\n=====\n\nSee :manpage:`ls(1)`.\n"),
             ],
+            None,
             exception,
             "<SRCDIR>/index.rst:4",
         );
@@ -5591,6 +5597,7 @@ fn leaked_sphinx_default_role_exits_two() {
     assert_crash_exits_two(
         "t17a-crash-default-role",
         &files,
+        Some("Sphinx error"),
         "sphinx.errors.SphinxError: cannot determine default role!",
         "<SRCDIR>/b.rst:4",
     );
@@ -5641,6 +5648,7 @@ fn external_role_called_by_another_name_exits_two() {
                 ("conf.py", "extensions = ['sphinx.ext.intersphinx']\n"),
                 ("index.rst", index),
             ],
+            None,
             "AssertionError",
             "<SRCDIR>/index.rst:6",
         );
@@ -7112,6 +7120,7 @@ fn manpages_url_spec_on_a_missing_section_exits_two() {
             ),
             ("index.rst", "Title\n=====\n\nSee :manpage:`ls.`.\n"),
         ],
+        None,
         "TypeError: unsupported format string passed to NoneType.__format__",
         "<SRCDIR>/index.rst:4",
     );
@@ -7171,6 +7180,7 @@ fn a_field_after_an_attribute_value_exits_two() {
                 ("conf.py", conf.as_str()),
                 ("index.rst", "Title\n=====\n\nSee :manpage:`ls(1)`.\n"),
             ],
+            None,
             exception,
             "<SRCDIR>/index.rst:4",
         );
