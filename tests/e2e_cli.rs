@@ -8122,6 +8122,16 @@ fn an_annotated_assignment_binds_as_a_plain_one_does() {
 /// (`t19b1-rereview-r5/specs/r5_guard_*`). Sphinx defines `|a|` from the
 /// prolog, and warns about the logo the generic spelling names: exit 0
 /// and the same `-w` stream each time.
+///
+/// In the last two cases the prolog is bound in the f-string's own
+/// statement, by an assignment expression after it and by a chained
+/// assignment after a subscript it is the key of, where Sphinx 9.1.0
+/// builds with the prolog, exit 0 and `|b|` undefined
+/// (`t19b1b/fix2/specs/oos_*`; outputs in `t19b1b/fix2/out/probes-*.out`).
+/// The reader finds the binding past the f-string, but evaluates neither
+/// spelling, with the nested quote or without (`t19b1b/fix2/specs/ctl_*`):
+/// the configuration error, exit 2, where the build went on without the
+/// prolog before.
 #[test]
 fn statements_after_a_pep_701_fstring_read_as_sphinx_reads_them() {
     let undefined = |name: &str| {
@@ -8133,41 +8143,69 @@ fn statements_after_a_pep_701_fstring_read_as_sphinx_reads_them() {
         undefined("a"),
         undefined("b")
     );
+    let cannot = |line: usize, reason: &str| {
+        format!(
+            "\nConfiguration error!\n\n    sphinx.errors.ConfigError: cannot evaluate rst_prolog \
+             (conf.py, line {line}: {reason}): sphinx-ultra reads conf.py without running it, \
+             so rst_prolog and rst_epilog must be string literals; set it with \
+             -D rst_prolog=... to build without editing conf.py\n"
+        )
+    };
+    let walrus = cannot(2, "an assignment expression");
+    let chained = cannot(3, "an assignment it cannot evaluate");
     let cases = [
         (
             "t19b1b-fstring-hash-prolog",
             "extensions = []\nx = f\"{\"#\"}\"; rst_prolog = '.. |a| replace:: A\\n'\n",
+            0,
             &read,
         ),
         (
             "t19b1b-call-lines-semi-prolog",
             "extensions = []\nx = f\"{max(1,  # one \"\n        2,  # two }\n        \
              3)  # three {\n}\"; rst_prolog = '.. |a| replace:: A\\n'\ny = 'q'\n",
+            0,
             &read,
         ),
         (
             "t19b1b-field-comment-quote-prolog",
             "extensions = []\nx = f\"{1 # \"\n}\"; rst_prolog = '.. |a| replace:: A\\n'\n",
+            0,
             &read,
         ),
         (
             "t19b1b-guard-import-semi-prolog",
             "extensions = []\nimport os; rst_prolog = '.. |a| replace:: A\\n'; \
              x = f\"{\"'\"}\"\ny = 1\n",
+            0,
             &read,
         ),
         (
             "t19b1b-guard-after-semi-prolog",
             "extensions = []\nrst_prolog = '.. |a| replace:: A\\n'; x = f\"{\"'\"}\"\ny = 1\n",
+            0,
             &read,
         ),
         (
             "t19b1b-guard-import-semi-generic",
             "extensions = []\nimport os; html_logo = 'missing.png'; x = f\"{\"'\"}\"\ny = 1\n",
+            0,
             &logo,
         ),
+        (
+            "t19b1b-oos-walrus-after-nested-quote-prolog",
+            "extensions = []\nx = [f\"{\"'\"}\",\n     (rst_prolog := '.. |a| replace:: A\\n')]\n",
+            2,
+            &walrus,
+        ),
+        (
+            "t19b1b-oos-subscript-nested-quote-prolog",
+            "extensions = []\nx = {}\nx[f\"{\"'\"}\"] = rst_prolog = '.. |a| replace:: A\\n'\n",
+            2,
+            &chained,
+        ),
     ];
-    for (name, conf, expected) in cases {
+    for (name, conf, status, expected) in cases {
         let src = temp_source(
             name,
             &[("conf.py", conf), ("index.rst", "T\n=\n\nText |a| |b|.\n")],
@@ -8175,7 +8213,7 @@ fn statements_after_a_pep_701_fstring_read_as_sphinx_reads_them() {
         let (result, written) = warning_stream(&src, &out_dir(name), &[]);
         assert_eq!(
             result.status.code(),
-            Some(0),
+            Some(status),
             "{name}: {}",
             stderr_of(&result)
         );

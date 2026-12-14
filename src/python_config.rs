@@ -1195,8 +1195,7 @@ fn logical_statements(content: &str) -> Vec<(usize, String)> {
     while i < bytes.len() {
         match bytes[i] {
             quote @ (b'\'' | b'"') => {
-                let end =
-                    skip_literal(bytes, i, quote).unwrap_or_else(|| skip_string(bytes, i, quote));
+                let end = skip_string(bytes, i, quote);
                 let literal = &content[i..end];
                 line += literal.bytes().filter(|&byte| byte == b'\n').count();
                 buf.push_str(literal);
@@ -2473,9 +2472,21 @@ fn imported_names(stmt: &str) -> Option<Vec<&str>> {
 }
 
 /// The index just past the Python string literal whose opening quote,
-/// `quote`, is at `start` (triple-quoted when three open it); a backslash
-/// escapes the next byte, as it does even in a raw string's termination.
+/// `quote`, is at `start`. An f-string ([`is_fstring`]) ends where
+/// [`skip_literal`] ends it, past what its replacement fields nest (PEP
+/// 701), so a statement's scan reads what follows it as Python does
+/// (ledger "Ruling (T19b1b concern 4 ...)"). Any other literal, and an
+/// f-string that scan cannot end (a text Python rejects), ends at the
+/// first `quote` (three of them when three open it) that no backslash
+/// escapes, as a backslash escapes the next byte even in a raw string's
+/// termination: as this reader read every literal before it knew
+/// f-strings.
 fn skip_string(bytes: &[u8], start: usize, quote: u8) -> usize {
+    if is_fstring(bytes, start) {
+        if let Some(end) = skip_literal(bytes, start, quote) {
+            return end;
+        }
+    }
     let triple = bytes.get(start + 1) == Some(&quote) && bytes.get(start + 2) == Some(&quote);
     let width = if triple { 3 } else { 1 };
     let mut i = start + width;
@@ -5922,7 +5933,6 @@ e = 'esc\n'
         );
         const PROLOG: Option<&str> = Some("\".. |a| replace:: A\\n\"");
         const BLOCK: &str = "an assignment inside a block";
-        const CANNOT: &str = "an assignment it cannot evaluate";
         let rows: [Row; 31] = [
             (
                 "semi_import_prolog",
@@ -6099,22 +6109,26 @@ e = 'esc\n'
             ),
             // A `;` in an f-string's replacement field, in a string or an
             // f-string the field nests (PEP 701) or in its format spec,
-            // splits nothing: the line stays one statement, read as before
-            // (ledger "Ruling (T19b1 round-4 minor 2, ...)"). A `;` after the
-            // f-string splits the line: `{{` and `}}` are literal braces, a
-            // format spec's quote is literal text, and a field's comment and
-            // line continuation are skipped. Sphinx 9.1.0 binds each key a
-            // row binds, and none that only a string's text names (scratch
-            // `t19b1-rereview-r4/specs/r4_fstring_*`, `t19b1/fix5/specs/fstring_*`).
+            // splits nothing: the line stays one statement (ledger "Ruling
+            // (T19b1 round-4 minor 2, ...)"), whose scans end the f-string
+            // where Python does, so a key that only the nested string's
+            // text names binds nothing (ledger "Ruling (T19b1b concern 4
+            // ...)"). A `;` after the f-string splits the line: `{{` and `}}`
+            // are literal braces, a format spec's quote is literal text, and
+            // a field's comment and line continuation are skipped. Sphinx
+            // 9.1.0 binds each key a row binds, and none that only a string's
+            // text names (scratch `t19b1-rereview-r4/specs/r4_fstring_*`,
+            // `t19b1/fix5/specs/fstring_*`; `t19b1b/fix2/specs/r4_*`, outputs
+            // in `t19b1b/fix2/out/probes-*.out`).
             (
                 "r4_fstring_nested_prolog",
                 "extensions = []\nx = f\"{\"a; rst_prolog = '.. |a| replace:: A\\n'\"}\"\n",
-                &[("x", None)],
-                Some(("rst_prolog", 2, CANNOT)),
+                &[("x", None), ("rst_prolog", None)],
+                None,
                 &[(
                     2,
-                    "unsupported statement dropped: \
-                     x = f\"{\"a; rst_prolog = '.. |a| replace:: A\\n'\"}\"",
+                    "unsupported value for 'x' dropped (unsupported expression): \
+                     f\"{\"a; rst_prolog = '.. |a| replace:: A\\n'\"}\"",
                 )],
             ),
             (
@@ -6131,12 +6145,12 @@ e = 'esc\n'
             (
                 "a `;` in an f-string a replacement field nests",
                 "x = f\"{f\"{1}; rst_prolog = '.. |a| replace:: A\\n'\"}\"\n",
-                &[("x", None)],
-                Some(("rst_prolog", 1, CANNOT)),
+                &[("x", None), ("rst_prolog", None)],
+                None,
                 &[(
                     1,
-                    "unsupported statement dropped: \
-                     x = f\"{f\"{1}; rst_prolog = '.. |a| replace:: A\\n'\"}\"",
+                    "unsupported value for 'x' dropped (unsupported expression): \
+                     f\"{f\"{1}; rst_prolog = '.. |a| replace:: A\\n'\"}\"",
                 )],
             ),
             (
@@ -6456,6 +6470,27 @@ e = 'esc\n'
     /// `t19b1-rereview-r5/specs/r5_field_comment_quote_prolog`,
     /// `r5_guard_*`; `t19b1b/specs/call_lines_*`, `spec_*`; outputs in
     /// `t19b1b/out/probes-*.out`).
+    ///
+    /// In the last twelve rows a scan of the statement that holds the
+    /// f-string must read past it as Python does ([`skip_string`]; ledger
+    /// "Ruling (T19b1b concern 4 ...)"), one row for each scan: an
+    /// assignment expression, an assignment's `=` and a target's names, an
+    /// annotation's colon and the one target before it
+    /// ([`reads_as_one_target`]), a `setattr` call and a call's arguments,
+    /// a header's colon, a `for` header's `in`, a `with` header's `as` and
+    /// its target, a lambda ([`has_lambda`]), and a `case` guard before a
+    /// one-line body. Sphinx 9.1.0 builds each of the twelve with the
+    /// prolog. This reader reads the prolog in three of them (a `;` line
+    /// it now splits, twice, and a prolog an earlier line binds). In the
+    /// other nine it finds a binding it cannot evaluate (an assignment
+    /// expression, a chained or tuple assignment, a block, a `for` or a
+    /// `with` target, a `setattr` call), and the row pins the
+    /// configuration error, which the same statement gets without the
+    /// nested quote ([`unevaluable_prolog_or_epilog_fails_the_parse`];
+    /// scratch `t19b1b/fix2/specs/ctl_*`): the key fails closed, where the
+    /// build went on without the prolog before (scratch
+    /// `t19b1b/fix2/specs/oos_*`, `fix2_*`; outputs in
+    /// `t19b1b/fix2/out/probes-*.out`).
     #[test]
     fn statements_after_a_pep_701_fstring_read_as_sphinx_reads_them() {
         /// A label, a `conf.py` text, what the namespace holds for some
@@ -6484,7 +6519,7 @@ e = 'esc\n'
             "unsupported value for 'x' dropped (unsupported expression): \
              f\"{max(1,  # one \"\n        2,  # two }\n        3)  # three {…",
         );
-        let rows: [Row; 22] = [
+        let rows: [Row; 34] = [
             // A `#` in a string a field nests.
             (
                 "fstring_hash_prolog",
@@ -6699,6 +6734,162 @@ e = 'esc\n'
                      f\"{1:\n\t\x0c\\\n}\"",
                 )],
             ),
+            // The prolog in the f-string's own statement. An assignment
+            // expression after it, in its list, and a chained assignment
+            // after a subscript it is the key of: the configuration error.
+            (
+                "oos_walrus_after_nested_quote_prolog",
+                "extensions = []\nx = [f\"{\"'\"}\",\
+                 \n     (rst_prolog := '.. |a| replace:: A\\n')]\n",
+                &[("x", None), ("rst_prolog", None)],
+                Some(("rst_prolog", 2, "an assignment expression")),
+                &[(
+                    2,
+                    "unsupported statement dropped: \
+                     x = [f\"{\"'\"}\",\n     (rst_prolog := '.. |a| replace:: A\\n')]",
+                )],
+            ),
+            (
+                "oos_subscript_nested_quote_prolog",
+                "extensions = []\nx = {}\nx[f\"{\"'\"}\"] = rst_prolog = '.. |a| replace:: A\\n'\n",
+                &[("x", Some("{}")), ("rst_prolog", None)],
+                Some(("rst_prolog", 3, "an assignment it cannot evaluate")),
+                &[(
+                    3,
+                    "unsupported statement dropped: \
+                     x[f\"{\"'\"}\"] = rst_prolog = '.. |a| replace:: A\\n'",
+                )],
+            ),
+            // A subscript's nested `]:[` is no annotation's colon, so the
+            // tuple target holds the prolog.
+            (
+                "fix2_annotation_colon_prolog",
+                "extensions = []\nx = {}\nx[f\"{\"]:[\"}\"], rst_prolog = 1, \
+                 '.. |a| replace:: A\\n'\n",
+                &[("x", Some("{}")), ("rst_prolog", None)],
+                Some(("rst_prolog", 3, "an assignment it cannot evaluate")),
+                &[(
+                    3,
+                    "unsupported statement dropped: \
+                     x[f\"{\"]:[\"}\"], rst_prolog = 1, '.. |a| replace:: A\\n'",
+                )],
+            ),
+            // The subscript closes, so the annotated assignment is one
+            // statement of the `;` line, and the prolog another.
+            (
+                "fix2_past_bracket_prolog",
+                "extensions = []\nx = {}\nx[f\"{\"'\"}\"]: str = 'a'; \
+                 rst_prolog = '.. |a| replace:: A\\n'\n",
+                &[("x", Some("{}")), ("rst_prolog", PROLOG)],
+                None,
+                &[(
+                    3,
+                    "unsupported statement dropped: x[f\"{\"'\"}\"]: str = 'a'",
+                )],
+            ),
+            // A `setattr` call after the f-string, and one whose first
+            // argument holds it: `setup(app)` sets the prolog.
+            (
+                "fix2_setattr_keys_prolog",
+                "extensions = []\ndef setup(app):\n    x = [f\"{\"'\"}\", \
+                 setattr(app.config, 'rst_prolog', '.. |a| replace:: A\\n')]\n",
+                &[("x", None), ("rst_prolog", None)],
+                Some(("rst_prolog", 3, "a setattr call with that name")),
+                &[
+                    (2, "unsupported statement dropped: def setup(app):"),
+                    (
+                        3,
+                        "unsupported statement dropped: \
+                         x = [f\"{\"'\"}\", setattr(app.config, 'rst_prolog', '.. |a| rep…",
+                    ),
+                ],
+            ),
+            (
+                "fix2_call_arguments_prolog",
+                "extensions = []\ndef setup(app):\n    \
+                 setattr(app.config if f\"{\"'\"}\" else app, 'rst_prolog', \
+                 '.. |a| replace:: A\\n')\n",
+                &[("rst_prolog", None)],
+                Some(("rst_prolog", 3, "a setattr call with that name")),
+                &[(2, "unsupported statement dropped: def setup(app):")],
+            ),
+            // A header's colon after the f-string: the one-line body binds
+            // the prolog in a block.
+            (
+                "fix2_compound_header_prolog",
+                "extensions = []\nif f\"{\"'\"}\": rst_prolog = '.. |a| replace:: A\\n'\n",
+                &[("rst_prolog", None)],
+                Some(("rst_prolog", 2, "an assignment inside a block")),
+                &[],
+            ),
+            // A `for` target's subscript nests `] in [`: the target holds
+            // the prolog.
+            (
+                "fix2_for_target_prolog",
+                "extensions = []\nx = {}\nfor x[f\"{\"] in [\"}\"], rst_prolog in \
+                 [(1, '.. |a| replace:: A\\n')]: pass\n",
+                &[("x", Some("{}")), ("rst_prolog", None)],
+                Some(("rst_prolog", 3, "a for target")),
+                &[(
+                    3,
+                    "unsupported statement dropped: \
+                     for x[f\"{\"] in [\"}\"], rst_prolog in [(1, '.. |a| replace:: A…",
+                )],
+            ),
+            // A `with` header's `as` after the f-string, and its list
+            // target holding one.
+            (
+                "fix2_as_targets_as_prolog",
+                "extensions = []\nfrom contextlib import nullcontext\n\
+                 with nullcontext(f\"{\"'\"}\" and '.. |a| replace:: A\\n') as rst_prolog, \
+                 nullcontext(f\"{\"'\"}\"): pass\n",
+                &[("rst_prolog", None)],
+                Some(("rst_prolog", 3, "a with target")),
+                &[],
+            ),
+            (
+                "fix2_as_targets_target_prolog",
+                "extensions = []\nfrom contextlib import nullcontext\nd = {}\n\
+                 with nullcontext([f\"{\"[\"}\", '.. |a| replace:: A\\n']) as \
+                 [d[f\"{\"]\"}\"], rst_prolog]: pass\n",
+                &[("d", Some("{}")), ("rst_prolog", None)],
+                Some(("rst_prolog", 4, "a with target")),
+                &[(
+                    4,
+                    "unsupported statement dropped: \
+                     with nullcontext([f\"{\"[\"}\", '.. |a| replace:: A\\n']) as [d[f…",
+                )],
+            ),
+            // A lambda after the f-string: its colon opens no one-line body,
+            // so the `;` line splits.
+            (
+                "fix2_has_lambda_prolog",
+                "extensions = []\nx = f\"{\"'\"}\" if 1 else lambda: 1; \
+                 rst_prolog = '.. |a| replace:: A\\n'\n",
+                &[("x", None), ("rst_prolog", PROLOG)],
+                None,
+                &[(
+                    2,
+                    "unsupported value for 'x' dropped (unsupported expression): \
+                     f\"{\"'\"}\" if 1 else lambda: 1",
+                )],
+            ),
+            // A `case` guard's nested `"rst_prolog"` is a string, which the
+            // one-line body's target does not bind.
+            (
+                "fix2_target_bindings_prolog",
+                "extensions = []\nrst_prolog = '.. |a| replace:: A\\n'\nmatch 'a':\n    \
+                 case 'a' if f\"{\"rst_prolog\"}\": x = 1\n",
+                &[("rst_prolog", PROLOG), ("x", None)],
+                None,
+                &[
+                    (3, "unsupported statement dropped: match 'a':"),
+                    (
+                        4,
+                        "unsupported statement dropped: case 'a' if f\"{\"rst_prolog\"}\": x = 1",
+                    ),
+                ],
+            ),
         ];
         for (label, content, names, unevaluable, notices) in rows {
             let p = parse(content);
@@ -6720,18 +6911,43 @@ e = 'esc\n'
     }
 
     /// A statement holding an f-string the scan cannot end ([`skip_literal`])
-    /// stays whole, read as before this reader knew f-strings: in each row
-    /// below, a key of [`MUST_EVALUATE`] bound before or after the
-    /// f-string fails closed, and any other key reads as it did. Not
-    /// `conf.py` rows: Python rejects each text with a `SyntaxError` (a
-    /// lone `}`, a line break in a single-quoted f-string's text, no
-    /// closing quote, a field's unmatched bracket, a backslash or an
-    /// unended comment in a field, the f-string's quote in its format spec,
-    /// text after a line break that ended a format spec, nesting past
-    /// [`MAX_FSTRING_NESTING`]), and Sphinx 9.1.0 stops with exit 2
-    /// (scratch `t19b1b/out/cpython-specs.out`, `t19b1b/rows/run-rejected.out`;
-    /// `t19b1/fix5/specs/fstring_lone_brace`, `t19b1b/specs/rej_*`, outputs
-    /// in `t19b1b/out/probes-*.out`).
+    /// stays whole, read as before this reader knew f-strings: in each of
+    /// the first twenty rows below, a key of [`MUST_EVALUATE`] bound before
+    /// or after the f-string fails closed, and any other key reads as it
+    /// did. Not `conf.py` rows: Python rejects each text with a
+    /// `SyntaxError` (a lone `}`, a line break in a single-quoted
+    /// f-string's text, no closing quote, a field's unmatched bracket, a
+    /// backslash or an unended comment in a field, the f-string's quote in
+    /// its format spec, text after a line break that ended a format spec,
+    /// nesting past [`MAX_FSTRING_NESTING`]), and Sphinx 9.1.0 stops with
+    /// exit 2 (scratch `t19b1b/out/cpython-specs.out`,
+    /// `t19b1b/rows/run-rejected.out`; `t19b1/fix5/specs/fstring_lone_brace`,
+    /// `t19b1b/specs/rej_*`, outputs in `t19b1b/out/probes-*.out`).
+    ///
+    /// The twenty-first row is the twentieth's text with the prolog bound
+    /// after the f-string. Past the literal it cannot end, the join strips
+    /// what it reads as a comment, and in the text that is left each scan
+    /// of the statement ends the f-string where [`simple_statements`]' scan
+    /// does ([`skip_string`]). The statement stays whole and the key fails
+    /// closed, where the build went on without the prolog while those scans
+    /// knew no f-string (scratch `t19b1b/fix2/specs/rej_guard_prolog`,
+    /// outputs in `t19b1b/fix2/out/probes-c1-*.out`).
+    ///
+    /// The last five rows are texts Python rejects for a reason the scan
+    /// does not check, so it reads the f-string through, ending it where a
+    /// valid one would end (ledger "Ruling (T19b1b concern 2 ...)"): fields
+    /// nested in format specs deeper than CPython's three, 150 nested
+    /// f-strings (CPython compiles 149), a `=` field (compile's
+    /// `ValueError`) or an empty field after a line break that ended a
+    /// format spec, and a raw line break in a string nested in a field
+    /// whose spec a line break ends. The f-string's statement is dropped
+    /// with its notice and the key beside it is read as written, as a
+    /// statement that raises is read on its own line (ledger "Ruling
+    /// (T19b1 round-4 minor 1 ...)"), where Sphinx stops with exit 2
+    /// (scratch `t19b1b/fix2/specs/rv_*`, `fix1_*`,
+    /// `rej_nested_nl_spec_prolog`; outputs in
+    /// `t19b1b/fix2/out/probes-*.out`; CPython's errors in
+    /// `t19b1b/fix2/out/cpython-rejected.out`).
     #[test]
     fn a_statement_holding_an_fstring_the_scan_cannot_end_stays_whole() {
         /// A label, a text, what the namespace holds for some names (as
@@ -6746,7 +6962,16 @@ e = 'esc\n'
         );
         const CANNOT: Option<(&str, usize, &str)> =
             Some(("rst_prolog", 2, "an assignment it cannot evaluate"));
-        let rows: [Row; 20] = [
+        const PROLOG: Option<&str> = Some("\".. |a| replace:: A\\n\"");
+        // 150 nested f-strings, one more than CPython 3.12.2 compiles.
+        static FNEST150: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+            format!(
+                "extensions = []\nrst_prolog = '.. |a| replace:: A\\n'; x = {}1{}\n",
+                "f\"{".repeat(150),
+                "}\"".repeat(150)
+            )
+        });
+        let rows: [Row; 26] = [
             (
                 "fstring_lone_brace",
                 "extensions = []\nrst_prolog = '.. |a| replace:: A\\n'; x = f\"{x}}\"\n",
@@ -6976,6 +7201,81 @@ e = 'esc\n'
                     2,
                     "unsupported value for 'x' dropped (unsupported expression): \
                      fr'\\{'{1 \n:>'! \n  }'\ny = 1; html_logo = 'missing.png'",
+                )],
+            ),
+            // The same text with the prolog on its last line. Each scan of
+            // the statement ends the f-string in the text the join left, as
+            // `simple_statements`' scan does (`skip_string`), so the last
+            // line's `=` is the statement's and the key fails closed, where
+            // the build went on without the prolog before (scratch
+            // `t19b1b/fix2/specs/rej_guard_prolog`).
+            (
+                "rej_guard_prolog",
+                "extensions = []\nx = fr'\\{'{1 #}}':\n:>'! \n  }'\n\
+                 y = 1; rst_prolog = '.. |a| replace:: A\\n'\n",
+                &[("rst_prolog", None), ("x", None), ("y", None)],
+                CANNOT,
+                &[(
+                    2,
+                    "unsupported statement dropped: \
+                     x = fr'\\{'{1 \n:>'! \n  }'\ny = 1; rst_prolog = '.. |a| replace…",
+                )],
+            ),
+            // Texts the scan reads through (ledger "Ruling (T19b1b concern 2
+            // ...)"), one per kind: the f-string's statement is dropped with
+            // its notice, and the prolog before it is read.
+            (
+                "rv_spec_nesting_3_prolog",
+                "extensions = []\nrst_prolog = '.. |a| replace:: A\\n'; x = f\"{1:{2:{3:{4}}}}\"\n",
+                &[("rst_prolog", PROLOG), ("x", None)],
+                None,
+                &[(
+                    2,
+                    "unsupported value for 'x' dropped (unsupported expression): \
+                     f\"{1:{2:{3:{4}}}}\"",
+                )],
+            ),
+            (
+                "fix1_fnest150_before_prolog",
+                FNEST150.as_str(),
+                &[("rst_prolog", PROLOG), ("x", None)],
+                None,
+                &[(
+                    2,
+                    "unsupported value for 'x' dropped (unsupported expression): \
+                     f\"{f\"{f\"{f\"{f\"{f\"{f\"{f\"{f\"{f\"{\
+                     f\"{f\"{f\"{f\"{f\"{f\"{f\"{f\"{f\"{f\"{…",
+                )],
+            ),
+            (
+                "rv_spec_break_debug_field_prolog",
+                "extensions = []\nrst_prolog = '.. |a| replace:: A\\n'; x = f\"{1:\n{2=}}\"\n",
+                &[("rst_prolog", PROLOG), ("x", None)],
+                None,
+                &[(
+                    2,
+                    "unsupported value for 'x' dropped (unsupported expression): f\"{1:\n{2=}}\"",
+                )],
+            ),
+            (
+                "fix1_spec_break_empty_field_before_prolog",
+                "extensions = []\nrst_prolog = '.. |a| replace:: A\\n'; x = f\"{1:\n{}}\"\n",
+                &[("rst_prolog", PROLOG), ("x", None)],
+                None,
+                &[(
+                    2,
+                    "unsupported value for 'x' dropped (unsupported expression): f\"{1:\n{}}\"",
+                )],
+            ),
+            (
+                "rej_nested_nl_spec_prolog",
+                "extensions = []\nrst_prolog = '.. |a| replace:: A\\n'; x = f\"{'a\nb':>3\n}\"\n",
+                &[("rst_prolog", PROLOG), ("x", None)],
+                None,
+                &[(
+                    2,
+                    "unsupported value for 'x' dropped (unsupported expression): \
+                     f\"{'a\nb':>3\n}\"",
                 )],
             ),
         ];
