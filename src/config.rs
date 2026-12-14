@@ -371,6 +371,18 @@ pub struct BuildConfig {
     #[serde(skip)]
     pub unevaluable: Vec<crate::python_config::Unevaluable>,
 
+    /// The `conf.py` statements on which Sphinx crashes as it sets its
+    /// configuration up, in the order it runs them
+    /// ([`crate::python_config::ConfigCrash`], [`Self::setup_crash`],
+    /// [`Self::config_inited_crash`]). Each is also among
+    /// [`Self::unevaluable`], whose configuration error stands for a caller
+    /// that does not ask for the crash. Diagnostic state like
+    /// [`Self::confval_type_mismatches`]: skipped by serde, so a `-D`
+    /// override's round trip ([`Self::apply_override`]) drops it; ask before
+    /// applying the overrides.
+    #[serde(skip)]
+    pub config_crashes: Vec<crate::python_config::ConfigCrash>,
+
     /// `(key, python type name)` for a `conf.py` `rst_prolog` or
     /// `rst_epilog` that is true and no `str`, which the typed fields
     /// cannot hold (they read `None`): Sphinx's reader raises
@@ -1109,6 +1121,7 @@ impl Default for BuildConfig {
             source_suffix_error: None,
             confval_type_mismatches: Vec::new(),
             unevaluable: Vec::new(),
+            config_crashes: Vec::new(),
             decoration_crashes: Vec::new(),
 
             // Object-signature / py-domain family, probe-verified against
@@ -1393,6 +1406,33 @@ impl BuildConfig {
             Some(binding) => Err(anyhow::anyhow!("{binding}")),
             None => Ok(()),
         }
+    }
+
+    /// The crash of a statement of `conf.py`'s `setup(app)`
+    /// ([`crate::python_config::ConfigCrashPoint::Setup`]): Sphinx runs it
+    /// before it logs anything about the configuration, with or without a
+    /// `-D` override.
+    pub fn setup_crash(&self) -> Option<crate::rst::SphinxCrash> {
+        use crate::python_config::ConfigCrashPoint;
+        self.config_crashes
+            .iter()
+            .find(|crash| crash.point == ConfigCrashPoint::Setup)
+            .map(|crash| crash.crash.clone())
+    }
+
+    /// The crash of the first `config-inited` handler of `conf.py` that
+    /// crashes Sphinx ([`crate::python_config::ConfigCrashPoint::ConfigInited`]),
+    /// when no `-D` override sets its key (`overridden`): it runs after the
+    /// override warnings, before Sphinx's own handlers.
+    pub fn config_inited_crash(
+        &self,
+        overridden: impl Fn(&str) -> bool,
+    ) -> Option<crate::rst::SphinxCrash> {
+        use crate::python_config::ConfigCrashPoint;
+        self.config_crashes
+            .iter()
+            .find(|crash| crash.point == ConfigCrashPoint::ConfigInited && !overridden(crash.key))
+            .map(|crash| crash.crash.clone())
     }
 
     /// `convert_source_suffix` (`config-inited` @800, `config.py:636-667`)

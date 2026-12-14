@@ -137,6 +137,37 @@ impl std::fmt::Display for Unevaluable {
     }
 }
 
+/// A statement of conf.py on which Sphinx 9.1.0 crashes while it sets its
+/// configuration up (decision 13), after running conf.py: the binding of a
+/// key of [`MUST_EVALUATE`] this reader also records as
+/// [`Unevaluable`], which no `-D` override replaces, and that Sphinx
+/// cannot carry out ([`PythonConfigParser::config_crashes`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigCrash {
+    /// The key the statement binds.
+    pub key: &'static str,
+    /// 1-based line in conf.py where the statement starts.
+    pub line: usize,
+    /// When Sphinx runs the statement.
+    pub point: ConfigCrashPoint,
+    /// The crash Sphinx reports.
+    pub crash: crate::rst::SphinxCrash,
+}
+
+/// When Sphinx 9.1.0 runs a [`ConfigCrash`]'s statement: it runs conf.py's
+/// `setup(app)` (`SP/sphinx/application.py:309-316`), then logs the
+/// ignored `-D` overrides (`:324`), then emits `config-inited` (`:325`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigCrashPoint {
+    /// In `setup(app)`, before Sphinx logs anything about the
+    /// configuration, with or without a `-D` override of the key.
+    Setup,
+    /// In a `config-inited` handler at the default priority, 500: after
+    /// the override warnings and before every handler of Sphinx's own
+    /// (790 and 800), unless a `-D` override sets the key.
+    ConfigInited,
+}
+
 /// Represents a parsed conf.py configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConfPyConfig {
@@ -308,6 +339,10 @@ pub struct ConfPyConfig {
     /// ([`crate::config::BuildConfig::check_evaluated`]).
     #[serde(skip)]
     pub unevaluable: Vec<Unevaluable>,
+    /// The statements on which Sphinx crashes as it sets its configuration
+    /// up, in the order it runs them ([`PythonConfigParser::config_crashes`]).
+    #[serde(skip)]
+    pub config_crashes: Vec<ConfigCrash>,
     /// `(key, python type name)` for a true `rst_prolog` or `rst_epilog`
     /// that is no `str`, on which Sphinx's reader crashes
     /// ([`crate::config::BuildConfig::decoration_crashes`]).
@@ -452,6 +487,7 @@ impl PythonConfigParser {
 
         // Extract configuration values
         let mut config = self.extract_configuration()?;
+        config.config_crashes = self.config_crashes(&conf_py_content);
         let file = conf_py_path
             .file_name()
             .map_or_else(|| "conf.py".into(), |name| name.to_string_lossy());
@@ -693,6 +729,129 @@ impl PythonConfigParser {
             definite,
             deferred,
         });
+    }
+
+    /// The statements of `content`, the conf.py the last parse read, on
+    /// which Sphinx 9.1.0 crashes as it sets its configuration up, in the
+    /// order it runs them; each is also a binding this reader records as
+    /// [`Self::unevaluable`], which no `-D` override replaces. Read from
+    /// the last top-level `def setup(...)` whose body is a block, at its
+    /// body's own level, so that the statements run whenever Sphinx calls
+    /// it:
+    ///
+    /// - `del <object>.<key>` or `del <object>['<key>']` crashes Sphinx with
+    ///   `AttributeError` (`Config` has no `__delattr__`, and
+    ///   `Config.__delitem__` calls `delattr`, `SP/sphinx/config.py:484-485`),
+    ///   unless a statement of `setup()` before it binds that attribute or
+    ///   item: that ends the list ([`ConfigCrashPoint::Setup`]);
+    /// - `<object>.connect('config-inited', <name>)`, with no priority,
+    ///   connects the top-level function `<name>`, whose block runs at
+    ///   `config-inited` in the order the calls connect them: there
+    ///   `<object>.<key> += <literal>`, for `rst_prolog` or `rst_epilog`,
+    ///   adds to `None` and raises `TypeError`, which Sphinx's event manager
+    ///   raises as `ExtensionError` (`SP/sphinx/events.py:452`), when
+    ///   conf.py gives the key no value but `None`, no binding of the module's
+    ///   name a `-D` override would replace leaves it unknown, and no
+    ///   statement of `setup()` or of a handler run before binds that
+    ///   attribute or item ([`ConfigCrashPoint::ConfigInited`]): unless a
+    ///   `-D` override sets the key, which the caller checks.
+    ///
+    /// Any other statement keeps the configuration error of its binding.
+    fn config_crashes(&self, content: &str) -> Vec<ConfigCrash> {
+        let lines = logical_statements(content);
+        let statements: Vec<(usize, usize, &str)> = lines
+            .iter()
+            .flat_map(|(line, raw)| {
+                let indent = indentation(raw);
+                simple_statements(raw.trim())
+                    .into_iter()
+                    .map(move |stmt| (*line, indent, stmt))
+            })
+            .filter(|(_, _, stmt)| !stmt.is_empty())
+            .collect();
+        let Some(setup) = function_body(&statements, "setup") else {
+            return Vec::new();
+        };
+        // The keys whose attribute or item a statement run so far may have
+        // bound.
+        let mut bound: Vec<&'static str> = Vec::new();
+        let mut handlers: Vec<&str> = Vec::new();
+        for &(line, indent, stmt) in &setup.statements {
+            let direct = indent == setup.indent;
+            if let Some(targets) = keyword_rest(stmt, "del") {
+                let targets = target_bindings(targets);
+                for key in MUST_EVALUATE {
+                    let deleted = targets.attributes.contains(&key)
+                        || targets.items.iter().any(|(base, index)| {
+                            key_named(index) == Some(key) && namespace_call(base).is_none()
+                        });
+                    if direct && deleted && !bound.contains(&key) {
+                        return vec![ConfigCrash {
+                            key,
+                            line,
+                            point: ConfigCrashPoint::Setup,
+                            crash: crate::rst::SphinxCrash::python(
+                                "AttributeError",
+                                format!("'Config' object has no attribute '{key}'"),
+                                crate::rst::LogLocation::None,
+                            ),
+                        }];
+                    }
+                }
+                continue;
+            }
+            note_attribute_bindings(stmt, &mut bound);
+            if direct {
+                handlers.extend(config_inited_handler(stmt));
+            }
+        }
+        let unset = |key: &str| {
+            matches!(
+                self.conf_namespace.get(key),
+                None | Some(serde_json::Value::Null)
+            ) && !self
+                .unevaluable
+                .iter()
+                .any(|pending| pending.binding.key == key && pending.binding.overridable)
+        };
+        let mut crashes = Vec::new();
+        for handler in handlers {
+            let Some(body) = function_body(&statements, handler) else {
+                continue;
+            };
+            for &(line, indent, stmt) in &body.statements {
+                let added = assignment(stmt);
+                if let ([target], Some("+"), true) =
+                    (&added.targets[..], added.augmented, indent == body.indent)
+                {
+                    let attributes = target_bindings(target).attributes;
+                    let key = ["rst_prolog", "rst_epilog"]
+                        .into_iter()
+                        .find(|key| attributes.contains(key));
+                    let right = parse_python_literal_typed(added.value).map(|(_, right)| right);
+                    if let (Some(key), Ok(right)) = (key, right) {
+                        if unset(key) && !bound.contains(&key) {
+                            crashes.push(ConfigCrash {
+                                key,
+                                line,
+                                point: ConfigCrashPoint::ConfigInited,
+                                crash: crate::rst::SphinxCrash::extension_error(
+                                    "Extension error",
+                                    handler,
+                                    "config-inited",
+                                    &format!(
+                                        "unsupported operand type(s) for +=: 'NoneType' and \
+                                         '{right}'"
+                                    ),
+                                ),
+                            });
+                        }
+                    }
+                }
+                note_attribute_bindings(stmt, &mut bound);
+            }
+        }
+        crashes
     }
 
     /// Extract configuration values from the parsed Python namespace
@@ -2070,6 +2229,96 @@ fn call_arguments(text: &str, open: usize) -> Vec<&str> {
     }
     arguments.push(text[start..i.min(bytes.len())].trim());
     arguments
+}
+
+/// A top-level function's block ([`function_body`]).
+struct FunctionBody<'s> {
+    /// The indentation of the block's own level.
+    indent: usize,
+    /// The block's statements, each `(line, indentation, statement)`.
+    statements: Vec<(usize, usize, &'s str)>,
+}
+
+/// The block of the last top-level `def <name>(...)` among `statements`
+/// (each `(line, indentation, statement)`) whose body is a block.
+fn function_body<'s>(
+    statements: &[(usize, usize, &'s str)],
+    name: &str,
+) -> Option<FunctionBody<'s>> {
+    let start = statements.iter().rposition(|&(_, indent, stmt)| {
+        indent == 0
+            && compound_header(stmt).is_some_and(|header| {
+                header.keyword == "def"
+                    && header.body.is_empty()
+                    && leading_word(header.text).0 == name
+            })
+    })?;
+    let statements: Vec<(usize, usize, &str)> = statements[start + 1..]
+        .iter()
+        .take_while(|(_, indent, _)| *indent > 0)
+        .copied()
+        .collect();
+    Some(FunctionBody {
+        indent: statements.first()?.1,
+        statements,
+    })
+}
+
+/// Adds to `bound` each key of [`MUST_EVALUATE`] whose attribute or item,
+/// of any object but `conf.py`'s namespace, `stmt` binds, or a `setattr`
+/// call names ([`Bound::Attribute`]).
+fn note_attribute_bindings(stmt: &str, bound: &mut Vec<&'static str>) {
+    let mut found = Vec::new();
+    match compound_header(stmt) {
+        Some(header) => {
+            found.extend(header.bindings().0);
+            found.extend(statement_bindings(header.body).0);
+        }
+        None => found.extend(statement_bindings(stmt).0),
+    }
+    for (key, binding) in found {
+        if matches!(binding, Bound::Attribute { .. }) && !bound.contains(&key) {
+            bound.push(key);
+        }
+    }
+}
+
+/// The function `stmt` connects to `config-inited` at the default
+/// priority: `<object>.connect('config-inited', <name>)`, with the two
+/// arguments alone, the second a name.
+fn config_inited_handler(stmt: &str) -> Option<&str> {
+    let bytes = stmt.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            quote @ (b'\'' | b'"') => {
+                i = skip_string(bytes, i, quote);
+                continue;
+            }
+            b'.' => {
+                let after = keyword_rest(stmt[i + 1..].trim_start(), "connect")
+                    .map(str::trim_start)
+                    .filter(|after| after.starts_with('('));
+                if let Some(after) = after {
+                    if let [event, handler] = call_arguments(stmt, stmt.len() - after.len())[..] {
+                        let connects = matches!(
+                            parse_python_literal_typed(event),
+                            Ok((serde_json::Value::String(event), "str")) if event == "config-inited"
+                        );
+                        let named = !handler.is_empty()
+                            && leading_word(handler).0 == handler
+                            && !handler.starts_with(|c: char| c.is_ascii_digit());
+                        if connects && named {
+                            return Some(handler);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
 }
 
 /// A compound statement's header: its keyword (`async` dropped), the text
@@ -3481,6 +3730,7 @@ impl Default for ConfPyConfig {
             rst_prolog: None,
             rst_epilog: None,
             unevaluable: Vec::new(),
+            config_crashes: Vec::new(),
             decoration_crashes: Vec::new(),
             // `None` = "conf.py said nothing", which leaves
             // `BuildConfig::default()`'s sphinx defaults untouched.
@@ -3722,6 +3972,7 @@ impl ConfPyConfig {
         config.rst_prolog = self.rst_prolog.clone();
         config.rst_epilog = self.rst_epilog.clone();
         config.unevaluable = self.unevaluable.clone();
+        config.config_crashes = self.config_crashes.clone();
         config.decoration_crashes = self.decoration_crashes.clone();
         if let Some(math_number_all) = self.math_number_all {
             config.math_number_all = math_number_all;
@@ -7783,6 +8034,128 @@ e = 'esc\n'
                 .unwrap();
             assert_eq!(build.today, "", "{source:?}");
             assert_eq!(build.today_fmt, None, "{source:?}");
+        }
+    }
+
+    /// The statements of `setup(app)` and of the `config-inited` handlers
+    /// it connects on which Sphinx 9.1.0 crashes, in the order it runs
+    /// them, and the boundaries: a statement Sphinx carries out, or one
+    /// that may not run, crashes nothing here and keeps its configuration
+    /// error (oracle: S/t19b8a/specs/del_*, attr_*, setup_set_then_*,
+    /// inited_plus_*, outputs in S/t19b8a/out/).
+    #[test]
+    fn config_crashes_follow_sphinxs_setup_order() {
+        use ConfigCrashPoint::{ConfigInited, Setup};
+        /// A crash as the rows spell it: key, line, point, exception.
+        type Row<'k> = (&'k str, usize, ConfigCrashPoint, String);
+        let missing =
+            |key: &str| format!("AttributeError: 'Config' object has no attribute '{key}'");
+        let added = |handler: &str, right: &str| {
+            format!(
+                "sphinx.errors.ExtensionError: Handler <function {handler} at 0x...> for event \
+                 'config-inited' threw an exception (exception: unsupported operand type(s) for \
+                 +=: 'NoneType' and '{right}')"
+            )
+        };
+        let handler = |body: &str| {
+            format!(
+                "def f(app, config):\n    {body}\ndef setup(app):\n    \
+                 app.connect('config-inited', f)\n"
+            )
+        };
+        let cases: Vec<(String, Vec<Row<'_>>)> =
+            vec![
+            (
+                "def setup(app):\n    del app.config.rst_prolog\n".to_string(),
+                vec![("rst_prolog", 2, Setup, missing("rst_prolog"))],
+            ),
+            (
+                "rst_epilog = 'a'\ndef setup(app):\n    x = 1\n    del app.config['rst_epilog']\n"
+                    .to_string(),
+                vec![("rst_epilog", 4, Setup, missing("rst_epilog"))],
+            ),
+            // The attribute is in the instance's `__dict__` once set.
+            (
+                "def setup(app):\n    app.config.rst_prolog = 'x'\n    \
+                 del app.config.rst_prolog\n"
+                    .to_string(),
+                vec![],
+            ),
+            // A statement that may not run, or a function Sphinx never calls.
+            (
+                "def setup(app):\n    if app:\n        del app.config.rst_prolog\n".to_string(),
+                vec![],
+            ),
+            ("def g(app):\n    del app.config.rst_prolog\n".to_string(), vec![]),
+            ("def setup(app): del app.config.rst_prolog\n".to_string(), vec![]),
+            // A setup crash ends the list.
+            (
+                format!(
+                    "{}    del app.config.rst_epilog\n",
+                    handler("config.rst_prolog += 'x'")
+                ),
+                vec![("rst_epilog", 5, Setup, missing("rst_epilog"))],
+            ),
+            (
+                handler("config.rst_epilog += 'x'"),
+                vec![("rst_epilog", 2, ConfigInited, added("f", "str"))],
+            ),
+            (
+                format!("rst_epilog = None\n{}", handler("config.rst_epilog += ['x']")),
+                vec![("rst_epilog", 3, ConfigInited, added("f", "list"))],
+            ),
+            // A value, one this reader cannot tell, or an addend it cannot
+            // type.
+            (
+                format!("rst_epilog = 'a'\n{}", handler("config.rst_epilog += 'x'")),
+                vec![],
+            ),
+            (
+                format!("rst_epilog = make()\n{}", handler("config.rst_epilog += 'x'")),
+                vec![],
+            ),
+            (handler("config.rst_epilog += make()"), vec![]),
+            (handler("config.rst_epilog = 'x'"), vec![]),
+            (handler("config.source_suffix += 'x'"), vec![]),
+            // Set in `setup()` first, or connected at another priority.
+            (
+                "def f(app, config):\n    config.rst_epilog += 'x'\ndef setup(app):\n    \
+                 app.config.rst_epilog = 'a'\n    app.connect('config-inited', f)\n"
+                    .to_string(),
+                vec![],
+            ),
+            (
+                "def f(app, config):\n    config.rst_epilog += 'x'\ndef setup(app):\n    \
+                 app.connect('config-inited', f, priority=900)\n"
+                    .to_string(),
+                vec![],
+            ),
+            (
+                "def f(app, config):\n    config.rst_epilog += 'x'\ndef setup(app):\n    \
+                 app.connect('builder-inited', f)\n"
+                    .to_string(),
+                vec![],
+            ),
+            // In the order `setup()` connects them; a handler run before
+            // that binds the attribute leaves the later one nothing to crash
+            // on.
+            (
+                "def f(app, config):\n    config.rst_prolog += 'x'\n\
+                 def g(app, config):\n    config.rst_epilog += 'y'\n    \
+                 config.rst_prolog = 'p'\ndef setup(app):\n    \
+                 app.connect('config-inited', g)\n    app.connect('config-inited', f)\n"
+                    .to_string(),
+                vec![("rst_epilog", 4, ConfigInited, added("g", "str"))],
+            ),
+        ];
+        for (content, expected) in cases {
+            let p = parse(&content);
+            let crashes: Vec<Row<'_>> = p
+                .config_crashes(&content)
+                .into_iter()
+                .map(|crash| (crash.key, crash.line, crash.point, crash.crash.to_string()))
+                .collect();
+            assert_eq!(crashes, expected, "{content}");
         }
     }
 }

@@ -373,7 +373,9 @@ struct Configured {
     config: BuildConfig,
     confdir: PathBuf,
     records: Vec<Diagnostic>,
-    /// The crash of a `config-inited` handler, which ends the records:
+    /// The crash that ends the records: of conf.py's `setup(app)`, before
+    /// any ([`BuildConfig::setup_crash`]), or of a `config-inited` handler,
+    /// conf.py's ([`BuildConfig::config_inited_crash`]),
     /// `convert_source_suffix`'s ([`BuildConfig::source_suffix_config_crash`])
     /// or `correct_copyright_year`'s.
     crash: Option<SphinxCrash>,
@@ -460,14 +462,64 @@ fn configure(args: &RunArgs) -> Result<Configured> {
         BuildConfig::auto_detect(&args.source)?
     };
 
+    let confdir = match (&args.config_file, &args.confdir) {
+        (Some(config_file), _) => config_file
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| args.source.clone()),
+        (None, Some(confdir)) if confdir.is_dir() => confdir.clone(),
+        (None, Some(conf_py)) => conf_py
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| args.source.clone()),
+        (None, None) => args.source.clone(),
+    };
+    // Sphinx runs conf.py's `setup(app)` before it logs anything about the
+    // configuration: a statement there it crashes on ends the configuration
+    // with no record (decision 13), whatever the overrides.
+    if let Some(crash) = config.setup_crash() {
+        return Ok(Configured {
+            config,
+            confdir,
+            records: Vec::new(),
+            crash: Some(crash),
+            error: None,
+        });
+    }
+    // A conf.py `config-inited` handler at the default priority runs after
+    // the override warnings and before every handler of Sphinx's own; one
+    // that crashes Sphinx, unless an override sets the key it adds to, ends
+    // the configuration there. Asked before the overrides, whose round trip
+    // drops it.
+    let inited_crash = config.config_inited_crash(|key| {
+        args.overrides
+            .iter()
+            .any(|(overridden, _)| overridden == key)
+    });
+
     // Override config with CLI arguments (config file < -D < dedicated flags).
     // Ignored overrides are warnings in sphinx-build too — they must count
-    // toward -W and reach the -w file.
+    // toward -W and reach the -w file. An override Sphinx rejects with a
+    // `ConfigError` fails the configuration, but only once Sphinx reads
+    // the value, after the `config-inited` handler that crashes it first
+    // (S/t19b8a/specs/pair_inited_bad_bool.json).
     let mut records = Vec::new();
     for (key, value) in &args.overrides {
-        if let Some(message) = config.apply_override(key, value)? {
-            records.push(config_record(message));
+        match config.apply_override(key, value) {
+            Ok(Some(message)) => records.push(config_record(message)),
+            Ok(None) => {}
+            Err(_) if inited_crash.is_some() => {}
+            Err(error) => return Err(error),
         }
+    }
+    if let Some(crash) = inited_crash {
+        return Ok(Configured {
+            config,
+            confdir,
+            records,
+            crash: Some(crash),
+            error: None,
+        });
     }
     // A `conf.py` prolog or epilog this crate could not evaluate fails the
     // configuration, unless an override replaced it: Sphinx never reads a
@@ -489,18 +541,6 @@ fn configure(args: &RunArgs) -> Result<Configured> {
         config.fail_on_warning = true;
     }
 
-    let confdir = match (&args.config_file, &args.confdir) {
-        (Some(config_file), _) => config_file
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| args.source.clone()),
-        (None, Some(confdir)) if confdir.is_dir() => confdir.clone(),
-        (None, Some(conf_py)) => conf_py
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| args.source.clone()),
-        (None, None) => args.source.clone(),
-    };
     // The `config-inited` handlers, in Sphinx's order (priority, then
     // registration), over the finished configuration — after conf.py AND
     // after every override; a rejected value only warns, and the build

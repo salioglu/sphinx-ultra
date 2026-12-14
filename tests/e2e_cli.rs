@@ -5824,6 +5824,30 @@ fn crash_stream(
     env: &[(&str, &str)],
     extra: &[&str],
 ) -> String {
+    crash_stream_after(test, files, env, extra, false)
+}
+
+/// [`crash_stream`] for a project whose conf.py holds statements the
+/// conf.py reader drops, each with a notice on stderr outside the warning
+/// stream (a `def` among them): stderr holds those notices, then what the
+/// `-w` file does.
+fn conf_crash_stream(
+    test: &str,
+    files: &[(&str, &str)],
+    env: &[(&str, &str)],
+    extra: &[&str],
+) -> String {
+    crash_stream_after(test, files, env, extra, true)
+}
+
+/// [`crash_stream`], or with `notices` [`conf_crash_stream`].
+fn crash_stream_after(
+    test: &str,
+    files: &[(&str, &str)],
+    env: &[(&str, &str)],
+    extra: &[&str],
+    notices: bool,
+) -> String {
     let src = temp_source(test, files);
     let out = out_dir(test);
     let log = out.with_extension("w");
@@ -5846,11 +5870,24 @@ fn crash_stream(
         stderr_of(&result)
     );
     let written = srcdir_spelled(&std::fs::read(&log).unwrap(), &src);
-    assert_eq!(
-        srcdir_spelled(&result.stderr, &src),
-        written,
-        "{test}: the -w file holds what stderr does"
-    );
+    let stderr = srcdir_spelled(&result.stderr, &src);
+    let before = match stderr.strip_suffix(written.as_str()) {
+        Some(before) if notices => before,
+        _ => stderr.as_str(),
+    };
+    if notices {
+        assert!(
+            before
+                .lines()
+                .all(|line| line.contains(" sphinx_ultra::config] ") && line.contains("conf.py:")),
+            "{test}: only the reader's notices come before the stream: {stderr}"
+        );
+    } else {
+        assert_eq!(
+            stderr, written,
+            "{test}: the -w file holds what stderr does"
+        );
+    }
     written
 }
 
@@ -6555,6 +6592,187 @@ fn a_native_build_crashes_on_an_unreadable_source_date_epoch_first() {
             None,
         )
     );
+}
+
+/// Decision 13: `del app.config.<key>` in conf.py's `setup(app)`, or `del
+/// app.config['<key>']`, which `Config.__delitem__` turns into the same
+/// `delattr` (`SP/sphinx/config.py:484-485`), crashes Sphinx 9.1.0 with
+/// `AttributeError`: `Config` has no `__delattr__`, and the value is in no
+/// instance `__dict__` yet. `setup()` runs before Sphinx logs anything
+/// about the configuration, so the report comes alone, with a `-D`
+/// override of the key or of an unknown key as without, in both CLI
+/// modes; a `SOURCE_DATE_EPOCH` the builtin extensions' import rejects
+/// crashes Sphinx before conf.py runs, and its report wins.
+//
+// oracle: Sphinx 9.1.0 over each project (S/t19b8a/specs/del_attr_setup_*,
+//   del_item_setup_*, del_attr_setup_records, del_item_records,
+//   pair_setup_epoch_import, pair_setup_epoch_config; outputs in
+//   S/t19b8a/out/): exit 2, no record, the AttributeError.
+#[test]
+fn a_config_value_deleted_in_setup_exits_two() {
+    let index = ("index.rst", "T\n=\n\nText.\n");
+    for (test, conf, key) in [
+        (
+            "t19b8a-del-attr-setup",
+            "extensions = []\ndef setup(app):\n    del app.config.rst_prolog\n",
+            "rst_prolog",
+        ),
+        (
+            "t19b8a-del-item-setup",
+            "extensions = []\nrst_epilog = 'a'\ndef setup(app):\n    \
+             del app.config['rst_epilog']\n",
+            "rst_epilog",
+        ),
+    ] {
+        let expected = crash_report(
+            None,
+            &format!("AttributeError: 'Config' object has no attribute '{key}'"),
+            None,
+        );
+        let override_ = format!("{key}=x");
+        for extra in [
+            &[][..],
+            &["-D", "nonexistent_key=1"][..],
+            &["-D", override_.as_str()][..],
+        ] {
+            assert_eq!(
+                conf_crash_stream(test, &[("conf.py", conf), index], &[], extra),
+                expected,
+                "{test} {extra:?}"
+            );
+        }
+        assert_eq!(
+            native_crash_stream(test, &[("conf.py", conf), index], &[]),
+            expected,
+            "{test} native"
+        );
+        assert_eq!(
+            conf_crash_stream(
+                test,
+                &[("conf.py", conf), index],
+                &[("SOURCE_DATE_EPOCH", "1.5")],
+                &[]
+            ),
+            expected,
+            "{test}: setup() runs before config-inited"
+        );
+        assert_eq!(
+            conf_crash_stream(
+                test,
+                &[("conf.py", conf), index],
+                &[("SOURCE_DATE_EPOCH", "soon")],
+                &[]
+            ),
+            crash_report(
+                None,
+                "ValueError: could not convert string to float: 'soon'",
+                None,
+            ),
+            "{test}: the import's crash comes first"
+        );
+    }
+}
+
+/// Decision 13: `config.rst_epilog += ...` (or `rst_prolog`) in a
+/// `config-inited` handler conf.py's `setup(app)` connects at the default
+/// priority, 500, with no value of the key in conf.py and no `-D` override
+/// of it, adds to `None`: Sphinx 9.1.0's event manager raises the
+/// `TypeError` as an `ExtensionError` naming the handler
+/// (`SP/sphinx/events.py:452`), whose module, conf.py's, has no name, so
+/// the report's heading is `Extension error`. The handler runs after the
+/// override warnings and before `deprecate_source_encoding` (790) and the
+/// logo check (800), and before `correct_copyright_year`'s crash; the first
+/// handler connected that crashes is the one reported. The native
+/// subcommand writes the same stream.
+//
+// oracle: Sphinx 9.1.0 over each project (S/t19b8a/specs/
+//   attr_inited_plus_noD_*, inited_plus_two_handlers, inited_plus_none_literal,
+//   pair_inited_epoch_config; outputs in S/t19b8a/out/).
+#[test]
+fn a_config_inited_handler_adding_to_an_unset_value_exits_two() {
+    let index = ("index.rst", "T\n=\n\nText.\n");
+    let handler_crash = |handler: &str, right: &str| {
+        crash_report(
+            Some("Extension error"),
+            &format!(
+                "sphinx.errors.ExtensionError: Handler <function {handler} at 0x...> for event \
+                 'config-inited' threw an exception (exception: unsupported operand type(s) for \
+                 +=: 'NoneType' and '{right}')"
+            ),
+            None,
+        )
+    };
+    let records = "extensions = []\nhtml_logo = 'missing.png'\nsource_encoding = 'latin-1'\n\
+                   smartquotes = 'yes'\n\
+                   def f(app, config):\n    config.rst_epilog += '.. |a| replace:: A\\n'\n\
+                   def setup(app):\n    app.connect('config-inited', f)\n";
+    assert_eq!(
+        conf_crash_stream(
+            "t19b8a-inited-plus",
+            &[("conf.py", records), index],
+            &[("SOURCE_DATE_EPOCH", "1.5")],
+            &["-D", "nonexistent_key=1"],
+        ),
+        format!(
+            "WARNING: unknown config value 'nonexistent_key' in override, ignoring\n{}",
+            handler_crash("f", "str")
+        )
+    );
+    assert_eq!(
+        native_crash_stream("t19b8a-inited-plus", &[("conf.py", records), index], &[]),
+        handler_crash("f", "str"),
+        "native"
+    );
+    // With an override of the key, Sphinx adds to the override and builds
+    // (S/t19b8a/specs/attr_inited_plus_D_*); this crate keeps the
+    // configuration error of an attribute binding no override replaces
+    // ([`an_attribute_binding_is_fatal_even_with_a_d_override`]).
+    let src = temp_source("t19b8a-inited-plus-d", &[("conf.py", records), index]);
+    let (result, written) = warning_stream(
+        &src,
+        &out_dir("t19b8a-inited-plus-d"),
+        &["-D", "rst_epilog=x"],
+    );
+    assert_eq!(result.status.code(), Some(2), "{}", stderr_of(&result));
+    assert!(
+        written.ends_with(
+            "cannot evaluate rst_epilog (conf.py, line 6: an assignment to an attribute of that \
+             name): sphinx-ultra reads conf.py without running it, so rst_prolog and rst_epilog \
+             must be string literals; conf.py changes an attribute or item of that name, which a \
+             -D rst_epilog=... override does not replace, so edit conf.py\n"
+        ),
+        "{written}"
+    );
+    for (test, conf, handler, right) in [
+        (
+            "t19b8a-inited-plus-prolog",
+            "extensions = []\ndef on_init(app, config):\n    config.rst_prolog += 'x'\n\
+             def setup(app):\n    app.connect('config-inited', on_init)\n",
+            "on_init",
+            "str",
+        ),
+        (
+            "t19b8a-inited-plus-none",
+            "extensions = []\nrst_epilog = None\ndef f(app, config):\n    \
+             config.rst_epilog += ['x']\ndef setup(app):\n    app.connect('config-inited', f)\n",
+            "f",
+            "list",
+        ),
+        (
+            "t19b8a-inited-plus-two",
+            "extensions = []\ndef f(app, config):\n    config.rst_prolog += 'x'\n\
+             def g(app, config):\n    config.rst_epilog += 'y'\ndef setup(app):\n    \
+             app.connect('config-inited', g)\n    app.connect('config-inited', f)\n",
+            "g",
+            "str",
+        ),
+    ] {
+        assert_eq!(
+            conf_crash_stream(test, &[("conf.py", conf), index], &[], &[]),
+            handler_crash(handler, right),
+            "{test}"
+        );
+    }
 }
 
 /// Decision 13, crash input 5: `DocInfo` (340) words its warning about a
@@ -7583,9 +7801,11 @@ fn a_d_override_rescues_an_unevaluable_rst_epilog() {
 /// (`t17b-fix3/specs/chain_local_attr*`, `chain_global_attr*`,
 /// `for_body_attr*`), and for an item of the configuration, which
 /// `Config.__setitem__` sets as an attribute, and a `setattr` call
-/// (`item_setup*`, `setattr_setup*`); a `del` of the attribute crashes
-/// Sphinx, exit 2 (`del_attr_setup*`). This crate evaluates none of them,
-/// so each is the configuration error with the override as without it,
+/// (`item_setup*`, `setattr_setup*`); a `del` of the attribute in
+/// `setup(app)` crashes Sphinx, which
+/// [`a_config_value_deleted_in_setup_exits_two`] pins. This crate
+/// evaluates none of them, so each is the configuration error with the
+/// override as without it,
 /// naming the line of the binding no override replaces, and the error
 /// offers no `-D`. A function's `global` binding of the module's name, or
 /// an item of `globals()`, is not such a binding: `Config.__getattr__`
@@ -7668,13 +7888,6 @@ fn an_attribute_binding_is_fatal_even_with_a_d_override() {
             "rst_prolog",
             3,
             "a setattr call with that name",
-        ),
-        (
-            "t17b-del-attr-setup",
-            "extensions = []\ndef setup(app):\n    del app.config.rst_prolog\n",
-            "rst_prolog",
-            3,
-            "a del of an attribute of that name",
         ),
     ];
     for (name, conf, key, line, reason) in cases {
