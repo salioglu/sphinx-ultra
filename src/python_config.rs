@@ -547,7 +547,11 @@ impl PythonConfigParser {
                 scopes.pop();
             }
 
-            let (found, others) = bindings(stmt, indent, &mut scopes);
+            // A change in place of a key's list or dict, read in the
+            // scopes around the statement, before a header opens its own.
+            let changed = in_place_changes(stmt, indent, &scopes);
+            let (mut found, others) = bindings(stmt, indent, &mut scopes);
+            found.extend(changed);
             if !found.is_empty() {
                 for (key, binding) in found {
                     self.bind(line, key, binding);
@@ -2274,6 +2278,122 @@ fn call_arguments(text: &str, open: usize) -> Vec<&str> {
     }
     arguments.push(text[start..i.min(bytes.len())].trim());
     arguments
+}
+
+/// The keys of [`MUST_EVALUATE`] whose value can be a list or a dict,
+/// which a statement can change in place ([`in_place_changes`]).
+const CHANGED_IN_PLACE: [&str; 1] = ["source_suffix"];
+
+/// The methods of a list or a dict that change it in place.
+const MUTATING_METHODS: [&str; 15] = [
+    "append",
+    "extend",
+    "insert",
+    "remove",
+    "pop",
+    "clear",
+    "sort",
+    "reverse",
+    "update",
+    "setdefault",
+    "popitem",
+    "__setitem__",
+    "__delitem__",
+    "__iadd__",
+    "__ior__",
+];
+
+/// The bindings of the keys of [`CHANGED_IN_PLACE`] that `stmt`, a logical
+/// statement at `indent` in `scopes`, makes by changing the value in
+/// place: a call of one of [`MUTATING_METHODS`] on the name (`key.append(
+/// ...)`, not after a `.`, outside strings), or an item of the name that
+/// an assignment's target or a `del` binds (`key['.md'] = ...`). Each
+/// is one this reader cannot evaluate, which a `-D` override of the key
+/// replaces; in a function it runs after every top-level statement, and in
+/// a block it may not run. (The binding scan of [`bindings`] reads the
+/// name's bindings, which these are not.)
+fn in_place_changes<'s>(
+    stmt: &str,
+    indent: usize,
+    scopes: &[Scope],
+) -> Vec<(&'static str, Binding<'s>)> {
+    let header = compound_header(stmt);
+    let deferred = scopes.iter().any(|scope| scope.function)
+        || header
+            .as_ref()
+            .is_some_and(|header| header.keyword == "def" && !header.body.is_empty());
+    let in_block = indent > 0 || header.is_some() || !scopes.is_empty();
+    let opaque = |reason| Binding::Opaque {
+        reason,
+        definite: !in_block,
+        deferred,
+        overridable: true,
+    };
+    let mut found = Vec::new();
+    for key in method_changes(stmt) {
+        found.push((key, opaque("a call of a method that changes it")));
+    }
+    let body = header.as_ref().map_or(stmt, |header| header.body);
+    let (targets, del) = match keyword_rest(body, "del") {
+        Some(targets) => (vec![targets], true),
+        None => (assignment(body).targets, false),
+    };
+    for target in targets {
+        for (base, _) in target_bindings(target).items {
+            if let Some(key) = CHANGED_IN_PLACE.into_iter().find(|key| *key == base) {
+                let reason = match del {
+                    true => "a del of an item of it",
+                    false => "an assignment to an item of it",
+                };
+                found.push((key, opaque(reason)));
+            }
+        }
+    }
+    found
+}
+
+/// The keys of [`CHANGED_IN_PLACE`] on which `text` calls one of
+/// [`MUTATING_METHODS`]: the name, not after a `.`, then `.`, the method
+/// and `(`, outside strings, spaced as Python allows.
+fn method_changes(text: &str) -> Vec<&'static str> {
+    let bytes = text.as_bytes();
+    let mut keys = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            quote @ (b'\'' | b'"') => {
+                i = skip_string(bytes, i, quote);
+                continue;
+            }
+            byte if is_identifier_byte(byte) => {
+                let start = i;
+                while i < bytes.len() && is_identifier_byte(bytes[i]) {
+                    i += 1;
+                }
+                let after_dot = text[..start].trim_end().ends_with('.');
+                let Some(key) = CHANGED_IN_PLACE
+                    .into_iter()
+                    .find(|key| *key == &text[start..i])
+                    .filter(|_| !after_dot)
+                else {
+                    continue;
+                };
+                let called = text[i..]
+                    .trim_start()
+                    .strip_prefix('.')
+                    .map(|rest| leading_word(rest.trim_start()))
+                    .filter(|(method, _)| MUTATING_METHODS.contains(method))
+                    .is_some_and(|(_, rest)| rest.trim_start().starts_with('('));
+                if called && !keys.contains(&key) {
+                    keys.push(key);
+                }
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    keys
 }
 
 /// A top-level function's block ([`function_body`]).
@@ -8302,5 +8422,93 @@ e = 'esc\n'
         );
         let p = parse("source_suffix = {'.txt': None}\nsource_suffix = ['.rst']\n");
         assert_eq!(p.dict_key_orders.get("source_suffix"), None);
+    }
+
+    /// A statement that changes the list or the dict `source_suffix` holds
+    /// in place, by a method call or an item of it, is a binding of the
+    /// key this reader cannot evaluate: a mutating method called on the
+    /// name, at the top level, in a block or in a function, or an item of
+    /// the name assigned or deleted. Reading the value, or a method that
+    /// changes nothing, is no binding. (Oracle: Sphinx 9.1.0 over
+    /// S/t19b8a/specs/ss_append.json, ss_update.json, ss_item.json: each
+    /// builds with `.txt` among the suffixes; ss_append_after_assign.json:
+    /// a later literal wins.)
+    #[test]
+    fn a_source_suffix_changed_in_place_cannot_be_evaluated() {
+        let method = "a call of a method that changes it";
+        let item = "an assignment to an item of it";
+        /// A `conf.py` text, and the `(line, reason, deferred)` of the
+        /// binding it leaves, if any.
+        type Row = (&'static str, Option<(usize, &'static str, bool)>);
+        let rows: [Row; 14] = [
+            (
+                "source_suffix = ['.rst']\nsource_suffix.append('.txt')\n",
+                Some((2, method, false)),
+            ),
+            (
+                "source_suffix = {'.rst': None}\nsource_suffix.update({'.txt': None})\n",
+                Some((2, method, false)),
+            ),
+            (
+                "source_suffix = {'.rst': None}\nx = source_suffix .setdefault ('.txt', None)\n",
+                Some((2, method, false)),
+            ),
+            (
+                "source_suffix = ['.rst']\nif True:\n    source_suffix.extend(['.txt'])\n",
+                Some((3, method, false)),
+            ),
+            (
+                "source_suffix = ['.rst']\nfor s in ['.txt']: source_suffix.insert(0, s)\n",
+                Some((2, method, false)),
+            ),
+            (
+                "source_suffix = ['.rst']\ndef setup(app):\n    source_suffix.append('.txt')\n",
+                Some((3, method, true)),
+            ),
+            (
+                "source_suffix = {'.rst': None}\nsource_suffix['.txt'] = None\n",
+                Some((2, item, false)),
+            ),
+            (
+                "source_suffix = {'.rst': None, '.txt': None}\ndel source_suffix['.txt']\n",
+                Some((2, "a del of an item of it", false)),
+            ),
+            // A later literal wins.
+            (
+                "source_suffix = ['.rst']\nsource_suffix.append('.txt')\n\
+                 source_suffix = ['.rst', '.txt']\n",
+                None,
+            ),
+            // Reading it, or a method that changes nothing.
+            ("source_suffix = ['.rst']\nx = source_suffix[0]\n", None),
+            ("source_suffix = ['.rst']\nx = source_suffix.copy()\n", None),
+            (
+                "source_suffix = ['.rst']\nx = 'source_suffix.append(1)'\n",
+                None,
+            ),
+            // Another object's method or attribute of that name.
+            (
+                "source_suffix = ['.rst']\nother.source_suffix.append('.txt')\n",
+                None,
+            ),
+            (
+                "source_suffix = ['.rst']\nmy_source_suffix.append('.txt')\n",
+                None,
+            ),
+        ];
+        for (content, expected) in rows {
+            let p = parse(content);
+            // A binding in a function runs after every top-level statement
+            // ([`Pending::deferred`]).
+            let got = p.unevaluable().map(|binding| {
+                let deferred = p.pending("source_suffix").is_none();
+                (binding.line, binding.reason.as_str(), deferred)
+            });
+            assert_eq!(got, expected, "{content}");
+            if let Some(binding) = p.unevaluable() {
+                assert_eq!(binding.key, "source_suffix", "{content}");
+                assert!(binding.overridable, "{content}");
+            }
+        }
     }
 }

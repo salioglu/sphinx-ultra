@@ -6862,6 +6862,29 @@ fn an_unevaluable_source_suffix_is_a_configuration_error() {
         stderr_of(&native)
     );
 
+    // A list changed in place (S/t19b8a/specs/ss_append.json: Sphinx
+    // builds with both suffixes; ss_append_D.json: the override's one).
+    let append = files("source_suffix = ['.rst']\nsource_suffix.append('.txt')\n");
+    let src = temp_source("t19b8a-suffix-append", &append);
+    let out = out_dir("t19b8a-suffix-append");
+    let (result, written) = warning_stream(&src, &out, &[]);
+    assert_eq!(result.status.code(), Some(2), "{}", stderr_of(&result));
+    assert_eq!(
+        written,
+        "\nConfiguration error!\n\n    sphinx.errors.ConfigError: cannot evaluate \
+         source_suffix (conf.py, line 2: a call of a method that changes it): sphinx-ultra \
+         reads conf.py without running it, so source_suffix must be a string, list, tuple or \
+         dict literal; set it with -D source_suffix=... to build without editing conf.py (the \
+         override is one suffix, read as reStructuredText)\n"
+    );
+    let (result, written) = warning_stream(&src, &out, &["-D", "source_suffix=.rst"]);
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(
+        written,
+        "<SRCDIR>/index.rst:4: WARNING: toctree contains reference to nonexisting document \
+         'other' [toc.not_readable]\n"
+    );
+
     let attr = files("def setup(app):\n    app.config.source_suffix = ['.rst', '.txt']\n");
     let src = temp_source("t19b8a-suffix-attr-setup", &attr);
     for extra in [&[][..], &["-D", "source_suffix=.rst"][..]] {
