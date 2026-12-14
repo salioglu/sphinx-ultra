@@ -6493,6 +6493,78 @@ WARNING: logo file 'missing.png' does not exist
     );
 }
 
+/// `check_confval_types` reports a discovery key's literal under its Python
+/// type, a tuple `include_patterns` as `tuple`, in Sphinx's registration
+/// order among the other checked keys, after the 790 and the HTML
+/// builder's 800 records; a tuple `html_static_path` and a dict
+/// `html_extra_path` warn nothing (the HTML builder's validators leave a
+/// list), and a tuple `smartquotes` or `maximum_signature_line_length` is
+/// a `tuple`. A `-D` override of the key is a list (`convert_overrides`
+/// splits it), which nothing reports. Both CLI modes print the same
+/// stream.
+//
+// oracle: Sphinx 9.1.0 over S/t19b8a/specs/types_e2e.json and
+//   types_e2e_D.json (exit 0 with each; outputs in S/t19b8a/out/).
+#[test]
+fn discovery_key_type_warnings_follow_sphinx() {
+    let files = [
+        (
+            "conf.py",
+            "source_encoding = 'latin-1'\nhtml_logo = 'missing.png'\nprimary_domain = 'nope'\n\
+             rst_prolog = 0\nsmartquotes = ()\ninclude_patterns = ('**',)\n\
+             html_static_path = ('_static',)\nmaximum_signature_line_length = ()\n\
+             html_extra_path = {'_extra': 1}\n",
+        ),
+        ("index.rst", "Index\n=====\n\nText.\n"),
+        ("_static/keep.txt", "x\n"),
+        ("_extra/robots.txt", "x\n"),
+    ];
+    let src = temp_source("t19b8a-discovery-types", &files);
+    let include =
+        "WARNING: The config value `include_patterns' has type `tuple'; expected `str'.\n";
+    let rest = "\
+WARNING: The config value `rst_prolog' has type `int'; expected `str'.
+WARNING: The config value `maximum_signature_line_length' has type `tuple'; expected `NoneType' \
+or `int'.
+WARNING: The config value `smartquotes' has type `tuple'; expected `bool'.
+WARNING: primary_domain 'nope' not found, ignored.
+";
+    let (result, written) = warning_stream(&src, &out_dir("t19b8a-discovery-types"), &[]);
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(
+        written,
+        format!("{CONFIG_RECORDS_BEFORE_THE_COPYRIGHT_YEAR}{include}{rest}")
+    );
+    let (result, written) = warning_stream(
+        &src,
+        &out_dir("t19b8a-discovery-types-d"),
+        &["-D", "include_patterns=**"],
+    );
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(
+        written,
+        format!("{CONFIG_RECORDS_BEFORE_THE_COPYRIGHT_YEAR}{rest}"),
+        "-D include_patterns"
+    );
+    let out = out_dir("t19b8a-discovery-types-native");
+    let log = out.with_extension("w");
+    let result = bin()
+        .args(["build", "--source"])
+        .arg(&src)
+        .arg("--output")
+        .arg(&out)
+        .arg("-w")
+        .arg(&log)
+        .output()
+        .expect("binary should run");
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(
+        srcdir_spelled(&std::fs::read(&log).unwrap(), &src),
+        format!("{CONFIG_RECORDS_BEFORE_THE_COPYRIGHT_YEAR}{include}{rest}"),
+        "native"
+    );
+}
+
 /// The configuration of [`configuration_records_follow_the_handler_order`]:
 /// one value for each `config-inited` check that warns.
 const CONFIG_RECORDS_CONF: &str = "project = 'Temp'\nhtml_logo = 'missing.png'\n\

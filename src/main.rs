@@ -491,11 +491,12 @@ fn configure(args: &RunArgs) -> Result<Configured> {
     // that crashes Sphinx, unless an override sets the key it adds to, ends
     // the configuration there. Asked before the overrides, whose round trip
     // drops it.
-    let inited_crash = config.config_inited_crash(|key| {
+    let overridden = |key: &str| {
         args.overrides
             .iter()
             .any(|(overridden, _)| overridden == key)
-    });
+    };
+    let inited_crash = config.config_inited_crash(overridden);
 
     // Override config with CLI arguments (config file < -D < dedicated flags).
     // Ignored overrides are warnings in sphinx-build too — they must count
@@ -503,6 +504,7 @@ fn configure(args: &RunArgs) -> Result<Configured> {
     // `ConfigError` fails the configuration, but only once Sphinx reads
     // the value, after the `config-inited` handler that crashes it first
     // (S/t19b8a/specs/pair_inited_bad_bool.json).
+    let discovery_types = config.discovery_types.clone();
     let mut records = Vec::new();
     for (key, value) in &args.overrides {
         match config.apply_override(key, value) {
@@ -512,6 +514,17 @@ fn configure(args: &RunArgs) -> Result<Configured> {
             Err(error) => return Err(error),
         }
     }
+    // The overrides' round trip drops the conf.py literals' discovery types
+    // (serde-skipped); an override of a discovery key is a list
+    // (`convert_overrides` splits it at its commas), which replaces the
+    // literal's type and its type warning.
+    config.discovery_types = discovery_types
+        .into_iter()
+        .filter(|(key, _)| !overridden(key))
+        .collect();
+    config.confval_type_mismatches.retain(|(key, _)| {
+        !(sphinx_ultra::python_config::DISCOVERY_KEYS.contains(&key.as_str()) && overridden(key))
+    });
     if let Some(crash) = inited_crash {
         return Ok(Configured {
             config,
@@ -526,7 +539,7 @@ fn configure(args: &RunArgs) -> Result<Configured> {
     // name it reads over the override (`Unevaluable::overridable`), which
     // stays. (The prolog's and the epilog's overrides drop their bindings
     // as they apply.)
-    if args.overrides.iter().any(|(key, _)| key == "source_suffix") {
+    if overridden("source_suffix") {
         config
             .unevaluable
             .retain(|binding| binding.key != "source_suffix" || !binding.overridable);

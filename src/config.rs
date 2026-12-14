@@ -353,7 +353,11 @@ pub struct BuildConfig {
     /// assignment of a type that shares no base with `bool` (an `int`
     /// does), which a `-D smartquotes=0|1` override replaces; for
     /// `rst_prolog` and `rst_epilog`, a `conf.py` value that is neither a
-    /// `str` nor `None` (a `-D` override is a `str`). Diagnostic
+    /// `str` nor `None` (a `-D` override is a `str`); for
+    /// `exclude_patterns`, `include_patterns` and `templates_path`, a
+    /// `conf.py` literal of a type neither the default's (`list`) nor a
+    /// valid one (a `-D` override is a list). Each under the literal's
+    /// Python type, a tuple as `tuple`. Diagnostic
     /// state rather than configuration: skipped by serde, so it neither
     /// enters the cache fingerprint nor survives a save/load.
     #[serde(skip)]
@@ -382,6 +386,20 @@ pub struct BuildConfig {
     /// applying the overrides.
     #[serde(skip)]
     pub config_crashes: Vec<crate::python_config::ConfigCrash>,
+
+    /// The Python type (`type(value).__name__`) of the literal `conf.py`
+    /// holds for each key of [`crate::python_config::DISCOVERY_KEYS`],
+    /// which the typed fields cannot tell: a tuple reads as a list does.
+    /// Sphinx's discovery cannot join a tuple to a list (`find_files`,
+    /// `SP/sphinx/environment/__init__.py:490-495`). A key is not in it
+    /// when it holds a list Sphinx gives it: the default, or a `-D`
+    /// override, which `convert_overrides` splits at its commas
+    /// (`config.py:383-384`). Diagnostic state like
+    /// [`Self::confval_type_mismatches`]: skipped by serde, so a `-D`
+    /// override's round trip ([`Self::apply_override`]) drops it, and the
+    /// CLI carries it across.
+    #[serde(skip)]
+    pub discovery_types: std::collections::BTreeMap<&'static str, &'static str>,
 
     /// `(key, python type name)` for a `conf.py` `rst_prolog` or
     /// `rst_epilog` that is true and no `str`, which the typed fields
@@ -512,11 +530,16 @@ const NONE_DEFAULT_INT_KEYS: [&str; 2] = [
 /// find mistyped here ([`BuildConfig::confval_type_mismatches`]), in
 /// Sphinx's registration order, the order it reports them in, each with the
 /// types its warning names, `sorted` by their backticked spelling:
-/// `rst_epilog` and `rst_prolog` (`config.py:265-266`), the two
-/// `int | None` keys ([`NONE_DEFAULT_INT_KEYS`]) and, between those,
-/// `smartquotes` (`config.py:289`), a core key, where the python domain
-/// registers the second when it is set up.
-const CONFVAL_TYPE_CHECKED_KEYS: [(&str, &str); 5] = [
+/// `exclude_patterns` and `include_patterns` (`config.py:245-246`),
+/// `templates_path` (`:259`), `rst_epilog` and `rst_prolog` (`:265-266`),
+/// the two `int | None` keys ([`NONE_DEFAULT_INT_KEYS`]) and, between
+/// those, `smartquotes` (`config.py:289`), a core key, where the python
+/// domain registers the second when it is set up
+/// (S/t19b8a/specs/types_order.json).
+const CONFVAL_TYPE_CHECKED_KEYS: [(&str, &str); 8] = [
+    ("exclude_patterns", "`str'"),
+    ("include_patterns", "`str'"),
+    ("templates_path", "`list'"),
     ("rst_epilog", "`str'"),
     ("rst_prolog", "`str'"),
     ("maximum_signature_line_length", "`NoneType' or `int'"),
@@ -1122,6 +1145,7 @@ impl Default for BuildConfig {
             confval_type_mismatches: Vec::new(),
             unevaluable: Vec::new(),
             config_crashes: Vec::new(),
+            discovery_types: std::collections::BTreeMap::new(),
             decoration_crashes: Vec::new(),
 
             // Object-signature / py-domain family, probe-verified against

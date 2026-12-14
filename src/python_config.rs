@@ -58,6 +58,18 @@ struct Pending {
 /// reported in it.
 const MUST_EVALUATE: [&str; 3] = ["rst_prolog", "rst_epilog", "source_suffix"];
 
+/// The keys whose values Sphinx's discovery joins, `exclude_patterns +
+/// templates_path + get_asset_paths()` (the HTML builder's
+/// `html_extra_path + html_static_path`), and whose `include_patterns` it
+/// matches (`find_files`, `SP/sphinx/environment/__init__.py:488-495`).
+pub const DISCOVERY_KEYS: [&str; 5] = [
+    "exclude_patterns",
+    "include_patterns",
+    "templates_path",
+    "html_static_path",
+    "html_extra_path",
+];
+
 /// A conf.py construct that could not be parsed and was dropped.
 #[derive(Debug, Clone)]
 pub struct ConfigWarning {
@@ -357,6 +369,12 @@ pub struct ConfPyConfig {
     /// up, in the order it runs them ([`PythonConfigParser::config_crashes`]).
     #[serde(skip)]
     pub config_crashes: Vec<ConfigCrash>,
+    /// The Python type of the literal conf.py holds for each of the keys
+    /// whose values Sphinx's discovery joins ([`DISCOVERY_KEYS`]), as
+    /// [`PythonConfigParser::literal_type`] names it; a key conf.py gives no
+    /// literal is not in it.
+    #[serde(skip)]
+    pub discovery_types: BTreeMap<&'static str, &'static str>,
     /// `(key, python type name)` for a true `rst_prolog` or `rst_epilog`
     /// that is no `str`, on which Sphinx's reader crashes
     /// ([`crate::config::BuildConfig::decoration_crashes`]).
@@ -376,8 +394,9 @@ pub struct ConfPyConfig {
     /// `source_encoding` as written, `None` when conf.py said nothing.
     pub source_encoding: Option<String>,
     /// `(key, python type name)` for the `int | None` keys whose conf.py
-    /// value is neither an int nor `None`, and for a `smartquotes` that is
-    /// neither a bool nor an int — what sphinx's `check_confval_types`
+    /// value is neither an int nor `None`, for a `smartquotes` that is
+    /// neither a bool nor an int, and for a discovery key's literal of a
+    /// type Sphinx reports — what sphinx's `check_confval_types`
     /// warns about (see
     /// [`crate::config::BuildConfig::confval_type_mismatches`]).
     pub confval_type_mismatches: Vec<(String, String)>,
@@ -438,13 +457,6 @@ impl PythonConfigParser {
     /// `rst_epilog` when it is empty. Sphinx reads the type: its type check
     /// names it, and its discovery cannot join a tuple to a list
     /// (`find_files`, `SP/sphinx/environment/__init__.py:490-494`).
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "read once the type checks of the discovery keys are modelled"
-        )
-    )]
     pub(crate) fn literal_type(&self, key: &str) -> Option<&'static str> {
         self.literal_types.get(key).copied()
     }
@@ -1125,11 +1137,44 @@ impl PythonConfigParser {
         // no base with `bool`, which is every type but `int`, `bool`'s base
         // (`The config value `smartquotes' has type `NoneType'; expected
         // `bool'.`).
+        //
+        // Each reports the literal's Python type ([`Self::literal_type`]),
+        // which the JSON form cannot always tell (a tuple's is an array).
+        let type_of = |key: &str, value: &serde_json::Value| {
+            self.literal_type(key)
+                .unwrap_or_else(|| python_type_name(value))
+        };
         let mut mismatches: Vec<(String, String)> = Vec::new();
         if let Some(value) = self.conf_namespace.get("smartquotes") {
-            let type_name = python_type_name(value);
+            let type_name = type_of("smartquotes", value);
             if !matches!(type_name, "bool" | "int") {
                 mismatches.push(("smartquotes".to_string(), type_name.to_string()));
+            }
+        }
+        // `exclude_patterns` and `include_patterns` take a `str` beside
+        // their default's list (`config.py:245-246`), `templates_path` a
+        // list alone (`:259`): any other type shares no base with `list`,
+        // and is reported (S/t19b8a/specs/types/). The HTML builder's
+        // `html_static_path` and `html_extra_path` (a list or a tuple) never
+        // are: its `validate_html_static_path` and `validate_html_extra_path`
+        // (800, before `check_confval_types`) leave a list of a `str`'s or a
+        // dict's entries, and crash on any other type, which is not
+        // modelled. Discovery reads every one's type
+        // ([`ConfPyConfig::discovery_types`]).
+        for (key, valid) in [
+            ("exclude_patterns", &["list", "str"][..]),
+            ("include_patterns", &["list", "str"][..]),
+            ("templates_path", &["list"][..]),
+        ] {
+            if let Some(type_name) = self.literal_type(key) {
+                if !valid.contains(&type_name) {
+                    mismatches.push((key.to_string(), type_name.to_string()));
+                }
+            }
+        }
+        for key in DISCOVERY_KEYS {
+            if let Some(type_name) = self.literal_type(key) {
+                config.discovery_types.insert(key, type_name);
             }
         }
         // `rst_prolog` and `rst_epilog` are `str` (`config.py:265-266`):
@@ -1153,8 +1198,8 @@ impl PythonConfigParser {
                 }
                 (None | Some(serde_json::Value::Null), _) => None,
                 (Some(serde_json::Value::String(text)), _) => Some(text.clone()),
-                (Some(value), type_name) => {
-                    let type_name = type_name.unwrap_or_else(|| python_type_name(value));
+                (Some(value), _) => {
+                    let type_name = type_of(key, value);
                     mismatches.push((key.to_string(), type_name.to_string()));
                     if is_true(value) {
                         config
@@ -1180,7 +1225,7 @@ impl PythonConfigParser {
                 Some(value) => match value.as_i64() {
                     Some(int) => Some(int),
                     None => {
-                        mismatches.push((key.to_string(), python_type_name(value).to_string()));
+                        mismatches.push((key.to_string(), type_of(key, value).to_string()));
                         None
                     }
                 },
@@ -3896,6 +3941,7 @@ impl Default for ConfPyConfig {
             rst_epilog: None,
             unevaluable: Vec::new(),
             config_crashes: Vec::new(),
+            discovery_types: BTreeMap::new(),
             decoration_crashes: Vec::new(),
             // `None` = "conf.py said nothing", which leaves
             // `BuildConfig::default()`'s sphinx defaults untouched.
@@ -4138,6 +4184,7 @@ impl ConfPyConfig {
         config.rst_epilog = self.rst_epilog.clone();
         config.unevaluable = self.unevaluable.clone();
         config.config_crashes = self.config_crashes.clone();
+        config.discovery_types = self.discovery_types.clone();
         config.decoration_crashes = self.decoration_crashes.clone();
         if let Some(math_number_all) = self.math_number_all {
             config.math_number_all = math_number_all;
@@ -6208,7 +6255,7 @@ e = 'esc\n'
     /// function's local one leaves both as they were.
     #[test]
     fn every_key_keeps_its_literal_python_type() {
-        let rows: [(&str, &str, Option<&str>); 8] = [
+        let rows: [(&str, &str, Option<&str>); 9] = [
             (
                 "exclude_patterns = ('_build',)\n",
                 "exclude_patterns",
@@ -6239,6 +6286,7 @@ e = 'esc\n'
             ),
             ("html_logo: str = 'logo.png'\n", "html_logo", Some("str")),
             ("rst_prolog = b''\n", "rst_prolog", Some("bytes")),
+            ("rst_prolog = b''\ndel rst_prolog\n", "rst_prolog", None),
         ];
         for (content, key, expected) in rows {
             let p = parse(content);
@@ -8510,5 +8558,81 @@ e = 'esc\n'
                 assert!(binding.overridable, "{content}");
             }
         }
+    }
+
+    /// `check_confval_types` (`SP/sphinx/config.py:777-851`) warns about a
+    /// discovery key's literal of another type than its default's or a
+    /// valid one, under its Python type (S/t19b8a/specs/types/*.json,
+    /// outputs in S/t19b8a/out/types/): `exclude_patterns` and
+    /// `include_patterns` take a `str` beside their default's list, so a
+    /// tuple, a `bytes`, an int, `None` or a dict warns; `templates_path`
+    /// takes a list alone, so a `str` warns too. `html_static_path` and
+    /// `html_extra_path` never warn: the HTML builder's validators, which
+    /// run first, leave a list of a `str`'s or a dict's entries (and
+    /// crash on `None`, an int or a `bytes`, which is not modelled). The
+    /// other checked keys report a literal's Python type too, a tuple as
+    /// `tuple` (`smartquotes_tuple.json`, `tuple_others.json`). Each
+    /// discovery key's literal type reaches the build configuration.
+    #[test]
+    fn the_discovery_keys_warn_under_their_literal_type() {
+        let rows: [(&str, &[(&str, &str)]); 12] = [
+            (
+                "exclude_patterns = ('_build',)\n",
+                &[("exclude_patterns", "tuple")],
+            ),
+            ("exclude_patterns = '_build'\n", &[]),
+            ("exclude_patterns = ['_build']\n", &[]),
+            (
+                "include_patterns = None\nexclude_patterns = 1\n",
+                &[
+                    ("exclude_patterns", "int"),
+                    ("include_patterns", "NoneType"),
+                ],
+            ),
+            (
+                "include_patterns = {'**': 1}\ntemplates_path = b'_t'\n",
+                &[("include_patterns", "dict"), ("templates_path", "bytes")],
+            ),
+            ("templates_path = '_t'\n", &[("templates_path", "str")]),
+            ("templates_path = ('_t',)\n", &[("templates_path", "tuple")]),
+            ("html_static_path = ('_s',)\nhtml_extra_path = '_e'\n", &[]),
+            ("html_static_path = {'_s': 1}\n", &[]),
+            ("smartquotes = ()\n", &[("smartquotes", "tuple")]),
+            (
+                "maximum_signature_line_length = ()\n",
+                &[("maximum_signature_line_length", "tuple")],
+            ),
+            (
+                "python_maximum_signature_line_length = 1.5\n",
+                &[("python_maximum_signature_line_length", "float")],
+            ),
+        ];
+        for (content, expected) in rows {
+            let config = parse(content).extract_configuration().unwrap();
+            let mut mismatches: Vec<(&str, &str)> = config
+                .confval_type_mismatches
+                .iter()
+                .map(|(key, type_name)| (key.as_str(), type_name.as_str()))
+                .collect();
+            mismatches.sort();
+            assert_eq!(mismatches, expected, "{content}");
+        }
+        let config = parse(
+            "exclude_patterns = ('_build',)\ninclude_patterns = ['**']\ntemplates_path = '_t'\n\
+             html_static_path = ('_s',)\nhtml_extra_path = {'_e': 1}\nproject = ('P',)\n",
+        )
+        .extract_configuration()
+        .unwrap();
+        let types: Vec<(&str, &str)> = config.discovery_types.into_iter().collect();
+        assert_eq!(
+            types,
+            [
+                ("exclude_patterns", "tuple"),
+                ("html_extra_path", "dict"),
+                ("html_static_path", "tuple"),
+                ("include_patterns", "list"),
+                ("templates_path", "str"),
+            ]
+        );
     }
 }
