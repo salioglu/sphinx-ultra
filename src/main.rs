@@ -551,7 +551,7 @@ fn configure(args: &RunArgs) -> Result<Configured> {
     for (key, value) in &args.html_defines {
         config
             .html_context
-            .insert(key.clone(), serde_json::Value::String(value.clone()));
+            .insert(key.clone(), BuildConfig::html_define_value(value));
     }
     config.tags.extend(args.tags.iter().cloned());
     if args.nitpicky {

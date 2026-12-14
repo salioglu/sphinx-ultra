@@ -1595,6 +1595,27 @@ impl BuildConfig {
         messages
     }
 
+    /// The value an `-A name=value` stores in `html_context`, as Sphinx's
+    /// `_parse_confoverrides` reads it (`SP/sphinx/cmd/build.py:379-387`):
+    /// the int where Python's `int()` reads `value` ([`crate::pyformat::int`]:
+    /// leading zeros, underscores between digits, a sign, surrounding
+    /// whitespace, decimal digits of any script), the `str` as given
+    /// otherwise. An int no JSON number holds, past `i64` and `u64`, stays
+    /// a `str`, of its canonical digits, which Sphinx's `.buildinfo` hash
+    /// reads as it reads the int (its `str()`): a narrow divergence, which
+    /// only a template comparing the value as a number could see.
+    pub fn html_define_value(value: &str) -> serde_json::Value {
+        let Ok((negative, digits)) = crate::pyformat::int(value) else {
+            return serde_json::Value::String(value.to_string());
+        };
+        let canonical = format!("{}{digits}", if negative { "-" } else { "" });
+        canonical
+            .parse::<i64>()
+            .map(serde_json::Value::from)
+            .or_else(|_| canonical.parse::<u64>().map(serde_json::Value::from))
+            .unwrap_or(serde_json::Value::String(canonical))
+    }
+
     /// Apply a `-D key=value` override (sphinx-build semantics): the value is
     /// coerced to the type the field already has, dotted keys reach the nested
     /// sections (`output.*`, `theme.*`) and map-typed settings
@@ -2319,6 +2340,38 @@ output:
         };
         assert_eq!(unset.apply_override("primary_domain", "c").unwrap(), None);
         assert_eq!(unset.primary_domain.as_deref(), Some("c"));
+    }
+
+    /// `-A name=value` is an int where Python's `int()` reads the value,
+    /// the `str` as given otherwise, and the `str` of an int's canonical
+    /// digits past what a JSON number holds
+    /// ([`BuildConfig::html_define_value`]; oracle: Sphinx 9.1.0's
+    /// `.buildinfo` hashes, S/t19b8a/a_hash_probe.sphinx.out).
+    #[test]
+    fn html_defines_read_through_int() {
+        use serde_json::json;
+        for (value, expected) in [
+            ("007", json!(7)),
+            ("1_000", json!(1000)),
+            (" 12 ", json!(12)),
+            ("+5", json!(5)),
+            ("-5", json!(-5)),
+            ("-0", json!(0)),
+            ("\u{661}\u{662}", json!(12)),
+            ("-9223372036854775808", json!(i64::MIN)),
+            ("18446744073709551615", json!(u64::MAX)),
+            ("00099999999999999999999", json!("99999999999999999999")),
+            (
+                "-99_999_999_999_999_999_999",
+                json!("-99999999999999999999"),
+            ),
+            ("1.5", json!("1.5")),
+            ("1__0", json!("1__0")),
+            ("abc", json!("abc")),
+            ("", json!("")),
+        ] {
+            assert_eq!(BuildConfig::html_define_value(value), expected, "{value:?}");
+        }
     }
 
     /// `-D rst_prolog=...` and `-D rst_epilog=...` are the string as given

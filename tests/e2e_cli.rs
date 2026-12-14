@@ -7893,6 +7893,76 @@ fn a_dotted_html_context_override_hashes_the_text_given() {
     }
 }
 
+/// Sphinx's `_parse_confoverrides` stores each `-A name=value` in
+/// `html_context` as `int(value)` where Python's `int()` reads it (leading
+/// zeros, underscores, a sign, surrounding whitespace, decimal digits of
+/// any script), and the `str` otherwise (`SP/sphinx/cmd/build.py:379-387`),
+/// so `.buildinfo` hashes the int. An int past what a JSON number holds is
+/// kept as the `str` of its canonical digits, which Sphinx's hash reads
+/// alike. The hashes are the ones Sphinx 9.1.0 writes for the same
+/// `conf.py` and command line (S/t19b8a/a_hash_probe.py, outputs in
+/// S/t19b8a/a_hash_probe.sphinx.out). Sphinx-build mode only: the native
+/// subcommand has no `-A`.
+#[test]
+fn html_define_values_read_through_int() {
+    for (test, defines, hash) in [
+        (
+            "t19b8a-a-leading-zeros",
+            &["x=007"][..],
+            "e73125ddeaf77cd0b8ab1c74f49e2e80",
+        ),
+        (
+            "t19b8a-a-underscores",
+            &["x=1_000"][..],
+            "bdb1a128c44870c2077a3e828a046a85",
+        ),
+        (
+            "t19b8a-a-spaced",
+            &["x= 12 "][..],
+            "32a583a94cee67002cbe51070b5df01f",
+        ),
+        (
+            "t19b8a-a-arabic-indic",
+            &["x=\u{661}\u{662}"][..],
+            "32a583a94cee67002cbe51070b5df01f",
+        ),
+        (
+            "t19b8a-a-plus",
+            &["x=+5"][..],
+            "4220aae0db1e8023335630694610eadf",
+        ),
+        (
+            "t19b8a-a-two",
+            &["x=007", "y=1_000"][..],
+            "fa1edae4728bcb50f6bd1c4b74598876",
+        ),
+        (
+            "t19b8a-a-past-u64",
+            &["x=00099999999999999999999"][..],
+            "c9b08769491f8183f649ebbec18584af",
+        ),
+        (
+            "t19b8a-a-past-i64-grouped",
+            &["x=-99_999_999_999_999_999_999"][..],
+            "7db7319cc25b3cacea191ac967be0485",
+        ),
+        (
+            "t19b8a-a-not-an-int",
+            &["x=1.5"][..],
+            "6f5b0e1b10ea5a93b0ca03da75fe8c8b",
+        ),
+        (
+            "t19b8a-a-empty",
+            &["x="][..],
+            "facb2a529db0d42b53d6cb5231fa773c",
+        ),
+    ] {
+        let extra: Vec<&str> = defines.iter().flat_map(|define| ["-A", define]).collect();
+        let out = quiet_build(test, "project = 'Fixture'\n", &extra);
+        assert_eq!(buildinfo_config_hash(&out), hash, "{test}");
+    }
+}
+
 /// A `conf.py` float literal whose exponent has a sign is Python's float:
 /// Sphinx 9.1.0 prints nothing, and `.buildinfo` hashes the floats'
 /// `repr()`. Probed.
