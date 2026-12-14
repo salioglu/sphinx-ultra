@@ -359,9 +359,9 @@ pub struct BuildConfig {
     #[serde(skip)]
     pub confval_type_mismatches: Vec<(String, String)>,
 
-    /// The `conf.py` bindings of `rst_prolog` and `rst_epilog` this crate
-    /// could not evaluate, the first by line first
-    /// ([`crate::python_config::Unevaluable`]): a configuration error once
+    /// The `conf.py` bindings of `rst_prolog`, `rst_epilog` and
+    /// `source_suffix` this crate could not evaluate, the first by line
+    /// first ([`crate::python_config::Unevaluable`]): a configuration error once
     /// the `-D` overrides are in, for a key no override set, and for a
     /// binding no override replaces, of an attribute or an item of that
     /// name ([`crate::python_config::Unevaluable::overridable`],
@@ -1388,10 +1388,10 @@ impl BuildConfig {
     }
 
     /// Fails with the configuration error of the first `conf.py` binding
-    /// of `rst_prolog` or `rst_epilog` this crate could not evaluate and no
-    /// `-D` override replaced ([`Self::unevaluable`]): run once the
-    /// overrides are in. A binding no override replaces comes first,
-    /// whatever its line
+    /// of `rst_prolog`, `rst_epilog` or `source_suffix` this crate could not
+    /// evaluate and no `-D` override replaced ([`Self::unevaluable`]): run
+    /// once the overrides are in. A binding no override replaces comes
+    /// first, whatever its line
     /// ([`crate::python_config::Unevaluable::overridable`]): no override
     /// builds while one stands, so no error that offers one is shown
     /// before it. The error names the key and, for a binding an override

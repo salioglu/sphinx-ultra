@@ -521,9 +521,19 @@ fn configure(args: &RunArgs) -> Result<Configured> {
             error: None,
         });
     }
-    // A `conf.py` prolog or epilog this crate could not evaluate fails the
-    // configuration, unless an override replaced it: Sphinx never reads a
-    // value `-D` overrides.
+    // Sphinx reads a `-D source_suffix` override, never what conf.py bound
+    // the module's name to; a binding of an attribute or an item of that
+    // name it reads over the override (`Unevaluable::overridable`), which
+    // stays. (The prolog's and the epilog's overrides drop their bindings
+    // as they apply.)
+    if args.overrides.iter().any(|(key, _)| key == "source_suffix") {
+        config
+            .unevaluable
+            .retain(|binding| binding.key != "source_suffix" || !binding.overridable);
+    }
+    // A `conf.py` prolog, epilog or source_suffix this crate could not
+    // evaluate fails the configuration, unless an override replaced it:
+    // Sphinx never reads a value `-D` overrides.
     config.check_evaluated()?;
     for (key, value) in &args.html_defines {
         config

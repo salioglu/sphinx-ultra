@@ -51,9 +51,12 @@ struct Pending {
 /// The keys whose `conf.py` value this reader must evaluate or fail the
 /// configuration with, unless a `-D` override sets them and replaces what
 /// `conf.py` binds them to (wave 5a T17b; [`Unevaluable::overridable`]):
-/// Sphinx reads `rst_prolog` and `rst_epilog` around every document, so a
-/// value dropped would read every document differently.
-const MUST_EVALUATE: [&str; 2] = ["rst_prolog", "rst_epilog"];
+/// Sphinx reads `rst_prolog` and `rst_epilog` around every document, and
+/// `source_suffix` decides which files are documents (T17c-06, under
+/// ruling D2), so a value dropped would read the project differently. In
+/// this order: a statement's bindings of two keys on one line are
+/// reported in it.
+const MUST_EVALUATE: [&str; 3] = ["rst_prolog", "rst_epilog", "source_suffix"];
 
 /// A conf.py construct that could not be parsed and was dropped.
 #[derive(Debug, Clone)]
@@ -63,8 +66,9 @@ pub struct ConfigWarning {
     pub message: String,
 }
 
-/// A statement binding `rst_prolog` or `rst_epilog` that this reader
-/// cannot evaluate: a configuration error, unless it is
+/// A statement binding a key of [`MUST_EVALUATE`] (`rst_prolog`,
+/// `rst_epilog`, `source_suffix`) that this reader cannot evaluate: a
+/// configuration error, unless it is
 /// [`Self::overridable`] and a `-D` override sets the key
 /// ([`crate::config::BuildConfig::check_evaluated`]), as Sphinx then
 /// never reads what `conf.py` bound it to.
@@ -115,17 +119,27 @@ impl std::fmt::Display for Unevaluable {
             &self.file
         };
         let key = self.key;
+        let (literals, rescue) = match key {
+            // `source_suffix` is typed `Any`: an override is the text as
+            // given, which `convert_source_suffix` makes one suffix of
+            // reStructuredText (S/t19b8a/specs/ss_concat_D*.json).
+            "source_suffix" => (
+                "source_suffix must be a string, list, tuple or dict literal",
+                " (the override is one suffix, read as reStructuredText)",
+            ),
+            _ => ("rst_prolog and rst_epilog must be string literals", ""),
+        };
         write!(
             f,
             "cannot evaluate {key} ({file}, line {line}: {reason}): sphinx-ultra reads conf.py \
-             without running it, so rst_prolog and rst_epilog must be string literals; ",
+             without running it, so {literals}; ",
             line = self.line,
             reason = self.reason,
         )?;
         if self.overridable {
             write!(
                 f,
-                "set it with -D {key}=... to build without editing conf.py"
+                "set it with -D {key}=... to build without editing conf.py{rescue}"
             )
         } else {
             write!(
@@ -333,7 +347,7 @@ pub struct ConfPyConfig {
     pub rst_prolog: Option<String>,
     /// `rst_epilog` (`config.py:265`), read as `rst_prolog` is.
     pub rst_epilog: Option<String>,
-    /// The bindings of `rst_prolog` and `rst_epilog` this reader could not
+    /// The bindings of the keys of [`MUST_EVALUATE`] this reader could not
     /// evaluate ([`PythonConfigParser::unevaluable_bindings`]): a
     /// configuration error unless a `-D` override of the key replaces them
     /// ([`crate::config::BuildConfig::check_evaluated`]).
@@ -435,9 +449,10 @@ impl PythonConfigParser {
         self.literal_types.get(key).copied()
     }
 
-    /// The first statement binding `rst_prolog` or `rst_epilog` that the
+    /// The first statement binding a key of [`MUST_EVALUATE`] that the
     /// last parse could not evaluate, and that no later statement it could
-    /// evaluate bound again (by line; at one line, `rst_prolog` first).
+    /// evaluate bound again (by line; at one line, in the order of
+    /// [`MUST_EVALUATE`]).
     pub fn unevaluable(&self) -> Option<&Unevaluable> {
         self.unevaluable_bindings().into_iter().next()
     }
@@ -453,7 +468,10 @@ impl PythonConfigParser {
             .iter()
             .map(|pending| &pending.binding)
             .collect();
-        bindings.sort_by_key(|binding| (binding.line, binding.key != "rst_prolog"));
+        bindings.sort_by_key(|binding| {
+            let order = MUST_EVALUATE.iter().position(|key| *key == binding.key);
+            (binding.line, order)
+        });
         let mut kinds = Vec::new();
         bindings.retain(|binding| {
             let kind = (binding.key, binding.overridable);
@@ -464,8 +482,8 @@ impl PythonConfigParser {
         bindings
     }
 
-    /// Parse a conf.py file and extract configuration. A value of
-    /// `rst_prolog` or `rst_epilog` it cannot evaluate is carried, naming
+    /// Parse a conf.py file and extract configuration. A value of a
+    /// key of [`MUST_EVALUATE`] it cannot evaluate is carried, naming
     /// the key ([`ConfPyConfig::unevaluable`]), into the build
     /// configuration, which fails once the `-D` overrides are in unless
     /// one of the key replaces it
@@ -592,10 +610,11 @@ impl PythonConfigParser {
     /// key of [`MUST_EVALUATE`]): evaluates it into the namespace, or
     /// records it as [`Self::unevaluable`]. Only three statements are
     /// evaluated, all at the top level: an assignment of a literal to the
-    /// key alone; `key += <string literal>` while the key holds a string
-    /// (Python's concatenation; implicit concatenation of literals
-    /// included); and `del key` while the key is bound, which leaves it to
-    /// Sphinx's default, `None`.
+    /// key alone (a `bytes` `source_suffix` aside); `key += <literal>`
+    /// where Python's `+=` gives a value this reader holds, a `str` joined
+    /// to a `str` held (implicit concatenation of literals included), a list
+    /// or a tuple extended by one of its own type; and `del key` while the
+    /// key is bound, which leaves it to Sphinx's default.
     fn bind(&mut self, line: usize, key: &'static str, binding: Binding<'_>) {
         match binding {
             Binding::Local => {}
@@ -603,8 +622,10 @@ impl PythonConfigParser {
                 // A true `bytes` crashes Sphinx's reader where docutils first
                 // matches a pattern against one of its lines, after whatever
                 // records the parse makes before it, which this reader cannot
-                // place among them.
-                Ok((value, "bytes")) if is_true(&value) => {
+                // place among them. A `bytes` `source_suffix`, which
+                // `convert_source_suffix` rejects, cannot be told from the
+                // `str` its JSON form reads as (`ss_bytes.json`).
+                Ok((value, "bytes")) if is_true(&value) || key == "source_suffix" => {
                     self.opaque(key, line, "a bytes literal".to_string(), true, false, true);
                 }
                 Ok((value, type_name)) => {
@@ -613,27 +634,50 @@ impl PythonConfigParser {
                     } else {
                         value
                     };
+                    match python_dict_key_order(value_src).filter(|_| value.is_object()) {
+                        Some(order) => self.dict_key_orders.insert(key.to_string(), order),
+                        None => self.dict_key_orders.remove(key),
+                    };
                     self.evaluated(key, value, type_name);
                 }
                 Err(reason) => self.opaque(key, line, reason, true, false, true),
             },
             Binding::Augment { plus, value_src } => {
-                // What the key holds, unless a binding since the last value
-                // this reader evaluated left it unknown.
-                let held = if self.pending(key).is_some() {
-                    None
-                } else {
-                    self.conf_namespace
+                // What the key holds and its Python type, unless a binding
+                // since the last value this reader evaluated left it
+                // unknown.
+                let held = match self.pending(key) {
+                    Some(_) => None,
+                    None => self
+                        .conf_namespace
                         .get(key)
-                        .and_then(serde_json::Value::as_str)
-                        .filter(|_| self.literal_types.get(key) == Some(&"str"))
+                        .zip(self.literal_types.get(key).copied()),
                 };
-                match (plus, held, parse_python_literal_typed(value_src)) {
-                    (true, Some(held), Ok((serde_json::Value::String(added), "str"))) => {
-                        let joined = serde_json::Value::String(format!("{held}{added}"));
-                        self.evaluated(key, joined, "str");
+                // Python's `+=` where it gives a value this reader holds:
+                // a `str` joined to a `str`, a list extended by a list, a
+                // tuple by a tuple.
+                let joined = match (plus, held, parse_python_literal_typed(value_src)) {
+                    (
+                        true,
+                        Some((serde_json::Value::String(held), "str")),
+                        Ok((serde_json::Value::String(added), "str")),
+                    ) => Some((serde_json::Value::String(format!("{held}{added}")), "str")),
+                    (
+                        true,
+                        Some((serde_json::Value::Array(held), held_type @ ("list" | "tuple"))),
+                        Ok((serde_json::Value::Array(added), added_type)),
+                    ) if added_type == held_type => {
+                        let items = held.iter().chain(&added).cloned().collect();
+                        Some((serde_json::Value::Array(items), held_type))
                     }
-                    _ => self.opaque(
+                    _ => None,
+                };
+                match joined {
+                    Some((value, type_name)) => {
+                        self.dict_key_orders.remove(key);
+                        self.evaluated(key, value, type_name);
+                    }
+                    None => self.opaque(
                         key,
                         line,
                         "an augmented assignment".to_string(),
@@ -653,6 +697,7 @@ impl PythonConfigParser {
                 if bound {
                     self.conf_namespace.remove(key);
                     self.literal_types.remove(key);
+                    self.dict_key_orders.remove(key);
                     self.unevaluable
                         .retain(|pending| pending.binding.key != key || pending.deferred);
                 } else {
@@ -8157,5 +8202,105 @@ e = 'esc\n'
                 .collect();
             assert_eq!(crashes, expected, "{content}");
         }
+    }
+
+    /// `source_suffix` is a key this reader must evaluate (decision D2,
+    /// T17c-06): a literal of any type evaluates, a `str`, a list, a tuple
+    /// or a dict among them, with a dict's key order; `+=` evaluates where
+    /// Python's gives a value the reader holds (list and list, tuple and
+    /// tuple, str and str); anything else, a `bytes` literal among them, is
+    /// the binding the configuration error names. Python's `+=` on a list
+    /// takes a tuple too, which this reader leaves unevaluated. (Oracle:
+    /// Sphinx 9.1.0 over S/t19b8a/specs/ss_*.json, outputs in
+    /// S/t19b8a/out/ss_*.base.out: each evaluated row builds with the value
+    /// shown, and `ss_aug_unset` and `ss_bytes` exit 2.)
+    #[test]
+    fn source_suffix_must_evaluate() {
+        /// What `source_suffix` holds, as JSON, with its Python type and a
+        /// dict's key order; or the binding `(line, reason)` it cannot
+        /// evaluate.
+        type Expected = Result<Option<(&'static str, &'static str)>, (usize, &'static str)>;
+        let rows: [(&str, Expected); 16] = [
+            ("source_suffix = '.rst'\n", Ok(Some(("\".rst\"", "str")))),
+            (
+                "source_suffix = ['.rst', '.txt']\n",
+                Ok(Some(("[\".rst\",\".txt\"]", "list"))),
+            ),
+            (
+                "source_suffix = ('.rst', '.txt')\n",
+                Ok(Some(("[\".rst\",\".txt\"]", "tuple"))),
+            ),
+            (
+                "source_suffix = {\n    '.txt': 'restructuredtext',\n    '.rst': None,\n}\n",
+                Ok(Some((
+                    "{\".rst\":null,\".txt\":\"restructuredtext\"}",
+                    "dict",
+                ))),
+            ),
+            ("source_suffix = None\n", Ok(Some(("null", "NoneType")))),
+            (
+                "source_suffix = ['.rst']\nsource_suffix += ['.txt']\n",
+                Ok(Some(("[\".rst\",\".txt\"]", "list"))),
+            ),
+            (
+                "source_suffix = ('.rst',)\nsource_suffix += ('.txt',)\n",
+                Ok(Some(("[\".rst\",\".txt\"]", "tuple"))),
+            ),
+            (
+                "source_suffix = '.r'\nsource_suffix += 'st'\n",
+                Ok(Some(("\".rst\"", "str"))),
+            ),
+            (
+                "source_suffix = foo()\nsource_suffix = ['.rst']\n",
+                Ok(Some(("[\".rst\"]", "list"))),
+            ),
+            ("source_suffix = ['.rst']\ndel source_suffix\n", Ok(None)),
+            (
+                "source_suffix = ['.rst']\nsource_suffix += ('.txt',)\n",
+                Err((2, "an augmented assignment")),
+            ),
+            (
+                "source_suffix = {'.rst': None}\nsource_suffix |= {'.txt': None}\n",
+                Err((2, "an augmented assignment")),
+            ),
+            (
+                "source_suffix += ['.txt']\n",
+                Err((1, "an augmented assignment")),
+            ),
+            (
+                "source_suffix = ['.rst'] + ['.txt']\n",
+                Err((1, "trailing expression")),
+            ),
+            (
+                "source_suffix = dict.fromkeys(['.rst'], 'restructuredtext')\n",
+                Err((1, "unsupported expression")),
+            ),
+            ("source_suffix = b'.rst'\n", Err((1, "a bytes literal"))),
+        ];
+        for (content, expected) in rows {
+            let p = parse(content);
+            let got = match p.unevaluable() {
+                Some(binding) => {
+                    assert_eq!(binding.key, "source_suffix", "{content}");
+                    assert!(binding.overridable, "{content}");
+                    Err((binding.line, binding.reason.clone()))
+                }
+                None => Ok(p
+                    .conf_namespace
+                    .get("source_suffix")
+                    .map(|value| (value.to_string(), p.literal_type("source_suffix").unwrap()))),
+            };
+            let expected = expected
+                .map(|held| held.map(|(json, type_name)| (json.to_string(), type_name)))
+                .map_err(|(line, reason)| (line, reason.to_string()));
+            assert_eq!(got, expected, "{content}");
+        }
+        let p = parse("source_suffix = {'.txt': 'restructuredtext', '.rst': None}\n");
+        assert_eq!(
+            p.dict_key_orders.get("source_suffix"),
+            Some(&vec![".txt".to_string(), ".rst".to_string()])
+        );
+        let p = parse("source_suffix = {'.txt': None}\nsource_suffix = ['.rst']\n");
+        assert_eq!(p.dict_key_orders.get("source_suffix"), None);
     }
 }

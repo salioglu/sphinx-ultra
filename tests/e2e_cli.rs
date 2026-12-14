@@ -6648,6 +6648,12 @@ fn a_config_value_deleted_in_setup_exits_two() {
              del app.config['rst_epilog']\n",
             "rst_epilog",
         ),
+        // S/t19b8a/specs/ss_del_setup.json
+        (
+            "t19b8a-del-attr-setup-suffix",
+            "extensions = []\ndef setup(app):\n    del app.config.source_suffix\n",
+            "source_suffix",
+        ),
     ] {
         let expected = crash_report(
             None,
@@ -6796,6 +6802,84 @@ fn a_config_inited_handler_adding_to_an_unset_value_exits_two() {
             conf_crash_stream(test, &[("conf.py", conf), index], &[], &[]),
             handler_crash(handler, right),
             "{test}"
+        );
+    }
+}
+
+/// A conf.py `source_suffix` this crate cannot evaluate is a configuration
+/// error naming the key and the line, as an unevaluable `rst_prolog` is
+/// (ruling D2, T17c-06): Sphinx 9.1.0 builds `ss_concat` with both
+/// suffixes. A `-D source_suffix=<suffix>` override replaces it, and both
+/// build with that one suffix read as reStructuredText, here leaving
+/// `other.txt` out of the documents. An attribute of that name set in
+/// `setup(app)` is a binding no override replaces. The native subcommand
+/// fails its configuration with the same error.
+//
+// oracle: Sphinx 9.1.0 over S/t19b8a/specs/ss_concat.json (exit 0),
+//   ss_concat_D_rst.json (exit 0, the toctree warning below),
+//   ss_attr_setup.json (exit 0); outputs in S/t19b8a/out/ss_*.base.out.
+#[test]
+fn an_unevaluable_source_suffix_is_a_configuration_error() {
+    let files = |conf| {
+        [
+            ("conf.py", conf),
+            ("index.rst", "Index\n=====\n\n.. toctree::\n\n   other\n"),
+            ("other.txt", "Other\n=====\n\nText.\n"),
+        ]
+    };
+    let concat = files("source_suffix = ['.rst'] + ['.txt']\n");
+    let src = temp_source("t19b8a-suffix-concat", &concat);
+    let out = out_dir("t19b8a-suffix-concat");
+    let error = "\nConfiguration error!\n\n    sphinx.errors.ConfigError: cannot evaluate \
+                 source_suffix (conf.py, line 1: trailing expression): sphinx-ultra reads conf.py \
+                 without running it, so source_suffix must be a string, list, tuple or dict \
+                 literal; set it with -D source_suffix=... to build without editing conf.py (the \
+                 override is one suffix, read as reStructuredText)\n";
+    let (result, written) = warning_stream(&src, &out, &[]);
+    assert_eq!(result.status.code(), Some(2), "{}", stderr_of(&result));
+    assert_eq!(written, error);
+    let (result, written) = warning_stream(&src, &out, &["-D", "source_suffix=.rst"]);
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(
+        written,
+        "<SRCDIR>/index.rst:4: WARNING: toctree contains reference to nonexisting document \
+         'other' [toc.not_readable]\n"
+    );
+    let native = bin()
+        .args(["build", "--source"])
+        .arg(&src)
+        .arg("--output")
+        .arg(out_dir("t19b8a-suffix-concat-native"))
+        .output()
+        .expect("binary should run");
+    assert_eq!(native.status.code(), Some(1), "{}", stderr_of(&native));
+    assert!(
+        stderr_of(&native).contains(
+            &error["\nConfiguration error!\n\n    sphinx.errors.ConfigError: ".len()
+                ..error.len() - 1]
+        ),
+        "{}",
+        stderr_of(&native)
+    );
+
+    let attr = files("def setup(app):\n    app.config.source_suffix = ['.rst', '.txt']\n");
+    let src = temp_source("t19b8a-suffix-attr-setup", &attr);
+    for extra in [&[][..], &["-D", "source_suffix=.rst"][..]] {
+        let (result, written) = warning_stream(&src, &out_dir("t19b8a-suffix-attr-setup"), extra);
+        assert_eq!(
+            result.status.code(),
+            Some(2),
+            "{extra:?}: {}",
+            stderr_of(&result)
+        );
+        assert_eq!(
+            written,
+            "\nConfiguration error!\n\n    sphinx.errors.ConfigError: cannot evaluate \
+             source_suffix (conf.py, line 2: an assignment to an attribute of that name): \
+             sphinx-ultra reads conf.py without running it, so source_suffix must be a string, \
+             list, tuple or dict literal; conf.py changes an attribute or item of that name, \
+             which a -D source_suffix=... override does not replace, so edit conf.py\n",
+            "{extra:?}"
         );
     }
 }
