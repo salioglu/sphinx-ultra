@@ -63,8 +63,9 @@ Two kinds of row are refused, not recorded:
 - A format that looks up an attribute its value has (`{number.upper}`) before
   it raises or ends. Python goes on with the attribute's value, a bound
   method mostly, whose text names its address in memory; the port does not
-  model it (T19b's divergence list), and the generator refuses such a format
-  among the hand-written ones and skips it among the random ones.
+  model it (a divergence docs/IMPLEMENTATION_STATUS.md lists), and the
+  generator refuses such a format among the hand-written ones and skips it
+  among the random ones.
 - A value that `repr()` or `ascii()` renders, or that an error message
   quotes, holding a character of the categories Cf, Co or Cn, which
   `crate::utils::py_repr_str` does not escape (its ledgered gap). Every input

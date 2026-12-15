@@ -317,8 +317,8 @@ impl Resolver<'_> {
         };
         // `except KeyError` and `except TypeError` only: anything else
         // either style raises crashes Sphinx. A value the port does not
-        // model reads as the `KeyError` it always has (T19b's divergence
-        // list).
+        // model reads as the `KeyError` it always has (a divergence
+        // `docs/IMPLEMENTATION_STATUS.md` lists).
         let newtitle = match formatted {
             Ok(newtitle) => newtitle,
             Err(FormatError::KeyError(key) | FormatError::NotModelled(key)) => {
@@ -2520,9 +2520,10 @@ mod tests {
             crash("AttributeError", "'str' object has no attribute 'real'")
         );
         // The value of an attribute the string has is not modelled
-        // (`FormatError::NotModelled`, T19b's divergence list): the warning
-        // of the `KeyError` it stands in for, where Sphinx 9.1.0 renders the
-        // bound method's text (probed: exit 0, no record).
+        // (`FormatError::NotModelled`, a divergence
+        // `docs/IMPLEMENTATION_STATUS.md` lists): the warning of the
+        // `KeyError` it stands in for, where Sphinx 9.1.0 renders the bound
+        // method's text (probed: exit 0, no record).
         assert_eq!(
             resolver.resolve_xref(&titled("Tab {number.upper}")),
             XrefOutcome::Kept {

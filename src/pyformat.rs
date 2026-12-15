@@ -30,8 +30,8 @@
 //! CPython 3.12.2 by `tests/fixtures/pyformat_units.json`, which
 //! `tools/gen_pyformat_fixture.py` records.
 //!
-//! Not modelled (T19b's divergence list): the value of an attribute that a
-//! value has ([`FormatError::NotModelled`]).
+//! Not modelled (a divergence `docs/IMPLEMENTATION_STATUS.md` lists): the
+//! value of an attribute that a value has ([`FormatError::NotModelled`]).
 
 use std::borrow::Cow;
 
@@ -72,9 +72,10 @@ pub(crate) enum FormatError {
     Crash(SphinxCrash),
     /// The value of an attribute that the value has (`{number.upper}`, a
     /// bound method mostly, whose text names its address in memory), which
-    /// Python goes on with and the port does not model (T19b's divergence
-    /// list). Rendered without a spec, or after `!s`, `!r` or `!a` with a
-    /// spec a `str` takes, it is read past, as Python reads past it, and
+    /// Python goes on with and the port does not model (a divergence
+    /// `docs/IMPLEMENTATION_STATUS.md` lists). Rendered without a spec, or
+    /// after `!s`, `!r` or `!a` with a spec a `str` takes, it is read past,
+    /// as Python reads past it, and
     /// the rest of the format raises what it raises; after a conversion it
     /// is a `str`, whose spec raises what `str.__format__` raises whatever
     /// the text. This is the outcome where the next step needs the value
@@ -1867,9 +1868,10 @@ mod tests {
         ));
     }
 
-    /// Not modelled (T19b's divergence list): the value of an attribute
-    /// that the value has (`{number.upper}`, `{number.__class__}`), which
-    /// Python goes on with, a bound method mostly, whose text names its
+    /// Not modelled (a divergence `docs/IMPLEMENTATION_STATUS.md` lists):
+    /// the value of an attribute that the value has (`{number.upper}`,
+    /// `{number.__class__}`), which Python goes on with, a bound method
+    /// mostly, whose text names its
     /// address in memory. Rendered without a spec, or after `!s`, `!r` or
     /// `!a` with a spec a `str` takes, the port reads on past it as Python
     /// does, so that what the rest of the format raises, which does not

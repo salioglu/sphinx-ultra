@@ -214,7 +214,8 @@ pub fn resolve_xref<'e>(
     // `(math_eqref_format or '({number})').format(number=eqno)`, and on
     // `KeyError` a warning and `'(%d)' % number`; whatever else it raises
     // is not caught. A value the port does not model reads as the
-    // `KeyError` it always has (T19b's divergence list).
+    // `KeyError` it always has (a divergence
+    // `docs/IMPLEMENTATION_STATUS.md` lists).
     let format = math
         .eqref_format
         .as_deref()
@@ -532,8 +533,9 @@ mod tests {
             ))
         );
         // The value of an attribute the number's string has is not
-        // modelled (`FormatError::NotModelled`, T19b's divergence list):
-        // the warning of the `KeyError` it stands in for, and `(N)`, where
+        // modelled (`FormatError::NotModelled`, a divergence
+        // `docs/IMPLEMENTATION_STATUS.md` lists): the warning of the
+        // `KeyError` it stands in for, and `(N)`, where
         // Sphinx 9.1.0 renders the bound method's text (probed: exit 0, no
         // record).
         assert_eq!(

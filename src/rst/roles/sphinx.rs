@@ -366,9 +366,10 @@ fn manpage_info(manpage: &str) -> (String, String, Option<String>) {
 /// it does not know, a `TypeError` for a spec on `None`, `Manpage.run`
 /// does not catch: Sphinx 9.1.0 crashes at parse time (decision 13), where
 /// the role is. A field that looks up an attribute its value has
-/// (`{page.upper}`) is not modelled (T19b's divergence list): Sphinx
-/// formats the attribute's text, a bound method's, which names its address
-/// in memory, and reads on. The port reads on past such a value rendered
+/// (`{page.upper}`) is not modelled (a divergence
+/// `docs/IMPLEMENTATION_STATUS.md` lists): Sphinx formats the attribute's
+/// text, a bound method's, which names its address in memory, and reads on.
+/// The port reads on past such a value rendered
 /// without a spec, or after `!s`, `!r` or `!a` with a spec a `str` takes,
 /// so a later field still raises what it raises
 /// ([`FormatError::NotModelled`]). Where the format completes, or stops at
