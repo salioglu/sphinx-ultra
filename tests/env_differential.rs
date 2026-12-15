@@ -31,7 +31,7 @@
 //! differently configured oracle.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use sphinx_ultra::builder::BuilderKind;
@@ -403,11 +403,8 @@ fn build_project(project: &Project) -> Built {
     let source_dir = sphinx_ultra::utils::canonicalize_simplified(&source_dir).unwrap();
 
     let config = config_of(project);
-    let mut builder = SphinxBuilder::new(config, source_dir.clone(), output_dir)
+    let mut builder = harness_builder(config, source_dir.clone(), output_dir)
         .unwrap_or_else(|e| panic!("project {}: builder setup failed: {e:#}", project.name));
-    // The oracle builds with Sphinx's dummy builder, whose tags `.. only::`
-    // reads in the resolve pass.
-    builder.set_builder_kind(BuilderKind::Dummy);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -423,6 +420,34 @@ fn build_project(project: &Project) -> Built {
     Built { env, warnings }
 }
 
+/// The builder a fixture project is built with: the oracle builds with
+/// Sphinx's dummy builder, whose tags `.. only::` reads in the resolve pass.
+fn harness_builder(
+    config: BuildConfig,
+    source_dir: PathBuf,
+    output_dir: PathBuf,
+) -> anyhow::Result<SphinxBuilder> {
+    let mut builder = SphinxBuilder::new(config, source_dir, output_dir)?;
+    builder.set_builder_kind(BuilderKind::Dummy);
+    Ok(builder)
+}
+
+/// The configuration every fixture project starts from, before its `conf`
+/// overrides ([`config_of`]).
+fn harness_config() -> BuildConfig {
+    // The oracle is Sphinx, which has no counterpart to M1's directive and
+    // role validators: sphinx-build mode turns them off, and so does every
+    // in-process oracle harness.
+    BuildConfig {
+        validate_directives: false,
+        // The generator's `conf.py` loads no extension
+        // (`tools/gen_env_fixture.py`), and the extension list steers the
+        // read: `:external:` is a role only with intersphinx loaded.
+        extensions: Vec::new(),
+        ..BuildConfig::default()
+    }
+}
+
 /// The project's `conf` overrides, applied to a default [`BuildConfig`] the
 /// way `sphinx-build -D key=value` applies them.
 ///
@@ -431,17 +456,7 @@ fn build_project(project: &Project) -> Built {
 /// fixture project that starts setting something the harness cannot apply
 /// fails loudly here.
 fn config_of(project: &Project) -> BuildConfig {
-    // The oracle is Sphinx, which has no counterpart to M1's directive and
-    // role validators: sphinx-build mode turns them off, and so does every
-    // in-process oracle harness.
-    let mut config = BuildConfig {
-        validate_directives: false,
-        // The generator's `conf.py` loads no extension
-        // (`tools/gen_env_fixture.py`), and the extension list steers the
-        // read: `:external:` is a role only with intersphinx loaded.
-        extensions: Vec::new(),
-        ..BuildConfig::default()
-    };
+    let mut config = harness_config();
     let conf = project.conf.as_object().expect("conf is an object");
     for (key, value) in conf {
         if KNOWN_INERT_CONF.contains(&key.as_str()) {
