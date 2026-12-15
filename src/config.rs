@@ -381,9 +381,8 @@ pub struct BuildConfig {
     /// [`Self::config_inited_crash`]). Each is also among
     /// [`Self::unevaluable`], whose configuration error stands for a caller
     /// that does not ask for the crash. Diagnostic state like
-    /// [`Self::confval_type_mismatches`]: skipped by serde, so a `-D`
-    /// override's round trip ([`Self::apply_override`]) drops it; ask before
-    /// applying the overrides.
+    /// [`Self::confval_type_mismatches`]: skipped by serde, which a `-D`
+    /// override's round trip carries across ([`Self::apply_override`]).
     #[serde(skip)]
     pub config_crashes: Vec<crate::python_config::ConfigCrash>,
 
@@ -395,9 +394,9 @@ pub struct BuildConfig {
     /// when it holds a list Sphinx gives it: the default, or a `-D`
     /// override, which `convert_overrides` splits at its commas
     /// (`config.py:383-384`). Diagnostic state like
-    /// [`Self::confval_type_mismatches`]: skipped by serde, so a `-D`
-    /// override's round trip ([`Self::apply_override`]) drops it, and the
-    /// CLI carries it across.
+    /// [`Self::confval_type_mismatches`]: skipped by serde, which a `-D`
+    /// override's round trip carries across, an override of the key
+    /// dropping its entry ([`Self::apply_override`]).
     #[serde(skip)]
     pub discovery_types: std::collections::BTreeMap<&'static str, &'static str>,
 
@@ -513,6 +512,30 @@ pub struct BuildConfig {
     /// [`crate::intersphinx::DEFAULT_USER_AGENT`].
     pub user_agent: Option<String>,
 }
+
+/// The settings of an HTML build of Sphinx 9.1.0 with no extension whose
+/// default is a dict and whose type is not `Any`, in registration order: a
+/// whole `-D` override of one warns and is ignored
+/// ([`BuildConfig::whole_dict_override_rank`]; `S/t19b8b/dict_keys.py`,
+/// `out/dict_keys.out`).
+const WHOLE_DICT_SETTINGS: [&str; 16] = [
+    "highlight_options",
+    "needs_extensions",
+    "numfig_format",
+    "smartquotes_excludes",
+    "epub_theme_options",
+    "html_theme_options",
+    "html_sidebars",
+    "html_additional_pages",
+    "html_context",
+    "html_search_options",
+    "mathjax_options",
+    "latex_elements",
+    "latex_theme_options",
+    "linkcheck_request_headers",
+    "texinfo_elements",
+    "qthelp_theme_options",
+];
 
 /// Sphinx's default `source_encoding` (`config.py:244`).
 pub const DEFAULT_SOURCE_ENCODING: &str = crate::rst::DEFAULT_SOURCE_ENCODING;
@@ -1617,27 +1640,49 @@ impl BuildConfig {
     }
 
     /// Apply a `-D key=value` override (sphinx-build semantics): the value is
-    /// coerced to the type the field already has, dotted keys reach the nested
-    /// sections (`output.*`, `theme.*`) and map-typed settings
-    /// (`numfig_format.figure`), and an unknown key warns and is ignored
-    /// rather than failing the build. A dotted `html_context.<entry>` or
-    /// `smartquotes_excludes.<entry>` sets that entry to the string as
-    /// given, as Sphinx's `Config.__init__` does.
+    /// coerced to the type the field already has, and an unknown key warns
+    /// and is ignored rather than failing the build.
+    ///
+    /// A dotted `name.entry` is Sphinx's `Config.__init__`
+    /// (`SP/sphinx/config.py:309-312`) for every name:
+    /// `raw_config.setdefault(name, {})[entry] = value`, split at the first
+    /// dot, the value the string as given, with no warning
+    /// ([`Self::override_entry`]). So this crate's own nesting (`output.*`,
+    /// `theme.*`) is out of `-D`'s reach, as in Sphinx, which files
+    /// `-D output.minify_html=true` under a raw `output` and reads nothing
+    /// from it. A dict setting Sphinx refuses to take whole warns and is
+    /// ignored ([`Self::whole_dict_override_rank`]).
     ///
     /// Returns the sphinx-style warning message when the override was ignored
     /// — the caller decides how to report it (it must count toward `-W`).
+    /// A dotted override over a `conf.py` value that is no dict is the
+    /// `TypeError` Sphinx crashes on: an error here, which the CLI asks for
+    /// first, as a crash ([`Self::override_crash`]).
     pub fn apply_override(&mut self, key: &str, value: &str) -> Result<Option<String>> {
+        if let Some((name, entry)) = key.split_once('.') {
+            if let Some(crash) = self.entry_override_crash(name) {
+                anyhow::bail!("{crash}");
+            }
+            self.override_entry(name, entry, value);
+            return Ok(None);
+        }
+        if self.whole_dict_override_rank(key).is_some() {
+            return Ok(Some(format!(
+                "cannot override dictionary config setting '{key}', ignoring \
+                 (use '{key}.key=value' to set individual elements)"
+            )));
+        }
         // `html_theme` is the Sphinx name; it lives in two places here.
         // Fan aliases out first so both copies stay in sync.
         match key {
             "html_theme" => {
-                self.apply_override("output.html_theme", value)?;
-                let result = self.apply_override("theme.name", value)?;
+                self.output.html_theme = value.to_string();
+                self.theme.name = value.to_string();
                 self.conf_values.insert(
                     key.to_string(),
                     serde_json::Value::String(value.to_string()),
                 );
-                return Ok(result);
+                return Ok(None);
             }
             "templates_path" => {
                 self.apply_override("template_dirs", value)?;
@@ -1675,10 +1720,6 @@ impl BuildConfig {
             anyhow::bail!("'{key}' must be '0' or '1', got '{value}'");
         }
 
-        if let Some(entry) = key.strip_prefix("smartquotes_excludes.") {
-            self.override_smartquotes_excludes(entry, value);
-            return Ok(None);
-        }
         // `master_doc` and `root_doc` are one setting (`Config.__setattr__`
         // copies either into the other, `config.py:434-439`), which
         // `check_confval_types` reads as `master_doc` first (`:239-240`),
@@ -1716,49 +1757,21 @@ impl BuildConfig {
             );
             return Ok(None);
         }
-        // `Config.__init__` (`config.py:309-312`):
-        // `raw_config.setdefault('html_context', {})[entry] = value`, the
-        // entry being everything after the first dot and the value the
-        // string as given, which `convert_overrides` never sees: no number
-        // is read from it, and it replaces whatever `conf.py` put under that
-        // entry, a dict included, without a warning.
-        if let Some(entry) = key.strip_prefix("html_context.") {
-            self.html_context.insert(
-                entry.to_string(),
-                serde_json::Value::String(value.to_string()),
-            );
-            return Ok(None);
-        }
-
         let mut tree = serde_json::to_value(&*self)?;
 
-        // Resolve the dotted path. A key missing from its parent object is
-        // inserted as Null (map-typed settings like numfig_format accept new
-        // keys); whether it truly landed is checked after the round-trip —
-        // structs silently drop unknown fields, which we report as unknown.
-        let mut slot = &mut tree;
-        for part in key.split('.') {
-            slot = match slot {
-                serde_json::Value::Object(map) => map
-                    .entry(part.to_string())
-                    .or_insert(serde_json::Value::Null),
-                _ => {
-                    return Ok(Some(format!(
-                        "unknown config value '{}' in override, ignoring",
-                        key
-                    )))
-                }
-            };
-        }
-
-        // Whole-dict overrides are not expressible on the command line
-        // (sphinx-build warns and continues too).
-        if slot.is_object() {
-            return Ok(Some(format!(
-                "cannot override dictionary config setting '{}', ignoring (use -D {}.key=value)",
-                key, key
-            )));
-        }
+        // A key no field holds is no setting this crate knows; neither is
+        // one of this crate's own sections (`output`, `theme`): Sphinx warns
+        // that it does not know either, as it does here.
+        let unknown = || {
+            Ok(Some(format!(
+                "unknown config value '{key}' in override, ignoring"
+            )))
+        };
+        // (`tls_cacerts`, a path or a dict of them, takes the string.)
+        let slot = match tree.get_mut(key) {
+            Some(slot) if !slot.is_object() || key == "tls_cacerts" => slot,
+            _ => return unknown(),
+        };
 
         let coerced = Self::coerce_override_value(slot, key, value)?;
         let retry_as_string = matches!(coerced, serde_json::Value::Number(_))
@@ -1773,11 +1786,7 @@ impl BuildConfig {
             Err(first_err) => {
                 if retry_as_string {
                     let mut retry_tree = tree;
-                    let mut retry_slot = &mut retry_tree;
-                    for part in key.split('.') {
-                        retry_slot = retry_slot.get_mut(part).expect("path resolved above");
-                    }
-                    *retry_slot = serde_json::Value::String(value.to_string());
+                    retry_tree[key] = serde_json::Value::String(value.to_string());
                     serde_json::from_value(retry_tree).map_err(|e| {
                         anyhow::anyhow!("invalid value for -D {}={}: {}", key, value, e)
                     })?
@@ -1795,15 +1804,8 @@ impl BuildConfig {
         // Did the key survive the round-trip? Structs drop unknown fields
         // silently; a vanished key means the setting doesn't exist.
         let check = serde_json::to_value(&applied)?;
-        let mut probe = Some(&check);
-        for part in key.split('.') {
-            probe = probe.and_then(|v| v.get(part));
-        }
-        if probe.is_none() {
-            return Ok(Some(format!(
-                "unknown config value '{}' in override, ignoring",
-                key
-            )));
+        if check.get(key).is_none() {
+            return unknown();
         }
 
         // Serde-skipped state does not survive the round trip; carry it.
@@ -1840,42 +1842,75 @@ impl BuildConfig {
                 .decoration_crashes
                 .retain(|(crashing, _)| crashing != key);
         }
-        // A top-level key is a Sphinx setting name: the `.buildinfo` hash
-        // sees the override as conf.py would have. (A dotted key names
-        // this crate's own nesting, not a conf.py setting.)
-        if !key.contains('.') && key != "conf_values" {
-            if let Some(value) = check.get(key) {
-                applied.conf_values.insert(key.to_string(), value.clone());
-            }
+        // The `.buildinfo` hash sees the override as conf.py would have.
+        if let Some(value) = check.get(key) {
+            applied.conf_values.insert(key.to_string(), value.clone());
         }
         *self = applied;
         Ok(None)
     }
 
-    /// A `-D smartquotes_excludes.<entry>=<value>` override, as Sphinx's
-    /// `Config.__init__` applies a dotted override (`config.py:309-312`):
-    /// `raw_config.setdefault('smartquotes_excludes', {})[entry] = value`.
-    /// The value is the string as given, which `convert_overrides` never
-    /// sees, so it is not split, and `in` searches it
-    /// ([`ExcludedNames::Text`]). It goes into the dict `conf.py` assigned
-    /// or an earlier such override made, which [`Self::conf_values`] holds
-    /// as Sphinx's `raw_config` does; with neither, into a new empty dict,
-    /// so the default's other key is gone and excludes nothing. An entry
-    /// the transform never reads makes the dict all the same, and Sphinx
-    /// reports no dotted override as unknown.
-    fn override_smartquotes_excludes(&mut self, entry: &str, value: &str) {
+    /// A dotted `-D name.entry=value`, as Sphinx's `Config.__init__`
+    /// applies it (`SP/sphinx/config.py:309-312`):
+    /// `raw_config.setdefault(name, {})[entry] = value`, the value the
+    /// string as given, which `convert_overrides` never sees. The entry goes
+    /// into the dict `conf.py` assigned or an earlier such override made,
+    /// which [`Self::conf_values`] holds as Sphinx's `raw_config` does (and
+    /// the `.buildinfo` hash reads); with neither, into a new dict, which
+    /// replaces the default. Sphinx warns about no dotted override, whatever
+    /// the name: one it does not know is a raw entry it never reads.
+    ///
+    /// The typed field follows where this crate holds the dict:
+    /// `html_context`, `numfig_format` (which `init_numfig_format` merges
+    /// over its defaults at `config-inited`), `source_suffix` and
+    /// `smartquotes_excludes` ([`Self::override_smartquotes_excludes`]).
+    /// A `conf.py` value that is no dict is [`Self::entry_override_crash`]'s.
+    fn override_entry(&mut self, name: &str, entry: &str, value: &str) {
         use serde_json::{Map, Value};
-        if !self.conf_values.contains_key("smartquotes_excludes") {
-            self.smartquotes_excludes = SmartquotesExcludes::empty();
-            self.conf_values.insert(
-                "smartquotes_excludes".to_string(),
-                Value::Object(Map::new()),
-            );
-        }
-        // A `conf.py` value that is no dict makes Sphinx raise `TypeError`
-        // here, which is not modelled (decision 13).
-        if let Some(Value::Object(raw)) = self.conf_values.get_mut("smartquotes_excludes") {
+        let started = !self.conf_values.contains_key(name);
+        if let Value::Object(raw) = self
+            .conf_values
+            .entry(name.to_string())
+            .or_insert_with(|| Value::Object(Map::new()))
+        {
             raw.insert(entry.to_string(), Value::String(value.to_string()));
+        }
+        match name {
+            "html_context" => {
+                self.html_context
+                    .insert(entry.to_string(), Value::String(value.to_string()));
+            }
+            "numfig_format" => {
+                self.numfig_format
+                    .insert(entry.to_string(), value.to_string());
+            }
+            "source_suffix" => {
+                if started {
+                    self.source_suffix = SourceSuffix(Vec::new());
+                }
+                // `get_filetype` reads a false file type as
+                // `'restructuredtext'`.
+                let filetype = if value.is_empty() {
+                    RESTRUCTUREDTEXT
+                } else {
+                    value
+                };
+                insert_suffix(&mut self.source_suffix.0, entry, filetype);
+            }
+            "smartquotes_excludes" => self.override_smartquotes_excludes(entry, value, started),
+            _ => {}
+        }
+    }
+
+    /// A `-D smartquotes_excludes.<entry>=<value>` override's typed half
+    /// ([`Self::override_entry`]): the value is the string as given, so it
+    /// is not split, and `in` searches it ([`ExcludedNames::Text`]). When
+    /// `conf.py` set no dict (`started`), the override's new dict replaces
+    /// the default, so the default's other key is gone and excludes nothing.
+    /// An entry the transform never reads makes the dict all the same.
+    fn override_smartquotes_excludes(&mut self, entry: &str, value: &str, started: bool) {
+        if started {
+            self.smartquotes_excludes = SmartquotesExcludes::empty();
         }
         let names = ExcludedNames::Text(value.to_string());
         match entry {
@@ -1883,6 +1918,71 @@ impl BuildConfig {
             "builders" => self.smartquotes_excludes.builders = names,
             _ => {}
         }
+    }
+
+    /// The `TypeError` Sphinx's `Config.__init__` raises for a dotted `-D
+    /// name.entry` when `conf.py` bound `name` to a value that is no dict
+    /// (`raw_config.setdefault(name, {})[entry] = value`,
+    /// `SP/sphinx/config.py:309-312`): a list's `__setitem__` wants an
+    /// index, any other type has none (probe `S/t19b8b/out/dotted.out`).
+    /// The literal's type is its JSON form's, a tuple's read from
+    /// [`Self::discovery_types`] for the discovery keys and as a list
+    /// otherwise.
+    fn entry_override_crash(&self, name: &str) -> Option<crate::rst::SphinxCrash> {
+        let value = self.conf_values.get(name)?;
+        let type_name = match self.discovery_types.get(name) {
+            Some(&"tuple") => "tuple",
+            _ => crate::python_config::python_type_name(value),
+        };
+        let message = match type_name {
+            "dict" => return None,
+            "list" => "list indices must be integers or slices, not str".to_string(),
+            other => format!("'{other}' object does not support item assignment"),
+        };
+        Some(crate::rst::SphinxCrash::python(
+            "TypeError",
+            message,
+            crate::rst::LogLocation::None,
+        ))
+    }
+
+    /// The crash Sphinx's `Config.__init__` meets as it applies the dotted
+    /// `-D` overrides, in their order, before it reads anything else
+    /// ([`Self::entry_override_crash`]): it ends the build before
+    /// `conf.py`'s `setup()` and before any record. An earlier dotted
+    /// override only ever makes a new dict, so the first one over a value
+    /// that is no dict is the one that crashes. Ask before applying them.
+    pub fn override_crash(
+        &self,
+        overrides: &[(String, String)],
+    ) -> Option<crate::rst::SphinxCrash> {
+        overrides.iter().find_map(|(key, _)| {
+            let (name, _) = key.split_once('.')?;
+            self.entry_override_crash(name)
+        })
+    }
+
+    /// Where Sphinx logs its refusal of a whole `-D <name>=<value>` for a
+    /// dict setting (`cannot override dictionary config setting ...`,
+    /// [`Self::apply_override`]): the setting's place in the registration
+    /// order of [`WHOLE_DICT_SETTINGS`], `None` for any other key.
+    /// `convert_overrides` raises it for a setting whose default is a dict
+    /// and whose type is not `Any` (`SP/sphinx/config.py:354-382`), and
+    /// `Config.__getattr__` logs it at the value's first read
+    /// (`:446-460`). That read is `repr(config)`, which the `config-inited`
+    /// event logs as it is emitted, reading every setting in registration
+    /// order: after the unknown-override warnings and before the first
+    /// handler's record (probes `S/t19b8b/out/pos2_*.out`).
+    /// `intersphinx_mapping` is such a setting once `sphinx.ext.intersphinx`
+    /// registers it, after every built-in one.
+    pub fn whole_dict_override_rank(&self, key: &str) -> Option<usize> {
+        WHOLE_DICT_SETTINGS
+            .iter()
+            .position(|setting| *setting == key)
+            .or_else(|| {
+                (key == "intersphinx_mapping" && self.intersphinx_enabled())
+                    .then_some(WHOLE_DICT_SETTINGS.len())
+            })
     }
 
     /// Coerce a CLI string to the JSON type currently occupying the slot.
@@ -1903,11 +2003,14 @@ impl BuildConfig {
                 .map(Value::from)
                 .or_else(|_| value.parse::<f64>().map(Value::from))
                 .map_err(|_| anyhow::anyhow!("invalid number for -D {}={}", key, value))?,
+            // `convert_overrides` gives a list setting `value.split(',')`
+            // (`config.py:383-384`): no item trimmed, none dropped, so `-D
+            // include_patterns=` is `['']` and `_build, drafts` excludes
+            // `' drafts'` (probes `S/t19b8b/out/list_*.out`).
             Value::Array(_) => Value::Array(
                 value
                     .split(',')
-                    .filter(|s| !s.is_empty())
-                    .map(|s| Value::String(s.trim().to_string()))
+                    .map(|item| Value::String(item.to_string()))
                     .collect(),
             ),
             // Null slots are Option<...> fields: prefer a number if the value
@@ -2156,11 +2259,195 @@ output:
         );
     }
 
+    /// Sphinx's `Config.__init__` files every dotted `-D name.entry=value`
+    /// as `raw_config.setdefault(name, {})[entry] = value`, split at the
+    /// first dot, the value the string given, with no warning
+    /// (`SP/sphinx/config.py:309-312`): the entry joins the raw
+    /// configuration, the typed field following where this crate holds the
+    /// dict. This crate's own sections are out of reach: Sphinx files
+    /// `output.minify_html` under a raw `output` it never reads. Probed
+    /// (`S/t19b8b/out/dotted.out`, `out/dotted_*.out`).
     #[test]
-    fn override_dotted_path_reaches_nested_sections() {
+    fn a_dotted_override_files_an_entry_as_sphinx_does() {
+        use serde_json::json;
         let mut config = BuildConfig::default();
-        config.apply_override("output.minify_html", "true").unwrap();
-        assert!(config.output.minify_html);
+        for (key, value) in [
+            ("output.minify_html", "true"),
+            ("theme.name", "furo"),
+            ("html_theme_options.x", "1"),
+            ("html_theme_options.y", "2"),
+            ("numfig_format.a.b", "x"),
+            ("foo.bar", "1"),
+            (".x", "1"),
+        ] {
+            assert_eq!(config.apply_override(key, value).unwrap(), None, "{key}");
+        }
+        assert!(!config.output.minify_html);
+        assert_eq!(config.theme.name, BuildConfig::default().theme.name);
+        assert_eq!(
+            config.conf_values["output"],
+            json!({ "minify_html": "true" })
+        );
+        assert_eq!(config.conf_values["theme"], json!({ "name": "furo" }));
+        assert_eq!(
+            config.conf_values["html_theme_options"],
+            json!({ "x": "1", "y": "2" })
+        );
+        assert_eq!(config.conf_values["foo"], json!({ "bar": "1" }));
+        assert_eq!(config.conf_values[""], json!({ "x": "1" }));
+        assert_eq!(config.numfig_format["a.b"], "x");
+        assert_eq!(config.numfig_format["figure"], "Fig. %s");
+
+        // Into the dict conf.py assigned.
+        let mut config = BuildConfig::default();
+        config
+            .conf_values
+            .insert("html_theme_options".to_string(), json!({ "y": 2 }));
+        config
+            .numfig_format
+            .insert("figure".to_string(), "F %s".to_string());
+        config
+            .conf_values
+            .insert("numfig_format".to_string(), json!({ "figure": "F %s" }));
+        for (key, value) in [
+            ("html_theme_options.x", "1"),
+            ("numfig_format.table", "T %s"),
+        ] {
+            assert_eq!(config.apply_override(key, value).unwrap(), None, "{key}");
+        }
+        assert_eq!(
+            config.conf_values["html_theme_options"],
+            json!({ "y": 2, "x": "1" })
+        );
+        assert_eq!(
+            config.numfig_format,
+            [
+                ("code-block", "Listing %s"),
+                ("figure", "F %s"),
+                ("section", "Section %s"),
+                ("table", "T %s"),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+        );
+    }
+
+    /// `-D source_suffix..md=markdown` adds `.md` to a `conf.py` dict, and
+    /// with no `conf.py` value makes the dict that replaces the default:
+    /// `{'.md': 'markdown'}` alone, whose root document `index.md` Sphinx
+    /// then cannot find. Probed (`S/t19b8b/out/dotted_suffix_*.out`).
+    #[test]
+    fn a_dotted_source_suffix_override_adds_one_suffix() {
+        let suffixes = |config: &BuildConfig| {
+            config
+                .source_suffix
+                .0
+                .iter()
+                .map(|(suffix, filetype)| format!("{suffix}={filetype}"))
+                .collect::<Vec<_>>()
+        };
+        let mut unset = BuildConfig::default();
+        assert_eq!(
+            unset
+                .apply_override("source_suffix..md", "markdown")
+                .unwrap(),
+            None
+        );
+        assert_eq!(suffixes(&unset), [".md=markdown"]);
+        assert_eq!(unset.source_suffix.first(), ".md");
+
+        let mut dict = BuildConfig::default();
+        dict.conf_values.insert(
+            "source_suffix".to_string(),
+            serde_json::json!({ ".rst": "restructuredtext" }),
+        );
+        for (key, value) in [
+            ("source_suffix..md", "markdown"),
+            ("source_suffix..txt", ""),
+        ] {
+            assert_eq!(dict.apply_override(key, value).unwrap(), None, "{key}");
+        }
+        assert_eq!(
+            suffixes(&dict),
+            [
+                ".rst=restructuredtext",
+                ".md=markdown",
+                ".txt=restructuredtext"
+            ]
+        );
+    }
+
+    /// A dotted `-D` over a `conf.py` value that is no dict is the
+    /// `TypeError` Sphinx 9.1.0's `Config.__init__` raises, before any
+    /// record: `'<type>' object does not support item assignment`, or a
+    /// list's own message. The first dotted override in command-line order
+    /// that meets one is the crash. Probed (`S/t19b8b/out/dotted.out`,
+    /// `out/dotted_float_conf.out`).
+    #[test]
+    fn a_dotted_override_over_a_value_that_is_no_dict_crashes() {
+        use serde_json::json;
+        let crash = |name: &str, value: serde_json::Value, tuple: bool| {
+            let mut config = BuildConfig::default();
+            config.conf_values.insert(name.to_string(), value);
+            if tuple {
+                config.discovery_types.insert("exclude_patterns", "tuple");
+            }
+            let overrides = [
+                ("project".to_string(), "x".to_string()),
+                (format!("{name}.x"), "1".to_string()),
+            ];
+            let crash = config
+                .override_crash(&overrides)
+                .map(|crash| crash.to_string());
+            let error = config
+                .apply_override(&overrides[1].0, "1")
+                .map_err(|error| error.to_string());
+            // `apply_override` alone, as a library caller would use it,
+            // refuses the override with the same text.
+            assert_eq!(error, crash.clone().map_or(Ok(None), Err), "{name}");
+            crash
+        };
+        let item = |type_name: &str| {
+            Some(format!(
+                "TypeError: '{type_name}' object does not support item assignment"
+            ))
+        };
+        assert_eq!(
+            crash("source_suffix", json!([".rst"]), false),
+            Some("TypeError: list indices must be integers or slices, not str".to_string())
+        );
+        assert_eq!(crash("source_suffix", json!(".rst"), false), item("str"));
+        assert_eq!(
+            crash("exclude_patterns", json!(["_build"]), true),
+            item("tuple")
+        );
+        assert_eq!(crash("html_logo", json!(null), false), item("NoneType"));
+        assert_eq!(crash("numfig_secnum_depth", json!(1), false), item("int"));
+        assert_eq!(crash("foo", json!(1.5), false), item("float"));
+        assert_eq!(crash("smartquotes", json!(true), false), item("bool"));
+        assert_eq!(crash("source_suffix", json!({ ".rst": "x" }), false), None);
+
+        let mut config = BuildConfig::default();
+        config
+            .conf_values
+            .insert("exclude_patterns".to_string(), json!(["_build"]));
+        config.conf_values.insert("project".to_string(), json!("P"));
+        let overrides = |keys: &[&str]| {
+            keys.iter()
+                .map(|key| (key.to_string(), "1".to_string()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            config.override_crash(&overrides(&["html_theme_options.x", "foo.y"])),
+            None
+        );
+        assert_eq!(
+            config
+                .override_crash(&overrides(&["foo.y", "project.x", "exclude_patterns.x"]))
+                .map(|crash| crash.to_string()),
+            item("str")
+        );
     }
 
     #[test]
@@ -2224,11 +2511,14 @@ output:
         assert_eq!(config, before);
         assert!(warning.unwrap().contains("unknown config value"));
 
-        // Unknown nested keys are dropped by the struct round-trip and
-        // reported the same way.
-        let warning = config.apply_override("output.bogus_knob", "1").unwrap();
+        // So is a section of this crate's own, whole, as Sphinx says of a
+        // name it does not know (`S/t19b8b/out/pos_plain_output.out`).
+        let warning = config.apply_override("output", "x").unwrap();
         assert_eq!(config, before);
-        assert!(warning.unwrap().contains("unknown config value"));
+        assert_eq!(
+            warning.as_deref(),
+            Some("unknown config value 'output' in override, ignoring")
+        );
     }
 
     #[test]
@@ -2273,13 +2563,64 @@ output:
             Some(&serde_json::Value::String("on".to_string()))
         );
 
-        // A whole-dict override warns and is ignored, like sphinx-build
+        // A whole-dict override warns and is ignored, in Sphinx's words,
+        // for every setting whose default is a dict, whether this crate
+        // types it or not (`S/t19b8b/out/pos2_*.out`).
         let before = config.clone();
-        let warning = config.apply_override("html_context", "x").unwrap();
-        assert_eq!(config, before);
-        assert!(warning
-            .unwrap()
-            .contains("cannot override dictionary config setting"));
+        for key in ["html_context", "html_theme_options", "numfig_format"] {
+            assert_eq!(
+                config.apply_override(key, "x").unwrap(),
+                Some(format!(
+                    "cannot override dictionary config setting '{key}', ignoring \
+                     (use '{key}.key=value' to set individual elements)"
+                )),
+                "{key}"
+            );
+            assert_eq!(config, before, "{key}");
+        }
+        // In the settings' registration order; `intersphinx_mapping` once
+        // the extension registers it, after the built-in ones.
+        assert_eq!(config.whole_dict_override_rank("numfig_format"), Some(2));
+        assert_eq!(config.whole_dict_override_rank("html_context"), Some(8));
+        config.extensions = Vec::new();
+        assert_eq!(config.whole_dict_override_rank("intersphinx_mapping"), None);
+        assert_eq!(config.whole_dict_override_rank("source_suffix"), None);
+        config.extensions = vec!["sphinx.ext.intersphinx".to_string()];
+        assert_eq!(
+            config.whole_dict_override_rank("intersphinx_mapping"),
+            Some(16)
+        );
+    }
+
+    /// `convert_overrides` gives a list setting `value.split(',')`
+    /// (`SP/sphinx/config.py:383-384`): no item trimmed, no empty one
+    /// dropped (`S/t19b8b/out/list_*.out`).
+    #[test]
+    fn a_list_override_is_split_at_every_comma() {
+        let mut config = BuildConfig::default();
+        let strings = |items: &[&str]| {
+            items
+                .iter()
+                .map(|item| item.to_string())
+                .collect::<Vec<_>>()
+        };
+        config.apply_override("include_patterns", "").unwrap();
+        assert_eq!(config.include_patterns, strings(&[""]));
+        config
+            .apply_override("exclude_patterns", "_build, drafts")
+            .unwrap();
+        assert_eq!(config.exclude_patterns, strings(&["_build", " drafts"]));
+        config
+            .apply_override("exclude_patterns", "drafts.rst,")
+            .unwrap();
+        assert_eq!(config.exclude_patterns, strings(&["drafts.rst", ""]));
+        config
+            .apply_override("suppress_warnings", "ref.ref, toc.not_readable")
+            .unwrap();
+        assert_eq!(
+            config.suppress_warnings,
+            strings(&["ref.ref", " toc.not_readable"])
+        );
     }
 
     /// Sphinx's `Config.__init__` puts a dotted `-D name.key=value` into
@@ -2919,9 +3260,12 @@ output:
         let ignored = config
             .apply_override("smartquotes_excludes", "html")
             .unwrap();
-        assert!(
-            ignored.is_some_and(|message| message
-                .starts_with("cannot override dictionary config setting 'smartquotes_excludes'")),
+        assert_eq!(
+            ignored.as_deref(),
+            Some(
+                "cannot override dictionary config setting 'smartquotes_excludes', ignoring \
+                 (use 'smartquotes_excludes.key=value' to set individual elements)"
+            ),
             "a whole dict is not overridden"
         );
         assert_eq!(config.smartquotes_excludes.builders, text("html,dummy"));

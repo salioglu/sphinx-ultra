@@ -474,10 +474,16 @@ fn configure(args: &RunArgs) -> Result<Configured> {
             .unwrap_or_else(|| args.source.clone()),
         (None, None) => args.source.clone(),
     };
-    // Sphinx runs conf.py's `setup(app)` before it logs anything about the
+    // Sphinx applies the dotted overrides as it makes its `Config`, before
+    // anything else: one over a `conf.py` value that is no dict crashes it
+    // there, with no record (decision 13).
+    // Then it runs conf.py's `setup(app)` before it logs anything about the
     // configuration: a statement there it crashes on ends the configuration
-    // with no record (decision 13), whatever the overrides.
-    if let Some(crash) = config.setup_crash() {
+    // with no record, whatever the overrides.
+    if let Some(crash) = config
+        .override_crash(&args.overrides)
+        .or_else(|| config.setup_crash())
+    {
         return Ok(Configured {
             config,
             confdir,
@@ -504,15 +510,26 @@ fn configure(args: &RunArgs) -> Result<Configured> {
     // `ConfigError` fails the configuration, but only once Sphinx reads
     // the value, after the `config-inited` handler that crashes it first
     // (S/t19b8a/specs/pair_inited_bad_bool.json).
+    // A whole-dict override's warning Sphinx logs where `config-inited` is
+    // emitted, after the unknown-override warnings, in the settings'
+    // registration order, once per setting
+    // (`BuildConfig::whole_dict_override_rank`).
     let mut records = Vec::new();
+    let mut dict_records = std::collections::BTreeMap::new();
     for (key, value) in &args.overrides {
         match config.apply_override(key, value) {
-            Ok(Some(message)) => records.push(config_record(message)),
+            Ok(Some(message)) => match config.whole_dict_override_rank(key) {
+                Some(rank) => {
+                    dict_records.insert(rank, message);
+                }
+                None => records.push(config_record(message)),
+            },
             Ok(None) => {}
             Err(_) if inited_crash.is_some() => {}
             Err(error) => return Err(error),
         }
     }
+    records.extend(dict_records.into_values().map(config_record));
     if let Some(crash) = inited_crash {
         return Ok(Configured {
             config,

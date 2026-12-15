@@ -7980,6 +7980,380 @@ fn conf_py_floats_with_a_signed_exponent_are_read() {
 }
 
 // ---------------------------------------------------------------------------
+// -D fidelity (wave 5a T19b8b)
+// ---------------------------------------------------------------------------
+
+/// Sphinx's `Config.__init__` files every dotted `-D name.entry=value` as
+/// `raw_config.setdefault(name, {})[entry] = value`, split at the first dot
+/// (`SP/sphinx/config.py:309-312`), with no warning, whatever the name, and
+/// the `.buildinfo` hash reads the raw configuration: these are the hashes
+/// Sphinx 9.1.0 writes for the same `conf.py` and command line, each build
+/// printing nothing. This crate's own sections (`output`, `theme`,
+/// `conf_values`) are out of `-D`'s reach, as Sphinx files them under a raw
+/// name it never reads (`S/t19b8b/cases_dotted.json`, `out/dotted.out`).
+#[test]
+fn a_dotted_override_hashes_as_sphinx_does() {
+    let default = "bc9d5af5c9b6d45a25e31a5ff598283a";
+    for (test, conf, defines, hash) in [
+        (
+            "t19b8b-d-numfig-dotted-entry",
+            "project = 'Fixture'\n",
+            &["numfig_format.a.b=x"][..],
+            default,
+        ),
+        (
+            "t19b8b-d-numfig-conf-dict",
+            "project = 'Fixture'\nnumfig_format = {'figure': 'F %s'}\n",
+            &["numfig_format.table=T %s"][..],
+            default,
+        ),
+        (
+            "t19b8b-d-output-section",
+            "project = 'Fixture'\n",
+            &["output.minify_html=true"][..],
+            default,
+        ),
+        (
+            "t19b8b-d-theme-section",
+            "project = 'Fixture'\n",
+            &["theme.name=furo"][..],
+            default,
+        ),
+        (
+            "t19b8b-d-conf-values-section",
+            "project = 'Fixture'\n",
+            &["conf_values.x=1"][..],
+            default,
+        ),
+        (
+            "t19b8b-d-unknown-name",
+            "project = 'Fixture'\n",
+            &["foo.bar=1"][..],
+            default,
+        ),
+        (
+            "t19b8b-d-unknown-name-conf-dict",
+            "project = 'Fixture'\nfoo = {'a': 1}\n",
+            &["foo.bar=1"][..],
+            default,
+        ),
+        (
+            "t19b8b-d-source-suffix-conf-dict",
+            "project = 'Fixture'\nsource_suffix = {'.rst': 'restructuredtext'}\n",
+            &["source_suffix..md=markdown"][..],
+            default,
+        ),
+    ] {
+        let extra: Vec<&str> = defines.iter().flat_map(|define| ["-D", define]).collect();
+        let out = quiet_build(test, conf, &extra);
+        assert_eq!(buildinfo_config_hash(&out), hash, "{test}");
+    }
+
+    // `html_theme_options`, which only the raw configuration holds here.
+    // Sphinx also warns `unsupported theme option 'x' given` for each entry
+    // alabaster does not know, which is the theme's, wave 5b's: the build
+    // here prints nothing, and only the hash is pinned.
+    for (test, conf, defines, hash) in [
+        (
+            "t19b8b-d-theme-options",
+            "project = 'Fixture'\n",
+            &["html_theme_options.x=1"][..],
+            "30e40e96a60ae2c93fa0b369833efffc",
+        ),
+        (
+            "t19b8b-d-theme-options-conf-dict",
+            "project = 'Fixture'\nhtml_theme_options = {'y': 2}\n",
+            &["html_theme_options.x=1"][..],
+            "783514e0a0aad882727fecbfbd177619",
+        ),
+        (
+            "t19b8b-d-theme-options-two",
+            "project = 'Fixture'\n",
+            &["html_theme_options.x=1", "html_theme_options.y=2"][..],
+            "783514e0a0aad882727fecbfbd177619",
+        ),
+    ] {
+        let src = temp_source(test, &[("conf.py", conf), ("index.rst", "Title\n=====\n")]);
+        let extra: Vec<&str> = defines.iter().flat_map(|define| ["-D", define]).collect();
+        let (result, _, out) = sphinx_build_warnings(test, &src, &extra);
+        assert!(result.status.success(), "{test}: {}", stderr_of(&result));
+        assert_eq!(buildinfo_config_hash(&out), hash, "{test}");
+    }
+}
+
+/// With no `conf.py` value, `-D source_suffix..md=markdown` makes the dict
+/// that replaces the default, `{'.md': 'markdown'}` alone, so Sphinx 9.1.0
+/// looks for the root document as `index.md` and stops
+/// (`S/t19b8b/out/dotted.out`, `suffix-none`, `suffix-none-rst`).
+#[test]
+fn a_dotted_source_suffix_override_replaces_the_default() {
+    for (test, define, root) in [
+        (
+            "t19b8b-d-source-suffix-unset",
+            "source_suffix..md=markdown",
+            "index.md",
+        ),
+        (
+            "t19b8b-d-source-suffix-unset-rst",
+            "source_suffix..txt=restructuredtext",
+            "index.txt",
+        ),
+    ] {
+        assert_eq!(
+            crash_stream(
+                test,
+                &[
+                    ("conf.py", "project = 'Fixture'\n"),
+                    ("index.rst", "Title\n=====\n")
+                ],
+                &[],
+                &["-D", define]
+            ),
+            root_document_error(&format!(
+                "(<SRCDIR>{}{root}). The master document must be within the source directory or \
+                 a subdirectory of it.",
+                std::path::MAIN_SEPARATOR
+            )),
+            "{test}"
+        );
+    }
+}
+
+/// A dotted `-D` over a `conf.py` value that is no dict crashes Sphinx
+/// 9.1.0's `Config.__init__` with a `TypeError` before anything else: no
+/// override warning, no configuration record, and before `conf.py`'s
+/// `setup()` and a `-D` bool Sphinx would reject (decision 13; the native
+/// subcommand has no `-D`). Probed (`S/t19b8b/specs/dotted/`,
+/// `out/dotted_*.out`, `out/dotted.out`).
+#[test]
+fn a_dotted_override_over_a_value_that_is_no_dict_exits_two() {
+    let index = ("index.rst", "Title\n=====\n");
+    let list = "TypeError: list indices must be integers or slices, not str";
+    let item = |type_name: &str| {
+        format!("TypeError: '{type_name}' object does not support item assignment")
+    };
+    for (test, conf, defines, exception) in [
+        (
+            "t19b8b-d-crash-suffix-list",
+            "project = 'Fixture'\nsource_suffix = ['.rst']\nsource_encoding = 'latin-1'\n",
+            &["nonexistent=1", "source_suffix..md=markdown"][..],
+            list.to_string(),
+        ),
+        (
+            "t19b8b-d-crash-suffix-str",
+            "project = 'Fixture'\nsource_suffix = '.rst'\n",
+            &["source_suffix..md=markdown"][..],
+            item("str"),
+        ),
+        (
+            "t19b8b-d-crash-exclude-list",
+            "project = 'Fixture'\nexclude_patterns = ['_build']\n",
+            &["exclude_patterns.x=1"][..],
+            list.to_string(),
+        ),
+        (
+            "t19b8b-d-crash-logo-none",
+            "project = 'Fixture'\nhtml_logo = None\n",
+            &["html_logo.x=1"][..],
+            item("NoneType"),
+        ),
+        (
+            "t19b8b-d-crash-unknown-float",
+            "project = 'Fixture'\nfoo = 1.5\n",
+            &["foo.x=1"][..],
+            item("float"),
+        ),
+        (
+            "t19b8b-d-crash-bad-bool-after",
+            "project = 'Fixture'\nsource_suffix = ['.rst']\n",
+            &["smartquotes=bogus", "source_suffix..md=markdown"][..],
+            list.to_string(),
+        ),
+        (
+            "t19b8b-d-crash-excludes-list",
+            "project = 'Fixture'\nsmartquotes_excludes = ['html']\n",
+            &["smartquotes_excludes.builders=x"][..],
+            list.to_string(),
+        ),
+        (
+            "t19b8b-d-crash-context-list",
+            "project = 'Fixture'\nhtml_context = [1]\n",
+            &["html_context.a=b"][..],
+            list.to_string(),
+        ),
+    ] {
+        let extra: Vec<&str> = defines.iter().flat_map(|define| ["-D", define]).collect();
+        assert_eq!(
+            crash_stream(test, &[("conf.py", conf), index], &[], &extra),
+            crash_report(None, &exception, None),
+            "{test}"
+        );
+    }
+    assert_eq!(
+        conf_crash_stream(
+            "t19b8b-d-crash-before-setup",
+            &[
+                (
+                    "conf.py",
+                    "project = 'Fixture'\nsource_suffix = ['.rst']\ndef setup(app):\n    \
+                     del app.config.rst_prolog\n"
+                ),
+                index
+            ],
+            &[],
+            &["-D", "source_suffix..md=markdown"]
+        ),
+        crash_report(None, list, None)
+    );
+}
+
+/// Sphinx 9.1.0 refuses a whole `-D` value for a dict setting with
+/// `cannot override dictionary config setting '<name>', ignoring (use
+/// '<name>.key=value' to set individual elements)` for every setting whose
+/// default is a dict, this crate's untyped `html_theme_options` too. It
+/// logs it at the value's first read, which is the `repr(config)` of the
+/// `config-inited` event: after the unknown-override warnings, in the
+/// settings' registration order, before the first handler's record.
+/// `-D output=x` names no setting Sphinx knows (`S/t19b8b/specs/pos2/`,
+/// `out/pos2_*.out`).
+#[test]
+fn a_whole_dict_override_warns_where_sphinx_does() {
+    let conf = "project = 'Fixture'\nsource_encoding = 'latin-1'\nhtml_logo = 'missing.png'\n\
+                maximum_signature_line_length = 'x'\nprimary_domain = 'nope'\n";
+    let src = temp_source(
+        "t19b8b-d-whole-dict-order",
+        &[
+            ("conf.py", conf),
+            ("index.rst", "Title\n=====\n\n.. nosuch::\n"),
+        ],
+    );
+    let (result, written, _) = sphinx_build_warnings(
+        "t19b8b-d-whole-dict-order",
+        &src,
+        &[
+            "-D",
+            "html_context=x",
+            "-D",
+            "nonexistent=1",
+            "-D",
+            "numfig_format=x",
+            "-D",
+            "smartquotes_excludes=y",
+            "-D",
+            "html_theme_options=z",
+        ],
+    );
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    let refused = |name: &str| {
+        format!(
+            "WARNING: cannot override dictionary config setting '{name}', ignoring \
+             (use '{name}.key=value' to set individual elements)\n"
+        )
+    };
+    assert_eq!(
+        srcdir_spelled(written.as_bytes(), &src),
+        format!(
+            "WARNING: unknown config value 'nonexistent' in override, ignoring\n{}{}{}{}\
+             WARNING: Support for source encodings other than UTF-8 is deprecated and will be \
+             removed in Sphinx 10. Please comment at \
+             https://github.com/sphinx-doc/sphinx/issues/13665 if this causes a problem.\n\
+             WARNING: logo file 'missing.png' does not exist\n\
+             WARNING: The config value `maximum_signature_line_length' has type `str'; expected \
+             `NoneType' or `int'.\n\
+             WARNING: primary_domain 'nope' not found, ignored.\n\
+             <SRCDIR>/index.rst:4: ERROR: Unknown directive type \"nosuch\".\n\n\
+             .. nosuch:: [docutils]\n",
+            refused("numfig_format"),
+            refused("smartquotes_excludes"),
+            refused("html_theme_options"),
+            refused("html_context"),
+        )
+    );
+
+    let plain = [
+        ("conf.py", "project = 'Fixture'\n"),
+        ("index.rst", "Title\n=====\n"),
+    ];
+    for (test, define, expected) in [
+        (
+            "t19b8b-d-whole-theme-options",
+            "html_theme_options=x",
+            refused("html_theme_options"),
+        ),
+        (
+            "t19b8b-d-whole-output",
+            "output=x",
+            "WARNING: unknown config value 'output' in override, ignoring\n".to_string(),
+        ),
+    ] {
+        let src = temp_source(test, &plain);
+        let (result, written, _) = sphinx_build_warnings(test, &src, &["-D", define]);
+        assert!(result.status.success(), "{test}: {}", stderr_of(&result));
+        assert_eq!(written, expected, "{test}");
+        assert_eq!(stderr_of(&result), expected, "{test}");
+    }
+}
+
+/// `convert_overrides` gives a list setting `value.split(',')`
+/// (`SP/sphinx/config.py:383-384`): an item keeps the space after a comma,
+/// so `-D exclude_patterns=_build, drafts.rst` excludes `' drafts.rst'`,
+/// which names no file, and `-D include_patterns=` is `['']`, which the
+/// root-document check names. Sphinx 9.1.0's streams
+/// (`S/t19b8b/specs/list/`, `out/list_*.out`).
+#[test]
+fn a_list_override_keeps_every_item_of_the_split() {
+    let conf = ("conf.py", "project = 'Fixture'\n");
+    let index = ("index.rst", "Title\n=====\n");
+    let src = temp_source(
+        "t19b8b-d-list-space",
+        &[conf, index, ("drafts.rst", "Drafts\n======\n")],
+    );
+    let (result, written, _) = sphinx_build_warnings(
+        "t19b8b-d-list-space",
+        &src,
+        &["-D", "exclude_patterns=_build, drafts.rst"],
+    );
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(
+        srcdir_spelled(written.as_bytes(), &src),
+        "<SRCDIR>/drafts.rst: WARNING: document isn't included in any toctree [toc.not_included]\n"
+    );
+
+    let src = temp_source(
+        "t19b8b-d-list-suppress-space",
+        &[
+            conf,
+            ("index.rst", "Title\n=====\n\n.. toctree::\n\n   missing\n"),
+        ],
+    );
+    let (result, written, _) = sphinx_build_warnings(
+        "t19b8b-d-list-suppress-space",
+        &src,
+        &["-D", "suppress_warnings=ref.ref, toc.not_readable"],
+    );
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(
+        srcdir_spelled(written.as_bytes(), &src),
+        "<SRCDIR>/index.rst:4: WARNING: toctree contains reference to nonexisting document \
+         'missing' [toc.not_readable]\n"
+    );
+
+    assert_eq!(
+        crash_stream(
+            "t19b8b-d-list-empty",
+            &[conf, index],
+            &[],
+            &["-D", "include_patterns="]
+        ),
+        root_document_error(&format!(
+            "(<SRCDIR>{}index.rst) because it is not included in the custom include_patterns = \
+             ['']. Ensure that a pattern in include_patterns matches the master document.",
+            std::path::MAIN_SEPARATOR
+        ))
+    );
+}
+
+// ---------------------------------------------------------------------------
 // rst_prolog and rst_epilog (wave 5a T17b)
 // ---------------------------------------------------------------------------
 
