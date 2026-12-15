@@ -5544,6 +5544,29 @@ impl BlockParser {
         self.state.log_warning(message, location);
     }
 
+    /// Keeps the document's first crash (decision 13): the Python
+    /// exception Sphinx 9.1.0 raises out of a construct at `location`,
+    /// after the records the parse has logged so far
+    /// ([`DocumentState::raise`]). The caller drops the construct, the
+    /// parse goes on, and the build fails with the crash.
+    fn raise_python_crash(
+        &mut self,
+        location: super::LogLocation,
+        exception: &'static str,
+        message: String,
+    ) {
+        let crash = super::SphinxCrash::python(exception, message, location);
+        self.state.raise(crash, 0, 0);
+    }
+
+    /// [`Self::raise_python_crash`] for an exception a helper returned
+    /// unlocated (`Err`, [`DocumentState::sphinx_make_id`]): it is raised
+    /// at `location`.
+    fn raise_relocated_crash(&mut self, location: super::LogLocation, crash: super::SphinxCrash) {
+        self.state
+            .raise(super::SphinxCrash { location, ..crash }, 0, 0);
+    }
+
     /// The document's role registries ([`super::ParseOnlyState::roles`]).
     fn role_table(&self) -> Arc<RoleTable> {
         self.state
@@ -5954,12 +5977,7 @@ impl BlockParser {
             // it no longer supports, out of the directive: Sphinx 9.1.0
             // crashes there (decision 13), as for the `index` role.
             if let Some(message) = super::roles::sphinx::removed_index_entry(line) {
-                let location = super::LogLocation::Node {
-                    source: input.span.source,
-                    line: input.lineno,
-                };
-                let crash = super::SphinxCrash::python("ValueError", message, location);
-                self.state.raise(crash, 0, 0);
+                self.raise_python_crash(directive_crash_location(&input), "ValueError", message);
                 return;
             }
             entries.extend(process_index_entry(line, &target_id));
@@ -6109,16 +6127,11 @@ impl BlockParser {
             .map(|(_, name, _)| name.chars().count())
             .max()
         else {
-            let location = super::LogLocation::Node {
-                source: input.span.source,
-                line: input.lineno,
-            };
-            let crash = super::SphinxCrash::python(
+            self.raise_python_crash(
+                directive_crash_location(&input),
                 "ValueError",
                 "max() iterable argument is empty".to_string(),
-                location,
             );
-            self.state.raise(crash, 0, 0);
             return;
         };
         let span = input.span;
@@ -6180,12 +6193,7 @@ impl BlockParser {
         {
             Ok(node_id) => node_id,
             Err(crash) => {
-                let location = super::LogLocation::Node {
-                    source: input.span.source,
-                    line: input.lineno,
-                };
-                self.state
-                    .raise(super::SphinxCrash { location, ..crash }, 0, 0);
+                self.raise_relocated_crash(directive_crash_location(input), crash);
                 return None;
             }
         };
@@ -6826,12 +6834,7 @@ impl BlockParser {
                     match self.state.sphinx_make_id(&prefix, optname) {
                         Ok(node_id) => signode.attrs.ids.push(node_id),
                         Err(crash) => {
-                            let location = super::LogLocation::Node {
-                                source: input.span.source,
-                                line,
-                            };
-                            self.state
-                                .raise(super::SphinxCrash { location, ..crash }, 0, 0);
+                            self.raise_relocated_crash(directive_crash_location(input), crash);
                             return;
                         }
                     }
@@ -7548,16 +7551,11 @@ impl BlockParser {
     /// (`KeyError`, decision 13), before the content is parsed.
     fn run_version_change(&mut self, input: DirectiveInput<'_>, out: &mut Vec<Node>) {
         let Some((type_name, label, lead_fmt)) = version_change_type(input.name) else {
-            let location = super::LogLocation::Node {
-                source: input.span.source,
-                line: input.lineno,
-            };
-            let crash = super::SphinxCrash::python(
+            self.raise_python_crash(
+                directive_crash_location(&input),
                 "KeyError",
                 crate::utils::py_repr_str(input.name),
-                location,
             );
-            self.state.raise(crash, 0, 0);
             return;
         };
         let version = &input.arguments[0];
@@ -9280,12 +9278,11 @@ impl BlockParser {
                 source: field.line.source,
                 line: field.line.lineno,
             };
-            let crash = super::SphinxCrash::python(
+            self.raise_python_crash(
+                location,
                 "IndexError",
                 "list index out of range".to_string(),
-                location,
             );
-            self.state.raise(crash, 0, 0);
             return None;
         };
         match extract_name_value(first) {
@@ -13783,6 +13780,15 @@ fn directive_loc(input: &DirectiveInput<'_>) -> DocLoc {
     DocLoc::at(input.span.source, input.lineno)
 }
 
+/// Where a directive that crashes Sphinx is (decision 13): its source and
+/// its own line.
+fn directive_crash_location(input: &DirectiveInput<'_>) -> super::LogLocation {
+    super::LogLocation::Node {
+        source: input.span.source,
+        line: input.lineno,
+    }
+}
+
 /// The std domain's `token_xrefs` (`SP/sphinx/domains/std/__init__.py:558-589`):
 /// `text` as Text around a `pending_xref` for each backquoted token
 /// ([`token_spans`]), holding a `literal` of its title classed `xref`. A
@@ -17304,6 +17310,49 @@ mod tests {
         let (name, _) = target_of("_ :").expect("`.. __ :` is anonymous");
         assert!(name.is_none());
         assert!(target_of("_  :").is_none());
+    }
+
+    /// The decision-13 helpers keep the document's first crash, located
+    /// where the caller says and keyed at the parse's `(0, 0)` with the seq
+    /// the next record would draw; a later crash changes nothing. A
+    /// relocated crash keeps its exception and message.
+    #[test]
+    fn the_crash_helpers_keep_the_first_crash_where_the_caller_locates_it() {
+        let at = |line| super::super::LogLocation::Node { source: 0, line };
+        let mut p = BlockParser::new("one", "<doc>", Default::default());
+        p.state.draw_seq();
+        p.raise_python_crash(at(3), "KeyError", "'X'".to_string());
+        p.raise_python_crash(at(5), "ValueError", "later".to_string());
+        let crash = p.state.crash.clone().expect("the first crash is kept");
+        assert_eq!(
+            (crash.exception, crash.message.as_str(), crash.location),
+            ("KeyError", "'X'", at(3))
+        );
+        assert_eq!(
+            crash.at,
+            crate::diagnostics::OrderKey {
+                priority: 0,
+                serial: 0,
+                seq: 1
+            }
+        );
+        assert_eq!(crash.category, None);
+
+        let mut p = BlockParser::new("one", "<doc>", Default::default());
+        let unlocated = super::super::SphinxCrash::python(
+            "TypeError",
+            "not enough arguments for format string".to_string(),
+            super::super::LogLocation::None,
+        );
+        p.raise_relocated_crash(at(7), unlocated.clone());
+        let crash = p.state.crash.clone().expect("the crash is kept");
+        assert_eq!(
+            crash,
+            super::super::SphinxCrash {
+                location: at(7),
+                ..unlocated
+            }
+        );
     }
 
     #[test]
