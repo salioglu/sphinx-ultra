@@ -532,12 +532,11 @@ mod tests {
                 LogLocation::None
             ))
         );
-        // The value of an attribute the number's string has is not
-        // modelled (`FormatError::NotModelled`, a divergence
+        // The value of an attribute the number's string has is not modelled
+        // (`FormatError::NotModelled`, a divergence
         // `docs/IMPLEMENTATION_STATUS.md` lists): the warning of the
-        // `KeyError` it stands in for, and `(N)`, where
-        // Sphinx 9.1.0 renders the bound method's text (probed: exit 0, no
-        // record).
+        // `KeyError` it stands in for, and `(N)`, where Sphinx 9.1.0
+        // renders the bound method's text (probed: exit 0, no record).
         assert_eq!(
             reference(false, config(true, ".", Some("{number.upper}"))),
             (

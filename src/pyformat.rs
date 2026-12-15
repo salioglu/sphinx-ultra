@@ -75,16 +75,15 @@ pub(crate) enum FormatError {
     /// Python goes on with and the port does not model (a divergence
     /// `docs/IMPLEMENTATION_STATUS.md` lists). Rendered without a spec, or
     /// after `!s`, `!r` or `!a` with a spec a `str` takes, it is read past,
-    /// as Python reads past it, and
-    /// the rest of the format raises what it raises; after a conversion it
-    /// is a `str`, whose spec raises what `str.__format__` raises whatever
-    /// the text. This is the outcome where the next step needs the value
-    /// itself (a lookup on it, a spec built from its text, or rendering it
-    /// with a spec and no conversion, whose outcome depends on its type),
-    /// or where the format otherwise completes. Carries the whole text of
-    /// the first field of the format that reaches such a value or builds
-    /// its spec from one, which the callers that catch `KeyError` report
-    /// as one.
+    /// as Python reads past it, and the rest of the format raises what it
+    /// raises; after a conversion it is a `str`, whose spec raises what
+    /// `str.__format__` raises whatever the text. This is the outcome where
+    /// the next step needs the value itself (a lookup on it, a spec built
+    /// from its text, or rendering it with a spec and no conversion, whose
+    /// outcome depends on its type), or where the format otherwise
+    /// completes. Carries the whole text of the first field of the format
+    /// that reaches such a value or builds its spec from one, which the
+    /// callers that catch `KeyError` report as one.
     NotModelled(String),
 }
 
@@ -1871,23 +1870,23 @@ mod tests {
     /// Not modelled (a divergence `docs/IMPLEMENTATION_STATUS.md` lists):
     /// the value of an attribute that the value has (`{number.upper}`,
     /// `{number.__class__}`), which Python goes on with, a bound method
-    /// mostly, whose text names its
-    /// address in memory. Rendered without a spec, or after `!s`, `!r` or
-    /// `!a` with a spec a `str` takes, the port reads on past it as Python
-    /// does, so that what the rest of the format raises, which does not
-    /// depend on that text, is raised: a later field's lookup, conversion,
-    /// spec and rendering, the parser's errors, a nested field of the spec.
-    /// After a conversion the value is a `str` whose text the port does not
-    /// know, and its spec raises what `str.__format__` raises whatever the
-    /// text: the spec's own errors, a type, sign, `z`, `#` or `=` a `str`
-    /// does not take, a width no allocation holds. The port stops at once
-    /// where the next step needs the value itself: a lookup on it, a spec
-    /// built from its text, or rendering it with a spec and no conversion,
-    /// whose outcome depends on the value's type. Each of those, and a
-    /// format that otherwise completes, is [`FormatError::NotModelled`]
-    /// with the whole text of the first field of the format that reaches
-    /// such a value or builds its spec from one. What CPython 3.12 gives
-    /// for each row not modelled is in the comment above it.
+    /// mostly, whose text names its address in memory. Rendered without a
+    /// spec, or after `!s`, `!r` or `!a` with a spec a `str` takes, the
+    /// port reads on past it as Python does, so that what the rest of the
+    /// format raises, which does not depend on that text, is raised: a
+    /// later field's lookup, conversion, spec and rendering, the parser's
+    /// errors, a nested field of the spec. After a conversion the value is
+    /// a `str` whose text the port does not know, and its spec raises what
+    /// `str.__format__` raises whatever the text: the spec's own errors, a
+    /// type, sign, `z`, `#` or `=` a `str` does not take, a width no
+    /// allocation holds. The port stops at once where the next step needs
+    /// the value itself: a lookup on it, a spec built from its text, or
+    /// rendering it with a spec and no conversion, whose outcome depends on
+    /// the value's type. Each of those, and a format that otherwise
+    /// completes, is [`FormatError::NotModelled`] with the whole text of
+    /// the first field of the format that reaches such a value or builds
+    /// its spec from one. What CPython 3.12 gives for each row not modelled
+    /// is in the comment above it.
     //
     // oracle (CPython 3.12, the locked core profile): each title below
     //   `.format(number='1', name='Cap')`, and each URL

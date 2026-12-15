@@ -359,17 +359,16 @@ fn manpage_info(manpage: &str) -> (String, String, Option<String>) {
 }
 
 /// `manpages_url.format_map(info)`, Python's own `str.format_map`
-/// ([`pyformat::format_map`]) over the page's `path`, `page` and
-/// `section`, which is `None` when the target names no section. Whatever
-/// it raises, a `KeyError` for a field that names no key among them, a
-/// `ValueError` for a positional field, a format it cannot read or a spec
-/// it does not know, a `TypeError` for a spec on `None`, `Manpage.run`
-/// does not catch: Sphinx 9.1.0 crashes at parse time (decision 13), where
-/// the role is. A field that looks up an attribute its value has
-/// (`{page.upper}`) is not modelled (a divergence
-/// `docs/IMPLEMENTATION_STATUS.md` lists): Sphinx formats the attribute's
-/// text, a bound method's, which names its address in memory, and reads on.
-/// The port reads on past such a value rendered
+/// ([`pyformat::format_map`]) over the page's `path`, `page` and `section`,
+/// which is `None` when the target names no section. Whatever it raises, a
+/// `KeyError` for a field that names no key among them, a `ValueError` for
+/// a positional field, a format it cannot read or a spec it does not know,
+/// a `TypeError` for a spec on `None`, `Manpage.run` does not catch: Sphinx
+/// 9.1.0 crashes at parse time (decision 13), where the role is. A field
+/// that looks up an attribute its value has (`{page.upper}`) is not
+/// modelled (a divergence `docs/IMPLEMENTATION_STATUS.md` lists): Sphinx
+/// formats the attribute's text, a bound method's, which names its address
+/// in memory, and reads on. The port reads on past such a value rendered
 /// without a spec, or after `!s`, `!r` or `!a` with a spec a `str` takes,
 /// so a later field still raises what it raises
 /// ([`FormatError::NotModelled`]). Where the format completes, or stops at

@@ -721,9 +721,8 @@ fn external_default_role_matches_sphinx() {
 /// Not modelled (a divergence `docs/IMPLEMENTATION_STATUS.md` lists): a
 /// `manpages_url` field that looks up an attribute its value has
 /// (`{page.upper}`), which Sphinx 9.1.0 formats as the attribute's text,
-/// here a bound method's, which names its
-/// address in memory. The reference keeps `manpages_url` as written, with
-/// no record and no crash.
+/// here a bound method's, which names its address in memory. The reference
+/// keeps `manpages_url` as written, with no record and no crash.
 #[test]
 fn manpages_url_on_an_attribute_value_is_kept_as_written() {
     let config = ReadConfig {
