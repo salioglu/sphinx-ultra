@@ -590,18 +590,27 @@ impl<'a> Inliner<'a> {
     /// underscores BEFORE the end-suffix check (phrase refs, substitution
     /// refs: the underscores are part of the end-string pattern). Returns
     /// (end_index, underscore_count).
+    ///
+    /// Lookbehind: no whitespace or `\x00` before the end char
+    /// (`non_whitespace_escape_before`), except that with
+    /// `escaped_whitespace_ok` one escaped — itself preceded by `\x00`,
+    /// within the text after the start-string, which is what docutils
+    /// searches — may stand there (`non_unescaped_whitespace_escape_before`,
+    /// `states.py:781`, the interpreted-text and phrase-reference end).
     fn find_end_with_underscores(
         &self,
         from: usize,
         end_char: char,
         max_underscores: usize,
+        escaped_whitespace_ok: bool,
     ) -> Option<(usize, usize)> {
         let n = self.chars.len();
         let mut i = from + 1;
         while i < n {
             if self.chars[i] == end_char {
                 let prev = self.chars[i - 1];
-                if !crate::utils::py_isspace(prev) && prev != NULL {
+                let escaped = escaped_whitespace_ok && i - 1 > from && self.chars[i - 2] == NULL;
+                if escaped || (!crate::utils::py_isspace(prev) && prev != NULL) {
                     let mut after = i + 1;
                     let mut u = 0usize;
                     while u < max_underscores && self.chars.get(after) == Some(&'_') {
@@ -654,7 +663,7 @@ impl<'a> Inliner<'a> {
         // Detect a `:name:` role prefix ending exactly at `i`.
         let prefix_role = self.role_prefix_before(i);
         let content_from = i + 1;
-        let (end, underscores) = match self.find_end_with_underscores(content_from, '`', 2) {
+        let (end, underscores) = match self.find_end_with_underscores(content_from, '`', 2, true) {
             Some(r) => r,
             None => {
                 self.emit_problematic("`", "interpreted text or phrase reference");
@@ -1339,7 +1348,7 @@ impl<'a> Inliner<'a> {
     /// `|sub|`, `|sub|_`, `|sub|__` substitution references.
     fn substitution_ref(&mut self, i: usize) -> usize {
         let content_from = i + 1;
-        let (end, underscores) = match self.find_end_with_underscores(content_from, '|', 2) {
+        let (end, underscores) = match self.find_end_with_underscores(content_from, '|', 2, false) {
             Some(r) => r,
             None => {
                 self.emit_problematic("|", "substitution_reference");
@@ -1823,6 +1832,42 @@ mod tests {
         let (nodes, _) = pi("``a\\*b``");
         assert_eq!(nodes[0].kind, kinds::LITERAL);
         assert_eq!(nodes[0].astext(), "a\\*b");
+    }
+
+    /// Interpreted text and phrase references end at a backquote that an
+    /// ESCAPED whitespace may precede (`non_unescaped_whitespace_escape_before`,
+    /// `states.py:781`, searched over the text after the start-string); an
+    /// unescaped whitespace may not, and a substitution reference keeps
+    /// the strict rule (`non_whitespace_escape_before`).
+    //
+    // oracle: docutils 0.22.4's parse layer
+    //   (S/t19b5a/escaped_ws_probe.py, escaped_ws_probe.out).
+    #[test]
+    fn escaped_whitespace_may_close_interpreted_text() {
+        let shape = |text: &str| {
+            let (nodes, msgs) = pi(text);
+            let nodes: Vec<(&str, String)> = nodes
+                .iter()
+                .map(|node| (node.kind, node.astext()))
+                .collect();
+            (nodes, msgs.len())
+        };
+        let title = |text: &str| (vec![("title_reference", text.to_string())], 0);
+        assert_eq!(shape("`\\ `"), title(""));
+        assert_eq!(shape("`a\\ `"), title("a"));
+        assert_eq!(shape("`\\\n`"), title(""));
+        let (nodes, msgs) = pi(":title-reference:`b\\  `");
+        assert_eq!(nodes[1].kind, kinds::PROBLEMATIC);
+        assert_eq!(
+            msgs[0].children[0].astext(),
+            "Inline interpreted text or phrase reference start-string without end-string."
+        );
+        let (nodes, msgs) = pi("|a\\ |");
+        assert_eq!(nodes[0].kind, kinds::PROBLEMATIC);
+        assert_eq!(
+            msgs[0].children[0].astext(),
+            "Inline substitution_reference start-string without end-string."
+        );
     }
 
     #[test]
