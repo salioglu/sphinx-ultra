@@ -1123,10 +1123,10 @@ impl SphinxBuilder {
         // `:428-430`), where intersphinx loads its inventories. Its crash
         // ([`Self::discovery_crash`]) and its records come first
         // ([`Self::set_up`]). A failure there leaves Sphinx's pickled
-        // environment as it was:
-        // what a configuration change's wipe replaced is put back
-        // ([`BuildCache::restore_superseded`]), and `-E` empties the cache
-        // directory only past it ([`Self::fresh_env`]).
+        // environment as it was: what a configuration change's wipe
+        // replaced is put back ([`BuildCache::restore_superseded`]), and
+        // `-E` empties the cache directory only past it
+        // ([`Self::fresh_env`]).
         let setup = match self.set_up() {
             Ok(setup) => setup,
             Err(error) => {
@@ -1376,10 +1376,9 @@ impl SphinxBuilder {
     /// exclude pattern, custom include patterns none of which matches (an
     /// empty list included, named by their repr,
     /// [`Self::include_patterns_repr`]), otherwise the generic one. Of
-    /// discovery's
-    /// exclude patterns, only those two lists are named: a root that
-    /// discovery leaves out because it lies under `templates_path` or an
-    /// HTML asset path gets the generic message, as in Sphinx. A pattern
+    /// discovery's exclude patterns, only those two lists are named: a root
+    /// that discovery leaves out because it lies under `templates_path` or
+    /// an HTML asset path gets the generic message, as in Sphinx. A pattern
     /// only a relative path matches (`index.rst`) leads to the generic
     /// message, as in Sphinx.
     fn check_root_document(&self, files: &[PathBuf]) -> Result<(), SphinxCrash> {
