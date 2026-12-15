@@ -10456,7 +10456,9 @@ fn an_unreadable_directory_is_skipped_as_os_walk_skips_it() {
 //
 // oracle: Sphinx 9.1.0, S/t19b6/specs/failed.json, failed_E.json and
 //   l_tmpl_None_again.json (S/t19b6/out/base/failed.out, failed_E.out,
-//   S/t19b6/out/loaded/l_tmpl_None_again.out).
+//   S/t19b6/out/loaded/l_tmpl_None_again.out); the build after the
+//   builder init crash: S/t19b6/fix1/init_crash_reread.json (.out, step 5);
+//   the -E crash undone: S/t19b6/fix1/E_crash_undone.json (.out, steps 1-5).
 #[test]
 fn a_failed_build_leaves_the_next_one_fresh() {
     let b_record = "<SRCDIR>/b.rst:4: WARNING: Inline emphasis start-string without end-string. \
@@ -10557,6 +10559,13 @@ fn a_failed_build_leaves_the_next_one_fresh() {
         (Some(2), format!("{tuple_warning}{concat}")),
         "-E discovery crash"
     );
+    // The documents and doctrees stay too: with the configuration put
+    // back, nothing is re-read.
+    assert_eq!(
+        build("", &[]),
+        (Some(0), warm.clone()),
+        "-E discovery crash undone"
+    );
     assert_eq!(
         build("exclude_patterns = ('_build',)\n", &[]),
         (Some(2), format!("{tuple_warning}{T19B6_INVENTORY}{concat}")),
@@ -10564,9 +10573,10 @@ fn a_failed_build_leaves_the_next_one_fresh() {
     );
     assert_eq!(build("", &[]), (Some(0), fresh.clone()), "fixed again");
     // The HTML builder's `init()` crash, before `builder-inited`: the
-    // environment stays, and so does the configuration it was built
-    // under, so the next builds load it and find the configuration
-    // changed.
+    // environment and the doctrees stay, and so does the configuration
+    // they were built under, so the next builds load them and find the
+    // configuration changed; the build with that configuration put back
+    // finds nothing to re-read.
     let none_warning =
         "WARNING: The config value `templates_path' has type `NoneType'; expected `list'.\n";
     let init_crash = format!(
@@ -10586,7 +10596,7 @@ fn a_failed_build_leaves_the_next_one_fresh() {
     }
     assert_eq!(
         build("", &[]),
-        (Some(0), format!("{warm}{b_record}")),
+        (Some(0), warm.clone()),
         "after the builder init crash"
     );
     // A document of a file type this crate cannot read.

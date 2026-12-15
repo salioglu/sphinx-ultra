@@ -794,7 +794,7 @@ impl SphinxBuilder {
         // see [`config_fingerprint`].
         let config_fingerprint = config_fingerprint(&config)?;
         // Whether Sphinx's environment would be fresh, decided as Sphinx
-        // decides it and before the fingerprint wipe below: fresh when
+        // decides it and before the fingerprint check below: fresh when
         // there is no environment to load, or it cannot be loaded or has
         // another version (`_init_env`, `_load_existing_env`,
         // `SP/sphinx/application.py:388-410`). A configuration change is
@@ -808,10 +808,11 @@ impl SphinxBuilder {
             &config_fingerprint,
         )?;
 
-        // Reuse the environment unless the fingerprint-wipe check above
-        // discarded it (BuildCache::new empties the directory when the
-        // config changed); a first build or an incompatible/corrupt
-        // env.bin both fall back to a fresh, empty environment.
+        // Reuse the environment unless the fingerprint check above found
+        // the configuration changed (the build empties the directory once
+        // past the set-up, [`BuildCache::commit_configuration`]); a first
+        // build or an incompatible/corrupt env.bin both fall back to a
+        // fresh, empty environment.
         let env = match loaded {
             Some(env) if !cache.config_changed() => env,
             _ => BuildEnvironment::default(),
@@ -1123,18 +1124,11 @@ impl SphinxBuilder {
         // `:428-430`), where intersphinx loads its inventories. Its crash
         // ([`Self::discovery_crash`]) and its records come first
         // ([`Self::set_up`]). A failure there leaves Sphinx's pickled
-        // environment as it was: what a configuration change's wipe
-        // replaced is put back ([`BuildCache::restore_superseded`]), and
-        // `-E` empties the cache directory only past it
-        // ([`Self::fresh_env`]).
-        let setup = match self.set_up() {
-            Ok(setup) => setup,
-            Err(error) => {
-                self.cache.restore_superseded();
-                return Err(error);
-            }
-        };
-        self.cache.release_superseded();
+        // environment and doctrees as they were: a configuration change
+        // ([`BuildCache::commit_configuration`]) and `-E`
+        // ([`Self::fresh_env`]) empty the cache directory only past it.
+        let setup = self.set_up()?;
+        self.cache.commit_configuration()?;
 
         // Sphinx's `build()`: on any exception in it Sphinx unlinks its
         // pickled environment (`SP/sphinx/application.py:445-451`), so the
