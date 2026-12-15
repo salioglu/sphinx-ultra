@@ -434,7 +434,7 @@ fn fetch_inventory_group(
             if let Some(mtime) = file_mtime(cache_path) {
                 if mtime >= cache_time {
                     match std::fs::read(cache_path)
-                        .map_err(|e| read_failure(&inv_location, &e))
+                        .map_err(|e| read_failure(&inv_location, cache_path, &e))
                         .and_then(|raw| load_inventory(&raw, &link_uri))
                     {
                         Ok(inventory) => {
@@ -464,8 +464,11 @@ fn fetch_inventory_group(
                     }
                 })
         } else {
-            let path = request.srcdir.join(&inv_location);
-            std::fs::read(&path).map_err(|e| read_failure(&inv_location, &e))
+            // `srcdir / inv_location`: pathlib drops `.` components and
+            // repeated separators, and `str()` of the path is what the
+            // error names.
+            let path: PathBuf = request.srcdir.join(&inv_location).components().collect();
+            std::fs::read(&path).map_err(|e| read_failure(&inv_location, &path, &e))
         };
 
         match fetched.and_then(|raw| load_inventory(&raw, &link_uri)) {
@@ -509,13 +512,12 @@ fn load_inventory(raw: &[u8], target_uri: &str) -> Result<Inventory, String> {
     })
 }
 
-/// `_fetch_inventory_file`'s error rewrite (`_load.py:428-435`).
-///
-/// The `%s: %s` halves are Python's exception class *name* and `str(err)`,
-/// which have no exact Rust equivalent; the class name is mapped from the
-/// I/O error kind and the message is Rust's. The first `%r` — the inventory
-/// location, which is what makes the message useful — is exact.
-fn read_failure(inv_location: &str, err: &std::io::Error) -> String {
+/// `_fetch_inventory_file`'s error rewrite (`_load.py:424-436`):
+/// `'intersphinx inventory %r not readable due to %s: %s'` with the
+/// location, the exception's class name and `str(err)` of the failed
+/// `open(path)`. The class name is mapped from the I/O error kind, and
+/// `str(err)` is [`python_open_error`].
+fn read_failure(inv_location: &str, path: &Path, err: &std::io::Error) -> String {
     let class = match err.kind() {
         std::io::ErrorKind::NotFound => "FileNotFoundError",
         std::io::ErrorKind::PermissionDenied => "PermissionError",
@@ -523,9 +525,50 @@ fn read_failure(inv_location: &str, err: &std::io::Error) -> String {
         _ => "OSError",
     };
     format!(
-        "intersphinx inventory {} not readable due to {class}: {err}",
-        py_repr_str(inv_location)
+        "intersphinx inventory {} not readable due to {class}: {}",
+        py_repr_str(inv_location),
+        python_open_error(path, err)
     )
+}
+
+/// `str(err)` of the `OSError` Python's `open(path)` raises:
+/// `[Errno N] <strerror>: <repr of the path>`. The path's repr is the same
+/// code on every platform; on Windows it doubles the separators. An error
+/// with no errno keeps Rust's text.
+fn python_open_error(path: &Path, err: &std::io::Error) -> String {
+    match errno_and_strerror(err) {
+        Some((errno, strerror)) => format!(
+            "[Errno {errno}] {strerror}: {}",
+            py_repr_str(&path.to_string_lossy())
+        ),
+        None => err.to_string(),
+    }
+}
+
+/// The errno and its `strerror` text. On Unix, Rust's OS error is the
+/// errno, and its text is the C library's `strerror` (Python's text) plus
+/// ` (os error N)`.
+#[cfg(unix)]
+fn errno_and_strerror(err: &std::io::Error) -> Option<(i32, String)> {
+    let errno = err.raw_os_error()?;
+    let text = err.to_string();
+    let strerror = text
+        .strip_suffix(&format!(" (os error {errno})"))
+        .unwrap_or(&text);
+    Some((errno, strerror.to_string()))
+}
+
+/// The errno and its `strerror` text. On Windows, Rust's OS error is a
+/// Win32 code; Python's `open` goes through the C runtime, which reports
+/// `ENOENT` for a missing file and `EACCES` for a directory or a denied
+/// file.
+#[cfg(not(unix))]
+fn errno_and_strerror(err: &std::io::Error) -> Option<(i32, String)> {
+    match err.kind() {
+        std::io::ErrorKind::NotFound => Some((2, "No such file or directory".to_string())),
+        std::io::ErrorKind::PermissionDenied => Some((13, "Permission denied".to_string())),
+        _ => None,
+    }
 }
 
 /// `_fetch_inventory_url`'s error rewrite (`_load.py:401-408`). Sphinx

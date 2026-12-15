@@ -392,6 +392,131 @@ fn a_failing_location_falls_through_to_the_next_one() {
     );
 }
 
+/// A local inventory that cannot be opened reads as Python's `str(err)` of
+/// the failed `open(srcdir / inv_location)`: `[Errno N] <strerror>:
+/// <repr of the path>`, the path joined as pathlib joins it (no `.`
+/// component, the platform's separator). Sphinx 9.1.0, probed:
+/// the WARNING when every location fails (`S/t19b5b/base/missing_only.out`,
+/// `missing_two.out`, `missing_dot.out`, `missing_dir.out`), the INFO when
+/// another location works (`S/t19b5b/base/missing_alt.info.out`).
+#[test]
+fn a_missing_local_inventory_reads_like_pythons_file_not_found_error() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    std::fs::write(
+        tmp.path().join("good.inv"),
+        fixture_bytes("std_objects_and_docs.inv"),
+    )
+    .unwrap();
+    let not_found = |location: &str, path: &Path| {
+        format!(
+            "intersphinx inventory {} not readable due to FileNotFoundError: \
+             [Errno 2] No such file or directory: {}",
+            py_repr_str(location),
+            py_repr_str(&path.to_string_lossy())
+        )
+    };
+    let all_failed = "failed to reach any of the inventories with the following issues:\n";
+
+    let outcome = load(
+        &mapping(&[(
+            "python",
+            "https://docs.example.invalid/",
+            &[Some("python.inv")],
+        )]),
+        tmp.path(),
+        &NoNetwork,
+    );
+    assert_eq!(
+        outcome.warnings,
+        vec![format!(
+            "{all_failed}{}",
+            not_found("python.inv", &tmp.path().join("python.inv"))
+        )]
+    );
+
+    let outcome = load(
+        &mapping(&[(
+            "python",
+            "https://docs.example.invalid/",
+            &[Some("python.inv"), Some("sub/other.inv")],
+        )]),
+        tmp.path(),
+        &NoNetwork,
+    );
+    assert_eq!(
+        outcome.warnings,
+        vec![format!(
+            "{all_failed}{}\n{}",
+            not_found("python.inv", &tmp.path().join("python.inv")),
+            not_found("sub/other.inv", &tmp.path().join("sub").join("other.inv"))
+        )]
+    );
+
+    let outcome = load(
+        &mapping(&[(
+            "python",
+            "https://docs.example.invalid/",
+            &[Some("./python.inv")],
+        )]),
+        tmp.path(),
+        &NoNetwork,
+    );
+    assert_eq!(
+        outcome.warnings,
+        vec![format!(
+            "{all_failed}{}",
+            not_found("./python.inv", &tmp.path().join("python.inv"))
+        )],
+        "pathlib drops the `.` component"
+    );
+
+    let outcome = load(
+        &mapping(&[(
+            "python",
+            "https://docs.example.invalid/",
+            &[Some("python.inv"), Some("good.inv")],
+        )]),
+        tmp.path(),
+        &NoNetwork,
+    );
+    assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
+    assert_eq!(
+        outcome.infos,
+        vec![
+            "loading intersphinx inventory 'python' from python.inv ...".to_string(),
+            "loading intersphinx inventory 'python' from good.inv ...".to_string(),
+            "encountered some issues with some of the inventories, \
+             but they had working alternatives:"
+                .to_string(),
+            not_found("python.inv", &tmp.path().join("python.inv")),
+        ]
+    );
+}
+
+/// A directory where the inventory should be: Python's `IsADirectoryError`
+/// text, probed on macOS (`S/t19b5b/base/missing_dir.out`). On Windows
+/// `open` fails with a `PermissionError` instead, so the row is Unix-only.
+#[cfg(unix)]
+#[test]
+fn a_directory_for_a_local_inventory_reads_like_pythons_is_a_directory_error() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    std::fs::create_dir(tmp.path().join("sub")).unwrap();
+    let outcome = load(
+        &mapping(&[("python", "https://docs.example.invalid/", &[Some("sub")])]),
+        tmp.path(),
+        &NoNetwork,
+    );
+    assert_eq!(
+        outcome.warnings,
+        vec![format!(
+            "failed to reach any of the inventories with the following issues:\n\
+             intersphinx inventory 'sub' not readable due to IsADirectoryError: \
+             [Errno 21] Is a directory: {}",
+            py_repr_str(&tmp.path().join("sub").to_string_lossy())
+        )]
+    );
+}
+
 #[test]
 fn every_location_failing_is_one_warning_listing_all_of_them() {
     let tmp = tempfile::TempDir::new().unwrap();

@@ -6049,6 +6049,55 @@ fn a_retried_ref_miss_names_the_stripped_target() {
     }
 }
 
+/// A local inventory that is missing, with no other location to fall back
+/// on: one location-less WARNING whose last line is Python's `str(err)` of
+/// the failed `open(srcdir / 'python.inv')`, with the path's repr. Sphinx
+/// 9.1.0's stream, probed (`S/t19b5b/specs/missing_only.json`,
+/// `S/t19b5b/base/missing_only.out`). The `-w` file is read as written,
+/// not through [`srcdir_spelled`]: on Windows the repr doubles every
+/// backslash, so the expectation spells the canonical path's repr itself,
+/// with the same code on every platform.
+#[test]
+fn a_missing_local_inventory_warns_with_pythons_file_not_found_text() {
+    let test = "t19b5b-missing-local-inventory";
+    let src = temp_source(
+        test,
+        &[
+            (
+                "conf.py",
+                "extensions = ['sphinx.ext.intersphinx']\n\
+                 intersphinx_mapping = \
+                 {'python': ('https://docs.example.invalid/', ('python.inv',))}\n",
+            ),
+            ("index.rst", "Title\n=====\n\nText.\n"),
+        ],
+    );
+    let out = out_dir(test);
+    let log = out.with_extension("w");
+    let _ = std::fs::remove_file(&log);
+    let result = sphinx_build(&[
+        src.to_str().unwrap(),
+        out.to_str().unwrap(),
+        "-q",
+        "-w",
+        log.to_str().unwrap(),
+    ]);
+    assert!(result.status.success(), "stderr: {}", stderr_of(&result));
+    let missing = sphinx_ultra::utils::canonicalize_simplified(&src)
+        .unwrap()
+        .join("python.inv");
+    // Python's repr of the path: quoted, each backslash doubled.
+    let repr = format!("'{}'", missing.display().to_string().replace('\\', r"\\"));
+    assert_eq!(
+        String::from_utf8(std::fs::read(&log).unwrap()).unwrap(),
+        format!(
+            "WARNING: failed to reach any of the inventories with the following issues:\n\
+             intersphinx inventory 'python.inv' not readable due to FileNotFoundError: \
+             [Errno 2] No such file or directory: {repr}\n"
+        )
+    );
+}
+
 /// The report a build that Sphinx 9.1.0 crashes on ends its warning stream
 /// with (decision 13, `SphinxCrash::report`): the category line of one of
 /// Sphinx's own errors, the exception, and where the input is, when the
