@@ -3435,7 +3435,16 @@ struct PyLiteralParser {
     /// the order the literal first wrote them (Python keeps a repeated
     /// key where it first stood).
     outer_dict_keys: Option<Vec<String>>,
+    /// How many parentheses, brackets and braces the parse is inside of
+    /// ([`MAX_LITERAL_NESTING`]).
+    nesting: usize,
 }
+
+/// CPython's tokenizer reads no more than 200 nested parentheses, brackets
+/// and braces (`MAXLEVEL`, `too many nested parentheses`): a deeper literal
+/// is a value this reader cannot evaluate, never a recursion that
+/// overflows the stack.
+const MAX_LITERAL_NESTING: usize = 200;
 
 /// What a string literal's prefix makes it.
 #[derive(Clone, Copy)]
@@ -3459,7 +3468,23 @@ impl PyLiteralParser {
             type_name: "NoneType",
             dict_depth: 0,
             outer_dict_keys: None,
+            nesting: 0,
         }
+    }
+
+    /// Runs `parse` one bracket deeper, or fails past
+    /// [`MAX_LITERAL_NESTING`].
+    fn nested<T>(
+        &mut self,
+        parse: impl FnOnce(&mut Self) -> std::result::Result<T, String>,
+    ) -> std::result::Result<T, String> {
+        if self.nesting >= MAX_LITERAL_NESTING {
+            return Err("too many nested parentheses".to_string());
+        }
+        self.nesting += 1;
+        let result = parse(self);
+        self.nesting -= 1;
+        result
     }
 
     fn peek(&self) -> Option<char> {
@@ -3491,7 +3516,7 @@ impl PyLiteralParser {
         }
         let value = match self.peek() {
             Some('[') => {
-                let value = self.parse_sequence('[', ']');
+                let value = self.nested(|p| p.parse_sequence('[', ']'));
                 self.type_name = "list";
                 value
             }
@@ -3499,7 +3524,7 @@ impl PyLiteralParser {
                 // Python: `(x)` is grouping, `(x,)` / `(x, y)` is a tuple.
                 // Either way an array (or the inner value) serves config
                 // needs; the type is the inner value's, or `tuple`.
-                let value = self.parse_sequence('(', ')')?;
+                let value = self.nested(|p| p.parse_sequence('(', ')'))?;
                 match value {
                     serde_json::Value::Array(items) if items.len() == 1 && !self.saw_comma => {
                         return Ok(items.into_iter().next().unwrap());
@@ -3511,7 +3536,7 @@ impl PyLiteralParser {
                 }
             }
             Some('{') => {
-                let value = self.parse_dict();
+                let value = self.nested(Self::parse_dict);
                 self.type_name = "dict";
                 value
             }
@@ -5629,6 +5654,30 @@ e = 'esc\n'
                 (&config.rst_prolog, &config.rst_epilog),
                 (&None, &None),
                 "{content}"
+            );
+        }
+    }
+
+    /// CPython reads no more than 200 nested parentheses, brackets and
+    /// braces (Sphinx 9.1.0 stops with `too many nested parentheses` at
+    /// 201, scratch tfinal/fix1/item4/deep_201.out): 200 levels read, 201
+    /// and 4,000 are a value the reader cannot evaluate, never a stack
+    /// overflow.
+    #[test]
+    fn literal_nesting_stops_past_two_hundred_levels() {
+        for (open, close, inner) in [("(", ",)", "1"), ("[", "]", "1"), ("{'k': ", "}", "1")] {
+            let nest =
+                |depth: usize| format!("{}{inner}{}", open.repeat(depth), close.repeat(depth));
+            assert!(parse_python_literal(&nest(200)).is_ok(), "{open} 200");
+            assert_eq!(
+                parse_python_literal(&nest(201)),
+                Err("too many nested parentheses".to_string()),
+                "{open} 201"
+            );
+            assert_eq!(
+                parse_python_literal(&nest(4000)),
+                Err("too many nested parentheses".to_string()),
+                "{open} 4000"
             );
         }
     }
