@@ -861,6 +861,7 @@ mod tests {
             settings.smartquotes,
             Some(SmartQuotesSettings {
                 actions: smartquotes::educate::Actions::parse("qe"),
+                crash: None,
             })
         );
         let unset = BuildConfig {
@@ -883,6 +884,7 @@ mod tests {
             smartquotes_excludes: crate::config::SmartquotesExcludes {
                 languages: crate::config::ExcludedNames::default(),
                 builders: crate::config::ExcludedNames::Names(vec!["dummy".to_string()]),
+                not_a_dict: None,
             },
             ..BuildConfig::default()
         };

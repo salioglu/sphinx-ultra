@@ -8353,6 +8353,108 @@ fn a_list_override_keeps_every_item_of_the_split() {
     );
 }
 
+/// Sphinx 9.1.0's `SphinxSmartQuotes.is_available` crashes on a
+/// `smartquotes_excludes` it cannot read, as it reads the first document,
+/// after the records Sphinx prints first (decision 13, both CLI modes):
+/// `.get` raises `AttributeError` on a value that is no dict before any of
+/// its tests, smart quotes on or off, and `check_confval_types` has warned
+/// about its type; `in` raises `TypeError` on a key's value that is no
+/// container where a test reaches it, and nowhere else. Probed
+/// (`S/t19b8b/specs/sq/`, `out/sq_*.out`).
+#[test]
+fn a_smartquotes_excludes_sphinx_cannot_read_exits_two() {
+    let index = (
+        "index.rst",
+        "Title\n=====\n\n\"Quoted\" -- text.\n\n.. nosuch::\n\nAfter |undefined|.\n",
+    );
+    let other = ("other.rst", "Other\n=====\n\n.. nosuch2::\n");
+    let records = "<SRCDIR>/index.rst:6: ERROR: Unknown directive type \"nosuch\".\n\n\
+                   .. nosuch:: [docutils]\n\
+                   <SRCDIR>/index.rst:8: ERROR: Undefined substitution referenced: \
+                   \"undefined\". [docutils]\n";
+    let logo = "WARNING: logo file 'missing.png' does not exist\n";
+    let conf =
+        |value: &str, smartquotes: bool| {
+            format!(
+            "project = 'Fixture'\nhtml_logo = 'missing.png'\nsmartquotes_excludes = {value}\n{}",
+            if smartquotes { "" } else { "smartquotes = False\n" }
+        )
+        };
+    let mut rows = Vec::new();
+    for (value, type_name) in [
+        ("['html']", "list"),
+        ("('html',)", "tuple"),
+        ("'x'", "str"),
+        ("None", "NoneType"),
+        ("1", "int"),
+    ] {
+        for smartquotes in [true, false] {
+            rows.push((
+                conf(value, smartquotes),
+                format!(
+                    "{logo}WARNING: The config value `smartquotes_excludes' has type \
+                     `{type_name}'; expected `dict'.\n{records}{}",
+                    crash_report(
+                        None,
+                        &format!("AttributeError: '{type_name}' object has no attribute 'get'"),
+                        Some("<SRCDIR>/index.rst")
+                    )
+                ),
+            ));
+        }
+    }
+    for (value, type_name) in [
+        ("{'builders': None}", "NoneType"),
+        ("{'builders': True}", "bool"),
+        ("{'languages': 3}", "int"),
+        ("{'languages': 1.5}", "float"),
+    ] {
+        rows.push((
+            conf(value, true),
+            format!(
+                "{logo}{records}{}",
+                crash_report(
+                    None,
+                    &format!("TypeError: argument of type '{type_name}' is not iterable"),
+                    Some("<SRCDIR>/index.rst")
+                )
+            ),
+        ));
+    }
+    for (number, (conf, expected)) in rows.iter().enumerate() {
+        let test = format!("t19b8b-sq-crash-{number}");
+        let files = [("conf.py", conf.as_str()), index, other];
+        assert_eq!(&crash_stream(&test, &files, &[], &[]), expected, "{conf}");
+        assert_eq!(
+            &native_crash_stream(&format!("{test}-native"), &files, &[]),
+            expected,
+            "{conf} native"
+        );
+    }
+
+    // Where no test reaches the value, Sphinx builds.
+    let built = format!(
+        "{logo}{records}<SRCDIR>/other.rst:4: ERROR: Unknown directive type \"nosuch2\".\n\n\
+         .. nosuch2:: [docutils]\n\
+         <SRCDIR>/other.rst: WARNING: document isn't included in any toctree [toc.not_included]\n"
+    );
+    for (number, conf) in [
+        conf("{'builders': None}", false),
+        conf("{'languages': 3}", false),
+        conf("{'builders': ['html'], 'languages': 3}", true),
+        conf("{'builders': 'dirhtml', 'languages': 3}", true),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let test = format!("t19b8b-sq-built-{number}");
+        let src = temp_source(&test, &[("conf.py", conf.as_str()), index, other]);
+        let (result, written, _) = sphinx_build_warnings(&test, &src, &[]);
+        assert!(result.status.success(), "{conf}: {}", stderr_of(&result));
+        assert_eq!(srcdir_spelled(written.as_bytes(), &src), built, "{conf}");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // rst_prolog and rst_epilog (wave 5a T17b)
 // ---------------------------------------------------------------------------

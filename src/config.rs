@@ -219,7 +219,10 @@ pub struct BuildConfig {
     /// of it to the string as given (`-D smartquotes_excludes.builders=man`),
     /// never the whole, and when `conf.py` did not set the dict, the
     /// override starts a new one, so the other key excludes nothing
-    /// ([`Self::apply_override`]).
+    /// ([`Self::apply_override`]). A dict a `sphinx-ultra.yaml` or `.json`
+    /// file sets is no `conf.py` value: the override's new dict replaces
+    /// it, dropping the other key that file set, where Sphinx, which reads
+    /// no such file, has no counterpart.
     pub smartquotes_excludes: SmartquotesExcludes,
 
     /// `trim_doctest_flags`, default `True` (`config.py:267`, rebuild class
@@ -556,10 +559,11 @@ const NONE_DEFAULT_INT_KEYS: [&str; 2] = [
 /// `exclude_patterns` and `include_patterns` (`config.py:245-246`),
 /// `templates_path` (`:259`), `rst_epilog` and `rst_prolog` (`:265-266`),
 /// the two `int | None` keys ([`NONE_DEFAULT_INT_KEYS`]) and, between
-/// those, `smartquotes` (`config.py:289`), a core key, where the python
-/// domain registers the second when it is set up
-/// (S/t19b8a/specs/types_order.json).
-const CONFVAL_TYPE_CHECKED_KEYS: [(&str, &str); 8] = [
+/// those, `smartquotes` and `smartquotes_excludes` (`config.py:289-295`),
+/// core keys, where the python domain registers the second when it is set
+/// up (S/t19b8a/specs/types_order.json). `smartquotes_excludes`' mismatch
+/// is the one [`SmartquotesExcludes::not_a_dict`] holds.
+const CONFVAL_TYPE_CHECKED_KEYS: [(&str, &str); 9] = [
     ("exclude_patterns", "`str'"),
     ("include_patterns", "`str'"),
     ("templates_path", "`list'"),
@@ -567,6 +571,7 @@ const CONFVAL_TYPE_CHECKED_KEYS: [(&str, &str); 8] = [
     ("rst_prolog", "`str'"),
     ("maximum_signature_line_length", "`NoneType' or `int'"),
     ("smartquotes", "`bool'"),
+    ("smartquotes_excludes", "`dict'"),
     (
         "python_maximum_signature_line_length",
         "`NoneType' or `int'",
@@ -594,6 +599,11 @@ const STRICT_BOOL_KEYS: [&str; 5] = [
 /// `{'languages': ['ja', 'zh_CN', 'zh_TW'], 'builders': ['man', 'text']}`,
 /// `config.py:291-295`); a dict that leaves a key out excludes nothing by
 /// that key, which is what an empty list reads as.
+///
+/// A `conf.py` value that is no dict ([`Self::not_a_dict`]) has no `.get`,
+/// which `is_available` calls first, before it tests `smartquotes`: Sphinx
+/// crashes as it reads the first document, smart quotes on or off
+/// (decision 13; [`crate::transforms::smartquotes::settings_for`]).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SmartquotesExcludes {
     /// The values of `language` the transform does not run for.
@@ -603,6 +613,12 @@ pub struct SmartquotesExcludes {
     /// ([`crate::builder::BuilderKind::name`]).
     #[serde(default)]
     pub builders: ExcludedNames,
+    /// The Python type of a `conf.py` value that is no dict (`list`,
+    /// `tuple`, `str`, `NoneType`, ...), on whose `.get` Sphinx raises
+    /// `AttributeError`, and which `check_confval_types` reports
+    /// (`expected `dict'`); `None` for a dict.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_a_dict: Option<String>,
 }
 
 impl Default for SmartquotesExcludes {
@@ -613,6 +629,7 @@ impl Default for SmartquotesExcludes {
         Self {
             languages: names(&["ja", "zh_CN", "zh_TW"]),
             builders: names(&["man", "text"]),
+            not_a_dict: None,
         }
     }
 }
@@ -625,14 +642,13 @@ impl SmartquotesExcludes {
         Self {
             languages: ExcludedNames::default(),
             builders: ExcludedNames::default(),
+            not_a_dict: None,
         }
     }
 }
 
 /// One value of [`SmartquotesExcludes`], as Python's `name in value` tests
-/// a name against it ([`Self::contains`]). Another value (`None`, a number)
-/// makes Sphinx raise `TypeError` when the transform runs, which is not
-/// modelled (decision 13): it is read as no names.
+/// a name against it ([`Self::contains`]).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(untagged)]
 pub enum ExcludedNames {
@@ -644,6 +660,13 @@ pub enum ExcludedNames {
     /// smartquotes_excludes.<key>` override is one, the string as given
     /// ([`BuildConfig::apply_override`]).
     Text(String),
+    /// Any other value (`None`, a number, a bool), by its Python type:
+    /// `in` raises `TypeError` on it, which crashes Sphinx where the
+    /// transform's availability test reaches it (decision 13).
+    NotIterable {
+        /// The value's Python type.
+        not_iterable: String,
+    },
 }
 
 impl Default for ExcludedNames {
@@ -654,11 +677,15 @@ impl Default for ExcludedNames {
 }
 
 impl ExcludedNames {
-    /// Python's `name in value`.
-    pub fn contains(&self, name: &str) -> bool {
+    /// Python's `name in value`, or the message of the `TypeError` it
+    /// raises on a value it cannot search ([`Self::NotIterable`]).
+    pub fn contains(&self, name: &str) -> Result<bool, String> {
         match self {
-            ExcludedNames::Names(names) => names.iter().any(|known| known == name),
-            ExcludedNames::Text(text) => text.contains(name),
+            ExcludedNames::Names(names) => Ok(names.iter().any(|known| known == name)),
+            ExcludedNames::Text(text) => Ok(text.contains(name)),
+            ExcludedNames::NotIterable { not_iterable } => {
+                Err(format!("argument of type '{not_iterable}' is not iterable"))
+            }
         }
     }
 }
@@ -1407,11 +1434,17 @@ impl BuildConfig {
         // permitted set, `sorted` by the backticked spelling — `NoneType'
         // before `int' (N < i).
         for (key, permitted) in CONFVAL_TYPE_CHECKED_KEYS {
-            if let Some((_, type_name)) = self
+            let mismatch = self
                 .confval_type_mismatches
                 .iter()
                 .find(|(mismatched, _)| mismatched == key)
-            {
+                .map(|(_, type_name)| type_name.as_str())
+                .or_else(|| {
+                    (key == "smartquotes_excludes")
+                        .then_some(self.smartquotes_excludes.not_a_dict.as_deref())
+                        .flatten()
+                });
+            if let Some(type_name) = mismatch {
                 warnings.push(format!(
                     "The config value `{key}' has type `{type_name}'; expected {permitted}."
                 ));
@@ -3197,6 +3230,7 @@ output:
             SmartquotesExcludes {
                 languages: names(&["ja", "zh_CN", "zh_TW"]),
                 builders: names(&["man", "text"]),
+                not_a_dict: None,
             }
         );
 
@@ -3235,6 +3269,7 @@ output:
             SmartquotesExcludes {
                 languages: ExcludedNames::default(),
                 builders: text("html,dummy"),
+                not_a_dict: None,
             }
         );
         assert_eq!(
@@ -3251,6 +3286,7 @@ output:
             SmartquotesExcludes {
                 languages: text("en_GB"),
                 builders: text("html,dummy"),
+                not_a_dict: None,
             }
         );
         assert_eq!(

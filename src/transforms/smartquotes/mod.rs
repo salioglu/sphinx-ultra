@@ -19,6 +19,7 @@ use crate::config::BuildConfig;
 use crate::doctree::kinds::{self, is_fixed_text_element, is_non_smartquotable, is_special};
 use crate::doctree::messages::WARNING;
 use crate::doctree::{is_text_element, unescape, AttrValue, Node};
+use crate::rst::{LogLocation, SphinxCrash};
 use crate::transforms::tree::{TxId, TxNode, TxTree};
 use crate::transforms::{Transform, TransformCx};
 use educate::{
@@ -39,6 +40,11 @@ pub struct SmartQuotesSettings {
     /// `smartquotes_action`, read as docutils' `educate_tokens` reads its
     /// attribute string ([`Actions::parse`]).
     pub actions: Actions,
+    /// The exception the availability test raises on a
+    /// `smartquotes_excludes` it cannot read ([`settings_for`]): the
+    /// transform raises it as it runs on the first document, which ends
+    /// the build (decision 13).
+    pub crash: Option<SphinxCrash>,
 }
 
 impl Default for SmartQuotesSettings {
@@ -47,6 +53,7 @@ impl Default for SmartQuotesSettings {
     fn default() -> Self {
         SmartQuotesSettings {
             actions: Actions::parse("qDe"),
+            crash: None,
         }
     }
 }
@@ -64,20 +71,52 @@ impl Default for SmartQuotesSettings {
 /// (`normalize_language_tag`), all without a word. The first test, of
 /// `settings.smart_quotes`, reads what only a `docutils.conf` or an
 /// extension sets, neither of which a build here reads (decision 16).
+///
+/// The test crashes Sphinx on a `smartquotes_excludes` it cannot read
+/// (decision 13; [`SmartQuotesSettings::crash`], probes
+/// `S/t19b8b/specs/sq/`, `out/sq_*.out`): before any of the tests it calls
+/// `.get('builders', [])` and `.get('languages', [])` on the value, which
+/// raises `AttributeError` on one that is no dict, smart quotes on or off;
+/// and `in` raises `TypeError` on a key's value that is no container
+/// (`None`, a number), where a test reaches it: `builders` once
+/// `smartquotes` is on, `languages` once the builder is not excluded.
 pub fn settings_for(
     config: &BuildConfig,
     language: &str,
     builder_name: &str,
 ) -> Option<SmartQuotesSettings> {
+    let crash = |exception, message| {
+        Some(SmartQuotesSettings {
+            crash: Some(SphinxCrash::python(exception, message, LogLocation::Doc)),
+            ..SmartQuotesSettings::default()
+        })
+    };
     let excludes = &config.smartquotes_excludes;
-    let available = config.smartquotes
-        && !excludes.builders.contains(builder_name)
-        && !excludes.languages.contains(language)
-        && normalize_language_tag(language)
-            .iter()
-            .any(|tag| has_quotes(tag));
+    if let Some(type_name) = &excludes.not_a_dict {
+        return crash(
+            "AttributeError",
+            format!("'{type_name}' object has no attribute 'get'"),
+        );
+    }
+    if !config.smartquotes {
+        return None;
+    }
+    for (names, name) in [
+        (&excludes.builders, builder_name),
+        (&excludes.languages, language),
+    ] {
+        match names.contains(name) {
+            Ok(false) => {}
+            Ok(true) => return None,
+            Err(message) => return crash("TypeError", message),
+        }
+    }
+    let available = normalize_language_tag(language)
+        .iter()
+        .any(|tag| has_quotes(tag));
     available.then(|| SmartQuotesSettings {
         actions: Actions::parse(&config.smartquotes_action),
+        crash: None,
     })
 }
 
@@ -119,6 +158,12 @@ impl Transform for SphinxSmartQuotes {
         let Some(settings) = &read.smartquotes else {
             return;
         };
+        // At the document being read, which the build renders.
+        if let Some(crash) = &settings.crash {
+            cx.state
+                .raise(crash.clone(), cx.key.priority, cx.key.serial);
+            return;
+        }
         // The walk changes Text data only, so the blocks a live walk would
         // reach are the ones the tree holds now.
         let tree: &TxTree = cx.tree;
@@ -871,6 +916,7 @@ mod tests {
             smartquotes_excludes: SmartquotesExcludes {
                 languages: ExcludedNames::default(),
                 builders: ExcludedNames::Names(vec!["dummy".to_string()]),
+                not_a_dict: None,
             },
             smartquotes_action: "qe".to_string(),
             ..BuildConfig::default()
@@ -880,6 +926,7 @@ mod tests {
             settings_for(&excluding_dummy, "ja", "html"),
             Some(SmartQuotesSettings {
                 actions: Actions::parse("qe"),
+                crash: None,
             })
         );
 
@@ -887,6 +934,7 @@ mod tests {
             smartquotes_excludes: SmartquotesExcludes {
                 languages,
                 builders,
+                not_a_dict: None,
             },
             ..BuildConfig::default()
         };
@@ -918,6 +966,113 @@ mod tests {
                 config.smartquotes_excludes
             );
         }
+    }
+
+    /// `is_available` crashes Sphinx 9.1.0 on a `smartquotes_excludes` it
+    /// cannot read: `.get` raises `AttributeError` on a value that is no
+    /// dict before any test, smart quotes on or off; `in` raises
+    /// `TypeError` on a key's value that is no container, once a test
+    /// reaches it (`builders` with smart quotes on, `languages` once the
+    /// builder is not excluded). Probed (`S/t19b8b/specs/sq/`,
+    /// `out/sq_*.out`).
+    #[test]
+    fn the_availability_test_crashes_where_sphinx_does() {
+        use crate::config::ExcludedNames;
+
+        let crash = |config: &BuildConfig| {
+            settings_for(config, "en", "html").and_then(|settings| {
+                settings
+                    .crash
+                    .map(|crash| (crash.to_string(), crash.location))
+            })
+        };
+        let not_a_dict = |type_name: &str, smartquotes: bool| BuildConfig {
+            smartquotes,
+            smartquotes_excludes: SmartquotesExcludes {
+                not_a_dict: Some(type_name.to_string()),
+                ..SmartquotesExcludes::empty()
+            },
+            ..BuildConfig::default()
+        };
+        for type_name in ["list", "tuple", "str", "NoneType", "int"] {
+            for smartquotes in [true, false] {
+                assert_eq!(
+                    crash(&not_a_dict(type_name, smartquotes)),
+                    Some((
+                        format!("AttributeError: '{type_name}' object has no attribute 'get'"),
+                        LogLocation::Doc
+                    )),
+                    "{type_name} {smartquotes}"
+                );
+            }
+        }
+
+        let not_iterable = |type_name: &str| ExcludedNames::NotIterable {
+            not_iterable: type_name.to_string(),
+        };
+        let names = |values: &[&str]| {
+            ExcludedNames::Names(values.iter().map(|value| value.to_string()).collect())
+        };
+        let excluding = |languages, builders, smartquotes| BuildConfig {
+            smartquotes,
+            smartquotes_excludes: SmartquotesExcludes {
+                languages,
+                builders,
+                not_a_dict: None,
+            },
+            ..BuildConfig::default()
+        };
+        let type_error = |type_name: &str| {
+            Some((
+                format!("TypeError: argument of type '{type_name}' is not iterable"),
+                LogLocation::Doc,
+            ))
+        };
+        let none = ExcludedNames::default;
+        for (config, expected) in [
+            (
+                excluding(none(), not_iterable("NoneType"), true),
+                type_error("NoneType"),
+            ),
+            (
+                excluding(none(), not_iterable("bool"), true),
+                type_error("bool"),
+            ),
+            (
+                excluding(not_iterable("int"), none(), true),
+                type_error("int"),
+            ),
+            (
+                excluding(not_iterable("float"), none(), true),
+                type_error("float"),
+            ),
+            (excluding(none(), not_iterable("NoneType"), false), None),
+            (excluding(not_iterable("int"), none(), false), None),
+            (excluding(not_iterable("int"), names(&["html"]), true), None),
+            (
+                excluding(
+                    not_iterable("int"),
+                    ExcludedNames::Text("dirhtml".to_string()),
+                    true,
+                ),
+                None,
+            ),
+        ] {
+            assert_eq!(
+                crash(&config),
+                expected,
+                "{:?}",
+                config.smartquotes_excludes
+            );
+        }
+        assert_eq!(
+            settings_for(
+                &excluding(not_iterable("int"), names(&["html"]), true),
+                "en",
+                "html"
+            ),
+            None
+        );
     }
 
     /// The std domain notes a glossary term while the glossary directive

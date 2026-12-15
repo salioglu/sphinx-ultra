@@ -1085,37 +1085,54 @@ impl PythonConfigParser {
         config.trim_doctest_flags = extract_bool("trim_doctest_flags");
         config.smartquotes = extract_bool("smartquotes");
         config.smartquotes_action = extract_string("smartquotes_action");
-        config.smartquotes_excludes = self
-            .conf_namespace
-            .get("smartquotes_excludes")
-            .and_then(serde_json::Value::as_object)
-            .map(|excludes| {
-                // `excludes.get(key, [])`, which `name in` tests
-                // ([`crate::config::ExcludedNames`]): a list or a tuple by
-                // the names in it, a string by searching it, a dict by its
-                // keys. Any other value makes Sphinx raise `TypeError`
-                // (not modelled) and is read as no names.
-                let names = |key: &str| -> crate::config::ExcludedNames {
-                    use crate::config::ExcludedNames;
-                    match excludes.get(key) {
-                        Some(serde_json::Value::Array(items)) => ExcludedNames::Names(
-                            items
-                                .iter()
-                                .filter_map(|item| item.as_str().map(str::to_string))
-                                .collect(),
-                        ),
-                        Some(serde_json::Value::String(text)) => ExcludedNames::Text(text.clone()),
-                        Some(serde_json::Value::Object(map)) => {
-                            ExcludedNames::Names(map.keys().cloned().collect())
+        config.smartquotes_excludes =
+            self.conf_namespace
+                .get("smartquotes_excludes")
+                .map(|value| {
+                    use crate::config::{ExcludedNames, SmartquotesExcludes};
+                    let serde_json::Value::Object(excludes) = value else {
+                        // No dict: Sphinx's `.get` on it raises `AttributeError`
+                        // (decision 13), and its type check names its type.
+                        return SmartquotesExcludes {
+                            not_a_dict: Some(
+                                self.literal_type("smartquotes_excludes")
+                                    .unwrap_or_else(|| python_type_name(value))
+                                    .to_string(),
+                            ),
+                            ..SmartquotesExcludes::empty()
+                        };
+                    };
+                    // `excludes.get(key, [])`, which `name in` tests
+                    // ([`crate::config::ExcludedNames`]): a list or a tuple by
+                    // the names in it, a string by searching it, a dict by its
+                    // keys. `in` raises `TypeError` on any other value
+                    // (decision 13), which keeps its type.
+                    let names = |key: &str| -> ExcludedNames {
+                        match excludes.get(key) {
+                            None => ExcludedNames::default(),
+                            Some(serde_json::Value::Array(items)) => ExcludedNames::Names(
+                                items
+                                    .iter()
+                                    .filter_map(|item| item.as_str().map(str::to_string))
+                                    .collect(),
+                            ),
+                            Some(serde_json::Value::String(text)) => {
+                                ExcludedNames::Text(text.clone())
+                            }
+                            Some(serde_json::Value::Object(map)) => {
+                                ExcludedNames::Names(map.keys().cloned().collect())
+                            }
+                            Some(other) => ExcludedNames::NotIterable {
+                                not_iterable: python_type_name(other).to_string(),
+                            },
                         }
-                        _ => ExcludedNames::default(),
+                    };
+                    SmartquotesExcludes {
+                        languages: names("languages"),
+                        builders: names("builders"),
+                        not_a_dict: None,
                     }
-                };
-                crate::config::SmartquotesExcludes {
-                    languages: names("languages"),
-                    builders: names("builders"),
-                }
-            });
+                });
         config.primary_domain = match self.conf_namespace.get("primary_domain") {
             Some(serde_json::Value::Null) => Some(None),
             Some(value) => value.as_str().map(|name| Some(name.to_string())),
@@ -8066,6 +8083,7 @@ e = 'esc\n'
             SmartquotesExcludes {
                 languages: ExcludedNames::default(),
                 builders: names(&["dummy", "man"]),
+                not_a_dict: None,
             }
         );
         assert!(!parse("smartquotes = 1\n")
@@ -8083,15 +8101,54 @@ e = 'esc\n'
             SmartquotesExcludes {
                 languages: ExcludedNames::Text("ja".to_string()),
                 builders: names(&["html"]),
+                not_a_dict: None,
             }
         );
+        // A key's value `in` cannot search keeps its type, and a value
+        // that is no dict its own, for the crash Sphinx 9.1.0 meets
+        // (`S/t19b8b/specs/sq/`, `out/sq_*.out`).
+        let not_iterable = |type_name: &str| ExcludedNames::NotIterable {
+            not_iterable: type_name.to_string(),
+        };
         assert_eq!(
             build("smartquotes_excludes = {'builders': {'html': 1}, 'languages': None}\n")
                 .smartquotes_excludes,
             SmartquotesExcludes {
-                languages: ExcludedNames::default(),
+                languages: not_iterable("NoneType"),
                 builders: names(&["html"]),
+                not_a_dict: None,
             }
+        );
+        assert_eq!(
+            build("smartquotes_excludes = {'builders': True, 'languages': 1.5}\n")
+                .smartquotes_excludes,
+            SmartquotesExcludes {
+                languages: not_iterable("float"),
+                builders: not_iterable("bool"),
+                not_a_dict: None,
+            }
+        );
+        for (value, type_name) in [
+            ("['html']", "list"),
+            ("('html',)", "tuple"),
+            ("'x'", "str"),
+            ("None", "NoneType"),
+            ("1", "int"),
+        ] {
+            assert_eq!(
+                build(&format!("smartquotes_excludes = {value}\n")).smartquotes_excludes,
+                SmartquotesExcludes {
+                    not_a_dict: Some(type_name.to_string()),
+                    ..SmartquotesExcludes::empty()
+                },
+                "{value}"
+            );
+        }
+        // A value the reader cannot evaluate is dropped, with its notice,
+        // as any other key's: no crash is made up for it.
+        assert_eq!(
+            build("smartquotes_excludes = make()\n").smartquotes_excludes,
+            SmartquotesExcludes::default()
         );
     }
 
@@ -8124,6 +8181,7 @@ e = 'esc\n'
             SmartquotesExcludes {
                 languages: ExcludedNames::Names(vec!["ja".to_string()]),
                 builders: ExcludedNames::Text("man".to_string()),
+                not_a_dict: None,
             }
         );
         assert_eq!(
