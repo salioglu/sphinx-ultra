@@ -877,6 +877,14 @@ pub fn run_merge_transforms(
         arena: None,
     };
     for (key, id) in rows {
+        // Sphinx's read stops where it raises (decision 13), as stage R's
+        // loop does. No stage-M row raises today: every `cx.crash` site is
+        // a row before `SphinxDomains` (850-040), which stage R runs, and
+        // [`crate::read::merge_document`] never merges a read that
+        // crashed. A stage-M row that raises stops the rows after it here.
+        if doc.state().crash.is_some() {
+            break;
+        }
         match id {
             // A document without citations notes none, and is not made an
             // arena for it.
