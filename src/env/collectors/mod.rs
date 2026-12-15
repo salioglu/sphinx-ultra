@@ -19,9 +19,7 @@ fn in_srcdir(srcdir: &Path, path: &str) -> PathBuf {
     if Path::new(path).is_absolute() {
         return PathBuf::from(path.replace('/', std::path::MAIN_SEPARATOR_STR));
     }
-    let mut file = srcdir.to_path_buf();
-    file.extend(path.split('/').filter(|part| !part.is_empty()));
-    file
+    crate::utils::join_posix(srcdir, path)
 }
 
 /// `os.access(path, os.R_OK)`, as far as the build can tell: whether it

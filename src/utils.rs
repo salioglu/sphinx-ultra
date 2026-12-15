@@ -234,6 +234,16 @@ pub(crate) fn relative_path_walk_up(path: &Path, root: &Path) -> String {
     segments.join("/")
 }
 
+/// `base / rel` (pathlib) for `rel` a relative path with `/` as its
+/// separator: joined onto `base` one component at a time, so every
+/// separator is the platform's, empty components (a doubled or a trailing
+/// `/`) skipped.
+pub(crate) fn join_posix(base: &Path, rel: &str) -> PathBuf {
+    let mut path = base.to_path_buf();
+    path.extend(rel.split('/').filter(|part| !part.is_empty()));
+    path
+}
+
 /// Python `str.isspace()`, which is also what `re`'s `\s` matches on a
 /// `str` pattern: the Unicode White_Space set ([`char::is_whitespace`])
 /// PLUS the four C0 separators `\x1c`-`\x1f` (bidirectional class B/S,

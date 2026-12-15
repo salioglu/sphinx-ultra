@@ -2768,8 +2768,7 @@ impl SphinxBuilder {
         // directory: its docname would be its absolute path.
         source_path.strip_prefix(&self.source_dir)?;
         let docname = self.docname_of_path(source_path);
-        let mut output_path = self.output_dir.clone();
-        output_path.extend(docname.split('/'));
+        let mut output_path = utils::join_posix(&self.output_dir, &docname);
         output_path.as_mut_os_string().push(".html");
         Ok(output_path)
     }
@@ -2885,9 +2884,7 @@ impl SphinxBuilder {
     /// is `\`, as pathlib's `srcdir / Path(filename)` spells it.
     fn undiscovered_path(&self, docname: &str) -> PathBuf {
         let filename = format!("{docname}{}", self.config.source_suffix.first());
-        let mut path = self.source_dir.clone();
-        path.extend(filename.split('/').filter(|part| !part.is_empty()));
-        path
+        utils::join_posix(&self.source_dir, &filename)
     }
 
     /// Root-relative docname (forward slashes) for a source path: the path

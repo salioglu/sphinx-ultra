@@ -1327,6 +1327,14 @@ impl BlockParser {
         self.rewrap_range(rec, 0, 0)
     }
 
+    /// The line's current view less Python's trailing whitespace
+    /// (`str.rstrip()`).
+    fn rstripped(&self, line: LineRec) -> &str {
+        self.sources
+            .line_text(line)
+            .trim_end_matches(crate::utils::py_isspace)
+    }
+
     /// The lines' current views joined with `\n`.
     fn join_lines(&self, lines: &[LineRec]) -> String {
         let mut joined = String::new();
@@ -1917,20 +1925,11 @@ impl BlockParser {
                 false,
             )),
             // `self.transitions['underline'][0].match(underline.rstrip())`.
-            Some(u)
-                if adornment_char(
-                    self.sources
-                        .line_text(u)
-                        .trim_end_matches(crate::utils::py_isspace),
-                )
-                .is_none() =>
-            {
-                Some((
-                    "Missing matching underline for section title overline.",
-                    3,
-                    true,
-                ))
-            }
+            Some(u) if adornment_char(self.rstripped(u)).is_none() => Some((
+                "Missing matching underline for section title overline.",
+                3,
+                true,
+            )),
             _ => None,
         };
         if let Some((text, consume, third_in_literal)) = missing_underline {
@@ -1961,10 +1960,7 @@ impl BlockParser {
         }
         let under = under.unwrap();
         // `overline != underline`, both right-stripped.
-        let under_text = self
-            .sources
-            .line_text(under)
-            .trim_end_matches(crate::utils::py_isspace);
+        let under_text = self.rstripped(under);
         if adornment_char(under_text) != Some(ch) || char_len(under_text) != len {
             // Different char or different length: both are a mismatch.
             let literal = format!(
@@ -1994,11 +1990,7 @@ impl BlockParser {
             self.sources.line_text(title_line),
             self.sources.line_text(under)
         );
-        let title_width = column_width(
-            self.sources
-                .line_text(title_line)
-                .trim_end_matches(crate::utils::py_isspace),
-        );
+        let title_width = column_width(self.rstripped(title_line));
         if title_width > len {
             msgs.push(self.report(
                 messages::WARNING,
@@ -2051,10 +2043,7 @@ impl BlockParser {
                     // rstrip ONLY, so a leading NBSP stays in the title
                     // (round F, `round_f` pin; `trim()` had eaten it) — and
                     // `underline = match.string.rstrip()`.
-                    let title = self
-                        .sources
-                        .line_text(line)
-                        .trim_end_matches(crate::utils::py_isspace);
+                    let title = self.rstripped(line);
                     let title_len = column_width(title);
                     let ul_len = char_len(underline);
                     if ul_len >= title_len || ul_len >= 4 {
@@ -3742,11 +3731,7 @@ impl BlockParser {
                         // `get_2D_block` rstrips the cell slice — Python's
                         // set (round F; every cell consumer rstrips again,
                         // so no input reaches the old `trim_end()`).
-                        let trimmed = self
-                            .sources
-                            .line_text(d)
-                            .trim_end_matches(crate::utils::py_isspace)
-                            .len();
+                        let trimmed = self.rstripped(d).len();
                         self.rewrap_range(d, 0, trimmed)
                     }
                 })
@@ -10650,8 +10635,7 @@ impl BlockParser {
         // so a raw `rst_prolog`/`rst_epilog` line's trailing whitespace
         // reaches neither the embedded directive nor its rawsource.
         let rem_rec = {
-            let text = self.sources.line_text(rem_rec);
-            let len = text.trim_end_matches(crate::utils::py_isspace).len();
+            let len = self.rstripped(rem_rec).len();
             self.rewrap_range(rem_rec, 0, len)
         };
         let mut content_block: Vec<LineRec> = block[used..].to_vec();
@@ -13788,12 +13772,14 @@ fn pseudo_section_parent_invalid(parent: Option<&'static str>) -> bool {
 
 /// A directive's own line: where a node the directive located before
 /// anything reported against it stands (`get_source_and_line(self.lineno)`).
+/// The same place as [`directive_crash_location`], as a node's location.
 fn directive_loc(input: &DirectiveInput<'_>) -> DocLoc {
     DocLoc::at(input.span.source, input.lineno)
 }
 
 /// Where a directive that crashes Sphinx is (decision 13): its source and
-/// its own line.
+/// its own line, the place [`directive_loc`] gives a node, as a crash's
+/// location.
 fn directive_crash_location(input: &DirectiveInput<'_>) -> super::LogLocation {
     super::LogLocation::Node {
         source: input.span.source,

@@ -461,24 +461,24 @@ fn duplicates_before_crash(
         seq,
     };
     let before = |seq: u32| parse_key(seq) < crash_at;
+    /// The records of `records` the parse made before the crash.
+    fn made_before<T: Clone>(
+        records: &[T],
+        seq: impl Fn(&T) -> u32,
+        before: &impl Fn(u32) -> bool,
+    ) -> Vec<T> {
+        records
+            .iter()
+            .filter(|record| before(seq(record)))
+            .cloned()
+            .collect()
+    }
     let registry = &outcome.output.registry;
     let registry = RegistryExport {
-        std_objects: (registry.std_objects.iter())
-            .filter(|record| before(record.seq))
-            .cloned()
-            .collect(),
-        py_objects: (registry.py_objects.iter())
-            .filter(|record| before(record.seq))
-            .cloned()
-            .collect(),
-        glossary_terms: (registry.glossary_terms.iter())
-            .filter(|record| before(record.seq))
-            .cloned()
-            .collect(),
-        equations: (registry.equations.iter())
-            .filter(|record| before(record.seq))
-            .cloned()
-            .collect(),
+        std_objects: made_before(&registry.std_objects, |record| record.seq, &before),
+        py_objects: made_before(&registry.py_objects, |record| record.seq, &before),
+        glossary_terms: made_before(&registry.glossary_terms, |record| record.seq, &before),
+        equations: made_before(&registry.equations, |record| record.seq, &before),
         ..RegistryExport::default()
     };
     let mut scratch = BuildEnvironment {

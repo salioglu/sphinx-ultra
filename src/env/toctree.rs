@@ -701,9 +701,12 @@ pub fn note_toctree(env: &mut BuildEnvironment, docname: &str, toctree: &Node) {
         env.glob_toctrees.insert(docname.to_string());
     }
     // A `:numbered:` past i64 is kept as its digits, never zero.
-    if matches!(toctree.get("numbered"), Some(AttrValue::Int(n)) if *n != 0)
-        || matches!(toctree.get("numbered"), Some(AttrValue::Str(_)))
-    {
+    let numbered = match toctree.get("numbered") {
+        Some(AttrValue::Int(n)) => *n != 0,
+        Some(AttrValue::Str(_)) => true,
+        _ => false,
+    };
+    if numbered {
         env.numbered_toctrees.insert(docname.to_string());
     }
 

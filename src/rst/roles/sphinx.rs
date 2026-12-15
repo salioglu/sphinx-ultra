@@ -980,21 +980,26 @@ fn shorten_tilde(title: &str, target: &str) -> (String, String) {
     (title, target)
 }
 
+/// A `ref_context` value as a node attribute: a `None` prints as pformat
+/// prints `None`, `"True"`.
+fn context_value(value: Option<&str>) -> AttrValue {
+    AttrValue::Str(value.unwrap_or("True").to_string())
+}
+
 /// `refnode.attributes.update(env.ref_context)`: only the keys that
 /// EXIST, and the two list values (`py:classes`, `py:modules`) by
 /// reference, which the balanced directive nesting has drained back to
 /// `[]` — `""` — by the time the doctree is serialized ([`RefContext`]).
-/// A `None` prints as pformat prints `None`, `"True"`.
+/// A `None` prints as pformat prints `None`, `"True"` ([`context_value`]).
 fn copy_ref_context(node: &mut Node, ctx: &RefContext<'_>) {
-    let none = |value: Option<&str>| AttrValue::Str(value.unwrap_or("True").to_string());
     if ctx.py_class_key {
-        node.set("py:class", none(ctx.py_class));
+        node.set("py:class", context_value(ctx.py_class));
     }
     if ctx.py_classes_key {
         node.set("py:classes", AttrValue::Str(String::new()));
     }
     if ctx.py_module_key {
-        node.set("py:module", none(ctx.py_module));
+        node.set("py:module", context_value(ctx.py_module));
     }
     if ctx.py_modules_key {
         node.set("py:modules", AttrValue::Str(String::new()));
@@ -1206,8 +1211,7 @@ pub(crate) fn xref(
     }
 
     // `process_link`. A `None` from the `ref_context` prints as pformat
-    // prints `None`, `"True"`.
-    let none = |value: Option<&str>| AttrValue::Str(value.unwrap_or("True").to_string());
+    // prints `None`, `"True"` ([`context_value`]).
     let ctx = env.ref_context;
     match role.process_link {
         LinkProcessing::Base => target = collapse_whitespace(&target),
@@ -1215,7 +1219,7 @@ pub(crate) fn xref(
             target = collapse_whitespace(&target);
             copy_ref_context(&mut node, &ctx);
         }
-        LinkProcessing::Option => node.set("std:program", none(ctx.program)),
+        LinkProcessing::Option => node.set("std:program", context_value(ctx.program)),
         LinkProcessing::Token => {
             // `target.lstrip('~')`, explicit titles included.
             target = target.trim_start_matches('~').to_string();
@@ -1229,8 +1233,8 @@ pub(crate) fn xref(
         }
         LinkProcessing::CExpr => {}
         LinkProcessing::Py { deco } => {
-            node.set("py:module", none(ctx.py_module));
-            node.set("py:class", none(ctx.py_class));
+            node.set("py:module", context_value(ctx.py_module));
+            node.set("py:class", context_value(ctx.py_class));
             if !parts.explicit {
                 (title, target) = shorten_tilde(&title, &target);
             }
@@ -1248,8 +1252,8 @@ pub(crate) fn xref(
         LinkProcessing::Js => {
             // The js directives that would set them are not modelled: the
             // `ref_context` never holds `js:object` or `js:module`.
-            node.set("js:object", none(None));
-            node.set("js:module", none(None));
+            node.set("js:object", context_value(None));
+            node.set("js:module", context_value(None));
             if !parts.explicit {
                 (title, target) = shorten_tilde(&title, &target);
             }

@@ -4,6 +4,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use crate::config::BuildConfig;
+// Python 3.12's keywords (`keyword.kwlist`), which no assignment binds:
+// before a colon, one starts a compound statement's one-line body
+// (`else: x = 1`), not an annotated assignment.
+use crate::py::expr::KEYWORDS;
 
 /// Python configuration parser for conf.py files.
 ///
@@ -1631,16 +1635,6 @@ fn opens_one_line_body(text: &str) -> bool {
     false
 }
 
-/// Python 3.12's keywords (`keyword.kwlist`), which no assignment binds:
-/// before a colon, one starts a compound statement's one-line body
-/// (`else: x = 1`), not an annotated assignment.
-const PYTHON_KEYWORDS: [&str; 35] = [
-    "False", "None", "True", "and", "as", "assert", "async", "await", "break", "class", "continue",
-    "def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if", "import",
-    "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try", "while",
-    "with", "yield",
-];
-
 /// Split `identifier = <value>`, or the annotated assignment
 /// `identifier: <annotation> = <value>`, which binds the identifier as the
 /// plain one does ([`unannotated_target`]), at the first top-level `=`
@@ -1686,7 +1680,7 @@ fn split_assignment(stmt: &str) -> Option<(&str, &str)> {
                         .map(|c| c.is_ascii_alphabetic() || c == '_')
                         .unwrap_or(false)
                     && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-                if !is_identifier || PYTHON_KEYWORDS.contains(&name) {
+                if !is_identifier || KEYWORDS.contains(&name) {
                     return None;
                 }
                 return Some((name, stmt[i + 1..].trim()));
@@ -1790,7 +1784,7 @@ fn reads_as_one_target(text: &str) -> bool {
         Some(&byte) if is_identifier_byte(byte) && !byte.is_ascii_digit() => {
             let past = past_name(0);
             let name = &text[..past];
-            if PYTHON_KEYWORDS.contains(&name) {
+            if KEYWORDS.contains(&name) {
                 return false;
             }
             (past, true)

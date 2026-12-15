@@ -617,9 +617,7 @@ impl LogLocation {
             } else if as_path.has_root() || as_path.is_absolute() {
                 srcdir.join(path).display().to_string()
             } else {
-                let mut joined = srcdir.to_path_buf();
-                joined.extend(path.split('/').filter(|part| !part.is_empty()));
-                joined.display().to_string()
+                crate::utils::join_posix(srcdir, path).display().to_string()
             }
         };
         let own_path = || {
