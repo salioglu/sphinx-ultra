@@ -9503,6 +9503,38 @@ fn unevaluable_rst_prolog_is_a_configuration_error() {
     assert_eq!(String::from_utf8(result.stderr).unwrap(), written);
 }
 
+/// A UTF-8 byte order mark opens conf.py: Python's tokenizer drops it, so
+/// the first statement binds `rst_prolog` or `source_suffix` and Sphinx
+/// 9.1.0 builds both projects with an empty stream (scratch
+/// tfinal/fix1/item3/bom_prolog.out, bom_suffix.out).
+#[test]
+fn a_byte_order_mark_opening_conf_py_is_dropped() {
+    let rows = [
+        (
+            "tfinal-bom-prolog",
+            "\u{feff}rst_prolog = \".. |a| replace:: A\\n\"\n",
+            ("index.rst", "T\n=\n\n|a| text\n"),
+        ),
+        (
+            "tfinal-bom-suffix",
+            "\u{feff}source_suffix = \".txt\"\n",
+            ("index.txt", "T\n=\n\ntext\n"),
+        ),
+    ];
+    for (test, conf, document) in rows {
+        let src = temp_source(test, &[("conf.py", conf), document]);
+        let (result, written) = warning_stream(&src, &out_dir(test), &[]);
+        assert_eq!(
+            result.status.code(),
+            Some(0),
+            "{test}: {}",
+            stderr_of(&result)
+        );
+        assert_eq!(written, "", "{test}");
+        assert_eq!(stderr_of(&result), "", "{test}");
+    }
+}
+
 /// The native subcommand takes no `-D`, so its configuration error for an
 /// `rst_epilog` the reader cannot evaluate names the sphinx-build form of
 /// the command, which takes it; the exit status stays 1, and the form it

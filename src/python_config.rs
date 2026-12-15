@@ -540,9 +540,13 @@ impl PythonConfigParser {
             .parent()
             .ok_or_else(|| anyhow!("Invalid conf.py path"))?;
 
-        // Read the conf.py file. Python's tokenizer reads `\r\n` and `\r`
-        // as `\n`, inside string literals too.
-        let conf_py_content = std::fs::read_to_string(conf_py_path)?
+        // Read the conf.py file. Python's tokenizer drops one UTF-8 byte
+        // order mark at the start of the file, and reads `\r\n` and `\r` as
+        // `\n`, inside string literals too.
+        let conf_py_content = std::fs::read_to_string(conf_py_path)?;
+        let conf_py_content = conf_py_content
+            .strip_prefix('\u{feff}')
+            .unwrap_or(&conf_py_content)
             .replace("\r\n", "\n")
             .replace('\r', "\n");
 
@@ -5627,6 +5631,34 @@ e = 'esc\n'
                 "{content}"
             );
         }
+    }
+
+    /// Python's tokenizer drops one UTF-8 byte order mark at the start of
+    /// conf.py, so the first statement binds its key: Sphinx 9.1.0 builds
+    /// both projects with an empty stream (scratch
+    /// tfinal/fix1/item3/bom_prolog.out, bom_suffix.out).
+    #[test]
+    fn a_byte_order_mark_does_not_hide_the_first_statement() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("conf.py");
+        let parse = |text: &str| {
+            std::fs::write(&path, text).unwrap();
+            PythonConfigParser::new()
+                .unwrap()
+                .parse_conf_py(&path)
+                .unwrap()
+        };
+        let config = parse("\u{feff}rst_prolog = \".. |a| replace:: A\\n\"\r\n");
+        assert_eq!(config.rst_prolog.as_deref(), Some(".. |a| replace:: A\n"));
+        assert!(config.unevaluable.is_empty());
+        let config = parse("\u{feff}source_suffix = \".txt\"\n");
+        assert_eq!(
+            config.source_suffix,
+            Some(crate::config::SourceSuffix::from_conf_value(
+                &serde_json::json!(".txt")
+            ))
+        );
+        assert!(config.unevaluable.is_empty());
     }
 
     /// The bindings it cannot evaluate reach the build configuration, the
