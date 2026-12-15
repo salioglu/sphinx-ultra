@@ -414,6 +414,19 @@ pub struct BuildConfig {
     #[serde(skip)]
     pub decoration_crashes: Vec<(String, String)>,
 
+    /// For each key a whole `-D` override replaced in
+    /// [`Self::conf_values`], the raw value it replaced there (`None` for
+    /// none): Sphinx's `raw_config` entry, which it keeps apart from the
+    /// overrides (`self._overrides`, `SP/sphinx/config.py:303-312`). A
+    /// whole override wins Sphinx's read and the `.buildinfo` hash, so
+    /// `conf_values` holds it; a dotted `-D` of the same name goes into
+    /// the raw value beneath it, and crashes on that value alone
+    /// ([`Self::entry_override_crash`]), whatever order the two come in.
+    /// Diagnostic state like [`Self::confval_type_mismatches`]: skipped by
+    /// serde, which a `-D` override's round trip carries across.
+    #[serde(skip)]
+    pub raw_under_overrides: std::collections::BTreeMap<String, Option<serde_json::Value>>,
+
     // --- Object-signature / py-domain family (research spec §1-5, §7) ---
     //
     // The first ten keys below are rebuild category `'env'` in sphinx, i.e.
@@ -1197,6 +1210,7 @@ impl Default for BuildConfig {
             config_crashes: Vec::new(),
             discovery_types: std::collections::BTreeMap::new(),
             decoration_crashes: Vec::new(),
+            raw_under_overrides: std::collections::BTreeMap::new(),
 
             // Object-signature / py-domain family, probe-verified against
             // sphinx 9.1.0 (task-2 brief, "Probe outcomes").
@@ -1711,10 +1725,7 @@ impl BuildConfig {
             "html_theme" => {
                 self.output.html_theme = value.to_string();
                 self.theme.name = value.to_string();
-                self.conf_values.insert(
-                    key.to_string(),
-                    serde_json::Value::String(value.to_string()),
-                );
+                self.set_override_conf_value(key, serde_json::Value::String(value.to_string()));
                 return Ok(None);
             }
             "templates_path" => {
@@ -1766,10 +1777,7 @@ impl BuildConfig {
             if key == "master_doc" || !self.conf_values.contains_key("master_doc") {
                 self.root_doc = Some(value.to_string());
             }
-            self.conf_values.insert(
-                key.to_string(),
-                serde_json::Value::String(value.to_string()),
-            );
+            self.set_override_conf_value(key, serde_json::Value::String(value.to_string()));
             return Ok(None);
         }
         // `source_suffix` is typed `Any`: the override is the text as given,
@@ -1784,10 +1792,7 @@ impl BuildConfig {
             self.source_suffix_error = None;
             self.unevaluable
                 .retain(|binding| binding.key != "source_suffix" || !binding.overridable);
-            self.conf_values.insert(
-                key.to_string(),
-                serde_json::Value::String(value.to_string()),
-            );
+            self.set_override_conf_value(key, serde_json::Value::String(value.to_string()));
             return Ok(None);
         }
         let mut tree = serde_json::to_value(&*self)?;
@@ -1877,7 +1882,7 @@ impl BuildConfig {
         }
         // The `.buildinfo` hash sees the override as conf.py would have.
         if let Some(value) = check.get(key) {
-            applied.conf_values.insert(key.to_string(), value.clone());
+            applied.set_override_conf_value(key, value.clone());
         }
         *self = applied;
         Ok(None)
@@ -1890,8 +1895,11 @@ impl BuildConfig {
     /// into the dict `conf.py` assigned or an earlier such override made,
     /// which [`Self::conf_values`] holds as Sphinx's `raw_config` does (and
     /// the `.buildinfo` hash reads); with neither, into a new dict, which
-    /// replaces the default. Sphinx warns about no dotted override, whatever
-    /// the name: one it does not know is a raw entry it never reads.
+    /// replaces the default. Under a whole override of the name, which wins
+    /// Sphinx's read, into the raw value beneath it
+    /// ([`Self::raw_under_overrides`]). Sphinx warns about no dotted
+    /// override, whatever the name: one it does not know is a raw entry it
+    /// never reads.
     ///
     /// The typed field follows where this crate holds the dict:
     /// `html_context`, `numfig_format` (which `init_numfig_format` merges
@@ -1900,6 +1908,14 @@ impl BuildConfig {
     /// A `conf.py` value that is no dict is [`Self::entry_override_crash`]'s.
     fn override_entry(&mut self, name: &str, entry: &str, value: &str) {
         use serde_json::{Map, Value};
+        // A whole override of `name` wins Sphinx's read and the hash: the
+        // entry goes into the raw value beneath it, which nothing reads.
+        if let Some(raw) = self.raw_under_overrides.get_mut(name) {
+            if let Value::Object(raw) = raw.get_or_insert_with(|| Value::Object(Map::new())) {
+                raw.insert(entry.to_string(), Value::String(value.to_string()));
+            }
+            return;
+        }
         let started = !self.conf_values.contains_key(name);
         if let Value::Object(raw) = self
             .conf_values
@@ -1962,7 +1978,12 @@ impl BuildConfig {
     /// [`Self::discovery_types`] for the discovery keys and as a list
     /// otherwise.
     fn entry_override_crash(&self, name: &str) -> Option<crate::rst::SphinxCrash> {
-        let value = self.conf_values.get(name)?;
+        // Not a whole override's value, which Sphinx keeps apart: the raw
+        // value beneath it ([`Self::raw_under_overrides`]).
+        let value = match self.raw_under_overrides.get(name) {
+            Some(raw) => raw.as_ref()?,
+            None => self.conf_values.get(name)?,
+        };
         let type_name = match self.discovery_types.get(name) {
             Some(&"tuple") => "tuple",
             _ => crate::python_config::python_type_name(value),
@@ -2071,6 +2092,18 @@ impl BuildConfig {
         self.config_crashes = std::mem::take(&mut from.config_crashes);
         self.discovery_types = std::mem::take(&mut from.discovery_types);
         self.decoration_crashes = std::mem::take(&mut from.decoration_crashes);
+        self.raw_under_overrides = std::mem::take(&mut from.raw_under_overrides);
+    }
+
+    /// A whole `-D` override's value, put in [`Self::conf_values`] for the
+    /// `.buildinfo` hash, which reads it over `conf.py`'s as Sphinx's
+    /// `Config.__getattr__` does; the raw value it replaces there, kept
+    /// the first time, goes to [`Self::raw_under_overrides`].
+    fn set_override_conf_value(&mut self, key: &str, value: serde_json::Value) {
+        let raw = self.conf_values.insert(key.to_string(), value);
+        self.raw_under_overrides
+            .entry(key.to_string())
+            .or_insert(raw);
     }
 
     #[allow(dead_code)]
@@ -2163,13 +2196,14 @@ output:
     /// The fields of [`BuildConfig`] serde skips, in declaration order:
     /// what [`BuildConfig::carry_transient_fields`] carries across a `-D`
     /// override's round trip.
-    const TRANSIENT_FIELDS: [&str; 6] = [
+    const TRANSIENT_FIELDS: [&str; 7] = [
         "source_suffix_error",
         "confval_type_mismatches",
         "unevaluable",
         "config_crashes",
         "discovery_types",
         "decoration_crashes",
+        "raw_under_overrides",
     ];
 
     /// An override's round trip through JSON keeps every field serde
@@ -2200,6 +2234,7 @@ output:
         )
         .unwrap();
         let mut config = BuildConfig::from_conf_py(&conf).unwrap();
+        assert_eq!(config.apply_override("html_title", "T").unwrap(), None);
         let transient = |config: &BuildConfig| {
             [
                 format!("{:?}", config.source_suffix_error),
@@ -2208,6 +2243,7 @@ output:
                 format!("{:?}", config.config_crashes),
                 format!("{:?}", config.discovery_types),
                 format!("{:?}", config.decoration_crashes),
+                format!("{:?}", config.raw_under_overrides.get("html_title")),
             ]
         };
         let before = transient(&config);
@@ -2480,6 +2516,50 @@ output:
                 .override_crash(&overrides(&["foo.y", "project.x", "exclude_patterns.x"]))
                 .map(|crash| crash.to_string()),
             item("str")
+        );
+    }
+
+    /// Sphinx keeps a whole `-D` apart from the raw configuration a dotted
+    /// one goes into (`self._overrides`, `SP/sphinx/config.py:303-312`):
+    /// after a whole override, a dotted one of the same name crashes on
+    /// `conf.py`'s value alone, files its entry beneath the whole value, and
+    /// leaves the whole value to the hash and the typed field (probe
+    /// `S/t19b8b/fix1/probe.fix.out`).
+    #[test]
+    fn a_dotted_override_after_a_whole_one_reads_conf_py_alone() {
+        use serde_json::json;
+        let mut config = BuildConfig::default();
+        assert_eq!(config.apply_override("html_title", "T").unwrap(), None);
+        assert_eq!(config.apply_override("html_title.y", "1").unwrap(), None);
+        assert_eq!(config.html_title.as_deref(), Some("T"));
+        assert_eq!(config.conf_values.get("html_title"), Some(&json!("T")));
+        assert_eq!(
+            config.raw_under_overrides.get("html_title"),
+            Some(&Some(json!({ "y": "1" })))
+        );
+
+        assert_eq!(
+            config.apply_override("source_suffix", ".txt").unwrap(),
+            None
+        );
+        assert_eq!(
+            config
+                .apply_override("source_suffix..md", "markdown")
+                .unwrap(),
+            None
+        );
+        assert_eq!(config.source_suffix, SourceSuffix::from_override(".txt"));
+
+        let mut config = BuildConfig::default();
+        config
+            .conf_values
+            .insert("html_title".to_string(), json!("X"));
+        assert_eq!(config.apply_override("html_title", "T").unwrap(), None);
+        assert_eq!(
+            config
+                .apply_override("html_title.y", "1")
+                .map_err(|error| error.to_string()),
+            Err("TypeError: 'str' object does not support item assignment".to_string())
         );
     }
 

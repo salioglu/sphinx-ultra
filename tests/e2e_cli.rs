@@ -8234,6 +8234,103 @@ fn a_dotted_override_over_a_value_that_is_no_dict_exits_two() {
     );
 }
 
+/// Sphinx's `Config.__init__` files every dotted `-D` into the raw
+/// configuration before it reads a whole one, which it keeps apart
+/// (`self._overrides`, `SP/sphinx/config.py:303-312`) and reads first: a
+/// whole `-D` and a dotted `-D` of one name build with the whole value, in
+/// either order, and the dotted one crashes on `conf.py`'s value alone.
+/// Sphinx 9.1.0 prints nothing for the quiet rows and writes these hashes
+/// (`S/t19b8b/fix1/cases.json`, `probe.fix.out`).
+#[test]
+fn a_whole_override_keeps_conf_py_apart_from_a_dotted_one() {
+    let default = "bc9d5af5c9b6d45a25e31a5ff598283a";
+    let title = "df7a1688b996f487bd7f77e74e779c5e";
+    for (test, conf, defines, hash) in [
+        (
+            "t19b8b-d-whole-then-dotted",
+            "project = 'Fixture'\n",
+            &["html_title=T", "html_title.y=1"][..],
+            title,
+        ),
+        (
+            "t19b8b-d-dotted-then-whole",
+            "project = 'Fixture'\n",
+            &["html_title.y=1", "html_title=T"][..],
+            title,
+        ),
+        (
+            "t19b8b-d-whole-then-dotted-conf-dict",
+            "project = 'Fixture'\nhtml_title = {'a': 1}\n",
+            &["html_title=T", "html_title.y=1"][..],
+            title,
+        ),
+        (
+            "t19b8b-d-whole-then-dotted-master",
+            "project = 'Fixture'\n",
+            &["master_doc=index", "master_doc.x=1"][..],
+            default,
+        ),
+        (
+            "t19b8b-d-whole-then-dotted-theme",
+            "project = 'Fixture'\n",
+            &["html_theme=classic", "html_theme.x=1"][..],
+            "58dd99f3a17211a74d9b5a57b3e09abd",
+        ),
+    ] {
+        let extra: Vec<&str> = defines.iter().flat_map(|define| ["-D", define]).collect();
+        let out = quiet_build(test, conf, &extra);
+        assert_eq!(buildinfo_config_hash(&out), hash, "{test}");
+    }
+
+    // The whole `source_suffix` wins: the root document is `index.txt`.
+    for (test, defines) in [
+        (
+            "t19b8b-d-whole-then-dotted-suffix",
+            ["source_suffix=.txt", "source_suffix..md=markdown"],
+        ),
+        (
+            "t19b8b-d-dotted-then-whole-suffix",
+            ["source_suffix..md=markdown", "source_suffix=.txt"],
+        ),
+    ] {
+        let src = temp_source(
+            test,
+            &[
+                ("conf.py", "project = 'Fixture'\n"),
+                ("index.txt", "Title\n=====\n"),
+            ],
+        );
+        let extra: Vec<&str> = defines.iter().flat_map(|define| ["-D", define]).collect();
+        let (result, written, out) = sphinx_build_warnings(test, &src, &extra);
+        assert!(result.status.success(), "{test}: {}", stderr_of(&result));
+        assert_eq!(written, "", "{test}");
+        assert_eq!(buildinfo_config_hash(&out), default, "{test}");
+    }
+
+    let index = ("index.rst", "Title\n=====\n");
+    for (test, conf, defines, exception) in [
+        (
+            "t19b8b-d-whole-then-dotted-conf-str",
+            "project = 'Fixture'\nhtml_title = 'X'\n",
+            &["html_title=T", "html_title.y=1"][..],
+            "TypeError: 'str' object does not support item assignment",
+        ),
+        (
+            "t19b8b-d-whole-then-dotted-suffix-conf-list",
+            "project = 'Fixture'\nsource_suffix = ['.rst']\n",
+            &["source_suffix=.txt", "source_suffix..md=markdown"][..],
+            "TypeError: list indices must be integers or slices, not str",
+        ),
+    ] {
+        let extra: Vec<&str> = defines.iter().flat_map(|define| ["-D", define]).collect();
+        assert_eq!(
+            crash_stream(test, &[("conf.py", conf), index], &[], &extra),
+            crash_report(None, exception, None),
+            "{test}"
+        );
+    }
+}
+
 /// Sphinx 9.1.0 refuses a whole `-D` value for a dict setting with
 /// `cannot override dictionary config setting '<name>', ignoring (use
 /// '<name>.key=value' to set individual elements)` for every setting whose
