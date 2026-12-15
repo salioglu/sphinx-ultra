@@ -44,6 +44,7 @@ pub mod python_config;
 pub mod read;
 pub mod rst;
 pub mod search;
+pub mod source_date_epoch;
 pub mod template;
 pub mod transforms;
 pub mod utils;

@@ -594,7 +594,7 @@ fn configure(args: &RunArgs) -> Result<Configured> {
     let crash = config.source_suffix_config_crash().or_else(|| {
         source_date_epoch()
             .as_deref()
-            .and_then(sphinx_ultra::read::source_date_epoch_config_crash)
+            .and_then(sphinx_ultra::source_date_epoch::source_date_epoch_config_crash)
     });
     // ... then the type checks and `check_primary_domain`.
     if crash.is_none() {
@@ -645,7 +645,7 @@ async fn run_build(args: RunArgs) -> Result<i32> {
     // cannot read crashes it with no record before the report (decision
     // 13), in both modes.
     if let Some(crash) = source_date_epoch()
-        .and_then(|epoch| sphinx_ultra::read::source_date_epoch_import_crash(&epoch))
+        .and_then(|epoch| sphinx_ultra::source_date_epoch::source_date_epoch_import_crash(&epoch))
     {
         if !sphinx_mode {
             stream.open(args.warning_file.as_deref())?;
