@@ -731,26 +731,31 @@ fn table_path(sources: &[String], source: u16) -> &str {
 /// docutils' is to the cwd, which the oracle runs in: `abspath` gives the
 /// file's absolute path either way, so a warning about a node of
 /// `part.rst` prints `<srcdir>/part.rst` whatever the cwd. `abspath`
-/// also collapses `.` and `..` (`normpath`), so a file included from
-/// outside the source directory prints as `<root>/outside.inc`, not
-/// `<root>/src/../outside.inc` (probed on Sphinx 9.1.0).
+/// also normalizes the path (`normpath`). It collapses `.`, `..` and a
+/// doubled separator, so a file included from outside the source
+/// directory prints as `<root>/outside.inc`, not
+/// `<root>/src/../outside.inc` (probed on Sphinx 9.1.0). On Windows it
+/// also spells every separator `\`, so `sub/part.inc` prints as
+/// `<srcdir>\sub\part.inc`, and so does an absolute include argument
+/// written with `/`.
 ///
-/// A path already under `srcdir` stands alone, as a rooted one does
-/// ([`LogLocation::render`]).
+/// So the table path is pushed onto `srcdir` a component at a time, and
+/// an absolute one replaces it. `srcdir` keeps its own spelling, as it
+/// does under [`LogLocation::render`]: in a build it is canonical, so
+/// already normal.
+///
+/// A stand-in source directory, one that is not absolute, spells a path
+/// already under it as that path prints: a read with no project gives
+/// the document's own path as `<SRCDIR>/index.rst` under `<SRCDIR>`,
+/// which joining would double. Such a path stands alone.
 pub(crate) fn node_source_path(table_path: &str, srcdir: &std::path::Path) -> String {
-    use std::path::{Component, Path, PathBuf};
-    if Path::new(table_path).starts_with(srcdir) {
+    use std::path::{Component, Path};
+    let path = Path::new(table_path);
+    if !srcdir.is_absolute() && path.starts_with(srcdir) {
         return table_path.to_string();
     }
-    let joined = srcdir.join(table_path);
-    let dotted = table_path
-        .split(['/', '\\'])
-        .any(|segment| matches!(segment, "." | ".."));
-    if !dotted {
-        return joined.display().to_string();
-    }
-    let mut normal = PathBuf::new();
-    for component in joined.components() {
+    let mut normal = srcdir.to_path_buf();
+    for component in path.components() {
         match component {
             Component::CurDir => {}
             Component::ParentDir => match normal.components().next_back() {
@@ -2691,7 +2696,8 @@ pub(crate) mod tests {
 
     /// A node location is the source made absolute as `os.path.abspath`
     /// makes it ([`node_source_path`]): joined under the source directory,
-    /// with `.` and `..` collapsed lexically.
+    /// with `.`, `..` and a doubled separator collapsed lexically, and
+    /// every separator the platform's.
     #[test]
     fn node_locations_collapse_dot_segments_like_abspath() {
         let root = std::env::temp_dir().join("sphinx-ultra-abspath");
@@ -2711,14 +2717,28 @@ pub(crate) mod tests {
             node_source_path("./part.rst", &srcdir),
             spelled(srcdir.join("part.rst"))
         );
-        // Without a dot segment the path is the plain join, and a path
-        // already under the source directory keeps its spelling.
-        assert_eq!(
-            node_source_path("sub/part.rst", &srcdir),
-            spelled(srcdir.join("sub/part.rst"))
-        );
+        // Without a dot segment the path is rebuilt too: every separator
+        // is the platform's, as `normpath` spells it on Windows, and a
+        // doubled one collapses, as `normpath` collapses it on every
+        // platform.
+        let nested = spelled(srcdir.join("sub").join("part.rst"));
+        assert_eq!(node_source_path("sub/part.rst", &srcdir), nested);
+        assert_eq!(node_source_path("sub//part.rst", &srcdir), nested);
+        // An absolute path replaces the source directory. A canonical one
+        // comes out as it went in; one written with `/` or a dot segment
+        // is normalized like a relative one.
         let own = spelled(srcdir.join("index.rst"));
         assert_eq!(node_source_path(&own, &srcdir), own);
+        assert_eq!(node_source_path(&nested, &srcdir), nested);
+        let written = format!("{}/sub/./part.rst", srcdir.display());
+        assert_eq!(node_source_path(&written, &srcdir), nested);
+        // A stand-in source directory, which is not absolute, keeps a path
+        // already under it as it is spelled.
+        let stand_in = std::path::Path::new("<SRCDIR>");
+        assert_eq!(
+            node_source_path("<SRCDIR>/index.rst", stand_in),
+            "<SRCDIR>/index.rst"
+        );
     }
 
     /// A read with no project renders against a stand-in source directory
