@@ -1340,6 +1340,52 @@ fn unset_template_and_asset_paths_leave_out_nothing() {
     );
 }
 
+/// On Unix a backslash is no separator: Sphinx's `path2doc` replaces only
+/// `os.path.sep` (`canon_path`, `SP/sphinx/util/osutil.py:35-43`), so
+/// `\x.rst` is the document `\x`, which sorts after `[x` and before `a`, a
+/// toctree entry `\x` names it, and its page is `\x.html`. Sphinx 9.1.0
+/// prints this stream (`S/t19b7/specs/backslash_e2e.json` ->
+/// `S/t19b7/backslash_e2e.base.out`).
+#[cfg(unix)]
+#[test]
+fn a_backslash_in_a_unix_file_name_stays_in_its_docname() {
+    let bogus = |title: &str| format!("{title}\n{}\n\n.. bogus::\n", "=".repeat(title.len()));
+    let (x, y, a) = (bogus("X"), bogus("Y"), bogus("A"));
+    let files = [
+        ("conf.py", "project = 'p'\n"),
+        ("index.rst", "Index\n=====\n\n.. toctree::\n\n   \\x\n"),
+        ("\\x.rst", x.as_str()),
+        ("[x.rst", y.as_str()),
+        ("a.rst", a.as_str()),
+    ];
+    let src = temp_source("t19b7-backslash", &files);
+    let out = out_dir("t19b7-backslash");
+    let (result, written) = warning_stream(&src, &out, &[]);
+    assert!(result.status.success(), "stderr: {}", stderr_of(&result));
+    let unknown = |name: &str| {
+        format!("<SRCDIR>/{name}:4: ERROR: Unknown directive type \"bogus\".\n\n.. bogus:: [docutils]\n")
+    };
+    let not_included = |name: &str| {
+        format!(
+            "<SRCDIR>/{name}: WARNING: document isn't included in any toctree [toc.not_included]\n"
+        )
+    };
+    assert_eq!(
+        written,
+        [
+            unknown("[x.rst"),
+            unknown("\\x.rst"),
+            unknown("a.rst"),
+            not_included("[x.rst"),
+            not_included("a.rst"),
+        ]
+        .concat()
+    );
+    // A file name, not a rooted path: on Unix `\` is no separator.
+    let page = out.join(["\\", "x.html"].concat());
+    assert!(page.is_file(), "the page of \\x");
+}
+
 /// A logger warning's location goes through Sphinx's `doc2path`
 /// (`SphinxLogRecordTranslator`, `SP/sphinx/util/logging.py:500-525`;
 /// `Project.doc2path`, `SP/sphinx/project.py:114-128`): `location=docname`

@@ -117,6 +117,16 @@ const NATIVE_EXCLUDE_PATHS: [&str; 8] = [
     ".DS_Store",
 ];
 
+/// `canon_path(path)` (`SP/sphinx/util/osutil.py:35-37`), which
+/// `Path.as_posix()` agrees with: the path with the platform's separator
+/// spelled `/`. On Unix that changes nothing, so a backslash in a file
+/// name stays (`\x.rst` is the document `\x`); on Windows every `\`
+/// becomes `/`.
+fn canon_path(path: &Path) -> String {
+    path.to_string_lossy()
+        .replace(std::path::MAIN_SEPARATOR, "/")
+}
+
 /// The Sphinx builder a build's resolve pass stands for. In wave 5a it
 /// only picks the tags `.. only::` is evaluated against ([`Self::tags`],
 /// decision 12): every resolve pass gives the dummy builder's `''` URIs,
@@ -1385,7 +1395,7 @@ impl SphinxBuilder {
             return Ok(());
         }
         let path = self.undiscovered_path(root);
-        let canonical = path.to_string_lossy().replace('\\', "/");
+        let canonical = canon_path(&path);
         let matches = |pattern: &str| matching::pattern_match(&canonical, pattern).unwrap_or(false);
         let built_in = SPHINX_EXCLUDE_PATHS
             .into_iter()
@@ -1756,7 +1766,7 @@ impl SphinxBuilder {
                 let relative = path.strip_prefix(&self.source_dir).unwrap_or(path);
                 records.push(DiscoveryRecord::Unreadable {
                     docname,
-                    relative: relative.to_string_lossy().replace('\\', "/"),
+                    relative: canon_path(relative),
                 });
             }
         }
@@ -1781,8 +1791,7 @@ impl SphinxBuilder {
     /// with a `source_suffix` ([`crate::config::SourceSuffix::docname`]).
     fn source_docname(&self, path: &Path) -> Option<String> {
         let relative = path.strip_prefix(&self.source_dir).unwrap_or(path);
-        let relative = relative.to_string_lossy().replace('\\', "/");
-        self.config.source_suffix.docname(&relative)
+        self.config.source_suffix.docname(&canon_path(relative))
     }
 
     /// Which documents this build has to read
@@ -2887,10 +2896,7 @@ impl SphinxBuilder {
     fn docname_of_path(&self, path: &Path) -> String {
         self.source_docname(path).unwrap_or_else(|| {
             let relative = path.strip_prefix(&self.source_dir).unwrap_or(path);
-            relative
-                .with_extension("")
-                .to_string_lossy()
-                .replace('\\', "/")
+            canon_path(&relative.with_extension(""))
         })
     }
 
