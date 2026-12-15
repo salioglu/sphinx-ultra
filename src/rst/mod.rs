@@ -972,7 +972,7 @@ pub struct ParseOutput {
     pub roles_after: roles::RoleTable,
 }
 
-pub use roles::SphinxCrash;
+pub use crate::diagnostics::SphinxCrash;
 
 /// Parse RST source into a doctree. Never errors — problems become
 /// `system_message` nodes, exactly like docutils — and never panics in

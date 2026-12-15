@@ -13,11 +13,11 @@
 use crate::doctree::{kinds, unescape, AttrValue, Node};
 use crate::pyformat::{self, FormatError, Value};
 use crate::rst::inline::RefContext;
-use crate::rst::LogLocation;
+use crate::rst::{LogLocation, SphinxCrash};
 use crate::transforms::state::DocumentState;
 
 use super::reference::{explicit_title, ReferenceParts};
-use super::{DomainId, RoleCall, SphinxCrash};
+use super::{DomainId, RoleCall};
 
 /// `nodes.literal`, `nodes.inline`, … over `rawtext` with these classes:
 /// the shape most of Sphinx's roles build.

@@ -20,6 +20,7 @@ use std::path::Path;
 
 use crate::config::BuildConfig;
 use crate::error::{BuildErrorReport, BuildWarning};
+use crate::rst::LogLocation;
 
 /// A record's level, as Sphinx names it in the record's prefix
 /// (`SphinxWarningLogRecord.prefix`, `sphinx/util/logging.py:116-125`).
@@ -304,6 +305,196 @@ impl WarningFilter {
         self.show_warning_types
     }
 }
+
+/// An input Sphinx 9.1.0 crashes on (decision 13): the build fails, with
+/// exit status 2 and a report naming the exception Sphinx raises, where
+/// Sphinx raises it: while it reads the configuration, while it reads a
+/// document (the parse, the read transforms), or while it resolves one.
+/// Raised in a document's read, it is kept as the document's first crash
+/// ([`crate::transforms::state::DocumentState::crash`]), with its place
+/// among the document's records ([`Self::at`]), and the build reports the
+/// crash of the first document in Sphinx's read order, after the records
+/// Sphinx prints before it.
+///
+/// One outcome for every crash kind: the exception's class as Sphinx's
+/// traceback names it and its message, never Sphinx's whole report (its
+/// version table and traceback cannot be reproduced).
+///
+/// The same outcome carries the `SphinxError` Sphinx raises on purpose to
+/// stop a build whose input it rejects, which is no crash
+/// ([`Self::deliberate`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SphinxCrash {
+    /// The exception's class as the last line of Sphinx's traceback names
+    /// it: `IndexError`, `ValueError`, `sphinx.errors.SphinxError`.
+    pub exception: &'static str,
+    /// `SphinxError.category` for one of Sphinx's own errors (`Sphinx
+    /// error`, `Extension error (sphinx.config)`), which Sphinx's report
+    /// opens with, followed by `!`; `None` for a Python exception, whose
+    /// report opens with nothing.
+    pub category: Option<&'static str>,
+    /// The exception's message.
+    pub message: String,
+    /// Where the build was when it crashed: the document's source, and
+    /// the line of the input that crashes it. Rendered by the build,
+    /// which knows the source directory ([`Self::located`]).
+    pub location: LogLocation,
+    /// The rendered location, once the build has filled it in or the
+    /// crash was raised where the location is rendered
+    /// ([`Self::rendered_at`]).
+    pub rendered_location: Option<String>,
+    /// Where a crash in a document's read stands among the document's
+    /// records ([`crate::diagnostics::OrderKey`]): the parse's `(0, 0)`
+    /// or the raising transform's row, and the seq the next record would
+    /// have drawn. Sphinx logged the records keyed before it, and none
+    /// after.
+    pub at: crate::diagnostics::OrderKey,
+    /// Whether Sphinx raises the error on purpose, to stop a build whose
+    /// input it rejects (the root-document check's `SphinxError`,
+    /// `SP/sphinx/builders/__init__.py:527-567`), rather than crashing on
+    /// the input: its report does not say Sphinx crashes ([`Self::report`]).
+    pub deliberate: bool,
+}
+
+impl SphinxCrash {
+    /// A crash raised as a Python exception (no category line).
+    pub(crate) fn python(exception: &'static str, message: String, location: LogLocation) -> Self {
+        SphinxCrash {
+            exception,
+            category: None,
+            message,
+            location,
+            rendered_location: None,
+            at: crate::diagnostics::OrderKey::default(),
+            deliberate: false,
+        }
+    }
+
+    /// `SphinxError(message)`, whose category is `Sphinx error`.
+    pub(crate) fn sphinx_error(message: &str, location: LogLocation) -> Self {
+        SphinxCrash {
+            category: Some("Sphinx error"),
+            ..SphinxCrash::python("sphinx.errors.SphinxError", message.to_string(), location)
+        }
+    }
+
+    /// `SphinxError(message)` raised on purpose ([`Self::deliberate`]):
+    /// Sphinx's report of an input it rejects, which names no place in a
+    /// document.
+    pub(crate) fn deliberate_sphinx_error(message: &str) -> Self {
+        SphinxCrash {
+            deliberate: true,
+            ..SphinxCrash::sphinx_error(message, LogLocation::None)
+        }
+    }
+
+    /// An `ExtensionError` Sphinx's event manager raises for a handler of
+    /// one of its own modules that raised `exception` (`EventManager.emit`,
+    /// `SP/sphinx/events.py:430-452`): its category names the module,
+    /// `Extension error (sphinx.config)`, and its message the handler, the
+    /// event and the exception. Python names the handler with its address
+    /// in memory, which no build can repeat; the address is elided as
+    /// `0x...`.
+    pub(crate) fn extension_error(
+        category: &'static str,
+        handler: &str,
+        event: &str,
+        exception: &str,
+    ) -> Self {
+        SphinxCrash {
+            category: Some(category),
+            ..SphinxCrash::python(
+                "sphinx.errors.ExtensionError",
+                format!(
+                    "Handler <function {handler} at 0x...> for event '{event}' threw an \
+                     exception (exception: {exception})"
+                ),
+                LogLocation::None,
+            )
+        }
+    }
+
+    /// The crash, located at `location`, rendered the way a warning's is:
+    /// for a crash raised where its location is already rendered (a read
+    /// transform's node, a reference the resolve pass reaches).
+    pub(crate) fn rendered_at(mut self, location: crate::diagnostics::Location) -> SphinxCrash {
+        use crate::diagnostics::Location;
+        self.rendered_location = match location {
+            Location::None => None,
+            Location::Verbatim(location) => Some(location.trim_end_matches(':').to_string()),
+            Location::Path { path, line: None } => Some(path),
+            Location::Path {
+                path,
+                line: Some(line),
+            } => Some(format!("{path}:{line}")),
+        };
+        self
+    }
+
+    /// The crash, its location rendered the way a warning's is, against
+    /// the document's source table, the project's source directory and
+    /// `source_suffix[0]` ([`LogLocation::render`]), unless it was rendered
+    /// where the crash was raised.
+    pub fn located(
+        self,
+        sources: &[String],
+        srcdir: &std::path::Path,
+        docname: &str,
+        first_suffix: &str,
+    ) -> SphinxCrash {
+        if self.rendered_location.is_some() {
+            return self;
+        }
+        let location = self.location.render(sources, srcdir, docname, first_suffix);
+        self.rendered_at(location)
+    }
+
+    /// The report the build prints, to stderr and the `-w` file, before
+    /// it exits 2: what Sphinx's report (`handle_exception`,
+    /// `SP/sphinx/_cli/util/errors.py:162-245`) opens with, the category
+    /// line of a `SphinxError`, then the last line of its traceback, the
+    /// exception and its message (the bare exception for one without a
+    /// message), indented as Sphinx indents it; then where the input is,
+    /// and that Sphinx crashes on it.
+    ///
+    /// An error Sphinx raises on purpose ([`Self::deliberate`]) ends with
+    /// the exception, in the form of the `Configuration error!` report:
+    /// that is all of Sphinx's report the HTML oracle keeps
+    /// (`reduce_sphinx_error_report`, `tools/gen_html_oracle.py`), and
+    /// Sphinx does not crash.
+    pub fn report(&self) -> String {
+        let category = self
+            .category
+            .map(|category| format!("{category}!\n"))
+            .unwrap_or_default();
+        if self.deliberate {
+            return format!("\n{category}\n    {self}\n");
+        }
+        let location = self
+            .rendered_location
+            .as_deref()
+            .map(|location| format!("{location}: "))
+            .unwrap_or_default();
+        format!(
+            "\n{category}\n    {self}\n\n{location}Sphinx 9.1.0 crashes on this input; \
+             sphinx-ultra stops the build as it does.\n"
+        )
+    }
+}
+
+impl std::fmt::Display for SphinxCrash {
+    /// The last line of Python's traceback: `Exception: message`, or the
+    /// bare `Exception` when the message is empty (an `assert` with none).
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.message.is_empty() {
+            write!(f, "{}", self.exception)
+        } else {
+            write!(f, "{}: {}", self.exception, self.message)
+        }
+    }
+}
+
+impl std::error::Error for SphinxCrash {}
 
 #[cfg(test)]
 mod tests {

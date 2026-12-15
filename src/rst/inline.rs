@@ -21,10 +21,8 @@ use std::sync::Arc;
 
 use super::punctuation;
 use super::roles::sphinx::{XrefEnv, XrefRole};
-use super::roles::{
-    self, DispatchCtx, Resolution, RoleCall, RoleFn, RoleOptions, RoleTable, SphinxCrash,
-};
-use crate::rst::LogLocation;
+use super::roles::{self, DispatchCtx, Resolution, RoleCall, RoleFn, RoleOptions, RoleTable};
+use crate::rst::{LogLocation, SphinxCrash};
 
 const NULL: char = '\u{0}';
 

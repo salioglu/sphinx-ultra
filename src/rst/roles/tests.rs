@@ -4,7 +4,9 @@
 
 use super::*;
 use crate::doctree::{kinds, AttrValue, Node};
-use crate::rst::{parse_rst_full, ParseLogWarning, ParseOptions, ParseOutput, ReadConfig};
+use crate::rst::{
+    parse_rst_full, ParseLogWarning, ParseOptions, ParseOutput, ReadConfig, SphinxCrash,
+};
 use crate::transforms::reporter::LogRecord;
 
 use RoleFn::*;
