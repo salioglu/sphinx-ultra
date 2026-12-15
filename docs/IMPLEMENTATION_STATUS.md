@@ -542,7 +542,7 @@ first):
   unreadable `SOURCE_DATE_EPOCH`: Sphinx reports one, sphinx-ultra the other;
   exit 2 in both.
 - `sphinx-build` options the CLI rejects with exit 2 where Sphinx builds:
-  `-C`, `-N`, `--color`/`--no-color`, `-Q`, `--silent`, `-P`,
+  `-C` (no conf.py), `-N`, `--color`/`--no-color`, `-Q`, `--silent`, `-P`,
   `--exception-on-warning`, `--define`, `--html-define`. A command-line
   argument that is not valid Unicode panics.
 - The native subcommand: a configuration error exits 1, not 2, and does not
@@ -693,7 +693,6 @@ first):
   reference before its embedded-URI target in the same paragraph; a block
   image `:target:` before the target): sphinx-ultra finishes with one note
   per target.
-- `sphinx-build -C` (no conf.py) is rejected with exit 2.
 - The non-reStructuredText document check fails before any read, where
   Sphinx reads the documents before it and prints their records (see the
   file-type note above).
@@ -705,7 +704,9 @@ first):
 - `DOCTREE_FORMAT_VERSION` stays 5, the value wave 5a-1 introduced: no
   release had written it when wave 5a-2 was finished, and wave 5a-2 changes
   what the trees mean, not their shape. The fingerprint change below is what
-  keeps an older cache from serving a wave 5a-1 tree.
+  keeps an older cache from serving a wave 5a-1 tree. If 0.8.0 is released
+  from `main` before wave 5a-2 merges, `DOCTREE_FORMAT_VERSION` goes 5 to 6
+  in its own commit before the merge.
 - Every project's configuration fingerprint changes on the first build with
   wave 5a-2: `BuildConfig` serializes thirteen new keys (`smartquotes`,
   `smartquotes_action`, `smartquotes_excludes`, `default_role`,
