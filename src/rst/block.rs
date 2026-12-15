@@ -8551,7 +8551,7 @@ impl BlockParser {
             return;
         };
         if std::path::Path::new(path.as_str()).exists() {
-            self.state.log_warning(
+            self.log_warning(
                 "\":file:\" option for csv-table directive now recognizes an absolute path as a \
                  relative path from source directory. Please update your document."
                     .to_string(),
