@@ -6053,6 +6053,184 @@ WARNING: logo file 'missing.png' does not exist
     }
 }
 
+/// The project of [`a_crash_prints_the_parse_time_duplicates_before_it`]:
+/// `a` registers `x` with `register`; `b` logs a reporter record,
+/// registers `x` again (the other instance is in `a`, merged before it),
+/// registers `y` twice (the other instance is earlier in `b`), crashes on
+/// `crash`, then registers `z` twice.
+fn duplicates_then_crash(register: fn(&str) -> String, crash: &str) -> [(&'static str, String); 4] {
+    [
+        ("conf.py", "project = 'Temp'\n".to_string()),
+        (
+            "index.rst",
+            "Index\n=====\n\n.. toctree::\n\n   a\n   b\n".to_string(),
+        ),
+        ("a.rst", format!("A\n=\n\n{}", register("x"))),
+        (
+            "b.rst",
+            format!(
+                "B\n=\n\nFirst :nope:`q`.\n\n{}\n{}\n{}\n{crash}\n{}\n{}",
+                register("x"),
+                register("y"),
+                register("y"),
+                register("z"),
+                register("z"),
+            ),
+        ),
+    ]
+}
+
+/// Decision 13, the parse-time duplicates before a crash: Sphinx 9.1.0
+/// warns about a duplicate description while the directive registers it,
+/// during the parse, so a document that crashes later prints those
+/// warnings before the crash report, among its parse records in the order
+/// the parse made them; and the crashed document's registrations reach no
+/// later document. That holds for the std domain's objects, the py
+/// domain's, glossary terms and equation labels, whether the other
+/// instance is in a document read before or earlier in the crashing one.
+/// A crash in the parse (`:guilabel:`) cuts off the duplicates after it; a
+/// crash in a read transform (the epigraph's `HandleCodeBlocks`, 210)
+/// comes after the whole parse, so every duplicate prints. An equation's
+/// warning precedes the `Duplicate ID` error docutils reports at the
+/// same registration. The stream is the same in both CLI modes, whatever
+/// the `-j`.
+//
+// oracle: Sphinx 9.1.0, `sphinx-build -q -w` at -j 1 over these projects
+//   (.superpowers/sdd/2026-11-22-m2-wave5a-read-parity/scratch/t19b4b/
+//   mkspecs.py, spec_*_j1.json, p_before.out). At -j 4 Sphinx reports a
+//   `Sphinx parallel build error!` with no records instead; the build
+//   prints the -j 1 stream whatever its -j, as the other crash pins do.
+#[test]
+fn a_crash_prints_the_parse_time_duplicates_before_it() {
+    let parse = (
+        "Press :guilabel:`a&`.\n",
+        "IndexError: string index out of range",
+    );
+    let transform = (
+        ".. epigraph::\n\n   .. default-domain:: py\n",
+        "AssertionError: Losing \"classes\" attribute: ['epigraph']",
+    );
+    let nope = "<SRCDIR>/b.rst:4: ERROR: Unknown interpreted text role \"nope\". [docutils]\n";
+    let duplicate_id = |label: &str| {
+        format!(
+            "<SRCDIR>/b.rst:10: ERROR: Duplicate ID: \"equation-{label}\" used by \
+             <target ids=\"equation-{label}\"> and <target ids=\"equation-{label}\"> [docutils]\n"
+        )
+    };
+    type Kind = (
+        &'static str,
+        fn(&str) -> String,
+        fn(&str, &str, u32) -> String,
+    );
+    let kinds: [Kind; 4] = [
+        (
+            "std",
+            |name| format!(".. envvar:: {name}\n"),
+            |name, other, line| {
+                format!(
+                    "<SRCDIR>/b.rst:{line}: WARNING: duplicate envvar description of {name}, \
+                     other instance in {other}\n"
+                )
+            },
+        ),
+        (
+            "py",
+            |name| format!(".. py:function:: {name}()\n"),
+            |name, other, line| {
+                format!(
+                    "<SRCDIR>/b.rst:{line}: WARNING: duplicate object description of {name}, \
+                     other instance in {other}, use :no-index: for one of them\n"
+                )
+            },
+        ),
+        (
+            "term",
+            |name| format!(".. glossary::\n\n   {name}\n      Def.\n"),
+            |name, other, line| {
+                format!(
+                    "<SRCDIR>/b.rst:{line}: WARNING: duplicate term description of {name}, \
+                     other instance in {other}\n"
+                )
+            },
+        ),
+        (
+            "equation",
+            |name| format!(".. math::\n   :label: {name}\n\n   x\n"),
+            |name, other, line| {
+                format!(
+                    "<SRCDIR>/b.rst:{line}: WARNING: duplicate label of equation {name}, \
+                     other instance in {other} [ref.equation]\n"
+                )
+            },
+        ),
+    ];
+    for (kind, register, duplicate) in kinds {
+        // The duplicates' lines, and the crash's, per kind and crash.
+        let (x, y, z, parse_line, transform_line) = match kind {
+            "std" | "py" => (6, 10, 18, 12, 14),
+            "term" => (7, 17, 31, 21, 23),
+            _ => (6, 16, 30, 21, 23),
+        };
+        let after = |label: &str| {
+            if kind == "equation" {
+                duplicate_id(label)
+            } else {
+                String::new()
+            }
+        };
+        let before_the_crash = format!(
+            "{nope}{}{}{}",
+            duplicate("x", "a", x),
+            duplicate("y", "b", y),
+            after("y")
+        );
+        let cases = [
+            (
+                "parse",
+                parse,
+                format!(
+                    "{before_the_crash}{}",
+                    crash_report(None, parse.1, Some(&format!("<SRCDIR>/b.rst:{parse_line}")))
+                ),
+            ),
+            (
+                "transform",
+                transform,
+                format!(
+                    "{before_the_crash}{}{}{}",
+                    duplicate("z", "b", z),
+                    after("z"),
+                    crash_report(
+                        None,
+                        transform.1,
+                        Some(&format!("<SRCDIR>/b.rst:{transform_line}"))
+                    )
+                ),
+            ),
+        ];
+        for (crash_name, (crash, _), expected) in cases {
+            let files = duplicates_then_crash(register, crash);
+            let files: Vec<(&str, &str)> = files
+                .iter()
+                .map(|(name, text)| (*name, text.as_str()))
+                .collect();
+            for jobs in ["1", "4"] {
+                let test = format!("t19b4b-{kind}-{crash_name}-j{jobs}");
+                assert_eq!(
+                    crash_stream(&test, &files, &[], &["-j", jobs]),
+                    expected,
+                    "{test}"
+                );
+                assert_eq!(
+                    native_crash_stream_with(&format!("{test}-native"), &files, &[], &["-j", jobs]),
+                    expected,
+                    "{test} native"
+                );
+            }
+        }
+    }
+}
+
 /// Decision 13, a crash at resolve time: Sphinx 9.1.0 resolves each
 /// document as it writes it, in sorted docname order, after the whole
 /// read and the consistency checks. So the stream holds every read
@@ -6655,6 +6833,17 @@ fn configuration_records_follow_the_handler_order() {
 /// source directory spelled `<SRCDIR>/`, holds the stream sphinx-build
 /// mode prints.
 fn native_crash_stream(test: &str, files: &[(&str, &str)], env: &[(&str, &str)]) -> String {
+    native_crash_stream_with(test, files, env, &[])
+}
+
+/// [`native_crash_stream`], with `extra` arguments after the subcommand's
+/// own.
+fn native_crash_stream_with(
+    test: &str,
+    files: &[(&str, &str)],
+    env: &[(&str, &str)],
+    extra: &[&str],
+) -> String {
     let src = temp_source(test, files);
     let src = sphinx_ultra::utils::canonicalize_simplified(&src).unwrap();
     let out = out_dir(test);
@@ -6668,7 +6857,8 @@ fn native_crash_stream(test: &str, files: &[(&str, &str)], env: &[(&str, &str)])
         .arg("--output")
         .arg(&out)
         .arg("-w")
-        .arg(&log);
+        .arg(&log)
+        .args(extra);
     for (key, value) in env {
         command.env(key, value);
     }

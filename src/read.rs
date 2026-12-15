@@ -17,7 +17,7 @@
 //! comparison.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
@@ -26,8 +26,10 @@ use crate::builder::BuilderKind;
 use crate::config::BuildConfig;
 use crate::diagnostics::{Category, Diagnostic, DiagnosticSink, OrderKey};
 use crate::doctree::{Doctree, Node, Uid};
+use crate::env::math as env_math;
 use crate::env::numbers as env_numbers;
 use crate::env::resolve::{NitpickConfig, Resolver};
+use crate::env::std_domain as env_std;
 use crate::env::toctree::{resolve_body_toctrees, ToctreeLocations};
 use crate::env::BuildEnvironment;
 use crate::intersphinx::Intersphinx;
@@ -510,8 +512,9 @@ pub struct MergeInputs<'a> {
 ///
 /// A read that crashed (decision 13, [`DocumentState::crash`]) is not
 /// merged: Sphinx's read of the document stopped where it raised, so the
-/// records are the ones the read logged before the crash, and `env` is
-/// left as it is.
+/// records are the ones the read logged before the crash, with the
+/// duplicate warnings its parse-time registrations logged before it
+/// ([`duplicates_before_crash`]), and `env` is left as it is.
 pub fn merge_document(
     env: &mut BuildEnvironment,
     docname: &str,
@@ -519,14 +522,115 @@ pub fn merge_document(
     inputs: &MergeInputs<'_>,
     settings: &ReadSettings,
 ) -> Vec<Diagnostic> {
-    if outcome.state().crash.is_some() {
-        let records = outcome.state().log_before_crash();
+    if let Some(crash) = &outcome.state().crash {
+        let mut records = outcome.state().log_before_crash();
+        records.extend(duplicates_before_crash(
+            env, docname, outcome, inputs, crash.at,
+        ));
         return in_key_order(records, &outcome.doctree().sources, inputs.source_path);
     }
     let merged = crate::transforms::run_merge_transforms(outcome, env, docname, inputs, settings);
     let mut records = outcome.state().log.clone();
     records.extend(merged);
     in_key_order(records, &outcome.doctree().sources, inputs.source_path)
+}
+
+/// The duplicate warnings a crashed read's parse-time registrations
+/// logged before the crash (`crash_at`): Sphinx registers a std object, a
+/// py object, a glossary term or an equation label while the directive
+/// runs, and warns then about a duplicate, so the warnings of the
+/// registrations made before the crash print before its report, among the
+/// parse's records ([`DocumentState::log_before_crash`]). A parse-time
+/// record is keyed `(0, 0, seq)` under the seq the parse drew when it
+/// registered ([`crate::transforms::run_merge_transforms`]), so a crash in
+/// a read transform comes after every registration, and one in the parse
+/// after those that precede it.
+///
+/// The registrations replay as stage M replays them
+/// ([`env_std::collect_parse_time`], [`env_math::process_doc`]), against a
+/// scratch copy of `env`'s std, py and math domains less what an earlier
+/// read of the document left (Sphinx's `env.clear_doc` before the read).
+/// So the other instance of a duplicate is in a document merged before
+/// this one, or earlier in this one, and `env` never sees the crashed
+/// document's objects.
+fn duplicates_before_crash(
+    env: &BuildEnvironment,
+    docname: &str,
+    outcome: &ReadOutcome,
+    inputs: &MergeInputs<'_>,
+    crash_at: OrderKey,
+) -> Vec<LogRecord> {
+    let parse_key = |seq: u32| OrderKey {
+        priority: 0,
+        serial: 0,
+        seq,
+    };
+    let before = |seq: u32| parse_key(seq) < crash_at;
+    let registry = &outcome.output.registry;
+    let registry = RegistryExport {
+        std_objects: (registry.std_objects.iter())
+            .filter(|record| before(record.seq))
+            .cloned()
+            .collect(),
+        py_objects: (registry.py_objects.iter())
+            .filter(|record| before(record.seq))
+            .cloned()
+            .collect(),
+        glossary_terms: (registry.glossary_terms.iter())
+            .filter(|record| before(record.seq))
+            .cloned()
+            .collect(),
+        equations: (registry.equations.iter())
+            .filter(|record| before(record.seq))
+            .cloned()
+            .collect(),
+        ..RegistryExport::default()
+    };
+    let mut scratch = BuildEnvironment {
+        std: env.std.clone(),
+        py: env.py.clone(),
+        math: env.math.clone(),
+        ..BuildEnvironment::default()
+    };
+    scratch.clear_doc(docname);
+
+    let doctree = outcome.doctree();
+    let mut records: Vec<LogRecord> = env_math::process_doc(
+        &mut scratch,
+        docname,
+        &registry.equations,
+        &doctree.sources,
+        inputs.source_dir,
+    )
+    .into_iter()
+    .map(|(seq, diagnostic)| LogRecord::Logger {
+        key: parse_key(seq),
+        diagnostic,
+    })
+    .collect();
+    let mut parse_time = Vec::new();
+    env_std::collect_parse_time(
+        &mut scratch,
+        &env_std::DocumentSource {
+            docname,
+            doctree,
+            registry: &registry,
+            names: &outcome.state().names,
+            path: inputs.source_path,
+            source_dir: inputs.source_dir,
+            label_locations: &HashMap::new(),
+        },
+        &mut parse_time,
+    );
+    records.extend(
+        parse_time
+            .into_iter()
+            .map(|(seq, warning)| LogRecord::Logger {
+                key: parse_key(seq),
+                diagnostic: Diagnostic::from(warning),
+            }),
+    );
+    records
 }
 
 /// A document read on its own, as the oracle harnesses read a snippet.
@@ -1506,6 +1610,62 @@ mod tests {
                 "<SRCDIR>/index.rst:5: ERROR: Unknown target name: \"x\". [docutils]",
             ]
         );
+    }
+
+    /// A crashed read is not merged, but the duplicate warnings its
+    /// parse-time registrations logged before the crash are among its
+    /// records ([`duplicates_before_crash`]): the other instance is a
+    /// document merged before it (`a`'s `x`), never what an earlier read of
+    /// the document itself left (`b`'s own `y`, which Sphinx's
+    /// `env.clear_doc` drops before the read), and the registration after
+    /// the crash (`z`) warns about nothing. The environment is left as it
+    /// was. Probed on Sphinx 9.1.0 over a project of these two documents
+    /// (`scratch/t19b4b/spec_std_parse_j1.json` is the same shape).
+    #[test]
+    fn a_crashed_read_replays_its_duplicates_into_no_environment() {
+        let settings = ReadSettings::sphinx_defaults();
+        let doc2path = |docname: &str| PathBuf::from(format!("<SRCDIR>/{docname}.rst"));
+        let options = |docname: &str| ParseOptions {
+            source_path: format!("<SRCDIR>/{docname}.rst"),
+            docname: docname.to_string(),
+            ..sphinx_options()
+        };
+        let mut env = BuildEnvironment::default();
+        let a_path = PathBuf::from("<SRCDIR>/a.rst");
+        let mut a = read_document(".. envvar:: x\n", &options("a"), &settings);
+        merge_document(
+            &mut env,
+            "a",
+            &mut a,
+            &merge_inputs(&a_path, &doc2path),
+            &settings,
+        );
+        assert_eq!(env.std.note_object("envvar", "y", "b", "envvar-y"), None);
+        let before = env.clone();
+
+        let b_path = PathBuf::from("<SRCDIR>/b.rst");
+        let mut b = read_document(
+            ".. envvar:: x\n\n.. envvar:: y\n\nPress :guilabel:`a&`.\n\n.. envvar:: z\n\n\
+             .. envvar:: z\n",
+            &options("b"),
+            &settings,
+        );
+        assert!(b.state().crash.is_some());
+        let rendered: Vec<String> = merge_document(
+            &mut env,
+            "b",
+            &mut b,
+            &merge_inputs(&b_path, &doc2path),
+            &settings,
+        )
+        .iter()
+        .map(|diagnostic| diagnostic.render(true))
+        .collect();
+        assert_eq!(
+            rendered,
+            ["<SRCDIR>/b.rst:1: WARNING: duplicate envvar description of x, other instance in a"]
+        );
+        assert!(env == before, "a crashed read changes no environment");
     }
 
     /// A line-less record — AnonymousHyperlinks' (440) mismatch — of a

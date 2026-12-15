@@ -230,11 +230,24 @@ pub fn process_doc(
     doc2path: &dyn Fn(&str) -> PathBuf,
 ) -> DomainWarnings {
     let mut warnings = DomainWarnings::default();
-    collect_glossary_terms(env, doc, &mut warnings.parse_time);
-    collect_descriptions(env, doc, &mut warnings.parse_time);
-    crate::env::py_domain::collect_registrations(env, doc, &mut warnings.parse_time);
+    collect_parse_time(env, doc, &mut warnings.parse_time);
     collect_labels(env, doc, doc2path, &mut warnings.labels);
     warnings
+}
+
+/// The parse-time half of [`process_doc`]: the glossary terms', the object
+/// descriptions' and the py domain's registrations, replayed into `env`,
+/// each duplicate warning with the seq the parse drew for it. A crashed
+/// read replays these alone, into a scratch environment
+/// ([`crate::read::merge_document`]).
+pub(crate) fn collect_parse_time(
+    env: &mut BuildEnvironment,
+    doc: &DocumentSource<'_>,
+    warnings: &mut Vec<(u32, BuildWarning)>,
+) {
+    collect_glossary_terms(env, doc, warnings);
+    collect_descriptions(env, doc, warnings);
+    crate::env::py_domain::collect_registrations(env, doc, warnings);
 }
 
 /// The label half of `process_doc` (`:938-993`): every explicit name, in
