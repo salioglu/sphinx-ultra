@@ -13641,14 +13641,13 @@ fn parse_csv_text(
                 in_quotes = true;
                 cell_started = true;
             }
+            // `START_FIELD` ignores a space under `skipinitialspace`, before
+            // it tests for the delimiter: at the start of every field, a
+            // row's first included (CPython's `Modules/_csv.c`).
+            ' ' if skipinitialspace && !cell_started => {}
             c if c == delim => {
                 row.push(std::mem::take(&mut cell));
                 cell_started = false;
-                if skipinitialspace {
-                    while chars.peek() == Some(&' ') {
-                        chars.next();
-                    }
-                }
             }
             '\n' => {
                 row.push(std::mem::take(&mut cell));
@@ -17243,6 +17242,21 @@ fn is_reference(reference: &str) -> Option<String> {
 mod tests {
     use super::*;
     use crate::rst::{parse_rst, ParseOptions};
+
+    /// docutils' dialect skips the spaces at the start of every field, a
+    /// row's first included, so a first field that starts with spaces is
+    /// neither indented nor kept quoted: CPython 3.12's reader, probed
+    /// (scratch tfinal/fix1/item10/csv_rows.out, the two tables of
+    /// csv_leading_space.json).
+    #[test]
+    fn csv_skips_initial_spaces_in_every_field() {
+        let rows = |text: &str| parse_csv_text(text, ',', '"', None, true, true).unwrap();
+        assert_eq!(
+            rows("  lead, x\n  \"quoted lead\", y\nplain, z\n"),
+            [["lead", "x"], ["quoted lead", "y"], ["plain", "z"]]
+        );
+        assert_eq!(rows("a1, b1\n  c1, \"d1\"\n"), [["a1", "b1"], ["c1", "d1"]]);
+    }
 
     /// docutils' `parse_measure` reads a length's number with `int()`,
     /// then `float()`, and `int()` reads no more than 4,300 digits, leading
