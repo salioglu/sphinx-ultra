@@ -2965,4 +2965,36 @@ mod tests {
         let differences = differences(&rows);
         assert!(differences.is_empty(), "{}", differences.join("\n\n"));
     }
+
+    /// The two inputs on which docutils' live TargetNotes walks never end
+    /// ([`TargetNotes`]): a reference to an external target before the
+    /// target in the same paragraph (an embedded URI), and a block image
+    /// whose `:target:` names a target after it. The walks here are
+    /// snapshots, so each read finishes with one footnote and one footnote
+    /// reference; a port to live walks would hang here as Sphinx does.
+    //
+    // No oracle row: Sphinx 9.1.0 does not finish reading either input (a
+    //   20 s timeout, `index.rst` with an empty `conf.py`, both probed).
+    #[test]
+    fn target_notes_finish_where_docutils_walks_never_end() {
+        let rows = [
+            "Title\n=====\n\nSee Python_ and `Python <https://python.org/>`_.\n\n\
+             .. target-notes::\n",
+            "Title\n=====\n\n.. image:: pic.png\n   :target: Python_\n\n\
+             .. _Python: https://python.org/\n\n.. target-notes::\n",
+        ];
+        let mut mismatches = Vec::new();
+        for rst in rows {
+            let read = read_snippet(rst, true);
+            let footnotes = read.body.matches("<footnote ").count();
+            let references = read.body.matches("<footnote_reference ").count();
+            if (footnotes, references) != (1, 1) {
+                mismatches.push(format!(
+                    "{rst:?}: {footnotes} footnotes, {references} footnote references\n{}",
+                    read.body
+                ));
+            }
+        }
+        assert!(mismatches.is_empty(), "{}", mismatches.join("\n\n"));
+    }
 }

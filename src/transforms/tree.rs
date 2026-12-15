@@ -1466,4 +1466,39 @@ mod tests {
         };
         assert_eq!(at_two(&replace), ["One.", "Two.", "Y.", "Three.", "Four."]);
     }
+
+    /// `assign_uid` returns the identity a node already has, minting
+    /// nothing, and gives a node without one the document's next identity,
+    /// through which the node is then found.
+    #[test]
+    fn assign_uid_keeps_an_identity_and_mints_the_next_one() {
+        let ParseOutput {
+            doctree, mut state, ..
+        } = read_parse("Text [#]_.\n\n.. [#] Note.\n");
+        let mut tree = TxTree::from_parse(doctree, &mut state);
+        let root = tree.root();
+        let registered = tree.findall(root, |node| node.kind == kinds::FOOTNOTE_REFERENCE)[0];
+        let paragraph = tree.findall(root, |node| node.kind == kinds::PARAGRAPH)[0];
+        let Some(existing) = tree.node(registered).uid() else {
+            panic!("a registered footnote reference has an identity");
+        };
+        let unidentified = tree.node(paragraph).uid().is_none();
+        assert!(unidentified, "a paragraph has no identity of its own");
+        let minted = state.next_uid;
+
+        let kept = tree.assign_uid(registered, &mut state) == existing;
+        assert!(kept, "an existing identity comes back unchanged");
+        let none_minted = state.next_uid == minted;
+        assert!(none_minted, "nothing is minted for it");
+
+        let fresh = tree.assign_uid(paragraph, &mut state);
+        let next = fresh == uid(minted + 1);
+        assert!(next, "a fresh identity is the next one minted");
+        let found = tree.by_uid(fresh) == Some(paragraph);
+        assert!(found, "the node is found through its fresh identity");
+        let again = tree.assign_uid(paragraph, &mut state) == fresh;
+        assert!(again, "a second call returns the identity it minted");
+        let one_minted = state.next_uid == minted + 1;
+        assert!(one_minted, "one identity is minted in all");
+    }
 }
