@@ -7608,6 +7608,15 @@ impl BlockParser {
                 // rawsource that Sphinx's condition reads. The paragraph
                 // keeps its own location, the one that inline hands to the
                 // nodes it holds while the read transforms locate them.
+                // Sphinx's post-read pickle differs: the new paragraph
+                // stands at `('index.rst', None)`, which `setup_child`
+                // stamps in `replace_self` (`SP/sphinx/domains/changeset.py:84-95`),
+                // and RemoveTranslatableInline re-appends the inline's
+                // children with no location of their own
+                // (`SP/sphinx/transforms/i18n.py:692-706`), so
+                // `get_source_line` through any of them finds the source
+                // and no line, where this tree walks up to the kept line.
+                // No read or resolve record is located there today.
                 let Attrs {
                     ids,
                     names,
@@ -9268,6 +9277,9 @@ impl BlockParser {
                 vec![messages::literal_block(&field.machine_line)],
             ));
         }
+        // docutils stamps the meta node with `document.current_line` when
+        // it is inserted; this one has the directive's span. Nothing
+        // reports at a meta node, so no output shows the difference.
         let mut node = Node::elem("meta", input.span);
         let content =
             crate::doctree::unescape(&super::inline::escape2null(&indented.join(" ")), false);
