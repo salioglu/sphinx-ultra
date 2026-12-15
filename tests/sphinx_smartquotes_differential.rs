@@ -220,9 +220,10 @@ fn smartquotes_variant_differential() {
         "tests/fixtures/sphinx_doctree_differential.json"
     );
     // Anti-truncation floor, as the generator's: 63 cases when the fixture
-    // was created (wave 5a T16b).
+    // was created (wave 5a T16b), 114 when the final review's fix wave
+    // raised it to the generators' 85-90 % policy.
     assert!(
-        fixture.cases.len() >= 55,
+        fixture.cases.len() >= 100,
         "fixture truncated? only {} cases",
         fixture.cases.len()
     );

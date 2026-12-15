@@ -26538,9 +26538,22 @@ mod structure_directive_tests {
         // An empty second spelling is a name: its id comes from the serial
         // fallback (`cmdoption-arg-0`) and its index entry,
         // `command line option; `, fails `split_index_msg`, so the index
-        // domain removes the index node. Only the tree is pinned here: the
-        // record's location is not Sphinx's (task-19b4a-report.md).
+        // domain removes the index node. The tree and the record's text are
+        // pinned here, not the record's location, which is not Sphinx's
+        // (task-19b4a-report.md; Sphinx 9.1.0 locates it at the section,
+        // scratch tfinal/fix1/item18/fw_option_empty_second.out).
         let read = crate::transforms::test_support::read_snippet(".. option:: -a, [=x]\n", true);
+        let texts: Vec<&str> = read
+            .warnings
+            .iter()
+            .filter_map(|line| line.split_once(": WARNING: ").map(|(_, text)| text))
+            .collect();
+        assert_eq!(
+            texts,
+            ["invalid pair index entry 'command line option; ' [index]"],
+            "{:?}",
+            read.warnings
+        );
         assert_eq!(
             read.body,
             "    <desc classes=\"std option\" desctype=\"option\" domain=\"std\" no-contents-entry=\"0\" no-index=\"0\" no-index-entry=\"0\" no-typesetting=\"0\" nocontentsentry=\"0\" noindex=\"0\" noindexentry=\"0\" objtype=\"option\">\n        <desc_signature _toc_name=\"\" _toc_parts=\"()\" allnames=\"-a \" classes=\"sig sig-object\" ids=\"cmdoption-a cmdoption-arg-0\">\n            <desc_name classes=\"sig-name descname\" xml:space=\"preserve\">\n                -a\n            <desc_addname classes=\"sig-prename descclassname\" xml:space=\"preserve\">\n            <desc_addname classes=\"sig-prename descclassname\" xml:space=\"preserve\">\n                , \n            <desc_name classes=\"sig-name descname\" xml:space=\"preserve\">\n            <desc_addname classes=\"sig-prename descclassname\" xml:space=\"preserve\">\n                [=x]\n        <desc_content>\n"

@@ -2478,6 +2478,9 @@ mod tests {
                 expected(row),
             );
         }
+        // Anti-truncation floor, at the generators' 85-90 % policy: 10,846
+        // rows are checked at the time of writing.
+        assert!(checked >= 9_500, "fixture truncated? only {checked} rows");
         assert!(
             mismatches.is_empty(),
             "{} of {checked} rows differ from CPython 3.12.2:\n{}",

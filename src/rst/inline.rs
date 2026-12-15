@@ -1871,6 +1871,16 @@ mod tests {
         assert_eq!(shape("`\\ `"), title(""));
         assert_eq!(shape("`a\\ `"), title("a"));
         assert_eq!(shape("`\\\n`"), title(""));
+        // The phrase-reference and role-suffix forms close the same way
+        // (docutils 0.22.4's parse layer, scratch
+        // tfinal/fix1/item18/escaped_ws_forms.out).
+        assert_eq!(shape("`a\\ `_"), (vec![("reference", "a".to_string())], 0));
+        let (nodes, _) = pi("`a\\ `_");
+        assert_eq!(nodes[0].get("refname"), Some(&AttrValue::Str("a".into())));
+        assert_eq!(
+            shape("`c\\ `:emphasis:"),
+            (vec![("emphasis", "c".to_string())], 0)
+        );
         let (nodes, msgs) = pi(":title-reference:`b\\  `");
         assert_eq!(nodes[1].kind, kinds::PROBLEMATIC);
         assert_eq!(

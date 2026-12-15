@@ -1690,8 +1690,10 @@ def generate_sphinx_snippets() -> int:
     # to delete one silently. Corpus policy is EXTEND-only, so a regen that
     # trips a floor means cases were lost, not that the floor is stale.
     # Wave 5a (T19b10) raises sx_directives and sx_parts, which T18a-T18c
-    # grew, to the same bar (136 and 58 cases at the time).
-    assert len(CASES) >= 400, f"corpus degenerated: {len(CASES)} cases"
+    # grew, to the same bar (136 and 58 cases at the time). The final
+    # review's fix wave raises the global floor (765 cases) and sx_config
+    # (69 cases) to it too.
+    assert len(CASES) >= 680, f"corpus degenerated: {len(CASES)} cases"
 
     for reason in EXCLUDED.values():
         assert reason.strip(), "every exclusion entry needs its reason"
@@ -1711,7 +1713,7 @@ def generate_sphinx_snippets() -> int:
         "pyconf": 30,
         "sx_smartquotes": 26,
         "sx_sphinx_roles": 28,
-        "sx_config": 16,
+        "sx_config": 60,
         "sx_parts": 50,
     }
     counts: dict = {}

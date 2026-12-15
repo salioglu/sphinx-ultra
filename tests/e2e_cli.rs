@@ -6020,25 +6020,14 @@ fn leaked_sphinx_default_role_exits_two() {
         "sphinx.errors.SphinxError: cannot determine default role!",
         "<SRCDIR>/b.rst:4",
     );
-    let src = temp_source("t17a-crash-default-role-j4", &files);
-    let out = out_dir("t17a-crash-default-role-j4");
-    let result = sphinx_build(&[
-        src.to_str().unwrap(),
-        out.to_str().unwrap(),
-        "-q",
-        "-j",
-        "4",
-    ]);
+    // The whole crash stream, on stderr and in the `-w` file, no page.
     assert_eq!(
-        result.status.code(),
-        Some(2),
-        "stderr: {}",
-        stderr_of(&result)
-    );
-    let stderr = stderr_of(&result);
-    assert!(
-        stderr.starts_with("\nSphinx error!\n\n    sphinx.errors.SphinxError:"),
-        "{stderr}"
+        crash_stream("t17a-crash-default-role-j4", &files, &[], &["-j", "4"]),
+        crash_report(
+            Some("Sphinx error"),
+            "sphinx.errors.SphinxError: cannot determine default role!",
+            Some("<SRCDIR>/b.rst:4"),
+        )
     );
 }
 
@@ -6311,6 +6300,15 @@ fn a_reference_resolved_with_a_warning_resolves_on_every_path() {
     }
 }
 
+/// The body of [`a_retried_ref_miss_names_the_stripped_target`]'s `:doc:`
+/// rows: misses of `:doc:` and of the other roles after a
+/// self-referential retry.
+const SELF_RETRY_ROLES: &str = ":doc:`self:missing-doc` and :doc:`self:index` and \
+                                :doc:`t <self:nope>`.\n\n:ref:`self:missing`\n\n\
+                                :term:`self:noterm` and :option:`self:--nope` and \
+                                :envvar:`self:PATH` and :py:func:`self:f` and \
+                                :numref:`self:fig`\n";
+
 /// After a self-referential retry, a `:ref:` miss names the stripped
 /// target: intersphinx rewrites `node['reftarget']` and never restores it
 /// (`SP/sphinx/ext/intersphinx/_resolve.py:326-333`), and the std domain's
@@ -6356,6 +6354,35 @@ fn a_retried_ref_miss_names_the_stripped_target() {
             ),
             ":ref:`self:missing` and :ref:`self:other`\n",
             "<SRCDIR>/index.rst:4: WARNING: undefined label: 'other' [ref.ref]\n",
+        ),
+        // The `:doc:` half and the other roles keep the target as written
+        // (scratch tfinal/fix1/item18/fw_doc_self_retry.out).
+        (
+            "tfinal-doc-self-retry",
+            resolve_self.to_string(),
+            SELF_RETRY_ROLES,
+            "<SRCDIR>/index.rst:4: WARNING: unknown document: 'self:missing-doc' [ref.doc]\n\
+             <SRCDIR>/index.rst:4: WARNING: unknown document: 'self:nope' [ref.doc]\n\
+             <SRCDIR>/index.rst:6: WARNING: undefined label: 'missing' [ref.ref]\n\
+             <SRCDIR>/index.rst:8: WARNING: term not in glossary: 'self:noterm' [ref.term]\n\
+             <SRCDIR>/index.rst:8: WARNING: unknown option: 'self:--nope' [ref.option]\n\
+             <SRCDIR>/index.rst:8: WARNING: undefined label: 'self:fig' [ref.numref]\n",
+        ),
+        // The same, nitpicky (fw_doc_self_retry_nitpicky.out).
+        (
+            "tfinal-doc-self-retry-nitpicky",
+            format!("{resolve_self}nitpicky = True\n"),
+            SELF_RETRY_ROLES,
+            "<SRCDIR>/index.rst:4: WARNING: unknown document: 'self:missing-doc' [ref.doc]\n\
+             <SRCDIR>/index.rst:4: WARNING: unknown document: 'self:nope' [ref.doc]\n\
+             <SRCDIR>/index.rst:6: WARNING: undefined label: 'missing' [ref.ref]\n\
+             <SRCDIR>/index.rst:8: WARNING: term not in glossary: 'self:noterm' [ref.term]\n\
+             <SRCDIR>/index.rst:8: WARNING: unknown option: 'self:--nope' [ref.option]\n\
+             <SRCDIR>/index.rst:8: WARNING: 'envvar' reference target not found: self:PATH \
+             [ref.envvar]\n\
+             <SRCDIR>/index.rst:8: WARNING: py:func reference target not found: self:f \
+             [ref.func]\n\
+             <SRCDIR>/index.rst:8: WARNING: undefined label: 'self:fig' [ref.numref]\n",
         ),
     ] {
         let index = format!("Title\n=====\n\n{body}");
@@ -6450,23 +6477,24 @@ fn crash_stream(
     env: &[(&str, &str)],
     extra: &[&str],
 ) -> String {
-    crash_stream_after(test, files, env, extra, false, true)
+    crash_stream_after(test, files, env, extra, false)
 }
 
-/// [`crash_stream`] for a crash at resolve time, which leaves the pages
-/// written unchecked. Sphinx 9.1.0 resolves each document as it writes
-/// it, so it has written the pages of the documents before the crashing
-/// one (`a.html` for `a_crash_at_resolve_time_prints_the_read_records_first`,
-/// probed: `S/t19b10/item8-resolve-crash-pages.out`); sphinx-ultra
-/// resolves every document before it writes any and writes none. Which
-/// pages a build writes is the HTML builder's (5b/5c).
+/// [`crash_stream`] for a crash at resolve time. Sphinx 9.1.0 resolves
+/// each document as it writes it, so it has written the pages of the
+/// documents before the crashing one (`a.html` for
+/// `a_crash_at_resolve_time_prints_the_read_records_first`, probed:
+/// `S/t19b10/item8-resolve-crash-pages.out`); sphinx-ultra resolves every
+/// document before it writes any and writes none, which this asserts as
+/// the page set it writes today, so a change to it is seen. Which pages a
+/// build writes is the HTML builder's (5b/5c).
 fn resolve_crash_stream(
     test: &str,
     files: &[(&str, &str)],
     env: &[(&str, &str)],
     extra: &[&str],
 ) -> String {
-    crash_stream_after(test, files, env, extra, false, false)
+    crash_stream_after(test, files, env, extra, false)
 }
 
 /// [`crash_stream`] for a project whose conf.py holds statements the
@@ -6479,18 +6507,17 @@ fn conf_crash_stream(
     env: &[(&str, &str)],
     extra: &[&str],
 ) -> String {
-    crash_stream_after(test, files, env, extra, true, true)
+    crash_stream_after(test, files, env, extra, true)
 }
 
-/// [`crash_stream`], with `notices` [`conf_crash_stream`], and without
-/// `no_pages` [`resolve_crash_stream`].
+/// [`crash_stream`], with `notices` [`conf_crash_stream`]: every crash
+/// helper asserts that sphinx-ultra writes no page.
 fn crash_stream_after(
     test: &str,
     files: &[(&str, &str)],
     env: &[(&str, &str)],
     extra: &[&str],
     notices: bool,
-    no_pages: bool,
 ) -> String {
     let src = temp_source(test, files);
     let out = out_dir(test);
@@ -6515,11 +6542,13 @@ fn crash_stream_after(
     );
     let written = srcdir_spelled(&std::fs::read(&log).unwrap(), &src);
     let stderr = srcdir_spelled(&result.stderr, &src);
-    let before = match stderr.strip_suffix(written.as_str()) {
-        Some(before) if notices => before,
-        _ => stderr.as_str(),
-    };
     if notices {
+        // stderr ends with what the `-w` file holds; an empty stderr, or
+        // one that does not end with the stream, fails.
+        let before = stderr
+            .strip_suffix(written.as_str())
+            .filter(|_| !written.is_empty())
+            .unwrap_or_else(|| panic!("{test}: stderr does not end with the -w stream: {stderr}"));
         assert!(
             before
                 .lines()
@@ -6534,8 +6563,8 @@ fn crash_stream_after(
     }
     let pages = html_pages(&out);
     assert!(
-        !no_pages || pages.is_empty(),
-        "{test}: Sphinx writes no page on a crash, sphinx-ultra wrote {pages:?}"
+        pages.is_empty(),
+        "{test}: sphinx-ultra writes no page on a crash, it wrote {pages:?}"
     );
     written
 }
@@ -9720,6 +9749,25 @@ fn a_smartquotes_excludes_sphinx_cannot_read_exits_two() {
         let (result, written, _) = sphinx_build_warnings(&test, &src, &[]);
         assert!(result.status.success(), "{conf}: {}", stderr_of(&result));
         assert_eq!(srcdir_spelled(written.as_bytes(), &src), built, "{conf}");
+        // The native subcommand builds them too, with the same stream.
+        let log = out_dir(&format!("{test}-native")).with_extension("w");
+        let _ = std::fs::remove_file(&log);
+        let native = build(
+            &src,
+            &out_dir(&format!("{test}-native")),
+            &["-w", log.to_str().unwrap()],
+        );
+        assert_eq!(
+            native.status.code(),
+            Some(0),
+            "{conf}: {}",
+            stderr_of(&native)
+        );
+        assert_eq!(
+            srcdir_spelled(&std::fs::read(&log).unwrap(), &src),
+            built,
+            "{conf} native"
+        );
     }
 }
 

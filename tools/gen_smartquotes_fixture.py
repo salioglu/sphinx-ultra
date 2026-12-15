@@ -119,9 +119,10 @@ SPHINX_GENERATOR = REPO_ROOT / "tools" / "gen_sphinx_fixture.py"
 SMARTQUOTES_WARNING = "WARNING: No smart quotes defined for language "
 
 # Anti-truncation floor for the variant: 63 cases when --variant was added
-# (wave 5a T16b). The corpus only grows, so a regeneration below the floor
-# lost cases.
-VARIANT_FLOOR = 55
+# (wave 5a T16b), 114 when the final review's fix wave raised it to the
+# generators' 85-90 % policy. The corpus only grows, so a regeneration below
+# the floor lost cases.
+VARIANT_FLOOR = 100
 
 # The report's action table (§S3): docutils' numbered presets, the letters
 # one at a time and combined, and the strings that do nothing but run

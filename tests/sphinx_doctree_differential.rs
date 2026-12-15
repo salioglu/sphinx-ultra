@@ -199,9 +199,10 @@ fn matches_sphinx_oracle_pformat() {
     // Consumer-side anti-truncation floor, raised with the generator's in
     // wave-4.5 task 16 (both were set against a much smaller corpus and had
     // gone slack: 300 here against 426 committed cases). The generator
-    // carries the matching global floor plus per-family ones.
+    // carries the matching global floor plus per-family ones. Raised again
+    // with it in the final review's fix wave (765 cases at the time).
     assert!(
-        fixture.cases.len() >= 400,
+        fixture.cases.len() >= 680,
         "fixture truncated? only {} cases",
         fixture.cases.len()
     );
