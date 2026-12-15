@@ -570,7 +570,10 @@ const NONE_DEFAULT_INT_KEYS: [&str; 2] = [
 /// Sphinx's registration order, the order it reports them in, each with the
 /// types its warning names, `sorted` by their backticked spelling:
 /// `exclude_patterns` and `include_patterns` (`config.py:245-246`),
-/// `templates_path` (`:259`), `rst_epilog` and `rst_prolog` (`:265-266`),
+/// `templates_path` (`:259`; the enum `toc_object_entries_show_parents`,
+/// `:251`, which [`BuildConfig::validate_confval_types`] checks on its
+/// own, reports between these two), `rst_epilog` and `rst_prolog`
+/// (`:265-266`),
 /// the two `int | None` keys ([`NONE_DEFAULT_INT_KEYS`]) and, between
 /// those, `smartquotes` and `smartquotes_excludes` (`config.py:289-295`),
 /// core keys, where the python domain registers the second when it is set
@@ -939,7 +942,7 @@ fn python_literal(value: &serde_json::Value) -> String {
         Value::Null => "None".to_string(),
         Value::Bool(true) => "True".to_string(),
         Value::Bool(false) => "False".to_string(),
-        Value::Number(number) => number.to_string(),
+        Value::Number(number) => crate::pyformat::number_str(number),
         Value::String(text) => crate::utils::py_repr_str(text),
         Value::Array(items) => format!(
             "[{}]",
@@ -1370,10 +1373,12 @@ impl BuildConfig {
     /// The `config-inited` handlers run in priority order, which fixes the
     /// order of the warnings: `deprecate_source_encoding` (790) before
     /// `check_confval_types` (800), and inside the latter the options in
-    /// registration order — `toc_object_entries_show_parents`
-    /// (`config.py:251`) before `maximum_signature_line_length`
-    /// (`config.py:279`) before the py domain's
-    /// `python_maximum_signature_line_length`. Each message is logged
+    /// registration order — `exclude_patterns` and `include_patterns`
+    /// (`config.py:245-246`) before `toc_object_entries_show_parents`
+    /// (`config.py:251`) before `templates_path` (`:259`) and
+    /// `maximum_signature_line_length` (`config.py:279`) before the py
+    /// domain's `python_maximum_signature_line_length`
+    /// ([`CONFVAL_TYPE_CHECKED_KEYS`]). Each message is logged
     /// `once=True`, so a key is reported at most once.
     ///
     /// `check_primary_domain` (800, registered after
@@ -1429,25 +1434,29 @@ impl BuildConfig {
         let mut warnings = Vec::new();
 
         // config-inited @800: `check_confval_types`, in registration order.
-        if !TOC_OBJECT_ENTRIES_SHOW_PARENTS.contains(&self.toc_object_entries_show_parents.as_str())
-        {
-            let candidates = TOC_OBJECT_ENTRIES_SHOW_PARENTS
-                .iter()
-                .map(|value| format!("'{value}'"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            warnings.push(format!(
-                "The config value `toc_object_entries_show_parents` has to be a one of \
-                 frozenset({{{candidates}}}), but `{}` is given.",
-                self.toc_object_entries_show_parents
-            ));
-        }
         // The type-mismatch branch (`config.py:822-838`): `type_value` is not
         // a permitted type and shares no non-trivial base with the default's
         // type (an `int` does with `bool`), so the warning names the
         // permitted set, `sorted` by the backticked spelling — `NoneType'
-        // before `int' (N < i).
+        // before `int' (N < i). The enum `toc_object_entries_show_parents`
+        // (`config.py:251`) stands between `include_patterns` (`:246`) and
+        // `templates_path` (`:259`).
         for (key, permitted) in CONFVAL_TYPE_CHECKED_KEYS {
+            if key == "templates_path"
+                && !TOC_OBJECT_ENTRIES_SHOW_PARENTS
+                    .contains(&self.toc_object_entries_show_parents.as_str())
+            {
+                let candidates = TOC_OBJECT_ENTRIES_SHOW_PARENTS
+                    .iter()
+                    .map(|value| format!("'{value}'"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                warnings.push(format!(
+                    "The config value `toc_object_entries_show_parents` has to be a one of \
+                     frozenset({{{candidates}}}), but `{}` is given.",
+                    self.toc_object_entries_show_parents
+                ));
+            }
             let mismatch = self
                 .confval_type_mismatches
                 .iter()
@@ -3708,6 +3717,40 @@ output:
             .apply_override("toc_object_entries_show_parents", "Domain")
             .unwrap();
         assert_eq!(config.validate().len(), 1);
+    }
+
+    /// `check_confval_types` reports in registration order:
+    /// `exclude_patterns` and `include_patterns` (`config.py:245-246`),
+    /// then the enum `toc_object_entries_show_parents` (`:251`), then
+    /// `templates_path` (`:259`). Sphinx 9.1.0's stream, probed (scratch
+    /// tfinal/fix1/item14/enum_after_patterns.out; the frozenset's order
+    /// is hash order there).
+    #[test]
+    fn the_enum_warning_stands_after_the_pattern_type_warnings() {
+        let mut config = BuildConfig::default();
+        config.note_confval_type_mismatch("exclude_patterns", "tuple");
+        config.note_confval_type_mismatch("include_patterns", "tuple");
+        config.note_confval_type_mismatch("templates_path", "tuple");
+        config.toc_object_entries_show_parents = "bogus".to_string();
+        assert_eq!(
+            config.validate_confval_types(),
+            [
+                "The config value `exclude_patterns' has type `tuple'; expected `str'.",
+                "The config value `include_patterns' has type `tuple'; expected `str'.",
+                "The config value `toc_object_entries_show_parents` has to be a one of \
+                 frozenset({'domain', 'all', 'hide'}), but `bogus` is given.",
+                "The config value `templates_path' has type `tuple'; expected `list'.",
+            ]
+        );
+    }
+
+    /// A number in a configuration message reads as Python prints it:
+    /// `1e-07`, not serde_json's `1e-7` (Sphinx 9.1.0: `Got `1e-07' instead`,
+    /// scratch tfinal/fix1/item14/suffix_1e07.out).
+    #[test]
+    fn a_python_literal_number_reads_as_python_prints_it() {
+        assert_eq!(python_literal(&serde_json::json!(1e-07)), "1e-07");
+        assert_eq!(python_literal(&serde_json::json!([5, 1.5])), "[5, 1.5]");
     }
 
     #[test]
