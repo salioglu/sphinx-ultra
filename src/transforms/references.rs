@@ -1545,7 +1545,7 @@ mod tests {
                 "Title\n=====\n\n.. include:: part.rst\n\n.. _x: y_\n",
                 vec![("part.rst", "Part.\n")],
                 vec![format!(
-                    "/index.rst:11: {}",
+                    "<SRCDIR>/index.rst:11: {}",
                     missing("\"x\" (id=\"x\")", "y")
                 )],
             ),
@@ -1553,7 +1553,7 @@ mod tests {
                 "Title\n=====\n\n.. include:: part.inc\n\nSee a_.\n\n.. _a: b_\n.. _b: a_\n",
                 vec![("part.inc", "One.\n\nThree.\n")],
                 vec![
-                    "/index.rst:15: ERROR: Indirect hyperlink target \"a\" (id=\"a\") refers \
+                    "<SRCDIR>/index.rst:15: ERROR: Indirect hyperlink target \"a\" (id=\"a\") refers \
                       to target \"b\", forming a circular reference. [docutils]"
                         .to_string(),
                 ],
@@ -1562,7 +1562,7 @@ mod tests {
                 ".. include:: part.inc\n\nSee `x`__.\n\n__ missing_\n",
                 vec![("part.inc", "One.\n\nTwo.\n")],
                 vec![format!(
-                    "/index.rst:12: {}",
+                    "<SRCDIR>/index.rst:12: {}",
                     missing("(id=\"id1\")", "missing")
                 )],
             ),
@@ -1573,8 +1573,8 @@ mod tests {
                     ".. _python: https://python.org\n.. |proj| replace:: Project\n",
                 )],
                 vec![
-                    format!("/index.rst:11: {}", missing("\"a\" (id=\"a\")", "missing")),
-                    format!("/index.rst:12: {}", missing("\"b\" (id=\"b\")", "missing2")),
+                    format!("<SRCDIR>/index.rst:11: {}", missing("\"a\" (id=\"a\")", "missing")),
+                    format!("<SRCDIR>/index.rst:12: {}", missing("\"b\" (id=\"b\")", "missing2")),
                 ],
             ),
             (
@@ -1582,7 +1582,7 @@ mod tests {
                  .. _a: missing_\n",
                 vec![("links.rst", ".. _python2: https://python.org\n")],
                 vec![format!(
-                    "/index.rst:19: {}",
+                    "<SRCDIR>/index.rst:19: {}",
                     missing("\"a\" (id=\"a\")", "missing")
                 )],
             ),
@@ -1594,9 +1594,9 @@ mod tests {
                     ".. _python: https://python.org\n.. |proj| replace:: Project\n",
                 )],
                 vec![
-                    "/index.rst:10: WARNING: Duplicate explicit target name: \"dup\". [docutils]"
+                    "<SRCDIR>/index.rst:10: WARNING: Duplicate explicit target name: \"dup\". [docutils]"
                         .to_string(),
-                    "/index.rst:14: ERROR: Indirect hyperlink target \"ind\" (id=\"ind\") refers \
+                    "<SRCDIR>/index.rst:14: ERROR: Indirect hyperlink target \"ind\" (id=\"ind\") refers \
                      to target \"dup\", which is a duplicate, and cannot be used as a unique \
                      reference. [docutils]"
                         .to_string(),
@@ -1614,7 +1614,7 @@ mod tests {
                 ".. include:: part.inc\n\n- .. _x: missing_\n\n  See x_.\n",
                 vec![("part.inc", "Part.\n")],
                 vec![format!(
-                    "/index.rst:3: {}",
+                    "<SRCDIR>/index.rst:3: {}",
                     missing("\"x\" (id=\"x\")", "missing")
                 )],
             ),
@@ -1623,33 +1623,14 @@ mod tests {
                  |                  |\n| text x_          |\n+------------------+\n",
                 vec![],
                 vec![format!(
-                    "/index.rst:6: {}",
+                    "<SRCDIR>/index.rst:6: {}",
                     missing("\"x\" (id=\"x\")", "missing")
                 )],
             ),
         ];
         let mut mismatches = Vec::new();
         for (index, files, expected) in rows {
-            let tmp = tempfile::tempdir().expect("a temporary source directory");
-            for (name, text) in &files {
-                std::fs::write(tmp.path().join(name), text).expect("an included file writes");
-            }
-            let parse = crate::rst::ParseOptions {
-                source_path: tmp.path().join("index.rst").display().to_string(),
-                srcdir: Some(tmp.path().to_path_buf()),
-                ..crate::transforms::test_support::index_rst()
-            };
-            let read = crate::read::read_standalone(
-                index,
-                &parse,
-                &crate::transforms::test_support::harness_settings(false),
-            );
-            let root = tmp.path().display().to_string();
-            let records: Vec<String> = read
-                .diagnostics
-                .iter()
-                .map(|record| record.render(true).replace(&root, "").replace('\\', "/"))
-                .collect();
+            let records = crate::transforms::test_support::read_beside(index, &files);
             if records != expected {
                 mismatches.push(format!("{index:?}\n{records:#?}\n{expected:#?}"));
             }
@@ -1665,7 +1646,7 @@ mod tests {
     /// target there counts the definition's lines by their line in their
     /// own file, not by their place in the top-level input, so a target in
     /// a definition prints its own line: after an include, in an included
-    /// file, in a note around the glossary and in a table cell alike. A
+    /// file, in a note around the glossary and in a grid-table cell alike. A
     /// target in a container without `document` there (a note, a list
     /// item) keeps no source, and the reporter reads that count back
     /// against the top-level input, where an include before the glossary
@@ -1960,26 +1941,7 @@ mod tests {
         ];
         let mut mismatches = Vec::new();
         for (index, files, expected) in rows {
-            let tmp = tempfile::tempdir().expect("a temporary source directory");
-            for (name, text) in &files {
-                std::fs::write(tmp.path().join(name), text).expect("a file writes");
-            }
-            let parse = crate::rst::ParseOptions {
-                source_path: tmp.path().join("index.rst").display().to_string(),
-                srcdir: Some(tmp.path().to_path_buf()),
-                ..crate::transforms::test_support::index_rst()
-            };
-            let read = crate::read::read_standalone(
-                index,
-                &parse,
-                &crate::transforms::test_support::harness_settings(false),
-            );
-            let root = format!("{}{}", tmp.path().display(), std::path::MAIN_SEPARATOR);
-            let records: Vec<String> = read
-                .diagnostics
-                .iter()
-                .map(|record| record.render(true).replace(&root, "<SRCDIR>/"))
-                .collect();
+            let records = crate::transforms::test_support::read_beside(index, &files);
             if records != expected {
                 mismatches.push(format!("{index:?}\n{records:#?}\n{expected:#?}"));
             }

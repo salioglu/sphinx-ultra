@@ -148,11 +148,17 @@ pub(crate) fn merge_project(documents: &[(&str, &str)]) -> Project {
 /// `include` in a document resolves; the documents keep their
 /// `<SRCDIR>/<docname>.rst` paths.
 pub(crate) fn merge_project_beside(documents: &[(&str, &str)], files: &[(&str, &str)]) -> Project {
+    let srcdir = srcdir_with(files);
+    merge_project_in(documents, Some(srcdir.path()))
+}
+
+/// A temporary source directory that holds `files`, `(path, text)` pairs.
+pub(crate) fn srcdir_with(files: &[(&str, &str)]) -> tempfile::TempDir {
     let srcdir = tempfile::tempdir().expect("a temporary source directory");
     for (path, text) in files {
-        std::fs::write(srcdir.path().join(path), text).expect("a file beside the documents");
+        std::fs::write(srcdir.path().join(path), text).expect("a file in the source directory");
     }
-    merge_project_in(documents, Some(srcdir.path()))
+    srcdir
 }
 
 /// [`read_standalone`] of `rst` as `index.rst` in a temporary source
@@ -161,10 +167,7 @@ pub(crate) fn merge_project_beside(documents: &[(&str, &str)], files: &[(&str, &
 /// [`read_snippet`] reads one with `keep_warnings` off: the read's records,
 /// rendered with that directory spelled `<SRCDIR>/`.
 pub(crate) fn read_beside(rst: &str, files: &[(&str, &str)]) -> Vec<String> {
-    let srcdir = tempfile::tempdir().expect("a temporary source directory");
-    for (path, text) in files {
-        std::fs::write(srcdir.path().join(path), text).expect("a file beside the document");
-    }
+    let srcdir = srcdir_with(files);
     let parse = ParseOptions {
         source_path: srcdir.path().join("index.rst").display().to_string(),
         srcdir: Some(srcdir.path().to_path_buf()),

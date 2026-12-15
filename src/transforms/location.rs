@@ -697,4 +697,54 @@ mod tests {
         }
         assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
     }
+
+    /// Across an include, 010 gives a rubric or a parsed-literal block the
+    /// source of its nearest located ancestor: a rubric under a note in the
+    /// document takes the note's (`index.rst`, line 0), one in a list item
+    /// of the included file takes the item's (`inc.rst`, line 0), both as
+    /// Sphinx prints them. A parsed-literal block in the document's list
+    /// item, read from the included file, takes the item's source, but its
+    /// line is docutils' `content_offset + 1` in the top-level input with
+    /// the included lines spliced in, which Sphinx prints (`index.rst:8`)
+    /// and Ultra does not: Ultra prints the line in the included file
+    /// (`index.rst:3`), the documented parsed-literal divergence (ledger
+    /// L509).
+    //
+    // oracle (Sphinx 9.1.0, docutils 0.22.4): each row built as a project
+    //   with `exclude_patterns = ['inc.rst']`, run from its source directory
+    //   (docutils spells an included file relative to the current
+    //   directory); the `-w` stream.
+    #[test]
+    fn rubrics_and_parsed_literals_across_an_include_take_the_nearest_located_source() {
+        let bad = "ERROR: Unknown target name: \"bad\". [docutils]";
+        /// The document, the included file and where the record is located.
+        type Row<'a> = (&'a str, &'a str, &'a str);
+        let rows: [Row; 3] = [
+            (
+                "Title\n=====\n\n.. include:: inc.rst\n\n.. note::\n\n   .. rubric:: R bad_\n",
+                "Inc.\n",
+                "<SRCDIR>/index.rst:0",
+            ),
+            (
+                "Title\n=====\n\n.. include:: inc.rst\n",
+                "Inc.\n\n- .. rubric:: R bad_\n",
+                "inc.rst:0",
+            ),
+            // Sphinx: `<SRCDIR>/index.rst:8` (ledger L509).
+            (
+                "Title\n=====\n\n- .. include:: inc.rst\n",
+                ".. parsed-literal::\n\n   code bad_\n",
+                "<SRCDIR>/index.rst:3",
+            ),
+        ];
+        let mut mismatches = Vec::new();
+        for (index, inc, location) in rows {
+            let records = crate::transforms::test_support::read_beside(index, &[("inc.rst", inc)]);
+            let expected = [format!("{location}: {bad}")];
+            if records != expected {
+                mismatches.push(format!("{index:?}\n{records:#?}\n{expected:#?}"));
+            }
+        }
+        assert!(mismatches.is_empty(), "{}", mismatches.join("\n\n"));
+    }
 }
