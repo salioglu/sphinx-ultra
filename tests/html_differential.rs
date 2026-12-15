@@ -2689,6 +2689,292 @@ fn aux_gate_diff_reports_regressions_and_fixed_rows() {
     assert!(!diff.is_clean());
 }
 
+#[test]
+fn gap_census_reason_lists_families_in_order_and_the_latest_owner() {
+    let census = |fixes: &[(&'static str, &'static str)], unexplained: &[&str]| GapCensus {
+        fixes: fixes
+            .iter()
+            .map(|&(family, owner)| gap_fix(family, owner))
+            .collect(),
+        unexplained: unexplained.iter().map(|note| note.to_string()).collect(),
+    };
+    for (fixes, unexplained, reason) in [
+        (
+            &[
+                ("F10", "5a-T13b"),
+                ("F2", "5a-T3"),
+                ("F8b", "5b"),
+                ("F8", "5a-T14"),
+            ][..],
+            &[][..],
+            "F2+F8+F8b+F10: 5b",
+        ),
+        // A family two tasks fix is listed once, under the later owner.
+        (
+            &[("F1", "5a-T8"), ("F1", "5a-T13a")][..],
+            &[][..],
+            "F1: 5a-T13a",
+        ),
+        // `INV:` and `SI:` causes come after the `F` families.
+        (
+            &[
+                ("SI:word_", "5a-T10"),
+                ("F4", "5a-T11"),
+                ("INV:x", "5a-T10"),
+            ][..],
+            &[][..],
+            "F4+INV:x+SI:word_: 5a-T11",
+        ),
+        // An unexplained difference adds a `?` family, after the others.
+        (
+            &[("F1", "5a-T8")][..],
+            &["actual only: x"][..],
+            "F1+?: 5a-T8",
+        ),
+        (&[][..], &[][..], ": ?"),
+    ] {
+        assert_eq!(census(fixes, unexplained).reason(), reason, "{fixes:?}");
+    }
+    assert_eq!(
+        GapCensus::unattributed(["expected only: y".to_string()]).reason(),
+        "?: ?"
+    );
+}
+
+#[test]
+#[should_panic(expected = "unknown gap owner \"5z\"")]
+fn gap_census_reason_rejects_an_unknown_owner() {
+    let census = GapCensus {
+        fixes: BTreeSet::from([gap_fix("F1", "5z")]),
+        unexplained: Vec::new(),
+    };
+    census.reason();
+}
+
+#[test]
+fn family_sort_key_orders_numbers_then_suffixes_then_causes() {
+    for (family, key) in [
+        ("F2", (false, 2, "")),
+        ("F10", (false, 10, "")),
+        ("F8b", (false, 8, "b")),
+        ("INV:x", (true, 0, "INV:x")),
+        ("SI:word_", (true, 0, "SI:word_")),
+        ("F", (true, 0, "F")),
+        ("Fx", (true, 0, "Fx")),
+        ("?", (true, 0, "?")),
+    ] {
+        assert_eq!(family_sort_key(family), key, "{family}");
+    }
+    let mut families = ["SI:a", "F10", "F8b", "?", "F2", "F8", "INV:b"];
+    families.sort_by_key(|family| family_sort_key(family));
+    assert_eq!(families, ["F2", "F8", "F8b", "F10", "?", "INV:b", "SI:a"]);
+}
+
+#[test]
+fn warning_record_message_reads_the_lines_that_open_a_record() {
+    for (line, message) in [
+        ("WARNING: plain", Some("plain")),
+        ("CRITICAL: boom", Some("boom")),
+        (
+            "<SRCDIR>/index.rst:3: ERROR: Unknown target name: \"bad\". [docutils]",
+            Some("Unknown target name: \"bad\". [docutils]"),
+        ),
+        ("<SRCDIR>/index.rst: WARNING: no line", Some("no line")),
+        ("<SRCDIR>/index.rst:: ERROR: empty line", Some("empty line")),
+        ("  line 1", None),
+        ("INFO: not a record", None),
+        ("WARNING:no space", None),
+        ("a path with spaces: WARNING: x", None),
+        ("", None),
+    ] {
+        assert_eq!(warning_record_message(line), message, "{line:?}");
+    }
+}
+
+#[test]
+fn warning_records_split_at_record_lines_and_keep_continuations() {
+    assert!(warning_records(&[]).is_empty());
+    assert_eq!(
+        warning_records(&[
+            "Traceback",
+            "fatal",
+            "a.rst:1: WARNING: one",
+            "  line 1",
+            "WARNING: two",
+            "b.rst:2: ERROR: three",
+        ]),
+        [
+            "Traceback\nfatal",
+            "a.rst:1: WARNING: one\n  line 1",
+            "WARNING: two",
+            "b.rst:2: ERROR: three",
+        ]
+    );
+}
+
+/// A core case whose expected warning stream is `warnings`.
+fn case_with_warnings(warnings: &str) -> CaseRecord {
+    CaseRecord {
+        profile: "core".to_string(),
+        source_set: "s".to_string(),
+        case_id: "c".to_string(),
+        status: CaseStatus::Built,
+        exception_type: None,
+        exit_code: Some(0),
+        warnings: warnings.to_string(),
+        excluded_reason: None,
+        origin: support::html_oracle::OriginRecord {
+            source_set: "s".to_string(),
+            origin_path: String::new(),
+            pytest_node_ids: Vec::new(),
+            variants_not_captured: false,
+        },
+        input_files: Vec::new(),
+        input_sha256: String::new(),
+        tree_sha256: String::new(),
+        files: Vec::new(),
+        needs_json: None,
+        needs_status: None,
+        needs_exit_code: None,
+        needs_warnings: None,
+    }
+}
+
+/// A positional warning diagnostic at expected line `line`.
+fn line_diagnostic(category: &str, line: usize, expected: &str, actual: &str) -> Diagnostic {
+    Diagnostic {
+        first_expected_line: Some(line),
+        expected: expected.to_string(),
+        actual: actual.to_string(),
+        ..aux_diagnostic(category, "warnings")
+    }
+}
+
+#[test]
+fn warning_record_diff_rebuilds_the_actual_stream_from_line_diagnostics() {
+    let case = case_with_warnings("a.rst:1: WARNING: one\r\n  line 1\r\na.rst:3: WARNING: two\r\n");
+    let changed = line_diagnostic(
+        "warning-changed-line",
+        3,
+        "a.rst:3: WARNING: two",
+        "a.rst:3: WARNING: deux",
+    );
+    assert_eq!(
+        warning_record_diff(&case, &[changed]),
+        Ok((
+            vec!["a.rst:3: WARNING: two".to_string()],
+            vec!["a.rst:3: WARNING: deux".to_string()]
+        ))
+    );
+    let extra = line_diagnostic("warning-extra-line", 4, "", "WARNING: extra");
+    assert_eq!(
+        warning_record_diff(&case, &[extra]),
+        Ok((Vec::new(), vec!["WARNING: extra".to_string()]))
+    );
+}
+
+#[test]
+fn warning_record_diff_explains_what_it_cannot_rebuild() {
+    let case = case_with_warnings("a.rst:1: WARNING: one\na.rst:2: WARNING: two\n");
+    for (diagnostics, error) in [
+        (
+            vec![aux_diagnostic("objects-inventory-value", "objects.inv")],
+            "objects-inventory-value is not a line diagnostic",
+        ),
+        (
+            vec![aux_diagnostic("warning-changed-line", "warnings")],
+            "warning-changed-line is not a line diagnostic",
+        ),
+        (
+            vec![line_diagnostic(
+                "warning-changed-line",
+                2,
+                "a.rst:2: WARNING: other",
+                "x",
+            )],
+            "expected line 2 is not the ledger's",
+        ),
+        (
+            vec![line_diagnostic("warning-extra-line", 5, "", "WARNING: far")],
+            "actual line 3 cannot be rebuilt",
+        ),
+        (
+            vec![
+                line_diagnostic(
+                    "warning-changed-line",
+                    1,
+                    "a.rst:1: WARNING: one",
+                    "a.rst:2: WARNING: two",
+                ),
+                line_diagnostic(
+                    "warning-changed-line",
+                    2,
+                    "a.rst:2: WARNING: two",
+                    "a.rst:1: WARNING: one",
+                ),
+            ],
+            "both streams hold the same records in another order",
+        ),
+    ] {
+        assert_eq!(
+            warning_record_diff(&case, &diagnostics),
+            Err(error.to_string()),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn aux_gate_failure_lists_duplicates_regressions_and_fixed_rows() {
+    use AuxComponent::{ObjectsInv, SearchIndex, Warnings};
+    let key = |case: &str, component| (case.to_string(), component);
+    let table: &[(&str, AuxComponent, &str)] = &[
+        ("core/s/dup", Warnings, "F1: 5a-T8"),
+        ("core/s/dup", Warnings, "F3: 5a-T13a"),
+        ("core/s/fixed", SearchIndex, "SI:x: 5b"),
+    ];
+    let diff = AuxGateDiff {
+        regressions: vec![key("core/s/new", Warnings), key("core/s/eol", ObjectsInv)],
+        fixed: vec![key("core/s/fixed", SearchIndex)],
+        duplicate_rows: vec![key("core/s/dup", Warnings)],
+    };
+    let first_diagnostics = BTreeMap::from([
+        (
+            key("core/s/new", Warnings),
+            Diagnostic {
+                expected: "same\nexpected".to_string(),
+                actual: "same\nactual".to_string(),
+                detail: "line 2".to_string(),
+                ..aux_diagnostic("warning-changed-line", "warnings")
+            },
+        ),
+        (
+            key("core/s/eol", ObjectsInv),
+            Diagnostic {
+                expected: "same\n".to_string(),
+                actual: "same".to_string(),
+                ..aux_diagnostic("objects-inventory-value", "objects.inv")
+            },
+        ),
+    ]);
+    assert_eq!(
+        aux_gate_failure(&diff, &first_diagnostics, table),
+        "the aux mismatch set differs from KNOWN_AUX_GAPS: 2 regressions, 1 fixed rows, \
+         1 duplicate rows
+duplicate rows (list each case and component once): 1
+    (\"core/s/dup\", AuxComponent::Warnings, \"F1: 5a-T8\"),
+    (\"core/s/dup\", AuxComponent::Warnings, \"F3: 5a-T13a\"),
+regressions (not in KNOWN_AUX_GAPS): 2
+    core/s/new Warnings: warning-changed-line (line 2)
+        expected line 2: \"expected\"
+        actual line 2:   \"actual\"
+    core/s/eol ObjectsInv: objects-inventory-value (synthetic)
+        only a final line break differs
+fixed (delete these rows): 1
+    (\"core/s/fixed\", AuxComponent::SearchIndex, \"SI:x: 5b\"),"
+    );
+}
+
 /// Every `(case_key, component)` pair whose output differs from the oracle
 /// today, checked strictly by `html_oracle_aux_gate`; `html_oracle_aux_census`
 /// prints the current set as rows. A row's reason is `"<families>: <owner>"`:
