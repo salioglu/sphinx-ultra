@@ -2768,7 +2768,11 @@ impl SphinxBuilder {
         // directory: its docname would be its absolute path.
         source_path.strip_prefix(&self.source_dir)?;
         let docname = self.docname_of_path(source_path);
-        let mut output_path = utils::join_posix(&self.output_dir, &docname);
+        // Not `utils::join_posix`: an empty component stays, so the
+        // docname `sub/` (the file `sub/.rst`) writes `sub/.html`, as
+        // `os_path(pagename) + '.html'` does, not `sub.html`.
+        let mut output_path = self.output_dir.clone();
+        output_path.extend(docname.split('/'));
         output_path.as_mut_os_string().push(".html");
         Ok(output_path)
     }
@@ -2880,8 +2884,8 @@ impl SphinxBuilder {
     /// `doc2path(docname)` for a docname the project has no file for:
     /// `<srcdir>/<docname><source_suffix[0]>` (`Project.doc2path`,
     /// `SP/sphinx/project.py:114-128`), joined a `/` component at a time
-    /// as [`Self::get_output_path`] joins it, so on Windows every separator
-    /// is `\`, as pathlib's `srcdir / Path(filename)` spells it.
+    /// ([`utils::join_posix`]), so on Windows every separator is `\`, as
+    /// pathlib's `srcdir / Path(filename)` spells it.
     fn undiscovered_path(&self, docname: &str) -> PathBuf {
         let filename = format!("{docname}{}", self.config.source_suffix.first());
         utils::join_posix(&self.source_dir, &filename)
@@ -3561,6 +3565,33 @@ mod tests {
             error.to_string(),
             "Invalid `intersphinx_mapping` configuration (1 error)."
         );
+    }
+
+    /// The file `sub/.rst` has the docname `sub/`; Sphinx 9.1.0 writes its
+    /// page as `os_path(pagename) + '.html'`, keeping the empty last
+    /// component: `sub/.html`, never `sub.html` (probe:
+    /// `S/t19b9/fix1/probe.sh`).
+    #[test]
+    fn a_docname_ending_in_a_slash_keeps_its_empty_component_in_the_page_path() {
+        let tmp = TempDir::new().unwrap();
+        let source_dir = tmp.path().join("src");
+        std::fs::create_dir_all(source_dir.join("sub")).unwrap();
+        std::fs::write(source_dir.join("index.rst"), "Title\n=====\n").unwrap();
+        std::fs::write(source_dir.join("sub/.rst"), "Sub\n===\n\nText.\n").unwrap();
+        let output_dir = tmp.path().join("out");
+        let config = BuildConfig {
+            validate_directives: false,
+            ..BuildConfig::default()
+        };
+        let mut builder = SphinxBuilder::new(config, source_dir, output_dir.clone()).unwrap();
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(builder.build())
+            .unwrap();
+        assert!(output_dir.join("sub").join(".html").is_file());
+        assert!(!output_dir.join("sub.html").exists());
     }
 
     fn build_incrementally(source_dir: &Path, output_dir: &Path) -> (BuildStats, SphinxBuilder) {
