@@ -8137,9 +8137,8 @@ fn a_dotted_source_suffix_override_replaces_the_default() {
                 &["-D", define]
             ),
             root_document_error(&format!(
-                "(<SRCDIR>{}{root}). The master document must be within the source directory or \
-                 a subdirectory of it.",
-                std::path::MAIN_SEPARATOR
+                "(<SRCDIR>/{root}). The master document must be within the source directory or \
+                 a subdirectory of it."
             )),
             "{test}"
         );
@@ -8469,11 +8468,10 @@ fn a_list_override_keeps_every_item_of_the_split() {
             &[],
             &["-D", "include_patterns="]
         ),
-        root_document_error(&format!(
-            "(<SRCDIR>{}index.rst) because it is not included in the custom include_patterns = \
-             ['']. Ensure that a pattern in include_patterns matches the master document.",
-            std::path::MAIN_SEPARATOR
-        ))
+        root_document_error(
+            "(<SRCDIR>/index.rst) because it is not included in the custom include_patterns = \
+             ['']. Ensure that a pattern in include_patterns matches the master document."
+        )
     );
 }
 
