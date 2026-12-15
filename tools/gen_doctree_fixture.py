@@ -1110,7 +1110,8 @@ CASES = [
     # top-level bullet, enumerated or field list to the document before it
     # parses the first item, a definition or option list once it has parsed
     # the first: a meta in such an item goes before the list. A block
-    # quote, or a list in a section, is appended only once parsed.
+    # quote is appended only once parsed; a list in a section is the
+    # section's child, and the document already holds the section.
     ("dir_parts", "meta_in_list_after_rubric", ".. rubric:: R\n\n* item\n\n  .. meta::\n     :k: v\n"),
     ("dir_parts", "meta_in_bullet_list_after_meta", ".. meta::\n   :a: 1\n\n* item\n\n  .. meta::\n     :b: 2\n"),
     ("dir_parts", "meta_in_bullet_list_second_item", ".. meta::\n   :a: 1\n\n* one\n* two\n\n  .. meta::\n     :b: 2\n"),

@@ -305,6 +305,12 @@ pub(crate) struct BlockParser {
     /// `SP/sphinx/domains/std/__init__.py:540-545`), so the machine that
     /// reads it, and every machine nested in it, counts a line by its line
     /// in its own file rather than by its place in the top-level input.
+    /// That holds for a grid-table cell, whose machine starts at the cell's
+    /// line in the file, and not for a csv-table cell: docutils numbers its
+    /// lines from 0 (`StringList(cell.splitlines(), source=source)`,
+    /// `SP/docutils/parsers/rst/directives/tables.py:390-403`), so a
+    /// definition in one counts from the cell's own first line, which this
+    /// base does not model.
     definition_bias_base: Option<u32>,
     /// Innermost container node kind during nested content parses (docutils
     /// `state_machine.node`); None at document/section level. Directives
@@ -25234,8 +25240,9 @@ mod structure_directive_tests {
     /// precedes the decoration. The document holds a top-level bullet,
     /// enumerated or field list from its first item on and a definition or
     /// option list from its second (docutils appends them to it then), so
-    /// a meta in such an item goes before the list; a block quote, or a
-    /// list in a section, is appended only once parsed. The two `MetaBody`
+    /// a meta in such an item goes before the list. A block quote is
+    /// appended only once parsed; a list in a section is the section's
+    /// child, and the document already holds the section. The two `MetaBody`
     /// messages carry no line: the reporter locates them at docutils'
     /// top-level state machine, which stands at the end of the top-level
     /// construct the directive sits in, its trailing blank lines included,
@@ -25582,7 +25589,10 @@ mod structure_directive_tests {
     //   read with `keep_warnings = True` (scratchpad/t18a-fix3/probes/
     //   {dparse.py, sread.py}, cases.json and cases2.json). The contents
     //   row whose Sphinx read the Contents transform (720, wave 5a T18b)
-    //   changes is pinned in docutils mode only. In the docutils rows the
+    //   changes is pinned in docutils mode only here; its Sphinx-mode read
+    //   is pinned by `parts::tests::discarded_pending_nodes_still_transform`
+    //   and `contents_local_in_discarded_content_crashes`
+    //   (src/transforms/parts.rs). In the docutils rows the
     //   construct that meets a registered name follows the definition
     //   without a blank line, which keeps the rows apart from docutils'
     //   "empty or invalid" message holding a definition's trailing blank
