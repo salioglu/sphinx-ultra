@@ -33,7 +33,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
 use super::state::NodeView;
-use super::tree::{Findall, TxId, TxNode, TxTree};
+use super::tree::{element_repr, Findall, TxId, TxNode, TxTree};
 use super::{Transform, TransformCx};
 use crate::doctree::messages::{self, ERROR, INFO};
 use crate::doctree::pending::PyValue;
@@ -385,52 +385,6 @@ fn circular_definition(
     let message = cx.system_message(ERROR, &text, Some(origin), Vec::new());
     let msgid = cx.set_id(message);
     replace_with_problematic(cx, reference, message, &msgid);
-}
-
-/// docutils' `repr()` of the element at `node` (`Element.__repr__`,
-/// `SP/docutils/nodes.py:630-641`): its tag, its names when it has any,
-/// and its children's short reprs ([`short_repr`]), cut to 56 characters
-/// and ` ...` once they pass 60.
-fn element_repr(tree: &TxTree, node: TxId) -> String {
-    let element = tree.node(node);
-    let mut data = String::new();
-    for &child in &element.children {
-        data.push_str(&short_repr(tree, child));
-        if data.chars().count() > 60 {
-            data = data.chars().take(56).collect::<String>() + " ...";
-            break;
-        }
-    }
-    match element.attrs.names.as_slice() {
-        [] => format!("<{}: {data}>", element.kind),
-        names => format!("<{} \"{}\": {data}>", element.kind, names.join("; ")),
-    }
-}
-
-/// docutils' `shortrepr()` of the node at `node` (`nodes.py:431-435`,
-/// `:643-647`): an element's tag and its names, or `<#text: …>` with the
-/// `repr()` of a Text's data (`str(Text)`, null-escaped), cut to 14
-/// characters and ` ...` when it passes 18.
-fn short_repr(tree: &TxTree, node: TxId) -> String {
-    let node = tree.node(node);
-    if node.kind == kinds::TEXT {
-        let data = node
-            .ext
-            .as_deref()
-            .and_then(|ext| ext.raw.as_deref())
-            .or(node.text.as_deref())
-            .unwrap_or_default();
-        let data = if data.chars().count() > 18 {
-            data.chars().take(14).collect::<String>() + " ..."
-        } else {
-            data.to_string()
-        };
-        return format!("<#text: {}>", py_repr_str(&data));
-    }
-    match node.attrs.names.as_slice() {
-        [] => format!("<{}...>", node.kind),
-        names => format!("<{} \"{}\"...>", node.kind, names.join("; ")),
-    }
 }
 
 /// `parent[index] = parent[index].rstrip()` (or `.lstrip()`) for the Text

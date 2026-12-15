@@ -23,6 +23,7 @@ use crate::doctree::{
     Span, Uid,
 };
 use crate::transforms::state::{DocumentState, OrderedMulti, SourceRef};
+use crate::utils::py_repr_str;
 
 /// A node's place in the arena of the [`TxTree`] that made it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -818,6 +819,52 @@ fn take_subtree(nodes: &mut [Option<TxNode>], id: TxId) -> Option<Node> {
         children,
         ext,
     })
+}
+
+/// docutils' `repr()` of the element at `node` (`Element.__repr__`,
+/// `SP/docutils/nodes.py:630-641`): its tag, its names when it has any,
+/// and its children's short reprs ([`short_repr`]), cut to 56 characters
+/// and ` ...` once they pass 60.
+pub(crate) fn element_repr(tree: &TxTree, node: TxId) -> String {
+    let element = tree.node(node);
+    let mut data = String::new();
+    for &child in &element.children {
+        data.push_str(&short_repr(tree, child));
+        if data.chars().count() > 60 {
+            data = data.chars().take(56).collect::<String>() + " ...";
+            break;
+        }
+    }
+    match element.attrs.names.as_slice() {
+        [] => format!("<{}: {data}>", element.kind),
+        names => format!("<{} \"{}\": {data}>", element.kind, names.join("; ")),
+    }
+}
+
+/// docutils' `shortrepr()` of the node at `node` (`nodes.py:431-435`,
+/// `:643-647`): an element's tag and its names, or `<#text: …>` with the
+/// `repr()` of a Text's data (`str(Text)`, null-escaped), cut to 14
+/// characters and ` ...` when it passes 18.
+fn short_repr(tree: &TxTree, node: TxId) -> String {
+    let node = tree.node(node);
+    if node.kind == kinds::TEXT {
+        let data = node
+            .ext
+            .as_deref()
+            .and_then(|ext| ext.raw.as_deref())
+            .or(node.text.as_deref())
+            .unwrap_or_default();
+        let data = if data.chars().count() > 18 {
+            data.chars().take(14).collect::<String>() + " ..."
+        } else {
+            data.to_string()
+        };
+        return format!("<#text: {}>", py_repr_str(&data));
+    }
+    match node.attrs.names.as_slice() {
+        [] => format!("<{}...>", node.kind),
+        names => format!("<{} \"{}\"...>", node.kind, names.join("; ")),
+    }
 }
 
 #[cfg(test)]
