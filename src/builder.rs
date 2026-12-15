@@ -768,7 +768,23 @@ impl SphinxBuilder {
     fn load_intersphinx_inventories(&mut self) -> Result<()> {
         // Without `sphinx.ext.intersphinx` Sphinx loads no inventory,
         // whatever `intersphinx_mapping` says ([TW F12]).
-        if !self.config.intersphinx_enabled() || self.config.intersphinx_mapping.is_empty() {
+        if !self.config.intersphinx_enabled() {
+            return Ok(());
+        }
+        // With it, the `missing-reference` retry and the `:external+self:`
+        // short-circuit read `intersphinx_resolve_self` whether or not
+        // there is a mapping to load.
+        self.intersphinx = Intersphinx {
+            data: Default::default(),
+            disabled_reftypes: self
+                .config
+                .intersphinx_disabled_reftypes
+                .iter()
+                .cloned()
+                .collect(),
+            resolve_self: self.config.intersphinx_resolve_self.clone(),
+        };
+        if self.config.intersphinx_mapping.is_empty() {
             return Ok(());
         }
         let http = HttpConfig {
@@ -810,16 +826,7 @@ impl SphinxBuilder {
             ));
         }
         self.flush(sink);
-        self.intersphinx = Intersphinx {
-            data: outcome.data,
-            disabled_reftypes: self
-                .config
-                .intersphinx_disabled_reftypes
-                .iter()
-                .cloned()
-                .collect(),
-            resolve_self: self.config.intersphinx_resolve_self.clone(),
-        };
+        self.intersphinx.data = outcome.data;
         Ok(())
     }
 

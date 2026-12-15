@@ -1161,6 +1161,7 @@ fn resolve_one(
         contnode_text: &contnode_text,
     };
     let mut outcome = resolver.resolve_in_domain(&refdomain, &req);
+    let mut retried_target = None;
     if outcome == XrefOutcome::Missing {
         // The `missing-reference` event, which is where intersphinx hooks
         // in: after the domain, before the warning.
@@ -1176,8 +1177,13 @@ fn resolve_one(
             // The target named this project: the local domain again, with
             // the prefix stripped, and Sphinx keeps whatever it returns
             // (`post_transforms/__init__.py:140-155`), a warning or a kept
-            // content node included. A miss still reports the target as
-            // written, because Sphinx never rewrote it.
+            // content node included. Intersphinx rewrote `node['reftarget']`
+            // to the stripped target and never restores it
+            // (`_resolve.py:326-333`): a miss's nitpick matching and
+            // dangling message keep the target as written, which the
+            // resolver read before the event, but `:ref:`'s message, which
+            // the std domain's handler reads off the node, names the
+            // stripped one.
             HookOutcome::SelfReferential(stripped) => {
                 outcome = resolver.resolve_in_domain(
                     &refdomain,
@@ -1186,6 +1192,7 @@ fn resolve_one(
                         ..req
                     },
                 );
+                retried_target = Some(stripped);
             }
             HookOutcome::Missing => {}
         }
@@ -1232,6 +1239,7 @@ fn resolve_one(
                 &refdomain,
                 &reftype,
                 &reftarget,
+                retried_target.as_deref(),
                 refwarn,
             ) {
                 out.warnings.push(
@@ -1353,6 +1361,7 @@ fn resolve_py(
         "py",
         reftype,
         query.reftarget,
+        None,
         ctx.refwarn,
     ) {
         out.warnings.push(
@@ -1512,6 +1521,7 @@ fn resolve_any_ref(
         "",
         "any",
         query.reftarget,
+        None,
         ctx.refwarn,
     ) {
         out.warnings.push(
@@ -1747,12 +1757,20 @@ fn intersphinx_node(
 /// types" — `not domain or domain.name == 'std'` — so a `('func', 'x')`
 /// entry does NOT silence a missing `:py:func:`x`` (probe-verified;
 /// `('py:func', 'x')` does).
+///
+/// `target` is the target as written, which nitpick matching and every
+/// message but `:ref:`'s read. `retried_target` is the stripped target of
+/// a self-referential retry, if one ran: intersphinx rewrote
+/// `node['reftarget']` to it and never restored it
+/// (`SP/sphinx/ext/intersphinx/_resolve.py:326-333`), and the std domain's
+/// handler, which answers for `:ref:` alone, reads the node.
 fn missing_reference_warning(
     env: &BuildEnvironment,
     nitpick: &NitpickConfig<'_>,
     refdomain: &str,
     typ: &str,
     target: &str,
+    retried_target: Option<&str>,
     refwarn: bool,
 ) -> Option<String> {
     let std_types = refdomain.is_empty() || refdomain == "std";
@@ -1799,8 +1817,11 @@ fn missing_reference_warning(
     }
 
     // `:ref:` goes through the std domain's event handler, which
-    // distinguishes "no such label" from "label with no title".
+    // distinguishes "no such label" from "label with no title", and reads
+    // `node['reftarget']`: the stripped target after a self-referential
+    // retry.
     if typ == "ref" {
+        let target = retried_target.unwrap_or(target);
         return Some(if env.std.anonlabels.contains_key(target) {
             format!(
                 "Failed to create a cross reference. A title or caption not found: {}",
@@ -2499,7 +2520,7 @@ mod tests {
             ignore_regex: &[],
         };
         let warn = |typ: &str, target: &str| {
-            missing_reference_warning(&env, &nitpick, "std", typ, target, true)
+            missing_reference_warning(&env, &nitpick, "std", typ, target, None, true)
         };
         assert_eq!(
             warn("doc", "missing-doc").unwrap(),
@@ -2525,6 +2546,57 @@ mod tests {
         );
     }
 
+    /// After a self-referential retry, `:ref:`'s message names the
+    /// stripped target the std domain's handler reads off the node, while
+    /// nitpick matching and the other roles' messages keep the written one
+    /// (`S/t19b5b/base/nomap_split.out`, `nomap_nitpick.out`).
+    #[test]
+    fn a_retried_ref_miss_names_the_stripped_target() {
+        let env = env_with_label();
+        let quiet = NitpickConfig {
+            nitpicky: false,
+            ignore: &[],
+            ignore_regex: &[],
+        };
+        let warn = |typ: &str, written: &str, stripped: &str| {
+            missing_reference_warning(&env, &quiet, "std", typ, written, Some(stripped), true)
+        };
+        assert_eq!(
+            warn("ref", "self:nope", "nope").unwrap(),
+            "undefined label: 'nope'"
+        );
+        assert_eq!(
+            warn("ref", "self:the-label", "the-label").unwrap(),
+            "Failed to create a cross reference. A title or caption not found: 'the-label'",
+            "the label lookup reads the stripped target too"
+        );
+        assert_eq!(
+            warn("doc", "self:missing-doc", "missing-doc").unwrap(),
+            "unknown document: 'self:missing-doc'",
+            "a dangling_warnings entry formats the written target"
+        );
+
+        let ignore = [("std:ref".to_string(), "self:nope".to_string())];
+        let nitpicky = NitpickConfig {
+            nitpicky: true,
+            ignore: &ignore,
+            ignore_regex: &[],
+        };
+        assert_eq!(
+            missing_reference_warning(
+                &env,
+                &nitpicky,
+                "std",
+                "ref",
+                "self:nope",
+                Some("nope"),
+                true
+            ),
+            None,
+            "nitpick_ignore matches the written target"
+        );
+    }
+
     #[test]
     fn a_role_that_is_not_warn_dangling_only_warns_under_nitpicky() {
         let env = env_with_label();
@@ -2534,7 +2606,7 @@ mod tests {
             ignore_regex: &[],
         };
         assert_eq!(
-            missing_reference_warning(&env, &quiet, "std", "envvar", "PATH", false),
+            missing_reference_warning(&env, &quiet, "std", "envvar", "PATH", None, false),
             None
         );
         let nitpicky = NitpickConfig {
@@ -2543,7 +2615,8 @@ mod tests {
             ignore_regex: &[],
         };
         assert!(
-            missing_reference_warning(&env, &nitpicky, "std", "envvar", "PATH", false).is_some()
+            missing_reference_warning(&env, &nitpicky, "std", "envvar", "PATH", None, false)
+                .is_some()
         );
     }
 
@@ -2685,7 +2758,8 @@ mod tests {
             ignore_regex: &[],
         };
         assert_eq!(
-            missing_reference_warning(&env, &quiet, "", "any", "missing_thing", true).unwrap(),
+            missing_reference_warning(&env, &quiet, "", "any", "missing_thing", None, true)
+                .unwrap(),
             "'any' reference target not found: missing_thing"
         );
         // Nitpick-ignore matches the BARE ('any', target) pair — there is
@@ -2697,7 +2771,7 @@ mod tests {
             ignore_regex: &[],
         };
         assert_eq!(
-            missing_reference_warning(&env, &nitpicky, "", "any", "missing_thing", true),
+            missing_reference_warning(&env, &nitpicky, "", "any", "missing_thing", None, true),
             None
         );
     }
@@ -2712,10 +2786,12 @@ mod tests {
             ignore_regex: &[],
         };
         assert_eq!(
-            missing_reference_warning(&env, &config, "std", "doc", "missing", true),
+            missing_reference_warning(&env, &config, "std", "doc", "missing", None, true),
             None
         );
-        assert!(missing_reference_warning(&env, &config, "std", "doc", "other", true).is_some());
+        assert!(
+            missing_reference_warning(&env, &config, "std", "doc", "other", None, true).is_some()
+        );
 
         // The domainless form is accepted for std types too.
         let domainless = vec![("doc".to_string(), "missing".to_string())];
@@ -2725,7 +2801,7 @@ mod tests {
             ignore_regex: &[],
         };
         assert_eq!(
-            missing_reference_warning(&env, &config, "std", "doc", "missing", true),
+            missing_reference_warning(&env, &config, "std", "doc", "missing", None, true),
             None
         );
 
@@ -2736,11 +2812,11 @@ mod tests {
             ignore_regex: &regex,
         };
         assert_eq!(
-            missing_reference_warning(&env, &config, "std", "doc", "missing", true),
+            missing_reference_warning(&env, &config, "std", "doc", "missing", None, true),
             None
         );
         assert!(
-            missing_reference_warning(&env, &config, "std", "doc", "hit", true).is_some(),
+            missing_reference_warning(&env, &config, "std", "doc", "hit", None, true).is_some(),
             "the regexes must both full-match, not merely find"
         );
     }

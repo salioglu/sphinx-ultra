@@ -5907,6 +5907,15 @@ fn an_external_role_without_a_domain_searches_the_documents_default_domain() {
 /// dangling warning. Sphinx 9.1.0's streams, probed on each project (the
 /// two retry projects load the fixture inventory, which holds neither
 /// target).
+///
+/// Sphinx runs the retry, and the `:external+self:` short-circuit, whenever
+/// the extension is loaded, with or without an `intersphinx_mapping`: the
+/// `nomap` rows set `intersphinx_resolve_self` and no mapping
+/// (`S/t19b5b/base/p1_self.out`, `p1_numref.out`, `nomap.out`). In `nomap`,
+/// `:external+self:ref:` builds a plain `:ref:`, and the retried
+/// `:ref:`self:missing`` names the stripped target in its warning, as the
+/// std domain's `warn-missing-reference` handler reads the rewritten
+/// `reftarget` (`SP/sphinx/domains/std/__init__.py:1444-1461`).
 #[test]
 fn a_reference_resolved_with_a_warning_resolves_on_every_path() {
     let equation = "Title\n=====\n\n.. math:: x^2\n   :label: why\n\n";
@@ -5917,6 +5926,13 @@ fn a_reference_resolved_with_a_warning_resolves_on_every_path() {
                         intersphinx_mapping = {'other': ('https://other.example/', 'local.inv')}\n\
                         intersphinx_resolve_self = 'self'\n";
     let eqref_format = "math_eqref_format = '{foo} {number}'\n";
+    let resolve_self_nomap = "extensions = ['sphinx.ext.intersphinx']\n\
+                              intersphinx_resolve_self = 'self'\n";
+    let numref =
+        "Title\n=====\n\n.. table:: The caption.\n   :name: tbl\n\n   =  =\n   a  b\n   =  =\n\n\
+                  See :numref:`self:tbl`.\n";
+    let numfig_disabled =
+        "<SRCDIR>/index.rst:11: WARNING: numfig is disabled. :numref: is ignored.\n";
     for (test, conf, index, expected) in [
         (
             "t17a-any-eqref-format",
@@ -5933,12 +5949,93 @@ fn a_reference_resolved_with_a_warning_resolves_on_every_path() {
         (
             "t17a-retry-numref-kept",
             resolve_self.to_string(),
-            "Title\n=====\n\n.. table:: The caption.\n   :name: tbl\n\n   =  =\n   a  b\n   =  =\n\n\
-             See :numref:`self:tbl`.\n",
-            "<SRCDIR>/index.rst:11: WARNING: numfig is disabled. :numref: is ignored.\n".to_string(),
+            numref,
+            numfig_disabled.to_string(),
+        ),
+        (
+            "t19b5b-nomap-retry-eqref-format",
+            format!("{resolve_self_nomap}{eqref_format}"),
+            retried.as_str(),
+            invalid.repeat(2),
+        ),
+        (
+            "t19b5b-nomap-retry-numref-kept",
+            resolve_self_nomap.to_string(),
+            numref,
+            numfig_disabled.to_string(),
+        ),
+        (
+            "t19b5b-nomap-self-ref",
+            resolve_self_nomap.to_string(),
+            "Title\n=====\n\n.. _lbl:\n\nSection\n-------\n\n\
+             :external+self:ref:`lbl` and :ref:`self:lbl`.\n\n\
+             :external+self:ref:`missing` and :ref:`self:missing`.\n",
+            "<SRCDIR>/index.rst:11: WARNING: undefined label: 'missing' [ref.ref]\n".repeat(2),
         ),
     ] {
         let src = temp_source(test, &[("conf.py", conf.as_str()), ("index.rst", index)]);
+        if conf.contains("local.inv") {
+            std::fs::copy(
+                fixture("intersphinx").join("local.inv"),
+                src.join("local.inv"),
+            )
+            .unwrap();
+        }
+        let (result, written) = warning_stream(&src, &out_dir(test), &[]);
+        assert!(result.status.success(), "{test}: {}", stderr_of(&result));
+        assert_eq!(written, expected, "{test}");
+    }
+}
+
+/// After a self-referential retry, a `:ref:` miss names the stripped
+/// target: intersphinx rewrites `node['reftarget']` and never restores it
+/// (`SP/sphinx/ext/intersphinx/_resolve.py:326-333`), and the std domain's
+/// `warn-missing-reference` handler reads it
+/// (`SP/sphinx/domains/std/__init__.py:1444-1461`), for `undefined label`
+/// and for the label with no title alike. Nitpick matching reads the
+/// target as written (`SP/sphinx/transforms/post_transforms/__init__.py:
+/// 255-279`), so `nitpick_ignore` names `self:missing`. Sphinx 9.1.0's
+/// streams, probed (`S/t19b5b/base/withmap_ref.out`, `nomap_split.out`,
+/// `nomap_nitpick.out`).
+#[test]
+fn a_retried_ref_miss_names_the_stripped_target() {
+    let resolve_self = "extensions = ['sphinx.ext.intersphinx']\n\
+                        intersphinx_resolve_self = 'self'\n";
+    for (test, conf, body, expected) in [
+        // withmap_ref: the retry with a mapping loaded.
+        (
+            "t19b5b-withmap-ref",
+            format!(
+                "{resolve_self}intersphinx_mapping = \
+                 {{'inv': ('https://docs.example.invalid/', 'local.inv')}}\n"
+            ),
+            ":ref:`self:missing`\n",
+            "<SRCDIR>/index.rst:4: WARNING: undefined label: 'missing' [ref.ref]\n",
+        ),
+        // nomap_split
+        (
+            "t19b5b-nomap-split",
+            resolve_self.to_string(),
+            ".. _lbl:\n\nSection\n-------\n\n\
+             :external+self:ref:`lbl` and :ref:`self:lbl`.\n\n\
+             :ref:`self:missing`\n\n:ref:`self:notitle`\n\n.. _notitle:\n\nPara.\n",
+            "<SRCDIR>/index.rst:11: WARNING: undefined label: 'missing' [ref.ref]\n\
+             <SRCDIR>/index.rst:13: WARNING: Failed to create a cross reference. A title or \
+             caption not found: 'notitle' [ref.ref]\n",
+        ),
+        // nomap_nitpick
+        (
+            "t19b5b-nomap-nitpick",
+            format!(
+                "{resolve_self}nitpicky = True\n\
+                 nitpick_ignore = [('std:ref', 'self:missing')]\n"
+            ),
+            ":ref:`self:missing` and :ref:`self:other`\n",
+            "<SRCDIR>/index.rst:4: WARNING: undefined label: 'other' [ref.ref]\n",
+        ),
+    ] {
+        let index = format!("Title\n=====\n\n{body}");
+        let src = temp_source(test, &[("conf.py", conf.as_str()), ("index.rst", &index)]);
         if conf.contains("local.inv") {
             std::fs::copy(
                 fixture("intersphinx").join("local.inv"),

@@ -256,15 +256,17 @@ fn a_self_referential_prefix_falls_back_to_the_local_domain() {
     assert_eq!(node.get("internal"), Some(&AttrValue::Int(1)));
     assert!(resolved.warnings.is_empty());
 
-    // The same prefix on a target that does not exist locally reports the
-    // *written* target, not the stripped one.
+    // The same prefix on a target that does not exist locally: `:ref:`'s
+    // warning names the *stripped* target, which intersphinx left on the
+    // node for the std domain's handler (Sphinx 9.1.0, probed:
+    // `S/t19b5b/base/withmap_ref.out`).
     let resolved = resolve(
         &isx,
         document(&xref_attrs("std", "ref", "mine:nope"), "nope"),
     );
     assert_eq!(
         resolved.warnings,
-        vec!["index.rst:1: WARNING: undefined label: 'mine:nope' [ref.ref]"]
+        vec!["index.rst:1: WARNING: undefined label: 'nope' [ref.ref]"]
     );
 }
 
