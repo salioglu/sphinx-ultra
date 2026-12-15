@@ -8804,6 +8804,29 @@ fn a_figure_keeps_its_caption_after_an_rst_class() {
     assert_eq!(written, "");
 }
 
+/// `csv-table :file:` and `raw :file:` read their file with `:encoding:`:
+/// Sphinx 9.1.0 builds both latin-1 files under `-W` with exit 0 and an
+/// empty stream (scratch tfinal/fix1/item11/csv_latin1_W.out,
+/// raw_file_latin1.out).
+#[test]
+fn csv_and_raw_files_read_with_their_encoding_option() {
+    let test = "tfinal-file-latin1";
+    let src = temp_source(
+        test,
+        &[(
+            "index.rst",
+            "T\n=\n\n.. csv-table:: Data\n   :file: data.csv\n   :encoding: latin-1\n   \
+             :header-rows: 1\n\n.. raw:: html\n   :file: frag.html\n   :encoding: latin-1\n\n\
+             After.\n",
+        )],
+    );
+    std::fs::write(src.join("data.csv"), b"Name,Value\ncaf\xe9,1\n").unwrap();
+    std::fs::write(src.join("frag.html"), b"<p>caf\xe9</p>\n").unwrap();
+    let (result, written) = warning_stream(&src, &out_dir(test), &["-W"]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert_eq!(written, "");
+}
+
 /// docutils reads `:header-rows:` with `int()`, which reads no more than
 /// 4,300 digits, leading zeros among them: 4,300 zeros and a 1 is the
 /// option error Python's message words, not a table of one header row.

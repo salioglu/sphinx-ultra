@@ -1122,6 +1122,7 @@ impl BlockParser {
         sub.exclude_patterns = self.exclude_patterns.clone();
         sub.py = self.py.clone();
         sub.srcdir = self.srcdir.clone();
+        sub.source_encoding = self.source_encoding.clone();
         sub.read = self.read.clone();
         sub.default_domain = self.default_domain;
         sub.highlight_language = self.highlight_language.clone();
@@ -4828,14 +4829,7 @@ impl BlockParser {
                 // [`SPHINX_DEFAULT_SOURCE_ENCODING`] strips it. A
                 // configured name outside this crate's table falls back to
                 // that default; `BuildConfig::validate` already warned.
-                let encoding = match opt_get(&input.options, "encoding") {
-                    Some(OptVal::Str(name)) => {
-                        lookup_encoding(name).expect("the encoding converter validated the name")
-                    }
-                    _ if self.sphinx => lookup_encoding(&self.source_encoding)
-                        .unwrap_or(SPHINX_DEFAULT_SOURCE_ENCODING),
-                    _ => IncludeEncoding::Utf8,
-                };
+                let encoding = self.file_encoding(input);
                 match decode_include_bytes(&bytes, encoding) {
                     Ok(text) => text,
                     Err(error_text) => {
@@ -4917,6 +4911,22 @@ impl BlockParser {
     /// Sphinx's `DependenciesCollector` notes relative to the srcdir: the
     /// resolved path of `file`, as an include's
     /// ([`Self::record_include_dependency`]). Sphinx mode only.
+    /// The codec a directive reads its file with: `self.options.get(
+    /// 'encoding', settings.input_encoding)` (`include`, `raw` and
+    /// `csv-table` alike), where Sphinx sets `input_encoding` to
+    /// `config.source_encoding` and bare docutils leaves it `'utf-8'`.
+    fn file_encoding(&self, input: &DirectiveInput<'_>) -> IncludeEncoding {
+        match opt_get(&input.options, "encoding") {
+            Some(OptVal::Str(name)) => {
+                lookup_encoding(name).expect("the encoding converter validated the name")
+            }
+            _ if self.sphinx => {
+                lookup_encoding(&self.source_encoding).unwrap_or(SPHINX_DEFAULT_SOURCE_ENCODING)
+            }
+            _ => IncludeEncoding::Utf8,
+        }
+    }
+
     fn record_file_dependency(&mut self, file: &std::path::Path) {
         if !self.sphinx {
             return;
@@ -8677,39 +8687,54 @@ impl BlockParser {
             .map(|p| p.to_path_buf())
             .unwrap_or_default();
         let full = base.join(path);
-        let read = std::fs::read_to_string(&full);
-        if read.is_ok() {
-            self.record_file_dependency(&full);
-        }
+        // `FileInput(source_path, encoding, error_handler).read()`
+        // (tables.py:351-355): the bytes decoded as `include` decodes them
+        // ([`Self::file_encoding`]). Unlike raw's `io.error_string`
+        // (`InputError:` prefix), the csv path formats the bare `OSError`.
+        let text = match std::fs::read(&full) {
+            Ok(bytes) => decode_include_bytes(&bytes, self.file_encoding(input)),
+            Err(error) => {
+                return Err(Box::new(self.directive_block_message(
+                    messages::SEVERE,
+                    &format!(
+                        "Problems with \"{}\" directive path:\n{}.",
+                        input.name,
+                        py_oserror_text(&error, path)
+                    ),
+                    input.span.source,
+                    input.lineno,
+                    input.rawsource,
+                )));
+            }
+        };
+        // docutils lets the `UnicodeDecodeError` of a file that does not
+        // decode propagate (Sphinx crashes); the message `include` gives it
+        // stands here instead.
+        let text = match text {
+            Ok(text) => text,
+            Err(error_text) => {
+                return Err(Box::new(self.directive_block_message(
+                    messages::SEVERE,
+                    &format!("Problem with \"{}\" directive:\n{error_text}", input.name),
+                    input.span.source,
+                    input.lineno,
+                    input.rawsource,
+                )));
+            }
+        };
+        self.record_file_dependency(&full);
         // docutils reads the file's lines with `splitlines()` and gives the
         // reader each one with a `\n` (tables.py:355, 391): every Python line
         // boundary (`\r\n`, a lone `\r`, `\f`, ...) ends a CSV line, so the
         // strict dialect never sees a `\r` after a closing quote.
-        let read = read.map(|text| {
-            crate::utils::py_splitlines(&text).into_iter().fold(
-                String::with_capacity(text.len()),
-                |mut out, line| {
-                    out.push_str(line);
-                    out.push('\n');
-                    out
-                },
-            )
-        });
-        read.map_err(|_| {
-            // Unlike raw's io.error_string (InputError: prefix), the csv
-            // path formats the bare OSError.
-            Box::new(self.directive_block_message(
-                messages::SEVERE,
-                &format!(
-                    "Problems with \"{}\" directive path:\n[Errno 2] No such file or directory: {}.",
-                    input.name,
-                    py_repr(Some(path))
-                ),
-                input.span.source,
-                input.lineno,
-                input.rawsource,
-            ))
-        })
+        Ok(crate::utils::py_splitlines(&text).into_iter().fold(
+            String::with_capacity(text.len()),
+            |mut out, line| {
+                out.push_str(line);
+                out.push('\n');
+                out
+            },
+        ))
     }
 
     /// list-table (tables.py ListTable:406-523).
@@ -10368,23 +10393,40 @@ impl BlockParser {
                 .map(|p| p.to_path_buf())
                 .unwrap_or_default();
             let full = base.join(path);
-            match std::fs::read_to_string(&full) {
+            // `io.FileInput(...)`, the dependency recorded once it opens,
+            // then `read()`, whose `UnicodeError` is a message of its own
+            // (`misc.py`, `Raw.run`); decoded as `include` decodes.
+            let bytes = match std::fs::read(&full) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    out.push(self.directive_run_message(
+                        messages::SEVERE,
+                        &format!(
+                            "Problems with \"{}\" directive path:\nInputError: {}.",
+                            input.name,
+                            py_oserror_text(&error, path)
+                        ),
+                        input.span.source,
+                        input.lineno,
+                        input.rawsource,
+                    ));
+                    return;
+                }
+            };
+            self.record_file_dependency(&full);
+            match decode_include_bytes(&bytes, self.file_encoding(&input)) {
                 Ok(t) => {
                     // docutils strips ONE trailing newline via rstrip
                     // hazard; keep verbatim minus trailing newline.
                     text = t.trim_end_matches('\n').to_string();
                     source_attr = Some(path.clone());
-                    self.record_file_dependency(&full);
                 }
-                Err(_) => {
+                Err(error_text) => {
                     out.push(self.directive_run_message(
                         messages::SEVERE,
-                        &format!(
-                            "Problems with \"{}\" directive path:\nInputError: [Errno 2] No such file or directory: {}.",
-                            input.name,
-                            py_repr(Some(path))
-                        ),
-                        input.span.source, input.lineno,
+                        &format!("Problem with \"{}\" directive:\n{error_text}", input.name),
+                        input.span.source,
+                        input.lineno,
                         input.rawsource,
                     ));
                     return;
@@ -14399,6 +14441,15 @@ fn py_input_error_text(error: &std::io::Error, path: &str) -> String {
         // message, without the `[Errno N]` Python would only have if we
         // knew the number.
         None => format!("InputError: {error}: '{path}'"),
+    }
+}
+
+/// `str(OSError)` for a file the directive names by `path`: `[Errno N]
+/// <strerror>: '<path>'`, the path as Python's repr spells it.
+fn py_oserror_text(error: &std::io::Error, path: &str) -> String {
+    match py_oserror_parts(error) {
+        Some((errno, strerror)) => format!("[Errno {errno}] {strerror}: {}", py_repr(Some(path))),
+        None => format!("{error}: {}", py_repr(Some(path))),
     }
 }
 
@@ -21274,6 +21325,18 @@ mod py_docfield_tests {
         rst: &str,
         files: &[(&str, &str)],
     ) -> (String, Vec<String>, std::path::PathBuf) {
+        let files: Vec<(&str, &[u8])> = files
+            .iter()
+            .map(|(path, text)| (*path, text.as_bytes()))
+            .collect();
+        read_in_project_bytes(rst, &files)
+    }
+
+    /// [`read_in_project`] over files given as bytes.
+    fn read_in_project_bytes(
+        rst: &str,
+        files: &[(&str, &[u8])],
+    ) -> (String, Vec<String>, std::path::PathBuf) {
         let tmp = tempfile::TempDir::new().expect("tempdir");
         for (path, text) in files {
             std::fs::write(tmp.path().join(path), text).expect("write");
@@ -21299,6 +21362,80 @@ mod py_docfield_tests {
             .map(|diagnostic| diagnostic.render(true))
             .collect();
         (body.to_string(), records, srcdir)
+    }
+
+    /// `csv-table :file:` and `raw :file:` decode their file as `include`
+    /// does: `:encoding:`, else Sphinx's `source_encoding` (`utf-8-sig`,
+    /// which strips a byte order mark). Sphinx 9.1.0 builds each with no
+    /// record, the first header cell `Name` (not `\u{feff}"Name"`) and the
+    /// latin-1 `café` read (scratch tfinal/fix1/item11/csv_bom.out,
+    /// csv_latin1.out, raw_file_latin1.out and their `.sphinx_html.txt`).
+    #[test]
+    fn csv_and_raw_files_decode_as_include_does() {
+        let csv = |options: &str| {
+            format!(
+                "T\n=\n\n.. csv-table:: Data\n   :file: data.csv\n{options}   :header-rows: 1\n"
+            )
+        };
+        let (body, records, _) = read_in_project_bytes(
+            &csv(""),
+            &[(
+                "data.csv",
+                b"\xef\xbb\xbf\"Name\",\"Value\"\r\n\"a\",\"1\"\r\n",
+            )],
+        );
+        assert!(records.is_empty(), "{records:?}");
+        assert!(!body.contains('\u{feff}'), "{body}");
+        assert!(body.contains("    Name\n"), "{body}");
+        let (body, records, _) = read_in_project_bytes(
+            &csv("   :encoding: latin-1\n"),
+            &[("data.csv", b"Name,Value\ncaf\xe9,1\n")],
+        );
+        assert!(records.is_empty(), "{records:?}");
+        assert!(body.contains("    caf\u{e9}\n"), "{body}");
+        let (body, records, _) = read_in_project_bytes(
+            "T\n=\n\n.. raw:: html\n   :file: frag.html\n   :encoding: latin-1\n",
+            &[("frag.html", b"<p>caf\xe9</p>\n")],
+        );
+        assert!(records.is_empty(), "{records:?}");
+        assert!(body.contains("<p>caf\u{e9}</p>"), "{body}");
+    }
+
+    /// A csv-table cell's sub-parser reads with the document's
+    /// `source_encoding`: an `include` in a cell decodes a latin-1 file
+    /// under `source_encoding = 'latin-1'` (Sphinx 9.1.0 reads it and
+    /// warns about its `*x`, scratch tfinal/fix1/item11/cell_include_latin1.out).
+    #[test]
+    fn a_csv_cell_include_reads_with_the_source_encoding() {
+        let tmp = tempfile::TempDir::new().expect("tempdir");
+        std::fs::write(tmp.path().join("part.inc"), b"caf\xe9 *x\n").expect("write");
+        let srcdir = crate::utils::canonicalize_simplified(tmp.path()).expect("canonical");
+        let parse = ParseOptions {
+            source_path: srcdir.join("index.rst").display().to_string(),
+            sphinx: true,
+            docname: "index".to_string(),
+            srcdir: Some(srcdir.clone()),
+            source_encoding: "latin-1".to_string(),
+            ..ParseOptions::default()
+        };
+        let read = crate::read::read_standalone(
+            "T\n=\n\n.. csv-table::\n\n   \".. include:: part.inc\", b\n",
+            &parse,
+            &crate::read::ReadSettings::sphinx_defaults(),
+        );
+        let body = read.outcome.doctree().root.pformat();
+        assert!(body.contains("caf\u{e9} "), "{body}");
+        let records: Vec<String> = read
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.render(true))
+            .collect();
+        assert!(
+            records
+                .iter()
+                .all(|record| !record.contains("UnicodeDecodeError")),
+            "{records:?}"
+        );
     }
 
     /// The post-read tree of `.. py:function:: f(<arg>)` under the title
