@@ -1603,10 +1603,10 @@ fn a_read_that_did_not_find_the_root_document_exits_two() {
         &[],
         &[],
     );
-    assert_eq!(
-        stream,
-        format!("{a_record}{}", generic("<SRCDIR>/_static/index.rst"))
-    );
+    // `doc2path` spells the path with the platform's separators
+    // (`SP/sphinx/project.py:114-128`): `_static\index.rst` on Windows.
+    let under_static = format!("<SRCDIR>/_static{}index.rst", std::path::MAIN_SEPARATOR);
+    assert_eq!(stream, format!("{a_record}{}", generic(&under_static)));
 
     let include_empty = [
         ("conf.py", "project = 'p'\ninclude_patterns = []\n"),

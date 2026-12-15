@@ -2871,10 +2871,14 @@ impl SphinxBuilder {
 
     /// `doc2path(docname)` for a docname the project has no file for:
     /// `<srcdir>/<docname><source_suffix[0]>` (`Project.doc2path`,
-    /// `SP/sphinx/project.py:114-128`).
+    /// `SP/sphinx/project.py:114-128`), joined a `/` component at a time
+    /// as [`Self::get_output_path`] joins it, so on Windows every separator
+    /// is `\`, as pathlib's `srcdir / Path(filename)` spells it.
     fn undiscovered_path(&self, docname: &str) -> PathBuf {
-        self.source_dir
-            .join(format!("{docname}{}", self.config.source_suffix.first()))
+        let filename = format!("{docname}{}", self.config.source_suffix.first());
+        let mut path = self.source_dir.clone();
+        path.extend(filename.split('/').filter(|part| !part.is_empty()));
+        path
     }
 
     /// Root-relative docname (forward slashes) for a source path: the path

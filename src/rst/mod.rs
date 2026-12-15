@@ -607,11 +607,19 @@ impl LogLocation {
     ) -> crate::diagnostics::Location {
         use crate::diagnostics::Location;
         let table_path = |source: u16| table_path(sources, source);
+        // `srcdir / Path(filename)`: a relative path joined a component at a
+        // time, so every separator is the platform's, as pathlib spells it;
+        // a rooted one replaces the source directory.
         let under_srcdir = |path: &str| {
-            if std::path::Path::new(path).starts_with(srcdir) {
+            let as_path = std::path::Path::new(path);
+            if as_path.starts_with(srcdir) {
                 path.to_string()
-            } else {
+            } else if as_path.has_root() || as_path.is_absolute() {
                 srcdir.join(path).display().to_string()
+            } else {
+                let mut joined = srcdir.to_path_buf();
+                joined.extend(path.split('/').filter(|part| !part.is_empty()));
+                joined.display().to_string()
             }
         };
         let own_path = || {
@@ -2607,6 +2615,41 @@ pub(crate) mod tests {
                 under("part.rst.rst")
             )
         );
+    }
+
+    /// `doc2path` of a nested docname: pathlib's `srcdir / Path(filename)`
+    /// spells every separator the platform's (`SP/sphinx/project.py:
+    /// 114-128`), so on Windows `<srcdir>\sub\page.rst`, not
+    /// `<srcdir>\sub/page.rst`. The same holds for a tuple's srcdir-relative
+    /// source path. Only the Windows CI leg tells the two spellings apart.
+    #[test]
+    fn nested_doc_paths_take_the_platform_separator() {
+        use crate::diagnostics::Location;
+        let sep = std::path::MAIN_SEPARATOR;
+        let srcdir = std::path::Path::new("src");
+        let sources = ["src/sub/page.rst".to_string(), "sub/part.inc".to_string()];
+        let path = |path: String, line: Option<u32>| Location::Path { path, line };
+        let rows = [
+            (
+                LogLocation::Doc,
+                path(format!("src{sep}sub{sep}page.rst"), None),
+            ),
+            (
+                LogLocation::DocLine(3),
+                path(format!("src{sep}sub{sep}page.rst"), Some(3)),
+            ),
+            (
+                LogLocation::Tuple { source: 1, line: 2 },
+                path(format!("src{sep}sub{sep}part.inc.rst"), Some(2)),
+            ),
+        ];
+        for (location, expected) in rows {
+            assert_eq!(
+                location.render(&sources, srcdir, "sub/page", ".rst"),
+                expected,
+                "{location:?}"
+            );
+        }
     }
 
     /// `doc2path` with a `source_suffix` other than `.rst` first
