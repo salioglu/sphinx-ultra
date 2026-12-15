@@ -760,9 +760,13 @@ pub(crate) enum LinkProcessing {
     Py { deco: bool },
     /// `JSXRefRole` (`SP/sphinx/domains/javascript.py:386-409`).
     Js,
-    /// `CXRefRole` and `CPPXRefRole`, and the c/cpp expression roles,
-    /// which are not modelled (M5): the target untouched.
-    CFamily,
+    /// `CXRefRole` (`SP/sphinx/domains/c/__init__.py:704-729`) and
+    /// `CPPXRefRole` (`SP/sphinx/domains/cpp/__init__.py:852-884`)
+    /// ([`c_family_link`]); `cpp` for the latter.
+    CFamily { cpp: bool },
+    /// The c/cpp expression roles (`CExprRole`, `CPPExprRole`), which are
+    /// not modelled (M5): the target untouched.
+    CExpr,
 }
 
 /// What an `XRefRole`'s `result_nodes` does ([`xref`]).
@@ -889,7 +893,13 @@ impl XrefRole {
             },
             DomainId::C | DomainId::Cpp => XrefRole {
                 fix_parens: name == "func",
-                process_link: LinkProcessing::CFamily,
+                process_link: if matches!(name, "expr" | "texpr") {
+                    LinkProcessing::CExpr
+                } else {
+                    LinkProcessing::CFamily {
+                        cpp: domain == DomainId::Cpp,
+                    }
+                },
                 ..base
             },
             DomainId::Math => XrefRole {
@@ -992,6 +1002,80 @@ fn copy_ref_context(node: &mut Node, ctx: &RefContext<'_>) {
     if let Some(program) = ctx.program {
         node.set("std:program", AttrValue::Str(program.to_string()));
     }
+}
+
+/// `anon_identifier_re.sub('[anonymous]', title)`
+/// (`SP/sphinx/util/cfamily.py:27`, `(@[a-zA-Z0-9_])[a-zA-Z0-9_]*\b`):
+/// an `@` and the ASCII word characters after it, at least one, read
+/// `[anonymous]` where the run ends at a word boundary. `\b` is Python's
+/// Unicode one, so a run followed by a Unicode word character (`@aé`)
+/// does not match: backtracking only ends the run between two ASCII word
+/// characters, never a boundary.
+fn anonymize(title: &str) -> String {
+    let ascii_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let chars: Vec<char> = title.chars().collect();
+    let mut out = String::with_capacity(title.len());
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '@' && chars.get(i + 1).is_some_and(|&c| ascii_word(c)) {
+            let mut end = i + 2;
+            while chars.get(end).is_some_and(|&c| ascii_word(c)) {
+                end += 1;
+            }
+            if !chars.get(end).is_some_and(|&c| crate::utils::py_is_word(c)) {
+                out.push_str("[anonymous]");
+                i = end;
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+/// `CXRefRole.process_link` and `CPPXRefRole.process_link` (`cpp`)
+/// after their `ref_context` copy, over the title and target `xref` has
+/// so far. For an implicit title, its anonymous names read `[anonymous]`
+/// ([`anonymize`]). For cpp's `:any:` (`any`), the removal half of
+/// `fix_parens`: one trailing `()` off an implicit title, and off the
+/// target either way. Then, for an implicit title, the target loses its
+/// leading `~`s, and a title with one leading `~` keeps only what follows
+/// its last `.` (c) or `::` (cpp).
+fn c_family_link(
+    title: String,
+    target: String,
+    explicit: bool,
+    cpp: bool,
+    any: bool,
+) -> (String, String) {
+    if explicit {
+        let target = match target.strip_suffix("()") {
+            Some(stripped) if cpp && any => stripped.to_string(),
+            _ => target,
+        };
+        return (title, target);
+    }
+    let mut title = anonymize(&title);
+    let mut target = target;
+    if cpp && any {
+        if let Some(stripped) = title.strip_suffix("()") {
+            title = stripped.to_string();
+        }
+        if let Some(stripped) = target.strip_suffix("()") {
+            target = stripped.to_string();
+        }
+    }
+    let target = target.trim_start_matches('~').to_string();
+    if let Some(rest) = title.strip_prefix('~') {
+        let last = if cpp {
+            rest.rfind("::").map(|at| at + 2)
+        } else {
+            rest.rfind('.').map(|at| at + 1)
+        };
+        title = rest[last.unwrap_or(0)..].to_string();
+    }
+    (title, target)
 }
 
 /// `TokenXRefRole.process_link`'s implicit title
@@ -1107,6 +1191,7 @@ pub(crate) fn xref(
     node.set_rawsource(call.rawtext);
     node.set("refdoc", AttrValue::Str(env.docname.to_string()));
     node.set("refdomain", AttrValue::Str(refdomain));
+    let is_any = reftype == "any";
     node.set("reftype", AttrValue::Str(reftype));
     node.set("refexplicit", AttrValue::Int(i64::from(parts.explicit)));
     node.set("refwarn", AttrValue::Int(i64::from(role.warn_dangling)));
@@ -1138,7 +1223,11 @@ pub(crate) fn xref(
                 title = token_title(title, location)?;
             }
         }
-        LinkProcessing::CFamily => {}
+        LinkProcessing::CFamily { cpp } => {
+            copy_ref_context(&mut node, &ctx);
+            (title, target) = c_family_link(title, target, parts.explicit, cpp, is_any);
+        }
+        LinkProcessing::CExpr => {}
         LinkProcessing::Py { deco } => {
             node.set("py:module", none(ctx.py_module));
             node.set("py:class", none(ctx.py_class));

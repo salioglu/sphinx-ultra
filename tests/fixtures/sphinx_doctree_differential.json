@@ -4827,6 +4827,36 @@
       "name": "sx_sphinx_roles.token_tilde_explicit_and_double",
       "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <paragraph>\n        <pending_xref refdoc=\"index\" refdomain=\"std\" refexplicit=\"1\" reftarget=\"g:a\" reftype=\"token\" refwarn=\"0\">\n            <literal classes=\"xref std std-token\">\n                x\n    <paragraph>\n        <pending_xref refdoc=\"index\" refdomain=\"std\" refexplicit=\"0\" reftarget=\"a\" reftype=\"token\" refwarn=\"0\">\n            <literal classes=\"xref std std-token\">\n                ~a\n    <paragraph>\n        <pending_xref refdoc=\"index\" refdomain=\"std\" refexplicit=\"0\" reftarget=\":a\" reftype=\"token\" refwarn=\"0\">\n            <literal classes=\"xref std std-token\">\n                a\n",
       "rst": ":token:`x <~g:a>`\n\n:token:`~~a`\n\n:token:`~:a`\n"
+    },
+    {
+      "family": "sx_sphinx_roles",
+      "name": "sx_sphinx_roles.c_tilde",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <paragraph>\n        <pending_xref refdoc=\"index\" refdomain=\"c\" refexplicit=\"0\" reftarget=\"PyObject_Call\" reftype=\"func\" refwarn=\"0\">\n            <literal classes=\"xref c c-func\">\n                PyObject_Call()\n    <paragraph>\n        <pending_xref refdoc=\"index\" refdomain=\"c\" refexplicit=\"0\" reftarget=\"PyTypeObject.tp_name\" reftype=\"member\" refwarn=\"0\">\n            <literal classes=\"xref c c-member\">\n                tp_name\n    <paragraph>\n        <pending_xref refdoc=\"index\" refdomain=\"c\" refexplicit=\"1\" reftarget=\"~f\" reftype=\"func\" refwarn=\"0\">\n            <literal classes=\"xref c c-func\">\n                x\n    <paragraph>\n        <pending_xref refdoc=\"index\" refdomain=\"c\" refexplicit=\"0\" reftarget=\"a.b\" reftype=\"type\" refwarn=\"0\">\n            <literal classes=\"xref c c-type\">\n                b\n",
+      "rst": ":c:func:`~PyObject_Call`\n\n:c:member:`~PyTypeObject.tp_name`\n\n:c:func:`x <~f>`\n\n:c:type:`~~a.b`\n"
+    },
+    {
+      "family": "sx_sphinx_roles",
+      "name": "sx_sphinx_roles.cpp_tilde_any_parens",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <paragraph>\n        <pending_xref refdoc=\"index\" refdomain=\"cpp\" refexplicit=\"0\" reftarget=\"ns::f\" reftype=\"func\" refwarn=\"0\">\n            <literal classes=\"xref cpp cpp-func\">\n                f()\n    <paragraph>\n        <pending_xref refdoc=\"index\" refdomain=\"cpp\" refexplicit=\"0\" reftarget=\"ns::g\" reftype=\"any\" refwarn=\"0\">\n            <literal classes=\"xref cpp cpp-any\">\n                g\n    <paragraph>\n        <pending_xref refdoc=\"index\" refdomain=\"cpp\" refexplicit=\"1\" reftarget=\"g\" reftype=\"any\" refwarn=\"0\">\n            <literal classes=\"xref cpp cpp-any\">\n                x\n    <paragraph>\n        <pending_xref refdoc=\"index\" refdomain=\"cpp\" refexplicit=\"0\" reftarget=\"a.b::c\" reftype=\"class\" refwarn=\"0\">\n            <literal classes=\"xref cpp cpp-class\">\n                c\n",
+      "rst": ":cpp:func:`~ns::f`\n\n:cpp:any:`~ns::g()`\n\n:cpp:any:`x <g()>`\n\n:cpp:class:`~a.b::c`\n"
+    },
+    {
+      "family": "sx_sphinx_roles",
+      "name": "sx_sphinx_roles.c_anonymous",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <paragraph>\n        <pending_xref refdoc=\"index\" refdomain=\"c\" refexplicit=\"0\" reftarget=\"@a.f\" reftype=\"func\" refwarn=\"0\">\n            <literal classes=\"xref c c-func\">\n                [anonymous].f()\n    <paragraph>\n        <pending_xref refdoc=\"index\" refdomain=\"cpp\" refexplicit=\"0\" reftarget=\"@1x::@_y z@@q @\" reftype=\"type\" refwarn=\"0\">\n            <literal classes=\"xref cpp cpp-type\">\n                [anonymous]::[anonymous] z@[anonymous] @\n    <paragraph>\n        <pending_xref refdoc=\"index\" refdomain=\"c\" refexplicit=\"1\" reftarget=\"@a\" reftype=\"func\" refwarn=\"0\">\n            <literal classes=\"xref c c-func\">\n                x\n    <paragraph>\n        <pending_xref refdoc=\"index\" refdomain=\"c\" refexplicit=\"0\" reftarget=\"@aé @b-c\" reftype=\"type\" refwarn=\"0\">\n            <literal classes=\"xref c c-type\">\n                @aé [anonymous]-c\n",
+      "rst": ":c:func:`@a.f`\n\n:cpp:type:`@1x::@_y z@@q @`\n\n:c:func:`x <@a>`\n\n:c:type:`@aé @b-c`\n"
+    },
+    {
+      "family": "sx_sphinx_roles",
+      "name": "sx_sphinx_roles.c_ref_context",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <index entries=\"('pair',\\ 'module;\\ m',\\ 'module-m',\\ '',\\ None)\">\n    <target ismod=\"1\" refid=\"module-m\">\n    <paragraph ids=\"module-m\">\n        <pending_xref py:module=\"m\" refdoc=\"index\" refdomain=\"c\" refexplicit=\"0\" reftarget=\"h\" reftype=\"func\" refwarn=\"0\">\n            <literal classes=\"xref c c-func\">\n                h()\n    <paragraph>\n        <pending_xref py:module=\"m\" refdoc=\"index\" refdomain=\"cpp\" refexplicit=\"0\" reftarget=\"k\" reftype=\"func\" refwarn=\"0\">\n            <literal classes=\"xref cpp cpp-func\">\n                k()\n    <paragraph>\n        <pending_xref py:module=\"m\" refdoc=\"index\" refdomain=\"c\" refexplicit=\"0\" reftarget=\"d\" reftype=\"data\" refwarn=\"0\" std:program=\"prog\">\n            <literal classes=\"xref c c-data\">\n                d\n",
+      "rst": ".. py:module:: m\n\n:c:func:`h`\n\n:cpp:func:`k`\n\n.. program:: prog\n\n:c:data:`d`\n"
+    },
+    {
+      "family": "sx_sphinx_roles",
+      "name": "sx_sphinx_roles.c_empty_title",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <paragraph>\n        <pending_xref refdoc=\"index\" refdomain=\"c\" refexplicit=\"0\" reftarget=\"\" reftype=\"func\" refwarn=\"0\">\n            <literal classes=\"xref c c-func\">\n                ()\n    <paragraph>\n        <pending_xref refdoc=\"index\" refdomain=\"cpp\" refexplicit=\"0\" reftarget=\"\" reftype=\"any\" refwarn=\"0\">\n            <literal classes=\"xref cpp cpp-any\">\n",
+      "rst": ":c:func:`\\ `\n\n:cpp:any:`\\ `\n"
     }
   ],
   "conf_semantics": "a case's optional 'conf' dict is confoverrides applied on top of the base settings above; absent = defaults. The consumers map every key onto the parse options (ParseOptions.py or ParseOptions.read) and error on unmapped keys.",

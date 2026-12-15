@@ -1462,6 +1462,16 @@ Term : "classifier" : 'c2'
     ('sx_sphinx_roles', 'token_group_no_tilde', ':token:`g:a`\n'),
     ('sx_sphinx_roles', 'token_plain', ':token:`a`\n'),
     ('sx_sphinx_roles', 'token_tilde_explicit_and_double', ':token:`x <~g:a>`\n\n:token:`~~a`\n\n:token:`~:a`\n'),
+    # ===== sx_sphinx_roles, appended (wave 5a T19b5a): the c and cpp
+    # roles' process_link: an implicit `~` title keeps its last `.` (c) or
+    # `::` (cpp) component and the target loses its tildes; an anonymous
+    # name reads `[anonymous]` in an implicit title; cpp `:any:` drops a
+    # `()`; every ref_context key is copied onto the node =====
+    ('sx_sphinx_roles', 'c_tilde', ':c:func:`~PyObject_Call`\n\n:c:member:`~PyTypeObject.tp_name`\n\n:c:func:`x <~f>`\n\n:c:type:`~~a.b`\n'),
+    ('sx_sphinx_roles', 'cpp_tilde_any_parens', ':cpp:func:`~ns::f`\n\n:cpp:any:`~ns::g()`\n\n:cpp:any:`x <g()>`\n\n:cpp:class:`~a.b::c`\n'),
+    ('sx_sphinx_roles', 'c_anonymous', ':c:func:`@a.f`\n\n:cpp:type:`@1x::@_y z@@q @`\n\n:c:func:`x <@a>`\n\n:c:type:`@aé @b-c`\n'),
+    ('sx_sphinx_roles', 'c_ref_context', '.. py:module:: m\n\n:c:func:`h`\n\n:cpp:func:`k`\n\n.. program:: prog\n\n:c:data:`d`\n'),
+    ('sx_sphinx_roles', 'c_empty_title', ':c:func:`\\ `\n\n:cpp:any:`\\ `\n'),
 ]
 
 
