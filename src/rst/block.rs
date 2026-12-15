@@ -2463,6 +2463,22 @@ impl BlockParser {
         // invalidate; bare successors ("2." with no text) never continue.
         let mut auto_mode = first.auto;
         self.note_list_attached(out);
+        // docutils reports the start value right after attaching the list,
+        // before the first item is parsed (`states.py:1415-1427`): the INFO
+        // follows the list and its record precedes the items' records. A
+        // successor never changes a candidate's initial ordinal.
+        let initial = candidates[0].initial;
+        let start_info = (initial != 1).then(|| {
+            self.msg(
+                messages::INFO,
+                &format!(
+                    "Enumerated list start value not ordinal-1: \"{}\" (ordinal {})",
+                    first.literal, initial
+                ),
+                lines[start].source,
+                lines[start].lineno,
+            )
+        });
         loop {
             let item = self.parse_list_item(lines, pos, current.marker_chars);
             items.push(item);
@@ -2517,25 +2533,14 @@ impl BlockParser {
         list.set("suffix", AttrValue::Str(first.suffix.to_string()));
         list.children = items;
         list.span = self.span_of(lines, start, pos.saturating_sub(1));
-        let first_anchor = (lines[start].source, lines[start].lineno);
         out.push(list);
+        out.extend(start_info);
         if let Some((source, lineno)) = warn_line {
             out.push(self.msg_sm(
                 messages::WARNING,
                 "Enumerated list ends without a blank line; unexpected unindent.",
                 source,
                 lineno,
-            ));
-        }
-        if chosen.initial != 1 {
-            out.push(self.msg(
-                messages::INFO,
-                &format!(
-                    "Enumerated list start value not ordinal-1: \"{}\" (ordinal {})",
-                    first.literal, chosen.initial
-                ),
-                first_anchor.0,
-                first_anchor.1,
             ));
         }
         true
@@ -8073,6 +8078,12 @@ impl BlockParser {
         let saved_ctx = self.substitution_ctx.take();
         let children = self.parse_nested(&input.content, "element");
         self.substitution_ctx = saved_ctx;
+        // The first paragraph and the messages are kept; any other node, a
+        // second paragraph included, rejects the content (misc.py:371-383).
+        // Content of messages alone, or of nothing (a `title`, a `meta`, a
+        // `header` or `footer` leaves no node), returns the messages, which
+        // the definition moves to its parent before its "empty or invalid"
+        // WARNING.
         let paragraphs = children
             .iter()
             .filter(|c| c.kind == kinds::PARAGRAPH)
@@ -8080,7 +8091,7 @@ impl BlockParser {
         let others = children
             .iter()
             .any(|c| !matches!(c.kind, kinds::PARAGRAPH | kinds::SYSTEM_MESSAGE));
-        if paragraphs == 1 && !others {
+        if paragraphs <= 1 && !others {
             // The messages, then the paragraph's inline content.
             let mut paragraph = Vec::new();
             for c in children {
@@ -25663,6 +25674,98 @@ mod structure_directive_tests {
         let definition = &output.doctree.root.children[0];
         assert_eq!(definition.kind, "substitution_definition");
         assert_eq!(definition.rawsource(), Some(".. |x| replace:: X\n\n"));
+    }
+
+    /// `replace` keeps its content's first paragraph and its system
+    /// messages, and rejects it only for any other node, a second
+    /// paragraph included (`SP/docutils/parsers/rst/directives/misc.py:371-387`).
+    /// Content that parses to messages alone returns them, and the
+    /// substitution definition moves them to its parent before its "empty
+    /// or invalid" WARNING (`states.py:2185-2191`). Content that leaves no
+    /// node (a `title`, a `meta`, a `header` or `footer`) returns nothing:
+    /// the definition is empty, and no "may contain a single paragraph
+    /// only" ERROR is reported.
+    //
+    // oracle: docutils 0.22.4, `parse_pformat` of tools/gen_doctree_fixture.py
+    //   with `report_level = 1`, and its warning stream (scratch
+    //   t19b3/dparse.py, dparse.out). Sphinx 9.1.0's read of the same
+    //   constructs is in tools/gen_sphinx_fixture.py's `sx_directives`
+    //   `replace_*` cases (scratch t19b3/probe_sphinx.py, sphinx.out).
+    #[test]
+    fn replace_content_of_messages_only_returns_them() {
+        let differences = parse_layer_differences(&[
+            // replace_date_only
+            (
+                ".. |x| replace::\n\n   .. date::\n",
+                "<document source=\"<snippet>\">\n    <system_message level=\"3\" line=\"3\" source=\"<snippet>\" type=\"ERROR\">\n        <paragraph>\n            Invalid context: the \"date\" directive can only be used within a substitution definition.\n        <literal_block xml:space=\"preserve\">\n            .. date::\n    <system_message level=\"2\" line=\"1\" source=\"<snippet>\" type=\"WARNING\">\n        <paragraph>\n            Substitution definition \"x\" empty or invalid.\n        <literal_block xml:space=\"preserve\">\n            .. |x| replace::\n            \n               .. date::\n",
+                "<snippet>:3: (ERROR/3) Invalid context: the \"date\" directive can only be used within a substitution definition.\n<snippet>:1: (WARNING/2) Substitution definition \"x\" empty or invalid.\n\n.. |x| replace::\n\n   .. date::\n",
+            ),
+            // replace_title_only
+            (
+                ".. |x| replace::\n\n   .. title:: Tt\n",
+                "<document source=\"<snippet>\" title=\"Tt\">\n    <system_message level=\"2\" line=\"1\" source=\"<snippet>\" type=\"WARNING\">\n        <paragraph>\n            Substitution definition \"x\" empty or invalid.\n        <literal_block xml:space=\"preserve\">\n            .. |x| replace::\n            \n               .. title:: Tt\n",
+                "<snippet>:1: (WARNING/2) Substitution definition \"x\" empty or invalid.\n\n.. |x| replace::\n\n   .. title:: Tt\n",
+            ),
+            // replace_meta_only
+            (
+                "Para.\n\n.. |x| replace::\n\n   .. meta::\n      :keywords: k\n",
+                "<document source=\"<snippet>\">\n    <meta content=\"k\" name=\"keywords\">\n    <paragraph>\n        Para.\n    <system_message level=\"2\" line=\"3\" source=\"<snippet>\" type=\"WARNING\">\n        <paragraph>\n            Substitution definition \"x\" empty or invalid.\n        <literal_block xml:space=\"preserve\">\n            .. |x| replace::\n            \n               .. meta::\n                  :keywords: k\n",
+                "<snippet>:3: (WARNING/2) Substitution definition \"x\" empty or invalid.\n\n.. |x| replace::\n\n   .. meta::\n      :keywords: k\n",
+            ),
+            // replace_header_only
+            (
+                "Para.\n\n.. |x| replace::\n\n   .. header:: H\n",
+                "<document source=\"<snippet>\">\n    <decoration>\n        <header>\n            <paragraph>\n                H\n    <paragraph>\n        Para.\n    <system_message level=\"2\" line=\"3\" source=\"<snippet>\" type=\"WARNING\">\n        <paragraph>\n            Substitution definition \"x\" empty or invalid.\n        <literal_block xml:space=\"preserve\">\n            .. |x| replace::\n            \n               .. header:: H\n",
+                "<snippet>:3: (WARNING/2) Substitution definition \"x\" empty or invalid.\n\n.. |x| replace::\n\n   .. header:: H\n",
+            ),
+            // replace_date_in_section
+            (
+                "T\n=\n\n.. |x| replace::\n\n   .. date::\n",
+                "<document source=\"<snippet>\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"3\" line=\"6\" source=\"<snippet>\" type=\"ERROR\">\n            <paragraph>\n                Invalid context: the \"date\" directive can only be used within a substitution definition.\n            <literal_block xml:space=\"preserve\">\n                .. date::\n        <system_message level=\"2\" line=\"4\" source=\"<snippet>\" type=\"WARNING\">\n            <paragraph>\n                Substitution definition \"x\" empty or invalid.\n            <literal_block xml:space=\"preserve\">\n                .. |x| replace::\n                \n                   .. date::\n",
+                "<snippet>:6: (ERROR/3) Invalid context: the \"date\" directive can only be used within a substitution definition.\n<snippet>:4: (WARNING/2) Substitution definition \"x\" empty or invalid.\n\n.. |x| replace::\n\n   .. date::\n",
+            ),
+            // replace_two_dates
+            (
+                ".. |x| replace::\n\n   .. date::\n\n   .. date::\n",
+                "<document source=\"<snippet>\">\n    <system_message level=\"3\" line=\"3\" source=\"<snippet>\" type=\"ERROR\">\n        <paragraph>\n            Invalid context: the \"date\" directive can only be used within a substitution definition.\n        <literal_block xml:space=\"preserve\">\n            .. date::\n    <system_message level=\"3\" line=\"5\" source=\"<snippet>\" type=\"ERROR\">\n        <paragraph>\n            Invalid context: the \"date\" directive can only be used within a substitution definition.\n        <literal_block xml:space=\"preserve\">\n            .. date::\n    <system_message level=\"2\" line=\"1\" source=\"<snippet>\" type=\"WARNING\">\n        <paragraph>\n            Substitution definition \"x\" empty or invalid.\n        <literal_block xml:space=\"preserve\">\n            .. |x| replace::\n            \n               .. date::\n            \n               .. date::\n",
+                "<snippet>:3: (ERROR/3) Invalid context: the \"date\" directive can only be used within a substitution definition.\n<snippet>:5: (ERROR/3) Invalid context: the \"date\" directive can only be used within a substitution definition.\n<snippet>:1: (WARNING/2) Substitution definition \"x\" empty or invalid.\n\n.. |x| replace::\n\n   .. date::\n\n   .. date::\n",
+            ),
+            // replace_date_then_para
+            (
+                ".. |x| replace::\n\n   .. date::\n\n   Para.\n",
+                "<document source=\"<snippet>\">\n    <system_message level=\"3\" line=\"3\" source=\"<snippet>\" type=\"ERROR\">\n        <paragraph>\n            Invalid context: the \"date\" directive can only be used within a substitution definition.\n        <literal_block xml:space=\"preserve\">\n            .. date::\n    <substitution_definition names=\"x\">\n        Para.\n",
+                "<snippet>:3: (ERROR/3) Invalid context: the \"date\" directive can only be used within a substitution definition.\n",
+            ),
+        ]);
+        assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+    }
+
+    /// docutils attaches an enumerated list and reports its start-value
+    /// INFO right after it, before it parses the first item
+    /// (`SP/docutils/parsers/rst/states.py:1415-1427`): the INFO stands
+    /// between the list and the list's unindent WARNING, and its record
+    /// precedes the records of the items' content.
+    //
+    // oracle: docutils 0.22.4, `parse_pformat` of tools/gen_doctree_fixture.py
+    //   with `report_level = 1`, and its warning stream (scratch
+    //   t19b3/dparse.py, dparse.out). Sphinx filters the INFO.
+    #[test]
+    fn enumerated_list_start_info_precedes_its_items() {
+        let differences = parse_layer_differences(&[
+            // enum_start_unindent
+            (
+                "3. a *b\n4. c\nPara.\n",
+                "<document source=\"<snippet>\">\n    <enumerated_list enumtype=\"arabic\" prefix=\"\" start=\"3\" suffix=\".\">\n        <list_item>\n            <paragraph>\n                a \n                <problematic ids=\"id2\" refid=\"id1\">\n                    *\n                b\n            <system_message backrefs=\"id2\" ids=\"id1\" level=\"2\" line=\"1\" source=\"<snippet>\" type=\"WARNING\">\n                <paragraph>\n                    Inline emphasis start-string without end-string.\n    <system_message level=\"1\" line=\"1\" source=\"<snippet>\" type=\"INFO\">\n        <paragraph>\n            Enumerated list start value not ordinal-1: \"3\" (ordinal 3)\n    <system_message level=\"2\" line=\"2\" source=\"<snippet>\" type=\"WARNING\">\n        <paragraph>\n            Enumerated list ends without a blank line; unexpected unindent.\n    <paragraph>\n        4. c\n        Para.\n",
+                "<snippet>:1: (INFO/1) Enumerated list start value not ordinal-1: \"3\" (ordinal 3)\n<snippet>:1: (WARNING/2) Inline emphasis start-string without end-string.\n<snippet>:2: (WARNING/2) Enumerated list ends without a blank line; unexpected unindent.\n",
+            ),
+            // enum_start_unindent_nested
+            (
+                "- x\n\n  3. a *b\n  4. c\n  Para.\n",
+                "<document source=\"<snippet>\">\n    <bullet_list bullet=\"-\">\n        <list_item>\n            <paragraph>\n                x\n            <enumerated_list enumtype=\"arabic\" prefix=\"\" start=\"3\" suffix=\".\">\n                <list_item>\n                    <paragraph>\n                        a \n                        <problematic ids=\"id2\" refid=\"id1\">\n                            *\n                        b\n                    <system_message backrefs=\"id2\" ids=\"id1\" level=\"2\" line=\"3\" source=\"<snippet>\" type=\"WARNING\">\n                        <paragraph>\n                            Inline emphasis start-string without end-string.\n            <system_message level=\"1\" line=\"3\" source=\"<snippet>\" type=\"INFO\">\n                <paragraph>\n                    Enumerated list start value not ordinal-1: \"3\" (ordinal 3)\n            <system_message level=\"2\" line=\"4\" source=\"<snippet>\" type=\"WARNING\">\n                <paragraph>\n                    Enumerated list ends without a blank line; unexpected unindent.\n            <paragraph>\n                4. c\n                Para.\n",
+                "<snippet>:3: (INFO/1) Enumerated list start value not ordinal-1: \"3\" (ordinal 3)\n<snippet>:3: (WARNING/2) Inline emphasis start-string without end-string.\n<snippet>:4: (WARNING/2) Enumerated list ends without a blank line; unexpected unindent.\n",
+            ),
+        ]);
+        assert!(differences.is_empty(), "{}", differences.join("\n\n"));
     }
 
     /// Sphinx's extra directives ([SD §3.9], wave 5a T18c), read as Sphinx

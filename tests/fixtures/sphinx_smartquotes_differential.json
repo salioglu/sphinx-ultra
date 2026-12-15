@@ -728,6 +728,70 @@
       "pseudo_xml_off": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <centered>\n        \"Centered\" text\n    <hlist ncolumns=\"2\">\n        <hlistcol>\n            <bullet_list>\n                <list_item>\n                    <paragraph>\n                        \"a\"\n        <hlistcol>\n            <bullet_list>\n                <list_item>\n                    <paragraph>\n                        'b'\n",
       "rst": ".. centered:: \"Centered\" text\n\n.. hlist::\n\n   * \"a\"\n   * 'b'\n",
       "smartquotes_warnings": ""
+    },
+    {
+      "conf": {},
+      "name": "sx_directives.replace_date_only",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"3\" line=\"6\" source=\"<snippet>\" type=\"ERROR\">\n            <paragraph>\n                Invalid context: the “date” directive can only be used within a substitution definition.\n            <literal_block xml:space=\"preserve\">\n                .. date::\n        <system_message level=\"2\" line=\"4\" source=\"<snippet>\" type=\"WARNING\">\n            <paragraph>\n                Substitution definition “x” empty or invalid.\n            <literal_block xml:space=\"preserve\">\n                .. |x| replace::\n                \n                   .. date::\n",
+      "pseudo_xml_off": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"3\" line=\"6\" source=\"<snippet>\" type=\"ERROR\">\n            <paragraph>\n                Invalid context: the \"date\" directive can only be used within a substitution definition.\n            <literal_block xml:space=\"preserve\">\n                .. date::\n        <system_message level=\"2\" line=\"4\" source=\"<snippet>\" type=\"WARNING\">\n            <paragraph>\n                Substitution definition \"x\" empty or invalid.\n            <literal_block xml:space=\"preserve\">\n                .. |x| replace::\n                \n                   .. date::\n",
+      "rst": "T\n=\n\n.. |x| replace::\n\n   .. date::\n",
+      "smartquotes_warnings": ""
+    },
+    {
+      "conf": {},
+      "name": "sx_directives.replace_title_only",
+      "pseudo_xml": "<document source=\"<snippet>\" title=\"Tt\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"2\" line=\"4\" source=\"<snippet>\" type=\"WARNING\">\n            <paragraph>\n                Substitution definition “x” empty or invalid.\n            <literal_block xml:space=\"preserve\">\n                .. |x| replace::\n                \n                   .. title:: Tt\n",
+      "pseudo_xml_off": "<document source=\"<snippet>\" title=\"Tt\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"2\" line=\"4\" source=\"<snippet>\" type=\"WARNING\">\n            <paragraph>\n                Substitution definition \"x\" empty or invalid.\n            <literal_block xml:space=\"preserve\">\n                .. |x| replace::\n                \n                   .. title:: Tt\n",
+      "rst": "T\n=\n\n.. |x| replace::\n\n   .. title:: Tt\n",
+      "smartquotes_warnings": ""
+    },
+    {
+      "conf": {},
+      "name": "sx_directives.replace_meta_only",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"k\" name=\"keywords\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"2\" line=\"4\" source=\"<snippet>\" type=\"WARNING\">\n            <paragraph>\n                Substitution definition “x” empty or invalid.\n            <literal_block xml:space=\"preserve\">\n                .. |x| replace::\n                \n                   .. meta::\n                      :keywords: k\n",
+      "pseudo_xml_off": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"k\" name=\"keywords\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"2\" line=\"4\" source=\"<snippet>\" type=\"WARNING\">\n            <paragraph>\n                Substitution definition \"x\" empty or invalid.\n            <literal_block xml:space=\"preserve\">\n                .. |x| replace::\n                \n                   .. meta::\n                      :keywords: k\n",
+      "rst": "T\n=\n\n.. |x| replace::\n\n   .. meta::\n      :keywords: k\n",
+      "smartquotes_warnings": ""
+    },
+    {
+      "conf": {},
+      "name": "sx_directives.replace_header_only",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <decoration>\n        <header>\n            <paragraph>\n                H\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"2\" line=\"4\" source=\"<snippet>\" type=\"WARNING\">\n            <paragraph>\n                Substitution definition “x” empty or invalid.\n            <literal_block xml:space=\"preserve\">\n                .. |x| replace::\n                \n                   .. header:: H\n",
+      "pseudo_xml_off": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <decoration>\n        <header>\n            <paragraph>\n                H\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"2\" line=\"4\" source=\"<snippet>\" type=\"WARNING\">\n            <paragraph>\n                Substitution definition \"x\" empty or invalid.\n            <literal_block xml:space=\"preserve\">\n                .. |x| replace::\n                \n                   .. header:: H\n",
+      "rst": "T\n=\n\n.. |x| replace::\n\n   .. header:: H\n",
+      "smartquotes_warnings": ""
+    },
+    {
+      "conf": {},
+      "name": "sx_directives.replace_footer_only",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <decoration>\n        <footer>\n            <paragraph>\n                F\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"2\" line=\"4\" source=\"<snippet>\" type=\"WARNING\">\n            <paragraph>\n                Substitution definition “x” empty or invalid.\n            <literal_block xml:space=\"preserve\">\n                .. |x| replace::\n                \n                   .. footer:: F\n",
+      "pseudo_xml_off": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <decoration>\n        <footer>\n            <paragraph>\n                F\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"2\" line=\"4\" source=\"<snippet>\" type=\"WARNING\">\n            <paragraph>\n                Substitution definition \"x\" empty or invalid.\n            <literal_block xml:space=\"preserve\">\n                .. |x| replace::\n                \n                   .. footer:: F\n",
+      "rst": "T\n=\n\n.. |x| replace::\n\n   .. footer:: F\n",
+      "smartquotes_warnings": ""
+    },
+    {
+      "conf": {},
+      "name": "sx_directives.replace_highlight_only",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"3\" line=\"4\" source=\"<snippet>\" type=\"ERROR\">\n            <paragraph>\n                Error in “replace” directive: may contain a single paragraph only.\n        <system_message level=\"2\" line=\"4\" source=\"<snippet>\" type=\"WARNING\">\n            <paragraph>\n                Substitution definition “x” empty or invalid.\n            <literal_block xml:space=\"preserve\">\n                .. |x| replace::\n                \n                   .. highlight:: python\n",
+      "pseudo_xml_off": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"3\" line=\"4\" source=\"<snippet>\" type=\"ERROR\">\n            <paragraph>\n                Error in \"replace\" directive: may contain a single paragraph only.\n        <system_message level=\"2\" line=\"4\" source=\"<snippet>\" type=\"WARNING\">\n            <paragraph>\n                Substitution definition \"x\" empty or invalid.\n            <literal_block xml:space=\"preserve\">\n                .. |x| replace::\n                \n                   .. highlight:: python\n",
+      "rst": "T\n=\n\n.. |x| replace::\n\n   .. highlight:: python\n",
+      "smartquotes_warnings": ""
+    },
+    {
+      "conf": {},
+      "name": "sx_directives.replace_date_then_para",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"3\" line=\"6\" source=\"<snippet>\" type=\"ERROR\">\n            <paragraph>\n                Invalid context: the “date” directive can only be used within a substitution definition.\n            <literal_block xml:space=\"preserve\">\n                .. date::\n        <substitution_definition names=\"x\">\n            Para.\n",
+      "pseudo_xml_off": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"3\" line=\"6\" source=\"<snippet>\" type=\"ERROR\">\n            <paragraph>\n                Invalid context: the \"date\" directive can only be used within a substitution definition.\n            <literal_block xml:space=\"preserve\">\n                .. date::\n        <substitution_definition names=\"x\">\n            Para.\n",
+      "rst": "T\n=\n\n.. |x| replace::\n\n   .. date::\n\n   Para.\n",
+      "smartquotes_warnings": ""
+    },
+    {
+      "conf": {},
+      "name": "sx_directives.replace_two_paragraphs",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"3\" line=\"4\" source=\"<snippet>\" type=\"ERROR\">\n            <paragraph>\n                Error in “replace” directive: may contain a single paragraph only.\n        <system_message level=\"2\" line=\"4\" source=\"<snippet>\" type=\"WARNING\">\n            <paragraph>\n                Substitution definition “x” empty or invalid.\n            <literal_block xml:space=\"preserve\">\n                .. |x| replace::\n                \n                   One.\n                \n                   Two.\n",
+      "pseudo_xml_off": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"3\" line=\"4\" source=\"<snippet>\" type=\"ERROR\">\n            <paragraph>\n                Error in \"replace\" directive: may contain a single paragraph only.\n        <system_message level=\"2\" line=\"4\" source=\"<snippet>\" type=\"WARNING\">\n            <paragraph>\n                Substitution definition \"x\" empty or invalid.\n            <literal_block xml:space=\"preserve\">\n                .. |x| replace::\n                \n                   One.\n                \n                   Two.\n",
+      "rst": "T\n=\n\n.. |x| replace::\n\n   One.\n\n   Two.\n",
+      "smartquotes_warnings": ""
     }
   ],
   "docutils_version": "0.22.4",

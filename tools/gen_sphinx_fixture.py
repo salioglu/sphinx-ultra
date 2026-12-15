@@ -1409,6 +1409,21 @@ Term : "classifier" : 'c2'
     ('sx_config', 'ws_tab_line_in_list_item', 'T\n=\n\nText.\n', {'rst_prolog': '- a\n\n  b\n \t\n  c\n'}),
     ('sx_config', 'ws_tab_line_in_field', 'T\n=\n\nText.\n', {'rst_prolog': ':f: a\n\n   b\n  \t\n   c\n'}),
     ('sx_config', 'ws_tab_line_in_definition', 'T\n=\n\nText.\n', {'rst_prolog': 'term\n   a\n  \t\n   b\n'}),
+    # ===== sx_directives, appended (wave 5a T19b3): `replace` keeps its
+    # content's first paragraph and its messages and rejects any other node;
+    # content of messages alone, or of nothing, leaves the definition empty
+    # without the "single paragraph" ERROR =====
+    ('sx_directives', 'replace_date_only', 'T\n=\n\n.. |x| replace::\n\n   .. date::\n'),
+    ('sx_directives', 'replace_title_only', 'T\n=\n\n.. |x| replace::\n\n   .. title:: Tt\n'),
+    ('sx_directives', 'replace_meta_only', 'T\n=\n\n.. |x| replace::\n\n   .. meta::\n      :keywords: k\n'),
+    ('sx_directives', 'replace_header_only', 'T\n=\n\n.. |x| replace::\n\n   .. header:: H\n'),
+    ('sx_directives', 'replace_footer_only', 'T\n=\n\n.. |x| replace::\n\n   .. footer:: F\n'),
+    ('sx_directives', 'replace_highlight_only', 'T\n=\n\n.. |x| replace::\n\n   .. highlight:: python\n'),
+    ('sx_directives', 'replace_date_then_para', 'T\n=\n\n.. |x| replace::\n\n   .. date::\n\n   Para.\n'),
+    ('sx_directives', 'replace_two_paragraphs', 'T\n=\n\n.. |x| replace::\n\n   One.\n\n   Two.\n'),
+    # ===== sx_body, appended (wave 5a T19b3): Sphinx filters an enumerated
+    # list's start-value INFO, which docutils reports before the items =====
+    ('sx_body', 'enum_start_unindent', 'T\n=\n\n3. a *b\n4. c\nPara.\n'),
 ]
 
 

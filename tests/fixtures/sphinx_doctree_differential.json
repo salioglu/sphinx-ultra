@@ -4623,6 +4623,60 @@
       "name": "sx_config.ws_tab_line_in_definition",
       "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <definition_list>\n        <definition_list_item>\n            <term>\n                term\n            <definition>\n                <paragraph>\n                    a\n                <paragraph>\n                    b\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <paragraph>\n            Text.\n",
       "rst": "T\n=\n\nText.\n"
+    },
+    {
+      "family": "sx_directives",
+      "name": "sx_directives.replace_date_only",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"3\" line=\"6\" source=\"<snippet>\" type=\"ERROR\">\n            <paragraph>\n                Invalid context: the \"date\" directive can only be used within a substitution definition.\n            <literal_block xml:space=\"preserve\">\n                .. date::\n        <system_message level=\"2\" line=\"4\" source=\"<snippet>\" type=\"WARNING\">\n            <paragraph>\n                Substitution definition \"x\" empty or invalid.\n            <literal_block xml:space=\"preserve\">\n                .. |x| replace::\n                \n                   .. date::\n",
+      "rst": "T\n=\n\n.. |x| replace::\n\n   .. date::\n"
+    },
+    {
+      "family": "sx_directives",
+      "name": "sx_directives.replace_title_only",
+      "pseudo_xml": "<document source=\"<snippet>\" title=\"Tt\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"2\" line=\"4\" source=\"<snippet>\" type=\"WARNING\">\n            <paragraph>\n                Substitution definition \"x\" empty or invalid.\n            <literal_block xml:space=\"preserve\">\n                .. |x| replace::\n                \n                   .. title:: Tt\n",
+      "rst": "T\n=\n\n.. |x| replace::\n\n   .. title:: Tt\n"
+    },
+    {
+      "family": "sx_directives",
+      "name": "sx_directives.replace_meta_only",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"k\" name=\"keywords\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"2\" line=\"4\" source=\"<snippet>\" type=\"WARNING\">\n            <paragraph>\n                Substitution definition \"x\" empty or invalid.\n            <literal_block xml:space=\"preserve\">\n                .. |x| replace::\n                \n                   .. meta::\n                      :keywords: k\n",
+      "rst": "T\n=\n\n.. |x| replace::\n\n   .. meta::\n      :keywords: k\n"
+    },
+    {
+      "family": "sx_directives",
+      "name": "sx_directives.replace_header_only",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <decoration>\n        <header>\n            <paragraph>\n                H\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"2\" line=\"4\" source=\"<snippet>\" type=\"WARNING\">\n            <paragraph>\n                Substitution definition \"x\" empty or invalid.\n            <literal_block xml:space=\"preserve\">\n                .. |x| replace::\n                \n                   .. header:: H\n",
+      "rst": "T\n=\n\n.. |x| replace::\n\n   .. header:: H\n"
+    },
+    {
+      "family": "sx_directives",
+      "name": "sx_directives.replace_footer_only",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <decoration>\n        <footer>\n            <paragraph>\n                F\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"2\" line=\"4\" source=\"<snippet>\" type=\"WARNING\">\n            <paragraph>\n                Substitution definition \"x\" empty or invalid.\n            <literal_block xml:space=\"preserve\">\n                .. |x| replace::\n                \n                   .. footer:: F\n",
+      "rst": "T\n=\n\n.. |x| replace::\n\n   .. footer:: F\n"
+    },
+    {
+      "family": "sx_directives",
+      "name": "sx_directives.replace_highlight_only",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"3\" line=\"4\" source=\"<snippet>\" type=\"ERROR\">\n            <paragraph>\n                Error in \"replace\" directive: may contain a single paragraph only.\n        <system_message level=\"2\" line=\"4\" source=\"<snippet>\" type=\"WARNING\">\n            <paragraph>\n                Substitution definition \"x\" empty or invalid.\n            <literal_block xml:space=\"preserve\">\n                .. |x| replace::\n                \n                   .. highlight:: python\n",
+      "rst": "T\n=\n\n.. |x| replace::\n\n   .. highlight:: python\n"
+    },
+    {
+      "family": "sx_directives",
+      "name": "sx_directives.replace_date_then_para",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"3\" line=\"6\" source=\"<snippet>\" type=\"ERROR\">\n            <paragraph>\n                Invalid context: the \"date\" directive can only be used within a substitution definition.\n            <literal_block xml:space=\"preserve\">\n                .. date::\n        <substitution_definition names=\"x\">\n            Para.\n",
+      "rst": "T\n=\n\n.. |x| replace::\n\n   .. date::\n\n   Para.\n"
+    },
+    {
+      "family": "sx_directives",
+      "name": "sx_directives.replace_two_paragraphs",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"3\" line=\"4\" source=\"<snippet>\" type=\"ERROR\">\n            <paragraph>\n                Error in \"replace\" directive: may contain a single paragraph only.\n        <system_message level=\"2\" line=\"4\" source=\"<snippet>\" type=\"WARNING\">\n            <paragraph>\n                Substitution definition \"x\" empty or invalid.\n            <literal_block xml:space=\"preserve\">\n                .. |x| replace::\n                \n                   One.\n                \n                   Two.\n",
+      "rst": "T\n=\n\n.. |x| replace::\n\n   One.\n\n   Two.\n"
+    },
+    {
+      "family": "sx_body",
+      "name": "sx_body.enum_start_unindent",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <enumerated_list enumtype=\"arabic\" prefix=\"\" start=\"3\" suffix=\".\">\n            <list_item>\n                <paragraph>\n                    a \n                    <problematic ids=\"id2\" refid=\"id1\">\n                        *\n                    b\n                <system_message backrefs=\"id2\" ids=\"id1\" level=\"2\" line=\"4\" source=\"<snippet>\" type=\"WARNING\">\n                    <paragraph>\n                        Inline emphasis start-string without end-string.\n        <system_message level=\"2\" line=\"5\" source=\"<snippet>\" type=\"WARNING\">\n            <paragraph>\n                Enumerated list ends without a blank line; unexpected unindent.\n        <paragraph>\n            4. c\n            Para.\n",
+      "rst": "T\n=\n\n3. a *b\n4. c\nPara.\n"
     }
   ],
   "conf_semantics": "a case's optional 'conf' dict is confoverrides applied on top of the base settings above; absent = defaults. The consumers map every key onto the parse options (ParseOptions.py or ParseOptions.read) and error on unmapped keys.",
