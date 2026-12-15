@@ -2494,10 +2494,11 @@ impl SphinxBuilder {
             relative_uri: &relative_uri,
             intersphinx: &self.intersphinx,
         };
+        let ignore_regex = env_resolve::compile_ignore_regex(&self.config.nitpick_ignore_regex);
         let nitpick = env_resolve::NitpickConfig {
             nitpicky: self.config.nitpicky,
             ignore: &self.config.nitpick_ignore,
-            ignore_regex: &self.config.nitpick_ignore_regex,
+            ignore_regex: &ignore_regex,
         };
         let tags = Tags::new(
             self.config

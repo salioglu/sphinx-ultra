@@ -3328,6 +3328,84 @@ fn a_job_count_past_the_documents_builds() {
     assert_eq!(written, "");
 }
 
+/// A `nitpick_ignore_regex` pattern the `regex` crate rejects (a
+/// look-ahead, a back-reference) ignores nothing, and the build says so
+/// once per entry, as a conf.py notice outside the warning stream. The
+/// stream keeps the four warnings (Sphinx 9.1.0, whose `re` reads both
+/// patterns, prints two: a documented divergence; scratch
+/// tfinal/fix1/item12/p11-nitpick-regex-lookahead.out). A build whose
+/// patterns all compile prints no notice.
+#[test]
+fn an_unsupported_nitpick_ignore_regex_entry_is_noticed() {
+    let test = "tfinal-nitpick-regex";
+    let index = "Index\n=====\n\n:py:class:`typing.Foo` :py:class:`mypkg.Missing` :py:func:`xx` \
+                 :py:func:`xy`\n";
+    let src = temp_source(
+        test,
+        &[
+            (
+                "conf.py",
+                "nitpicky = True\nnitpick_ignore_regex = [('py:class', r'(?!mypkg\\.).*'), \
+                 ('py:func', r'(?P<a>x)(?P=a)')]\n",
+            ),
+            ("index.rst", index),
+        ],
+    );
+    let (result, written) = warning_stream(&src, &out_dir(test), &[]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    let missing = |role: &str, target: &str| {
+        format!(
+            "<SRCDIR>/index.rst:4: WARNING: py:{role} reference target not found: {target} \
+             [ref.{role}]\n"
+        )
+    };
+    assert_eq!(
+        written,
+        [
+            missing("class", "typing.Foo"),
+            missing("class", "mypkg.Missing"),
+            missing("func", "xx"),
+            missing("func", "xy"),
+        ]
+        .concat()
+    );
+    let notice = |entry: &str| {
+        format!(
+            "] nitpick_ignore_regex entry {entry} uses regular-expression syntax sphinx-ultra \
+             does not support; the entry ignores nothing"
+        )
+    };
+    let stderr = stderr_of(&result);
+    let notices: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.contains("nitpick_ignore_regex"))
+        .collect();
+    assert_eq!(notices.len(), 2, "{stderr}");
+    assert!(
+        notices[0].ends_with(&notice("('py:class', '(?!mypkg\\\\.).*')")),
+        "{stderr}"
+    );
+    assert!(
+        notices[1].ends_with(&notice("('py:func', '(?P<a>x)(?P=a)')")),
+        "{stderr}"
+    );
+
+    // Patterns that compile: no notice.
+    let test = "tfinal-nitpick-regex-ok";
+    let src = temp_source(
+        test,
+        &[
+            (
+                "conf.py",
+                "nitpicky = True\nnitpick_ignore_regex = [('py:class', r'typing\\..*')]\n",
+            ),
+            ("index.rst", index),
+        ],
+    );
+    let (result, _) = warning_stream(&src, &out_dir(test), &[]);
+    assert!(!stderr_of(&result).contains("nitpick_ignore_regex"));
+}
+
 #[test]
 fn sphinx_build_incremental_by_default_and_fresh_env() {
     let sandbox = out_dir("sb-incremental");

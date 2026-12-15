@@ -810,7 +810,42 @@ fn enumerable_node_type(node: &Node) -> Option<&'static str> {
 pub struct NitpickConfig<'a> {
     pub nitpicky: bool,
     pub ignore: &'a [(String, String)],
-    pub ignore_regex: &'a [(String, String)],
+    /// `nitpick_ignore_regex`, compiled once per build
+    /// ([`compile_ignore_regex`]).
+    pub ignore_regex: &'a [IgnoreRegex],
+}
+
+/// One `nitpick_ignore_regex` entry as `re.fullmatch` reads its type and
+/// target patterns.
+pub struct IgnoreRegex {
+    typ: regex::Regex,
+    target: regex::Regex,
+}
+
+/// The `nitpick_ignore_regex` entries compiled for the build, each
+/// pattern anchored as `re.fullmatch` reads it. An entry the `regex` crate
+/// rejects (look-around, a back-reference) ignores nothing: it is left
+/// out, and the build says so once, through the channel of the conf.py
+/// reader's notices (`log::warn!` under `sphinx_ultra::config`, outside
+/// the warning stream).
+pub fn compile_ignore_regex(entries: &[(String, String)]) -> Vec<IgnoreRegex> {
+    let full = |pattern: &str| regex::Regex::new(&format!("^(?:{pattern})$"));
+    entries
+        .iter()
+        .filter_map(|(typ, target)| match (full(typ), full(target)) {
+            (Ok(typ), Ok(target)) => Some(IgnoreRegex { typ, target }),
+            _ => {
+                log::warn!(
+                    target: "sphinx_ultra::config",
+                    "nitpick_ignore_regex entry ({}, {}) uses regular-expression syntax \
+                     sphinx-ultra does not support; the entry ignores nothing",
+                    py_repr_str(typ),
+                    py_repr_str(target)
+                );
+                None
+            }
+        })
+        .collect()
 }
 
 /// What resolving one document produced.
@@ -1788,9 +1823,9 @@ fn missing_reference_warning(
         let ignored =
             nitpick.ignore.iter().any(|(ityp, itarget)| {
                 (ityp == &dtype || (bare && ityp == typ)) && itarget == target
-            }) || nitpick.ignore_regex.iter().any(|(ityp, itarget)| {
-                (full_match(ityp, &dtype) || (bare && full_match(ityp, typ)))
-                    && full_match(itarget, target)
+            }) || nitpick.ignore_regex.iter().any(|entry| {
+                (entry.typ.is_match(&dtype) || (bare && entry.typ.is_match(typ)))
+                    && entry.target.is_match(target)
             });
         if ignored {
             warn = false;
@@ -1846,13 +1881,6 @@ fn missing_reference_warning(
         // reaching this function.
         format!("{} reference target not found: {target}", py_repr_str(typ))
     }))
-}
-
-/// Python `re.fullmatch`.
-fn full_match(pattern: &str, text: &str) -> bool {
-    regex::Regex::new(&format!("^(?:{pattern})$"))
-        .map(|re| re.is_match(text))
-        .unwrap_or(false)
 }
 
 fn attr_str<'a>(node: &'a Node, key: &'static str) -> Option<&'a str> {
@@ -2805,7 +2833,7 @@ mod tests {
             None
         );
 
-        let regex = vec![("std:.*".to_string(), "miss.*".to_string())];
+        let regex = compile_ignore_regex(&[("std:.*".to_string(), "miss.*".to_string())]);
         let config = NitpickConfig {
             nitpicky: true,
             ignore: &[],
