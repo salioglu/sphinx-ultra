@@ -1374,7 +1374,9 @@ impl SphinxBuilder {
     /// matched against that path, absolute, with `/` separators: a built-in
     /// exclude pattern of `sphinx.project.EXCLUDE_PATHS`, a conf.py
     /// exclude pattern, custom include patterns none of which matches (an
-    /// empty list included), otherwise the generic one. Of discovery's
+    /// empty list included, named by their repr,
+    /// [`Self::include_patterns_repr`]), otherwise the generic one. Of
+    /// discovery's
     /// exclude patterns, only those two lists are named: a root that
     /// discovery leaves out because it lies under `templates_path` or an
     /// HTML asset path gets the generic message, as in Sphinx. A pattern
@@ -1399,7 +1401,7 @@ impl SphinxBuilder {
             .exclude_patterns
             .iter()
             .find(|pattern| matches(pattern));
-        let include = &self.config.include_patterns;
+        let include = self.include_patterns();
         // `set(include_patterns) != {'**'}`, and none of them matches.
         let not_included = (include.is_empty() || include.iter().any(|pattern| pattern != "**"))
             && !include.iter().any(|pattern| matches(pattern));
@@ -1415,13 +1417,9 @@ impl SphinxBuilder {
                 py_repr_str(pattern)
             ),
             (None, None) if not_included => format!(
-                " because it is not included in the custom include_patterns = [{}]. Ensure \
-                 that a pattern in include_patterns matches the master document.",
-                include
-                    .iter()
-                    .map(|pattern| py_repr_str(pattern))
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                " because it is not included in the custom include_patterns = {}. Ensure that \
+                 a pattern in include_patterns matches the master document.",
+                self.include_patterns_repr()
             ),
             (None, None) => ". The master document must be within the source directory or a \
                              subdirectory of it."
@@ -1520,7 +1518,7 @@ impl SphinxBuilder {
                 crate::rst::LogLocation::None,
             ));
         }
-        if let Some(crash) = pattern_error(&self.config.include_patterns) {
+        if let Some(crash) = pattern_error(&self.include_patterns()) {
             return Some(crash);
         }
         self.config.source_suffix_discovery_crash()
@@ -1577,17 +1575,57 @@ impl SphinxBuilder {
             .is_some_and(str::is_empty)
     }
 
+    /// The patterns Sphinx's discovery iterates `include_patterns` into
+    /// (`get_matching_files`): a `conf.py` `str`'s characters, each a
+    /// pattern; nothing for an empty `bytes` (a non-empty one crashes,
+    /// [`Self::include_patterns_error`]); the list otherwise.
+    fn include_patterns(&self) -> Cow<'_, [String]> {
+        let literal = self.config.conf_values.get("include_patterns");
+        match (
+            self.config.discovery_types.get("include_patterns").copied(),
+            literal.and_then(serde_json::Value::as_str),
+        ) {
+            (Some("str"), Some(text)) => Cow::Owned(text.chars().map(|c| c.to_string()).collect()),
+            (Some("bytes"), _) => Cow::Owned(Vec::new()),
+            _ => Cow::Borrowed(&self.config.include_patterns),
+        }
+    }
+
+    /// Python's repr of `include_patterns`, as the root check formats it
+    /// (`{self.config.include_patterns}`, `SP/sphinx/builders/__init__.py:
+    /// 552-561`): a `conf.py` tuple's (`()`, `('a.rst',)`), a `str`'s, an
+    /// empty `bytes`'s (`b''`), or a list's.
+    fn include_patterns_repr(&self) -> String {
+        let items: Vec<String> = self
+            .config
+            .include_patterns
+            .iter()
+            .map(|pattern| py_repr_str(pattern))
+            .collect();
+        let literal = self.config.conf_values.get("include_patterns");
+        match (
+            self.config.discovery_types.get("include_patterns").copied(),
+            literal.and_then(serde_json::Value::as_str),
+        ) {
+            (Some("tuple"), _) if items.len() == 1 => format!("({},)", items[0]),
+            (Some("tuple"), _) => format!("({})", items.join(", ")),
+            (Some("str"), Some(text)) => py_repr_str(text),
+            (Some("bytes"), _) => "b''".to_string(),
+            _ => format!("[{}]", items.join(", ")),
+        }
+    }
+
     /// The walk of one discovery: `Project.discover` over
     /// `get_matching_files` (`SP/sphinx/project.py:59-91`). A walk that
     /// fails (an `OSError`) ends the build as `find_files` does, with
     /// `DocumentError('Failed to scan documents in %s: %r')`
     /// (`SP/sphinx/environment/__init__.py:516-519`, [`scan_failure`]).
     fn discover_source_files(&self) -> Result<Discovery> {
-        let include_patterns = &self.config.include_patterns;
+        let include_patterns = self.include_patterns();
         let exclude_patterns = self.discovery_excludes();
 
         let files: Vec<PathBuf> =
-            matching::get_matching_files(&self.source_dir, include_patterns, &exclude_patterns)
+            matching::get_matching_files(&self.source_dir, &include_patterns, &exclude_patterns)
                 .map_err(|error| match error.downcast::<std::io::Error>() {
                     Ok(error) => anyhow::Error::new(scan_failure(&self.source_dir, &error)),
                     Err(error) => anyhow::anyhow!("{error}"),

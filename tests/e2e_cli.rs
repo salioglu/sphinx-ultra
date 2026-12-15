@@ -10691,3 +10691,93 @@ fn patterns_match_as_python_reads_them() {
         assert_eq!(written, expected, "{pattern}");
     }
 }
+
+/// T17c-30: the root check formats `include_patterns = {...}` with the
+/// value's repr, so a `conf.py` tuple prints as one (`()`, `('a.rst',)`),
+/// a `str` and an empty `bytes` as theirs; a `-D` override is a list.
+/// Sphinx's discovery iterates a `str` `include_patterns`, its characters
+/// each a pattern: `'**'` is two `*`, which match the files at the top of
+/// the source directory only.
+//
+// oracle: Sphinx 9.1.0, S/t19b6/specs/root_e2e_*.json
+//   (S/t19b6/out/base/root_e2e_*.out).
+#[test]
+fn the_root_check_names_include_patterns_as_python_prints_them() {
+    let sep = std::path::MAIN_SEPARATOR;
+    let sub_page = format!("sub{sep}b.rst");
+    let warning = |type_name: &str| {
+        format!(
+            "WARNING: The config value `include_patterns' has type `{type_name}'; expected \
+             `str'.\n"
+        )
+    };
+    let error = |repr: &str| {
+        root_document_error(&format!(
+            "(<SRCDIR>/index.rst) because it is not included in the custom include_patterns = \
+             {repr}. Ensure that a pattern in include_patterns matches the master document."
+        ))
+    };
+    for (test, conf, args, expected) in [
+        (
+            "t19b6-root-tuple-empty",
+            "include_patterns = ()\n",
+            &[][..],
+            format!("{}{}", warning("tuple"), error("()")),
+        ),
+        (
+            "t19b6-root-tuple-one",
+            "include_patterns = ('a.rst',)\n",
+            &[][..],
+            format!("{}{}", warning("tuple"), error("('a.rst',)")),
+        ),
+        (
+            "t19b6-root-tuple-two",
+            "include_patterns = ('a.rst', 'sub/**')\n",
+            &[][..],
+            format!("{}{}", warning("tuple"), error("('a.rst', 'sub/**')")),
+        ),
+        (
+            "t19b6-root-str",
+            "include_patterns = 'a.rst'\n",
+            &[][..],
+            error("'a.rst'"),
+        ),
+        (
+            "t19b6-root-empty-bytes",
+            "include_patterns = b''\n",
+            &[][..],
+            format!("{}{}", warning("bytes"), error("b''")),
+        ),
+        (
+            "t19b6-root-override",
+            "include_patterns = ('a.rst',)\n",
+            &["-D", "include_patterns=a.rst"][..],
+            error("['a.rst']"),
+        ),
+    ] {
+        let conf = format!("project = 'p'\n{conf}");
+        let files = [
+            ("conf.py", conf.as_str()),
+            ("index.rst", "Index\n=====\n"),
+            ("a.rst", "A\n=\n"),
+            (sub_page.as_str(), "B\n=\n"),
+        ];
+        assert_eq!(crash_stream(test, &files, &[], args), expected, "{test}");
+    }
+
+    let src = temp_source(
+        "t19b6-root-str-stars",
+        &[
+            ("conf.py", "project = 'p'\ninclude_patterns = '**'\n"),
+            ("index.rst", "Index\n=====\n"),
+            ("a.rst", "A\n=\n"),
+            (sub_page.as_str(), "B\n=\n"),
+        ],
+    );
+    let (result, written) = warning_stream(&src, &out_dir("t19b6-root-str-stars"), &[]);
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(
+        written,
+        "<SRCDIR>/a.rst: WARNING: document isn't included in any toctree [toc.not_included]\n"
+    );
+}
