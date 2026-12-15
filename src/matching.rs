@@ -297,6 +297,15 @@ pub fn normalize_path(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
+/// [`normalize_path`] in Unicode's NFC form, as Sphinx's
+/// `get_matching_files` matches every relative path (`_unicode_nfc`,
+/// `SP/sphinx/util/matching.py:144`, `:162`): a file name the file system
+/// stores decomposed matches the pattern written composed.
+fn nfc_path(path: &Path) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    normalize_path(path).nfc().collect()
+}
+
 /// Gets matching files from a directory using include and exclude patterns.
 ///
 /// This function implements the same logic as Sphinx's get_matching_files:
@@ -360,7 +369,7 @@ pub fn get_matching_files<P: AsRef<Path>>(
                 // against the exclude matchers (a trailing-slash pattern like
                 // "_build/" is inert in Sphinx and must stay inert here).
                 let relative_path = path.strip_prefix(base_dir)?;
-                let normalized_path = normalize_path(relative_path);
+                let normalized_path = nfc_path(relative_path);
 
                 let excluded = exclude_regexes
                     .iter()
@@ -382,7 +391,7 @@ pub fn get_matching_files<P: AsRef<Path>>(
                 // then finds unreadable.
                 // Get relative path from base directory
                 let relative_path = path.strip_prefix(base_dir)?;
-                let normalized_path = normalize_path(relative_path);
+                let normalized_path = nfc_path(relative_path);
 
                 // Check if file matches any include pattern
                 let included = include_regexes
@@ -661,6 +670,27 @@ mod tests {
     /// Sphinx keeps a file only when some include pattern matches it
     /// (`SP/sphinx/util/matching.py:115-160`), so `include_patterns = []`
     /// keeps none.
+    #[test]
+    fn a_decomposed_file_name_matches_the_composed_pattern() {
+        // Sphinx matches the NFC form of each relative path (`_unicode_nfc`):
+        // a pattern written composed excludes or includes a file whose name
+        // the file system stores decomposed, which is returned by that name.
+        let temp_dir = TempDir::new().unwrap();
+        let decomposed = "cafe\u{301}.rst";
+        fs::write(temp_dir.path().join(decomposed), "content").unwrap();
+        fs::write(temp_dir.path().join("index.rst"), "content").unwrap();
+        let names = |include: &str, exclude: &[&str]| -> Vec<String> {
+            let exclude: Vec<String> = exclude.iter().map(|p| p.to_string()).collect();
+            get_matching_files(temp_dir.path(), &[include.to_string()], &exclude)
+                .unwrap()
+                .iter()
+                .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+                .collect()
+        };
+        assert_eq!(names("**", &["caf\u{e9}.rst"]), ["index.rst"]);
+        assert_eq!(names("caf\u{e9}.rst", &[]), [decomposed]);
+    }
+
     #[test]
     fn an_empty_include_list_matches_no_file() {
         let temp_dir = TempDir::new().unwrap();

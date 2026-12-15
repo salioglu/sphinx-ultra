@@ -117,14 +117,20 @@ const NATIVE_EXCLUDE_PATHS: [&str; 8] = [
     ".DS_Store",
 ];
 
-/// `canon_path(path)` (`SP/sphinx/util/osutil.py:35-37`), which
-/// `Path.as_posix()` agrees with: the path with the platform's separator
-/// spelled `/`. On Unix that changes nothing, so a backslash in a file
-/// name stays (`\x.rst` is the document `\x`); on Windows every `\`
-/// becomes `/`.
-fn canon_path(path: &Path) -> String {
+/// `path_stabilize(path)` (`SP/sphinx/util/osutil.py:40-43`): the
+/// `canon_path` of the path (`:35-37`), which `Path.as_posix()` agrees
+/// with, the platform's separator spelled `/`, in Unicode's NFC form. On
+/// Unix the separator changes nothing, so a backslash in a file name stays
+/// (`\x.rst` is the document `\x`); on Windows every `\` becomes `/`. A
+/// file name the file system stores decomposed (`cafe` and U+0301, as
+/// macOS often writes it) is the document `café` its references name; the
+/// file is still opened by the name the file system returned.
+fn path_stabilize(path: &Path) -> String {
+    use unicode_normalization::UnicodeNormalization;
     path.to_string_lossy()
         .replace(std::path::MAIN_SEPARATOR, "/")
+        .nfc()
+        .collect()
 }
 
 /// The Sphinx builder a build's resolve pass stands for. In wave 5a it
@@ -1412,7 +1418,7 @@ impl SphinxBuilder {
             return Ok(());
         }
         let path = self.undiscovered_path(root);
-        let canonical = canon_path(&path);
+        let canonical = path_stabilize(&path);
         let matches = |pattern: &str| matching::pattern_match(&canonical, pattern).unwrap_or(false);
         let built_in = SPHINX_EXCLUDE_PATHS
             .into_iter()
@@ -1783,7 +1789,7 @@ impl SphinxBuilder {
                 let relative = path.strip_prefix(&self.source_dir).unwrap_or(path);
                 records.push(DiscoveryRecord::Unreadable {
                     docname,
-                    relative: canon_path(relative),
+                    relative: path_stabilize(relative),
                 });
             }
         }
@@ -1808,7 +1814,7 @@ impl SphinxBuilder {
     /// with a `source_suffix` ([`crate::config::SourceSuffix::docname`]).
     fn source_docname(&self, path: &Path) -> Option<String> {
         let relative = path.strip_prefix(&self.source_dir).unwrap_or(path);
-        self.config.source_suffix.docname(&canon_path(relative))
+        self.config.source_suffix.docname(&path_stabilize(relative))
     }
 
     /// Which documents this build has to read
@@ -2914,7 +2920,7 @@ impl SphinxBuilder {
     fn docname_of_path(&self, path: &Path) -> String {
         self.source_docname(path).unwrap_or_else(|| {
             let relative = path.strip_prefix(&self.source_dir).unwrap_or(path);
-            canon_path(&relative.with_extension(""))
+            path_stabilize(&relative.with_extension(""))
         })
     }
 
@@ -3136,6 +3142,30 @@ mod tests {
         )
         .unwrap();
         std::fs::write(source_dir.join("a.rst"), "A\n=\n\nBody.\n").unwrap();
+    }
+
+    /// A docname is the NFC form of its srcdir-relative path
+    /// (`path_stabilize`, `SP/sphinx/util/osutil.py:40-43`): a file whose
+    /// name the file system stores decomposed is the document `café`, on
+    /// every platform, and its path stays the file system's.
+    #[test]
+    fn a_decomposed_file_name_is_the_composed_docname() {
+        let tmp = TempDir::new().unwrap();
+        let source_dir = tmp.path().to_path_buf();
+        std::fs::write(source_dir.join("conf.py"), "project = 'p'\n").unwrap();
+        let config = BuildConfig::default();
+        let builder =
+            SphinxBuilder::new(config, source_dir.clone(), tmp.path().join("out")).unwrap();
+        let decomposed = builder.source_dir.join("sub").join("cafe\u{301}.rst");
+        assert_eq!(
+            builder.source_docname(&decomposed).as_deref(),
+            Some("sub/caf\u{e9}")
+        );
+        assert_eq!(builder.docname_of_path(&decomposed), "sub/caf\u{e9}");
+        assert_eq!(
+            path_stabilize(Path::new("cafe\u{301}.rst")),
+            "caf\u{e9}.rst"
+        );
     }
 
     /// A walk that fails ends the build with Sphinx's `DocumentError`,

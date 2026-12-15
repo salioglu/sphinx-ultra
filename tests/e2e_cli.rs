@@ -1386,6 +1386,44 @@ fn a_backslash_in_a_unix_file_name_stays_in_its_docname() {
     assert!(page.is_file(), "the page of \\x");
 }
 
+/// A file name the file system stores decomposed (`cafe` and U+0301) is
+/// the document `café`: a composed toctree entry names it, and a composed
+/// `exclude_patterns` entry excludes it. Sphinx 9.1.0 builds both projects
+/// with an empty stream (scratch tfinal/fix1/item6/nfd_name.out,
+/// nfd_exclude.out). Run on macOS only, where the oracle ran: its file
+/// system keeps the decomposed name and opens it by the composed one too,
+/// while on Linux and Windows Sphinx opens the composed name and ignores
+/// the document as unreadable, which sphinx-ultra, opening the name the file
+/// system returned, does not emulate (a documented divergence).
+#[cfg(target_os = "macos")]
+#[test]
+fn a_decomposed_file_name_is_its_composed_docname() {
+    let decomposed = "cafe\u{301}.rst";
+    let rows: [(&str, &str, &str); 2] = [
+        (
+            "tfinal-nfd-name",
+            "project = 'p'\n",
+            "Index\n=====\n\n.. toctree::\n\n   caf\u{e9}\n",
+        ),
+        (
+            "tfinal-nfd-exclude",
+            "project = 'p'\nexclude_patterns = ['caf\u{e9}.rst']\n",
+            "Index\n=====\n\nText.\n",
+        ),
+    ];
+    for (test, conf, index) in rows {
+        let files = [
+            ("conf.py", conf),
+            ("index.rst", index),
+            (decomposed, "Cafe\n====\n\nText.\n"),
+        ];
+        let src = temp_source(test, &files);
+        let (result, written) = warning_stream(&src, &out_dir(test), &[]);
+        assert!(result.status.success(), "{test}: {}", stderr_of(&result));
+        assert_eq!(written, "", "{test}");
+    }
+}
+
 /// A logger warning's location goes through Sphinx's `doc2path`
 /// (`SphinxLogRecordTranslator`, `SP/sphinx/util/logging.py:500-525`;
 /// `Project.doc2path`, `SP/sphinx/project.py:114-128`): `location=docname`
