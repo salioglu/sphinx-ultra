@@ -314,6 +314,9 @@ pub struct SphinxBuilder {
     /// ([`Self::fresh_env`]) or a clean ([`Self::clean`]) discarded it. A
     /// fresh environment discovers twice ([`Self::build`]).
     fresh_env_used: bool,
+    /// Whether [`Self::build`] empties the cache directory once it gets
+    /// past Sphinx's application set-up ([`Self::fresh_env`]).
+    clear_before_read: bool,
 }
 
 /// [`BuildConfig`] fields deliberately kept *out* of the cache fingerprint.
@@ -837,6 +840,7 @@ impl SphinxBuilder {
             require_root_document: false,
             sphinx_discovery: false,
             fresh_env_used,
+            clear_before_read: false,
         })
     }
 
@@ -974,10 +978,15 @@ impl SphinxBuilder {
     /// keeps the two halves saying the same thing. The inventories
     /// intersphinx fetched stay, as they stay in Sphinx's doctree
     /// directory ([`BuildCache::clear`]).
+    ///
+    /// The directory is emptied when [`Self::build`] gets past Sphinx's
+    /// application set-up: a build that fails before (a fresh
+    /// environment's discovery crash, say) leaves what the build before
+    /// saved, as Sphinx leaves its pickle, which the next build loads.
     pub fn fresh_env(&mut self) -> Result<()> {
-        self.cache.clear()?;
         self.env = BuildEnvironment::default();
         self.fresh_env_used = true;
+        self.clear_before_read = true;
         Ok(())
     }
 
@@ -1078,7 +1087,39 @@ impl SphinxBuilder {
         // discovers its documents (`_post_init_env`, `:412-416`) before the
         // builder's `init()` and `builder-inited` (`_init_builder`,
         // `:428-430`), where intersphinx loads its inventories. Its crash
-        // ([`Self::discovery_crash`]) and its records come first.
+        // ([`Self::discovery_crash`]) and its records come first
+        // ([`Self::set_up`]). A failure there leaves Sphinx's pickled
+        // environment as it was:
+        // what a configuration change's wipe replaced is put back
+        // ([`BuildCache::restore_superseded`]), and `-E` empties the cache
+        // directory only past it ([`Self::fresh_env`]).
+        let setup = match self.set_up() {
+            Ok(setup) => setup,
+            Err(error) => {
+                self.cache.restore_superseded();
+                return Err(error);
+            }
+        };
+        self.cache.release_superseded();
+
+        // Sphinx's `build()`: on any exception in it Sphinx unlinks its
+        // pickled environment (`SP/sphinx/application.py:445-451`), so the
+        // build after a failed one is fresh.
+        if std::mem::take(&mut self.clear_before_read) {
+            self.cache.clear()?;
+        }
+        let built = self.read_and_write(setup, start_time).await;
+        if built.is_err() {
+            self.cache.discard_environment();
+        }
+        built
+    }
+
+    /// The part of [`Self::build`] that runs while Sphinx sets its
+    /// application up: a fresh environment's first discovery, whose
+    /// documents it returns, the HTML builder's `init()` and
+    /// `builder-inited`, where intersphinx loads its inventories.
+    fn set_up(&mut self) -> Result<Option<Discovery>> {
         let setup = if self.fresh_env_used {
             let discovery = self.discover()?;
             self.flush(self.discovery_records(&discovery, DiscoveryPass::Setup));
@@ -1090,7 +1131,17 @@ impl SphinxBuilder {
             return Err(crash.into());
         }
         self.load_intersphinx_inventories()?;
+        Ok(setup)
+    }
 
+    /// The part of [`Self::build`] that runs in Sphinx's `build()`: the
+    /// read (its discovery first, `setup` the fresh environment's first
+    /// one), the resolve and the write.
+    async fn read_and_write(
+        &mut self,
+        setup: Option<Discovery>,
+        start_time: Instant,
+    ) -> Result<BuildStats> {
         // `Builder.read()` discovers again, after `builder-inited`, on every
         // build (`SP/sphinx/builders/__init__.py:477`): a loaded
         // environment's first discovery, with its crash and all its

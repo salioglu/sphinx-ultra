@@ -90,7 +90,7 @@ use crate::doctree::Node;
 pub const ENV_VERSION: u32 = 7;
 
 /// The `env.bin` filename inside a build's cache directory.
-const ENV_FILENAME: &str = "env.bin";
+pub(crate) const ENV_FILENAME: &str = "env.bin";
 
 pub use py_domain::PyDomainData;
 pub use std_domain::StdDomainData;

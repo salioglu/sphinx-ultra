@@ -10415,3 +10415,164 @@ fn an_unreadable_directory_is_skipped_as_os_walk_skips_it() {
         [(Some(0), record.repeat(2)), (Some(0), record.clone())]
     );
 }
+
+/// T17c-26: on any exception in `build()`, Sphinx unlinks
+/// `environment.pickle` (`SP/sphinx/application.py:445-451`), so the build
+/// after a failed one is fresh: it discovers before the inventories load
+/// and reads every document again, repeating their records. A crash in a
+/// document's read (decision 13), the root-document error, a loaded
+/// environment's discovery crash and an input this crate cannot read
+/// (`check_source_filetypes`' configuration error, where Sphinx reads the
+/// documents before it and raises) fail the build that way. `-W` does not
+/// (Sphinx 9.1.0 counts the warnings and exits 1 after a whole build), nor
+/// a failure while Sphinx sets its application up, before `build()`: a
+/// fresh environment's discovery crash under `-E`, or the HTML builder's
+/// `init()` crash, leaves the environment the build before saved, which
+/// the next build loads.
+//
+// oracle: Sphinx 9.1.0, S/t19b6/specs/failed.json, failed_E.json and
+//   l_tmpl_None_again.json (S/t19b6/out/base/failed.out, failed_E.out,
+//   S/t19b6/out/loaded/l_tmpl_None_again.out).
+#[test]
+fn a_failed_build_leaves_the_next_one_fresh() {
+    let b_record = "<SRCDIR>/b.rst:4: WARNING: Inline emphasis start-string without end-string. \
+                    [docutils]\n";
+    let fresh = format!("{T19B6_COLLISION}{T19B6_INVENTORY}{b_record}");
+    let warm = format!("{T19B6_INVENTORY}{T19B6_COLLISION}");
+    let src = temp_source(
+        "t19b6-failed",
+        &[
+            ("conf.py", &t19b6_conf("p", "")),
+            (
+                "bad.inv",
+                "Not a Sphinx inventory header\nsome other content\n",
+            ),
+            (
+                "index.rst",
+                "Index\n=====\n\n.. toctree::\n\n   page\n   b\n",
+            ),
+            ("page.rst", "Page\n====\n"),
+            ("page.txt", "Page txt\n========\n"),
+            ("b.rst", "B\n=\n\n*oops\n"),
+        ],
+    );
+    let out = out_dir("t19b6-failed");
+    let build = |extra_conf: &str, args: &[&str]| t19b6_build(&src, &out, extra_conf, args);
+
+    assert_eq!(build("", &[]), (Some(0), fresh.clone()), "fresh");
+    // A crash in a document's read.
+    std::fs::write(src.join("crash.rst"), "C\n=\n\nPress :guilabel:`a&`.\n").unwrap();
+    assert_eq!(
+        build("", &[]),
+        (
+            Some(2),
+            format!(
+                "{warm}{}",
+                crash_report(
+                    None,
+                    "IndexError: string index out of range",
+                    Some("<SRCDIR>/crash.rst:4")
+                )
+            )
+        ),
+        "read crash"
+    );
+    std::fs::remove_file(src.join("crash.rst")).unwrap();
+    assert_eq!(build("", &[]), (Some(0), fresh.clone()), "after the crash");
+    assert_eq!(build("", &[]), (Some(0), warm.clone()), "warm");
+    // The root-document error.
+    assert_eq!(
+        build("root_doc = 'nope'\n", &[]),
+        (
+            Some(2),
+            format!(
+                "{warm}{b_record}{}",
+                root_document_error(
+                    "(<SRCDIR>/nope.rst). The master document must be within the source \
+                     directory or a subdirectory of it."
+                )
+            )
+        ),
+        "root error"
+    );
+    assert_eq!(
+        build("", &[]),
+        (Some(0), fresh.clone()),
+        "after the root error"
+    );
+    // `-W` fails the build after the whole of it.
+    std::fs::write(src.join("b.rst"), "B\n=\n\n*oops again\n").unwrap();
+    assert_eq!(
+        build("", &["-W"]),
+        (Some(1), format!("{warm}{b_record}")),
+        "-W"
+    );
+    assert_eq!(build("", &[]), (Some(0), warm.clone()), "after -W");
+    // A loaded environment's discovery crash.
+    let tuple_warning = "WARNING: The config value `exclude_patterns' has type `tuple'; expected \
+                         `str'.\n";
+    let concat = crash_report(
+        None,
+        "TypeError: can only concatenate tuple (not \"list\") to tuple",
+        None,
+    );
+    assert_eq!(
+        build("exclude_patterns = ('_build',)\n", &[]),
+        (Some(2), format!("{tuple_warning}{T19B6_INVENTORY}{concat}")),
+        "loaded discovery crash"
+    );
+    assert_eq!(
+        build("exclude_patterns = ('_build',)\n", &[]),
+        (Some(2), format!("{tuple_warning}{concat}")),
+        "after the loaded discovery crash"
+    );
+    assert_eq!(build("", &[]), (Some(0), fresh.clone()), "fixed");
+    // A fresh environment's discovery crash under `-E`.
+    assert_eq!(
+        build("exclude_patterns = ('_build',)\n", &["-E"]),
+        (Some(2), format!("{tuple_warning}{concat}")),
+        "-E discovery crash"
+    );
+    assert_eq!(
+        build("exclude_patterns = ('_build',)\n", &[]),
+        (Some(2), format!("{tuple_warning}{T19B6_INVENTORY}{concat}")),
+        "after the -E discovery crash"
+    );
+    assert_eq!(build("", &[]), (Some(0), fresh.clone()), "fixed again");
+    // The HTML builder's `init()` crash, before `builder-inited`: the
+    // environment stays, and so does the configuration it was built
+    // under, so the next builds load it and find the configuration
+    // changed.
+    let none_warning =
+        "WARNING: The config value `templates_path' has type `NoneType'; expected `list'.\n";
+    let init_crash = format!(
+        "{none_warning}{}",
+        crash_report(
+            None,
+            "TypeError: object of type 'NoneType' has no len()",
+            None
+        )
+    );
+    for build_name in ["builder init crash", "the same again"] {
+        assert_eq!(
+            build("templates_path = None\n", &[]),
+            (Some(2), init_crash.clone()),
+            "{build_name}"
+        );
+    }
+    assert_eq!(
+        build("", &[]),
+        (Some(0), format!("{warm}{b_record}")),
+        "after the builder init crash"
+    );
+    // A document of a file type this crate cannot read.
+    std::fs::write(src.join("z.md"), "# z\n").unwrap();
+    let (status, _) = build(
+        "source_suffix = {'.rst': 'restructuredtext', '.txt': 'restructuredtext', '.md': \
+         'markdown'}\n",
+        &[],
+    );
+    assert_eq!(status, Some(2), "markdown");
+    std::fs::remove_file(src.join("z.md")).unwrap();
+    assert_eq!(build("", &[]), (Some(0), fresh), "after markdown");
+}
