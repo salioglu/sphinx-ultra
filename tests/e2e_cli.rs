@@ -10245,6 +10245,37 @@ fn set_mode(path: &Path, mode: u32) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
 }
 
+/// Paths whose Unix mode a test took away, given back when it ends, a
+/// failing assertion included, so that its temporary tree can be removed.
+#[cfg(unix)]
+struct Locked(Vec<(PathBuf, u32)>);
+
+#[cfg(unix)]
+impl Locked {
+    /// Sets each path's mode to its first, and its second back on drop.
+    fn new(paths: &[(PathBuf, u32, u32)]) -> Self {
+        for (path, mode, _) in paths {
+            set_mode(path, *mode);
+        }
+        Locked(
+            paths
+                .iter()
+                .map(|(path, _, back)| (path.clone(), *back))
+                .collect(),
+        )
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Locked {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        for (path, mode) in &self.0 {
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(*mode));
+        }
+    }
+}
+
 /// Whether the test can read `path` despite its mode: it runs as root.
 #[cfg(unix)]
 fn reads_anyway(path: &Path) -> bool {
@@ -10293,21 +10324,19 @@ fn unreadable_documents_are_ignored_as_sphinx_ignores_them() {
     files.push((cafe.as_str(), "C\n=\n".to_string()));
     let files: Vec<(&str, &str)> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
     let src = temp_source("t19b6-unreadable", &files);
-    let locked = [
+    let locked: Vec<(PathBuf, u32, u32)> = [
         "secret.rst",
         "alt.txt",
         "page.rst",
         deep.as_str(),
         cafe.as_str(),
-    ];
-    for name in locked {
-        set_mode(&src.join(name), 0o000);
-    }
+    ]
+    .iter()
+    .map(|name| (src.join(name), 0o000, 0o644))
+    .collect();
+    let _locked = Locked::new(&locked);
     std::os::unix::fs::symlink("nowhere.rst", src.join("broken.rst")).unwrap();
     if reads_anyway(&src.join("secret.rst")) {
-        for name in locked {
-            set_mode(&src.join(name), 0o644);
-        }
         eprintln!("skipped: the test runs as root");
         return;
     }
@@ -10351,9 +10380,6 @@ fn unreadable_documents_are_ignored_as_sphinx_ignores_them() {
     std::fs::write(src.join("conf.py"), t19b6_conf("q", "")).unwrap();
     let (result, written) = warning_stream(&src, &out, &[]);
     outcomes.push((result.status.code(), written));
-    for name in locked {
-        set_mode(&src.join(name), 0o644);
-    }
     let expected = [&fresh, &loaded, &fresh, &loaded];
     for ((status, written), (build, expected)) in outcomes.into_iter().zip(
         ["fresh", "warm", "-E", "config change"]
@@ -10391,11 +10417,11 @@ fn an_unreadable_directory_is_skipped_as_os_walk_skips_it() {
             ("z.rst", "Z\n=\n"),
         ],
     );
-    set_mode(&src.join("locked"), 0o000);
-    set_mode(&src.join("noexec"), 0o644);
+    let _locked = Locked::new(&[
+        (src.join("locked"), 0o000, 0o755),
+        (src.join("noexec"), 0o644, 0o755),
+    ]);
     if std::fs::read_dir(src.join("locked")).is_ok() {
-        set_mode(&src.join("locked"), 0o755);
-        set_mode(&src.join("noexec"), 0o755);
         eprintln!("skipped: the test runs as root");
         return;
     }
@@ -10408,8 +10434,6 @@ fn an_unreadable_directory_is_skipped_as_os_walk_skips_it() {
         let (result, written) = warning_stream(&src, &out, &[]);
         outcomes.push((result.status.code(), written));
     }
-    set_mode(&src.join("locked"), 0o755);
-    set_mode(&src.join("noexec"), 0o755);
     assert_eq!(
         outcomes,
         [(Some(0), record.repeat(2)), (Some(0), record.clone())]
