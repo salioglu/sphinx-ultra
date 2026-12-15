@@ -1565,8 +1565,10 @@ fn snippet(s: &str) -> String {
 /// among them. A literal that scan cannot end is one Python rejects (its
 /// nesting bound, [`MAX_FSTRING_NESTING`], lies past CPython's); it ends
 /// as [`skip_string`] reads it, as this reader read every literal before
-/// it knew f-strings, and [`simple_statements`] keeps its statement whole.
-/// Comments outside literals are stripped. Yields `(1-based start line,
+/// it knew f-strings, and [`simple_statements`] keeps its statement whole,
+/// except past a comment the join stripped, where it may still split it
+/// (texts Python rejects either way). Comments outside literals are
+/// stripped. Yields `(1-based start line,
 /// statement text)`; a line of simple statements joined by `;` is one text
 /// ([`simple_statements`]).
 fn logical_statements(content: &str) -> Vec<(usize, String)> {

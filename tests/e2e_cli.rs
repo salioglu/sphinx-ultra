@@ -11443,7 +11443,12 @@ fn the_root_check_names_include_patterns_as_python_prints_them() {
 /// evaluate warns once at the `.. only::` line, from the body's
 /// `OnlyNodeTransform`, and once more with no location, from the toc's
 /// copy, which `TocTreeCollector` builds without a source or a line. Both
-/// keep their content. Sphinx 9.1.0's `-b dummy` prints this stream
+/// keep their content, which this test does not see: the unit tests
+/// `transforms::post::tests::only_nodes_pass_on_their_ids_and_warn_on_bad_expressions`
+/// (the body's) and
+/// `env::toctree::tests::toc_only_children_follow_the_tags_and_keep_on_a_missing_expr`
+/// (the toc's, `keep_only_children`) prove it. Sphinx 9.1.0's `-b dummy`
+/// prints this stream
 /// (`S/t19b10/item2-toc-only-dummy.out`); its `-b html` prints two more
 /// location-less copies, from the toctrees and tocs its pages render
 /// (the HTML writer's, 5b/5c; `S/t19b10/item2-toc-only.out`).

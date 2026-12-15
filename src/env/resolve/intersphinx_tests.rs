@@ -1,9 +1,15 @@
 //! Where intersphinx meets the reference resolver: the hook sits exactly
 //! where Sphinx's `missing-reference` event does — after the local domain
 //! has failed, before the dangling-reference warning
-//! (`transforms/post_transforms/__init__.py:112-158`) — and `:external:`
-//! nodes are resolved ahead of all of it, as `IntersphinxRoleResolver`
-//! (priority `ReferencesResolver.default_priority - 1`) does.
+//! (`transforms/post_transforms/__init__.py:112-158`) — and an
+//! `:external:` node is resolved ahead of that node's local resolution.
+//! That holds per node, not per document: Sphinx's
+//! `IntersphinxRoleResolver` (priority
+//! `ReferencesResolver.default_priority - 1`) runs as a pass of its own
+//! over the whole document before `ReferencesResolver`, so its misses come
+//! before every other reference's warning, where this resolver meets them
+//! in document order (the order of `:external:` misses is a known
+//! difference, not changed here).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;

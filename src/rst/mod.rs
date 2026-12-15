@@ -3727,11 +3727,12 @@ pub(crate) mod tests {
     /// definitions of `state.rejected_subst_autofootnote` and
     /// `state.rejected_subst_indirect_target`, the title and the content of
     /// `state.rejected_table_refs` and the content of
-    /// `state.rejected_list_table_refs`. The sphinx corpus registers 81
-    /// nodes and the env corpus 13, none in a detached subtree, most of
-    /// them the pending transforms of `contents`, `sectnum`, `rst-class`,
-    /// `header` and `footer`. The docutils and read-state counts are the
-    /// floors below.
+    /// `state.rejected_list_table_refs`. At the time of writing the sphinx
+    /// corpus registers 81 nodes and the env corpus 13, none in a detached
+    /// subtree, most of them the pending transforms of `contents`,
+    /// `sectnum`, `rst-class`, `header` and `footer`; no floor holds those
+    /// two counts. The docutils and read-state counts are the floors
+    /// below.
     #[test]
     fn every_registered_uid_is_reachable_once() {
         /// Per corpus: parses checked, distinct nodes registered, detached
