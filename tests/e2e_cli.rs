@@ -2449,6 +2449,26 @@ fn a_source_suffix_this_crate_cannot_build_is_a_configuration_error() {
         "stderr: {}",
         stderr_of(&result)
     );
+    // The native subcommand stops with exit 1, and its advice names the
+    // sphinx-build form of the command, since `sphinx-ultra build` takes
+    // no `-D`.
+    let native = build(&src, &out_dir("source-suffix-markdown-native"), &[]);
+    assert_eq!(native.status.code(), Some(1), "{}", stderr_of(&native));
+    let native_error = format!(
+        "Error: source_suffix maps '.md' to the file type markdown, and the document 'readme' \
+         ({}) has that suffix: sphinx-ultra reads only reStructuredText documents; run \
+         `sphinx-ultra SOURCEDIR OUTPUTDIR -D source_suffix=<suffix>` (`sphinx-ultra build` \
+         takes no -D) to build the documents of one suffix without editing conf.py",
+        sphinx_ultra::utils::canonicalize_simplified(&src)
+            .unwrap()
+            .join("readme.md")
+            .display()
+    );
+    assert!(
+        stderr_of(&native).lines().any(|line| line == native_error),
+        "{}",
+        stderr_of(&native)
+    );
 
     let (result, written, out) = sphinx_build_warnings(
         "source-suffix-markdown-override",

@@ -667,9 +667,6 @@ mod tests {
         assert!(files.is_empty());
     }
 
-    /// Sphinx keeps a file only when some include pattern matches it
-    /// (`SP/sphinx/util/matching.py:115-160`), so `include_patterns = []`
-    /// keeps none.
     #[test]
     fn a_decomposed_file_name_matches_the_composed_pattern() {
         // Sphinx matches the NFC form of each relative path (`_unicode_nfc`):
@@ -691,6 +688,9 @@ mod tests {
         assert_eq!(names("caf\u{e9}.rst", &[]), [decomposed]);
     }
 
+    /// Sphinx keeps a file only when some include pattern matches it
+    /// (`SP/sphinx/util/matching.py:115-160`), so `include_patterns = []`
+    /// keeps none.
     #[test]
     fn an_empty_include_list_matches_no_file() {
         let temp_dir = TempDir::new().unwrap();

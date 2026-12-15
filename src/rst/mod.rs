@@ -2695,9 +2695,11 @@ pub(crate) mod tests {
     }
 
     /// A node location is the source made absolute as `os.path.abspath`
-    /// makes it ([`node_source_path`]): joined under the source directory,
-    /// with `.`, `..` and a doubled separator collapsed lexically, and
-    /// every separator the platform's.
+    /// makes it ([`node_source_path`]): pushed onto the source directory,
+    /// which an absolute path replaces, with `.`, `..` and a doubled
+    /// separator collapsed lexically and every separator the platform's. A
+    /// path already under a stand-in source directory, which is not
+    /// absolute, keeps its spelling.
     #[test]
     fn node_locations_collapse_dot_segments_like_abspath() {
         let root = std::env::temp_dir().join("sphinx-ultra-abspath");

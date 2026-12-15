@@ -731,12 +731,6 @@ mod tests {
             .config_changed());
     }
 
-    /// Sphinx keeps the inventories intersphinx fetched in its doctree
-    /// directory, which neither a configuration change nor a fresh
-    /// environment deletes: a configuration change and a clear (`-E`)
-    /// empty the cache directory of everything else, documents and
-    /// doctrees, and keep `__intersphinx_cache__` with its files and their
-    /// mtimes, which the next build reads before it would fetch.
     /// The entries the cache writes, and nothing else, are its to delete.
     #[test]
     fn only_the_cache_s_own_entries_are_deleted() {
@@ -762,6 +756,12 @@ mod tests {
         }
     }
 
+    /// Sphinx keeps the inventories intersphinx fetched in its doctree
+    /// directory, which neither a configuration change nor a fresh
+    /// environment deletes: a configuration change and a clear (`-E`)
+    /// empty the cache directory of the entries the cache wrote, documents
+    /// and doctrees, and keep `__intersphinx_cache__` with its files and
+    /// their mtimes, which the next build reads before it would fetch.
     #[test]
     fn the_inventory_cache_survives_a_configuration_change_and_a_fresh_environment() {
         let tmp = TempDir::new().unwrap();
