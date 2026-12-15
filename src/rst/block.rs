@@ -6689,7 +6689,10 @@ impl BlockParser {
 
     /// `Cmdoption.handle_signature` (`domains/std/__init__.py:229-290`) with
     /// `option_emphasise_placeholders` at its default False, which is the
-    /// plain `desc_name` + `desc_addname` pair per spelling.
+    /// plain `desc_name` + `desc_addname` pair per spelling. `None`, the
+    /// `ValueError` path, when no spelling matches or the first one that
+    /// does is empty (`.. option:: [=x]`): no id is made, so a program
+    /// name's undoubled `%` raises nothing.
     fn handle_option_signature(
         &mut self,
         sig: &str,
@@ -6738,16 +6741,22 @@ impl BlockParser {
             firstname.get_or_insert_with(|| optname.clone());
             allnames.push(optname);
         }
-        let firstname = match firstname {
-            Some(name) => name,
-            None => {
+        // `signode['allnames']` is set with the first spelling, before
+        // `if not firstname: raise ValueError` (`:288-289`): no spelling
+        // at all leaves it unset, an empty first one keeps it. Either way
+        // the `ValueError` path clears the signature to one `desc_name`
+        // and makes no target and no index entry.
+        if !allnames.is_empty() {
+            signode.set("allnames", AttrValue::List(allnames));
+        }
+        match firstname {
+            Some(name) if !name.is_empty() => Some(name),
+            _ => {
                 signode.children.clear();
                 signode.children.push(desc_name_node(sig, span));
-                return None;
+                None
             }
-        };
-        signode.set("allnames", AttrValue::List(allnames));
-        Some(firstname)
+        }
     }
 
     /// The per-subclass `add_target_and_index`: node ids through sphinx's
@@ -26212,5 +26221,87 @@ mod structure_directive_tests {
             true,
         );
         assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+    }
+
+    /// `Cmdoption.handle_signature` raises `ValueError` when its first
+    /// spelling is empty (`if not firstname`,
+    /// `SP/sphinx/domains/std/__init__.py:288-289`): `ObjectDescription.run`
+    /// clears the signature to one `desc_name` of the whole signature and
+    /// makes no target and no index entry for it
+    /// (`SP/sphinx/directives/__init__.py:252-263`), while `allnames`,
+    /// set before the raise, stays on the signature node. No id is made,
+    /// so a program name with an undoubled `%` formats nothing and raises
+    /// nothing. Only the first spelling counts: an empty second spelling
+    /// is a name, and an empty spelling in another signature of the same
+    /// directive fails that signature alone.
+    //
+    // oracle: Sphinx 9.1.0 through tools/gen_sphinx_fixture.py's harness
+    //   with `keep_warnings = True` (scratch/t19b4a/rows.py, rows.out).
+    #[test]
+    fn an_option_with_an_empty_first_spelling_reads_like_sphinx() {
+        let differences = super::tests::sphinx_read_differences(
+            &[
+                // option_empty_first
+                (
+                    ".. option:: [=x]\n\n   Body.\n",
+                    "    <index entries=\"\">\n    <desc classes=\"std option\" desctype=\"option\" domain=\"std\" no-contents-entry=\"0\" no-index=\"0\" no-index-entry=\"0\" no-typesetting=\"0\" nocontentsentry=\"0\" noindex=\"0\" noindexentry=\"0\" objtype=\"option\">\n        <desc_signature _toc_name=\"\" _toc_parts=\"()\" allnames=\"\" classes=\"sig sig-object\">\n            <desc_name classes=\"sig-name descname\" xml:space=\"preserve\">\n                [=x]\n        <desc_content>\n            <paragraph>\n                Body.\n",
+                    &[],
+                ),
+                // option_empty_first_space
+                (
+                    ".. option:: [ x]\n",
+                    "    <index entries=\"\">\n    <desc classes=\"std option\" desctype=\"option\" domain=\"std\" no-contents-entry=\"0\" no-index=\"0\" no-index-entry=\"0\" no-typesetting=\"0\" nocontentsentry=\"0\" noindex=\"0\" noindexentry=\"0\" objtype=\"option\">\n        <desc_signature _toc_name=\"\" _toc_parts=\"()\" allnames=\"\" classes=\"sig sig-object\">\n            <desc_name classes=\"sig-name descname\" xml:space=\"preserve\">\n                [ x]\n        <desc_content>\n",
+                    &[],
+                ),
+                // option_empty_first_then_named
+                (
+                    ".. option:: [=x], -b\n",
+                    "    <index entries=\"\">\n    <desc classes=\"std option\" desctype=\"option\" domain=\"std\" no-contents-entry=\"0\" no-index=\"0\" no-index-entry=\"0\" no-typesetting=\"0\" nocontentsentry=\"0\" noindex=\"0\" noindexentry=\"0\" objtype=\"option\">\n        <desc_signature _toc_name=\"\" _toc_parts=\"()\" allnames=\" -b\" classes=\"sig sig-object\">\n            <desc_name classes=\"sig-name descname\" xml:space=\"preserve\">\n                [=x], -b\n        <desc_content>\n",
+                    &[],
+                ),
+                // option_empty_first_signature
+                (
+                    ".. option:: [=x]\n            -a\n",
+                    "    <index entries=\"('pair',\\ 'command\\ line\\ option;\\ -a',\\ 'cmdoption-a',\\ '',\\ None)\">\n    <desc classes=\"std option\" desctype=\"option\" domain=\"std\" no-contents-entry=\"0\" no-index=\"0\" no-index-entry=\"0\" no-typesetting=\"0\" nocontentsentry=\"0\" noindex=\"0\" noindexentry=\"0\" objtype=\"option\">\n        <desc_signature _toc_name=\"\" _toc_parts=\"()\" allnames=\"\" classes=\"sig sig-object\">\n            <desc_name classes=\"sig-name descname\" xml:space=\"preserve\">\n                [=x]\n        <desc_signature _toc_name=\"\" _toc_parts=\"()\" allnames=\"-a\" classes=\"sig sig-object\" ids=\"cmdoption-a\">\n            <desc_name classes=\"sig-name descname\" xml:space=\"preserve\">\n                -a\n            <desc_addname classes=\"sig-prename descclassname\" xml:space=\"preserve\">\n        <desc_content>\n",
+                    &[],
+                ),
+                // option_empty_second_signature
+                (
+                    ".. option:: -a\n            [=x]\n",
+                    "    <index entries=\"('pair',\\ 'command\\ line\\ option;\\ -a',\\ 'cmdoption-a',\\ '',\\ None)\">\n    <desc classes=\"std option\" desctype=\"option\" domain=\"std\" no-contents-entry=\"0\" no-index=\"0\" no-index-entry=\"0\" no-typesetting=\"0\" nocontentsentry=\"0\" noindex=\"0\" noindexentry=\"0\" objtype=\"option\">\n        <desc_signature _toc_name=\"\" _toc_parts=\"()\" allnames=\"-a\" classes=\"sig sig-object\" ids=\"cmdoption-a\">\n            <desc_name classes=\"sig-name descname\" xml:space=\"preserve\">\n                -a\n            <desc_addname classes=\"sig-prename descclassname\" xml:space=\"preserve\">\n        <desc_signature _toc_name=\"\" _toc_parts=\"()\" allnames=\"\" classes=\"sig sig-object\">\n            <desc_name classes=\"sig-name descname\" xml:space=\"preserve\">\n                [=x]\n        <desc_content>\n",
+                    &[],
+                ),
+                // option_empty_first_under_program
+                (
+                    ".. program:: prog\n\n.. option:: [=x]\n",
+                    "    <index entries=\"\">\n    <desc classes=\"std option\" desctype=\"option\" domain=\"std\" no-contents-entry=\"0\" no-index=\"0\" no-index-entry=\"0\" no-typesetting=\"0\" nocontentsentry=\"0\" noindex=\"0\" noindexentry=\"0\" objtype=\"option\">\n        <desc_signature _toc_name=\"\" _toc_parts=\"()\" allnames=\"\" classes=\"sig sig-object\">\n            <desc_name classes=\"sig-name descname\" xml:space=\"preserve\">\n                [=x]\n        <desc_content>\n",
+                    &[],
+                ),
+                // option_empty_first_percent_program
+                (
+                    ".. program:: 50%\n\n.. option:: [=x]\n",
+                    "    <index entries=\"\">\n    <desc classes=\"std option\" desctype=\"option\" domain=\"std\" no-contents-entry=\"0\" no-index=\"0\" no-index-entry=\"0\" no-typesetting=\"0\" nocontentsentry=\"0\" noindex=\"0\" noindexentry=\"0\" objtype=\"option\">\n        <desc_signature _toc_name=\"\" _toc_parts=\"()\" allnames=\"\" classes=\"sig sig-object\">\n            <desc_name classes=\"sig-name descname\" xml:space=\"preserve\">\n                [=x]\n        <desc_content>\n",
+                    &[],
+                ),
+                // option_empty_first_conversion_program
+                (
+                    ".. program:: %d\n\n.. option:: [=x]\n",
+                    "    <index entries=\"\">\n    <desc classes=\"std option\" desctype=\"option\" domain=\"std\" no-contents-entry=\"0\" no-index=\"0\" no-index-entry=\"0\" no-typesetting=\"0\" nocontentsentry=\"0\" noindex=\"0\" noindexentry=\"0\" objtype=\"option\">\n        <desc_signature _toc_name=\"\" _toc_parts=\"()\" allnames=\"\" classes=\"sig sig-object\">\n            <desc_name classes=\"sig-name descname\" xml:space=\"preserve\">\n                [=x]\n        <desc_content>\n",
+                    &[],
+                ),
+            ],
+            true,
+        );
+        assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+        // An empty second spelling is a name: its id comes from the serial
+        // fallback (`cmdoption-arg-0`) and its index entry,
+        // `command line option; `, fails `split_index_msg`, so the index
+        // domain removes the index node. Only the tree is pinned here: the
+        // record's location is not Sphinx's (task-19b4a-report.md).
+        let read = crate::transforms::test_support::read_snippet(".. option:: -a, [=x]\n", true);
+        assert_eq!(
+            read.body,
+            "    <desc classes=\"std option\" desctype=\"option\" domain=\"std\" no-contents-entry=\"0\" no-index=\"0\" no-index-entry=\"0\" no-typesetting=\"0\" nocontentsentry=\"0\" noindex=\"0\" noindexentry=\"0\" objtype=\"option\">\n        <desc_signature _toc_name=\"\" _toc_parts=\"()\" allnames=\"-a \" classes=\"sig sig-object\" ids=\"cmdoption-a cmdoption-arg-0\">\n            <desc_name classes=\"sig-name descname\" xml:space=\"preserve\">\n                -a\n            <desc_addname classes=\"sig-prename descclassname\" xml:space=\"preserve\">\n            <desc_addname classes=\"sig-prename descclassname\" xml:space=\"preserve\">\n                , \n            <desc_name classes=\"sig-name descname\" xml:space=\"preserve\">\n            <desc_addname classes=\"sig-prename descclassname\" xml:space=\"preserve\">\n                [=x]\n        <desc_content>\n"
+        );
     }
 }

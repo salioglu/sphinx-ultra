@@ -649,12 +649,13 @@ impl DocumentState {
 /// raise, though not always alike: for a conversion that takes an `int`
 /// and refuses the serial's `str()` (`%d`, `%*s`, `%c` from serial 10
 /// on), Python goes on to the trailing `%s` and raises `not enough
-/// arguments for format string`. No Sphinx caller gets there: a
-/// production's name is never empty, and an option's spelling is empty
-/// only after its signature's first, which Sphinx requires (`if not
-/// firstname: raise ValueError`) and which formats the same program
-/// first. Ultra's option signature, which keeps an empty first spelling,
-/// does.
+/// arguments for format string`. No caller gets there, in Sphinx or
+/// here: a production's name is never empty, and an option's spelling is
+/// empty only after its signature's first, which must not be
+/// (`if not firstname: raise ValueError`, ported by the block parser's
+/// option signature) and which formats the same program first, raising
+/// at any `%` the program does not double. The other prefixes (`term`,
+/// `module`, a directive's name, none) hold no `%`.
 fn id_format(prefix: &str, arg: &str) -> Result<String, crate::rst::SphinxCrash> {
     use crate::pyformat::{percent, FormatError};
     match percent(&format!("{prefix}-%s"), arg) {

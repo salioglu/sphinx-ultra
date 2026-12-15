@@ -5443,6 +5443,38 @@ fn a_percent_in_an_id_prefix_exits_two() {
     }
 }
 
+/// An option whose first spelling is empty fails its signature
+/// (`if not firstname: raise ValueError`,
+/// `SP/sphinx/domains/std/__init__.py:288-289`) before
+/// `add_target_and_index` makes an id, so a program name with an
+/// undoubled `%` formats nothing and raises nothing: Sphinx 9.1.0 exits 0
+/// with no record, in sphinx-build mode and in the native subcommand.
+//
+// oracle: Sphinx 9.1.0, `sphinx-build -q -w` over these index.rst files
+//   (scratch/t19b4a/spec_opt_empty_first_pct.json, _pct_d.json and
+//   opt_empty_first.json through S/tools/p.sh: p_before.out).
+#[test]
+fn an_option_with_an_empty_first_spelling_exits_zero() {
+    for (test, program) in [
+        ("t19b4a-option-empty-first", ""),
+        ("t19b4a-option-empty-first-percent", ".. program:: 50%\n\n"),
+        (
+            "t19b4a-option-empty-first-conversion",
+            ".. program:: %d\n\n",
+        ),
+    ] {
+        let index = format!("T\n=\n\n{program}.. option:: [=x]\n\n   Body.\n");
+        let src = temp_source(test, &[("index.rst", index.as_str())]);
+        let (result, written) = warning_stream(&src, &out_dir(test), &[]);
+        assert!(result.status.success(), "{test}: {}", stderr_of(&result));
+        assert_eq!(written, "", "{test}");
+        let native = format!("{test}-native");
+        let (result, written) = native_warning_stream(&src, &out_dir(&native));
+        assert!(result.status.success(), "{native}: {}", stderr_of(&result));
+        assert_eq!(written, "", "{native}");
+    }
+}
+
 /// The std domain's `ProductionList` notes each token with
 /// `location=self.get_location()` (`SP/sphinx/domains/std/__init__.py:616`,
 /// `:692`), a `source:line` string Sphinx prints as it is, where a node
