@@ -6202,7 +6202,7 @@ impl BlockParser {
             .std_object_records
             .push(super::ObjectRegistration {
                 source: input.span.source,
-                objtype: "token".to_string(),
+                objtype: crate::env::std_domain::TOKEN_OBJTYPE.to_string(),
                 name,
                 node_id,
                 line: input.lineno,
@@ -13838,7 +13838,7 @@ fn token_xrefs(text: &str, group: &str, span: Span) -> Vec<Node> {
 /// cannot hold; failing that, or the `\w+` after it failing, the token is
 /// a bare `\w+`.
 fn token_spans(text: &str) -> Vec<(usize, usize, &str)> {
-    use crate::transforms::smartquotes::educate::py_is_word;
+    use crate::utils::py_is_word;
     // The end of the run of characters `admits` from `from`.
     let run = |from: usize, admits: &dyn Fn(char) -> bool| {
         from + text[from..]

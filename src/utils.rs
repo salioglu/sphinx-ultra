@@ -244,6 +244,10 @@ pub(crate) fn py_isspace(c: char) -> bool {
     c.is_whitespace() || matches!(c, '\x1c'..='\x1f')
 }
 
+/// Python's `\w` on a `str` pattern: `str.isalnum()` or `_`. Its table
+/// is generated beside the smart-quotes port, which reads it most.
+pub(crate) use crate::transforms::smartquotes::educate::py_is_word;
+
 /// `repr()` of a Python `str` (CPython `unicode_repr`): single quotes
 /// unless the text has a `'` and no `"`; `\\`, `\n`, `\r`, `\t` and the
 /// chosen quote backslash-escaped; and every character

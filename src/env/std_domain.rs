@@ -22,6 +22,12 @@ use crate::error::{BuildWarning, WarningType};
 use crate::rst::RegistryExport;
 use crate::transforms::state::NameTable;
 
+/// The std object type of a `productionlist`'s named production
+/// (`note_object('token', ...)`, `SP/sphinx/domains/std/__init__.py:692`):
+/// the block parser registers it, and a duplicate of it is located as its
+/// directive's source spells it.
+pub(crate) const TOKEN_OBJTYPE: &str = "token";
+
 /// Standard-domain (`std`) registries: cross-reference labels, generic
 /// objects (`:option:`, `:envvar:`, ...), program options, and glossary
 /// terms. Field shapes mirror Sphinx's `StandardDomain.data` exactly
@@ -455,7 +461,7 @@ fn collect_descriptions(
             // (`location=signode`); a `productionlist` token, the only
             // `token` object, at its directive's `self.get_location()`
             // string (`SP/sphinx/domains/std/__init__.py:616`, `:692`).
-            let path = if record.objtype == "token" {
+            let path = if record.objtype == TOKEN_OBJTYPE {
                 source_spelling_of(doc, record.source)
             } else {
                 source_path_of(doc, record.source)
