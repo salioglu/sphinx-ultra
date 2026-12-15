@@ -10442,13 +10442,16 @@ impl BlockParser {
         // `Body.substitution_def`'s `get_first_known_indented` leaves the
         // machine on the block's last line, its trailing blank lines
         // included: it stays there while the embedded directive runs.
-        let machine_line = lines[through_blank_lines(lines, start + consumed)];
+        let block_last = through_blank_lines(lines, start + consumed);
+        let machine_line = lines[block_last];
         self.note_top_block(machine_line);
         let span = self.span_of(lines, start, start + consumed);
-        // blocktext for message literals: the raw marker line + raw block
-        // (trailing blanks already trimmed by indented_block).
+        // blocktext, the definition's rawsource and its messages' literal:
+        // the raw marker line and the raw block, its trailing blank lines
+        // included — docutils builds it before it pops them
+        // (`states.py:2146` against `:2167`).
         let mut blocktext = self.sources.line_text(marker_rec).to_string();
-        for l in &lines[start + 1..start + 1 + consumed] {
+        for l in &lines[start + 1..=block_last] {
             blocktext.push('\n');
             blocktext.push_str(self.sources.line_text(*l));
         }
@@ -25456,10 +25459,11 @@ mod structure_directive_tests {
     //   row whose Sphinx read the Contents transform (720, wave 5a T18b)
     //   changes is pinned in docutils mode only. In the docutils rows the
     //   construct that meets a registered name follows the definition
-    //   without a blank line: docutils' "empty or invalid" message keeps a
-    //   definition's trailing blank lines in its text, which this parser
-    //   does not (an edge of the substitution definition, not of the
-    //   container its content is parsed into).
+    //   without a blank line, which keeps the rows apart from docutils'
+    //   "empty or invalid" message holding a definition's trailing blank
+    //   lines in its text (an edge of the substitution definition, not of
+    //   the container its content is parsed into, pinned by
+    //   `substitution_messages_keep_the_definitions_trailing_blank_lines`).
     #[test]
     fn pseudo_sections_stand_in_replace_content() {
         let mut differences = parse_layer_differences(&[
@@ -25566,6 +25570,69 @@ mod structure_directive_tests {
             true,
         ));
         assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+    }
+
+    /// docutils builds a substitution definition's `blocktext` from the
+    /// block `get_first_known_indented` takes, its trailing blank lines
+    /// included, before it pops them (`SP/docutils/parsers/rst/states.py:2143-2146`
+    /// against `:2167-2168`): the literal blocks of the "missing contents",
+    /// "Problematic content", "are not supported" and "empty or invalid"
+    /// messages keep them, and so does the definition's rawsource. They
+    /// show in the warning stream, and in the pformat from the second one
+    /// on (`Text.pformat` splits the text into lines). Sphinx's record
+    /// rendering strips them.
+    //
+    // oracle: docutils 0.22.4, `parse_pformat` of tools/gen_doctree_fixture.py
+    //   with `report_level = 1`, its warning stream and the definition's
+    //   rawsource (scratch t19b2/dparse.py, dparse.out).
+    #[test]
+    fn substitution_messages_keep_the_definitions_trailing_blank_lines() {
+        let differences = parse_layer_differences(&[
+            // empty_or_invalid
+            (
+                ".. |x| replace::\n\n   .. topic:: T\n\n      Body.\n\n\nPara.\n",
+                "<document source=\"<snippet>\">\n    <system_message level=\"3\" line=\"1\" source=\"<snippet>\" type=\"ERROR\">\n        <paragraph>\n            Error in \"replace\" directive: may contain a single paragraph only.\n    <system_message level=\"2\" line=\"1\" source=\"<snippet>\" type=\"WARNING\">\n        <paragraph>\n            Substitution definition \"x\" empty or invalid.\n        <literal_block xml:space=\"preserve\">\n            .. |x| replace::\n            \n               .. topic:: T\n            \n                  Body.\n            \n    <paragraph>\n        Para.\n",
+                "<snippet>:1: (ERROR/3) Error in \"replace\" directive: may contain a single paragraph only.\n<snippet>:1: (WARNING/2) Substitution definition \"x\" empty or invalid.\n\n.. |x| replace::\n\n   .. topic:: T\n\n      Body.\n\n\n",
+            ),
+            // missing_contents
+            (
+                ".. |x|\n\n\nPara.\n",
+                "<document source=\"<snippet>\">\n    <system_message level=\"2\" line=\"1\" source=\"<snippet>\" type=\"WARNING\">\n        <paragraph>\n            Substitution definition \"x\" missing contents.\n        <literal_block xml:space=\"preserve\">\n            .. |x|\n            \n    <paragraph>\n        Para.\n",
+                "<snippet>:1: (WARNING/2) Substitution definition \"x\" missing contents.\n\n.. |x|\n\n\n",
+            ),
+            // problematic
+            (
+                ".. |x| replace:: *a\n\n\nPara.\n",
+                "<document source=\"<snippet>\">\n    <system_message ids=\"id1\" level=\"2\" line=\"1\" source=\"<snippet>\" type=\"WARNING\">\n        <paragraph>\n            Inline emphasis start-string without end-string.\n    <system_message level=\"3\" line=\"1\" source=\"<snippet>\" type=\"ERROR\">\n        <paragraph>\n            Problematic content in substitution definition\n        <literal_block xml:space=\"preserve\">\n            .. |x| replace:: *a\n            \n        <block_quote>\n            <paragraph>\n                <problematic ids=\"id2\" refid=\"id1\">\n                    *\n                a\n    <paragraph>\n        Para.\n",
+                "<snippet>:1: (WARNING/2) Inline emphasis start-string without end-string.\n<snippet>:1: (ERROR/3) Problematic content in substitution definition\n\n.. |x| replace:: *a\n\n\n",
+            ),
+            // not_supported
+            (
+                ".. |x| replace:: `a`__\n\n\n__ http://x\n",
+                "<document source=\"<snippet>\">\n    <system_message level=\"3\" line=\"1\" source=\"<snippet>\" type=\"ERROR\">\n        <paragraph>\n            Anonymous references are not supported in a substitution definition.\n        <literal_block xml:space=\"preserve\">\n            .. |x| replace:: `a`__\n            \n    <target anonymous=\"1\" ids=\"id1\" refuri=\"http://x\">\n",
+                "<snippet>:1: (ERROR/3) Anonymous references are not supported in a substitution definition.\n\n.. |x| replace:: `a`__\n\n\n",
+            ),
+            // empty_or_invalid_eof
+            (
+                ".. |x| replace::\n\n   .. topic:: T\n\n      Body.\n\n\n",
+                "<document source=\"<snippet>\">\n    <system_message level=\"3\" line=\"1\" source=\"<snippet>\" type=\"ERROR\">\n        <paragraph>\n            Error in \"replace\" directive: may contain a single paragraph only.\n    <system_message level=\"2\" line=\"1\" source=\"<snippet>\" type=\"WARNING\">\n        <paragraph>\n            Substitution definition \"x\" empty or invalid.\n        <literal_block xml:space=\"preserve\">\n            .. |x| replace::\n            \n               .. topic:: T\n            \n                  Body.\n            \n",
+                "<snippet>:1: (ERROR/3) Error in \"replace\" directive: may contain a single paragraph only.\n<snippet>:1: (WARNING/2) Substitution definition \"x\" empty or invalid.\n\n.. |x| replace::\n\n   .. topic:: T\n\n      Body.\n\n\n",
+            ),
+        ]);
+        assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+
+        let output = parse_rst_full(
+            ".. |x| replace:: X\n\n\nPara |x|.\n",
+            &ParseOptions {
+                source_path: "<snippet>".into(),
+                sphinx: false,
+                docname: "index".into(),
+                ..Default::default()
+            },
+        );
+        let definition = &output.doctree.root.children[0];
+        assert_eq!(definition.kind, "substitution_definition");
+        assert_eq!(definition.rawsource(), Some(".. |x| replace:: X\n\n"));
     }
 
     /// Sphinx's extra directives ([SD §3.9], wave 5a T18c), read as Sphinx

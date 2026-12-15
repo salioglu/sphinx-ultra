@@ -1531,17 +1531,22 @@ pub(crate) mod tests {
     /// registered and lives on in `detached` (Review Focus 5;
     /// `state.rejected_subst_autofootnote` and `docutils-0575`): the
     /// definition the parser discarded is a detached root holding the
-    /// registered node, and the root never reaches it.
+    /// registered node, and the root never reaches it. Its rawsource is
+    /// docutils' `blocktext`, the definition's trailing blank line included
+    /// (docutils 0.22.4: the "Problematic content" message's literal block,
+    /// which is the same text; scratch `t19b2/drawsource.py`).
     #[test]
     fn detached_registrations_survive_the_parse() {
-        for (source, refs) in [
+        for (source, refs, rawsource) in [
             (
                 ".. |f| replace:: note [#]_\n\nText [#]_.\n\n.. [#] the footnote\n",
                 json!([auto_ref("id1", false), auto_ref("id2", true)]),
+                ".. |f| replace:: note [#]_\n",
             ),
             (
                 ".. |f| replace:: note [#]_\n",
                 json!([auto_ref("id1", false)]),
+                ".. |f| replace:: note [#]_",
             ),
         ] {
             let out = sphinx_parse(source);
@@ -1557,7 +1562,7 @@ pub(crate) mod tests {
             };
             assert_eq!(definition.kind, "substitution_definition");
             assert_eq!(definition.attrs.names, ["f"]);
-            assert_eq!(definition.rawsource(), Some(".. |f| replace:: note [#]_"));
+            assert_eq!(definition.rawsource(), Some(rawsource), "{source}");
             let mut in_detached = Vec::new();
             uids_in(definition, &mut in_detached);
             assert_eq!(in_detached, [detached_ref], "{source}");
