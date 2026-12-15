@@ -8304,7 +8304,8 @@ impl BlockParser {
     }
 
     /// csv-table (tables.py CSVTable:175-403).
-    fn run_csv_table(&mut self, input: DirectiveInput<'_>, out: &mut Vec<Node>) {
+    fn run_csv_table(&mut self, mut input: DirectiveInput<'_>, out: &mut Vec<Node>) {
+        self.sphinx_csv_absolute_file(&mut input);
         // The position the table is appended at, unless a cell's parse
         // moves it ([`Self::detached_end`]).
         self.detached_end = input.current;
@@ -8343,20 +8344,43 @@ impl BlockParser {
             Some(OptVal::Int(n)) => *n as usize,
             _ => 0,
         };
-        let header_option_rows: Vec<Vec<String>> = match opt_get(&input.options, "header") {
+        // `process_header_option()`, then the data (tables.py:288-290): the
+        // first `csv.Error` is reported with the block (tables.py:299-305),
+        // the parsed title dropped and its registrations kept.
+        let parsed = match opt_get(&input.options, "header") {
             Some(OptVal::Str(h)) => {
                 parse_csv_text(h, delim, quote, escape, doublequote, skipinitialspace)
             }
-            _ => Vec::new(),
+            _ => Ok(Vec::new()),
+        }
+        .and_then(|header| {
+            parse_csv_text(
+                &csv_text,
+                delim,
+                quote,
+                escape,
+                doublequote,
+                skipinitialspace,
+            )
+            .map(|rows| (header, rows))
+        });
+        let (header_option_rows, rows) = match parsed {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                out.push(self.directive_block_message(
+                    messages::ERROR,
+                    &format!(
+                        "Error with CSV data in \"{}\" directive:\n{error}",
+                        input.name
+                    ),
+                    input.span.source,
+                    input.lineno,
+                    input.rawsource,
+                ));
+                self.state.detach(title.into_iter().chain(title_messages));
+                return;
+            }
         };
-        let rows = parse_csv_text(
-            &csv_text,
-            delim,
-            quote,
-            escape,
-            doublequote,
-            skipinitialspace,
-        );
         let max_header_cols = header_option_rows.iter().map(Vec::len).max().unwrap_or(0);
         let max_cols = rows
             .iter()
@@ -8493,6 +8517,49 @@ impl BlockParser {
             }
         }
         self.finish_table(table, &input, (title, title_messages), current, out);
+    }
+
+    /// Sphinx's `CSVTable` patch (`SP/sphinx/directives/patches.py:58-81`),
+    /// which runs before docutils' directive: a `:file:` that starts with
+    /// `/` (or the platform's separator) is read from the source directory
+    /// and rewritten relative to the document's directory (`relpath(srcdir /
+    /// file[1:], doc_dir)`), as `include` reads a leading `/`; when that
+    /// absolute path exists, the option is kept and Sphinx warns instead, at
+    /// the document and the directive's line.
+    fn sphinx_csv_absolute_file(&mut self, input: &mut DirectiveInput<'_>) {
+        if !self.sphinx {
+            return;
+        }
+        let Some(srcdir) = self.srcdir.clone() else {
+            return;
+        };
+        let Some((_, OptVal::Str(path))) = input.options.iter_mut().find(|(n, _)| n == "file")
+        else {
+            return;
+        };
+        let Some(rooted) = path
+            .strip_prefix('/')
+            .or_else(|| path.strip_prefix(std::path::MAIN_SEPARATOR))
+        else {
+            return;
+        };
+        if std::path::Path::new(path.as_str()).exists() {
+            self.state.log_warning(
+                "\":file:\" option for csv-table directive now recognizes an absolute path as a \
+                 relative path from source directory. Please update your document."
+                    .to_string(),
+                super::LogLocation::DocLine(input.lineno),
+            );
+            return;
+        }
+        // `env.srcdir / file[1:]`, normalized as `include` reads a leading
+        // `/` ([`crate::utils::relfn2path`]).
+        let file = crate::utils::relfn2path(&format!("/{rooted}"), &self.docname, &srcdir);
+        let doc_dir = std::path::Path::new(self.sources.path(0))
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_default();
+        *path = crate::utils::relative_path_walk_up(&file, &doc_dir);
     }
 
     /// The path docutils' `adapt_path` spells a csv-table `:file:` with,
@@ -13460,6 +13527,13 @@ const LIST_TABLE_OPTS: &[(&str, Conv)] = &[
 /// Python csv.reader over the option-configured dialect
 /// (tables.py DocutilsDialect): doublequote unless an escapechar is set,
 /// skipinitialspace unless :keepspace:, quoted cells may span lines.
+///
+/// The dialect is strict (`strict = True`), so the reader raises
+/// `csv.Error` where a lax one reads on (CPython 3.12 `Modules/_csv.c`):
+/// at the end of the data inside a quoted field (`unexpected end of
+/// data`), and, with `doublequote`, on anything but the delimiter or the
+/// line's end after a closing quote (`'<delimiter>' expected after
+/// '<quotechar>'`). The error is the exception's text.
 fn parse_csv_text(
     text: &str,
     delim: char,
@@ -13467,7 +13541,7 @@ fn parse_csv_text(
     escape: Option<char>,
     doublequote: bool,
     skipinitialspace: bool,
-) -> Vec<Vec<String>> {
+) -> Result<Vec<Vec<String>>, String> {
     let mut rows: Vec<Vec<String>> = Vec::new();
     let mut row: Vec<String> = Vec::new();
     let mut cell = String::new();
@@ -13486,6 +13560,12 @@ fn parse_csv_text(
                     cell.push(quote);
                 } else {
                     in_quotes = false;
+                    // `QUOTE_IN_QUOTED_FIELD`: only the delimiter or the
+                    // line's end may follow the closing quote.
+                    let next = chars.peek().copied();
+                    if doublequote && !matches!(next, None | Some('\n')) && next != Some(delim) {
+                        return Err(format!("'{delim}' expected after '{quote}'"));
+                    }
                 }
             } else {
                 cell.push(c);
@@ -13517,11 +13597,14 @@ fn parse_csv_text(
             }
         }
     }
+    if in_quotes {
+        return Err("unexpected end of data".to_string());
+    }
     if !cell.is_empty() || !row.is_empty() {
         row.push(cell);
         rows.push(row);
     }
-    rows
+    Ok(rows)
 }
 
 /// The docutils Directive class contract (rst/__init__.py:305-318).

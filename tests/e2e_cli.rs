@@ -7759,6 +7759,84 @@ fn character_codes_past_chr_range_read_as_python_words_them() {
     );
 }
 
+/// Sphinx's `CSVTable` patch reads a csv-table `:file:` that starts with
+/// `/` (or, on Windows, `\`) from the source directory, rewritten relative
+/// to the document's directory, unless that absolute path exists
+/// (`SP/sphinx/directives/patches.py:58-81`). Each table's cell is read, so
+/// its inline warning is printed. Sphinx 9.1.0's stream, probed (scratch
+/// t19b3/spec_e2e_rooted.json, p_e2e_rooted.out).
+#[test]
+fn csv_table_reads_a_rooted_file_from_the_source_directory() {
+    let test = "t19b3-csv-rooted-file";
+    let windows_table = if cfg!(windows) {
+        "\n.. csv-table:: Backslash\n   :file: \\sub\\deep.csv\n"
+    } else {
+        ""
+    };
+    let page = format!(
+        "Page\n====\n\n.. csv-table:: Up\n   :file: /data.csv\n\n\
+         .. csv-table:: Here\n   :file: /sub/deep.csv\n{windows_table}"
+    );
+    let src = temp_source(
+        test,
+        &[
+            (
+                "index.rst",
+                "Title\n=====\n\n.. toctree::\n\n   sub/page\n\n\
+                 .. csv-table:: Root\n   :file: /data.csv\n",
+            ),
+            ("data.csv", "a, *b\n"),
+            ("sub/page.rst", &page),
+            ("sub/deep.csv", "c, *d\n"),
+        ],
+    );
+    let (result, written) = warning_stream(&src, &out_dir(test), &[]);
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    let page_path = format!("<SRCDIR>/sub{}page.rst", std::path::MAIN_SEPARATOR);
+    let emphasis = "WARNING: Inline emphasis start-string without end-string. [docutils]";
+    let mut expected = format!(
+        "<SRCDIR>/index.rst:11: {emphasis}\n{page_path}:7: {emphasis}\n{page_path}:10: {emphasis}\n"
+    );
+    if cfg!(windows) {
+        expected.push_str(&format!("{page_path}:13: {emphasis}\n"));
+    }
+    assert_eq!(written, expected);
+}
+
+/// When a csv-table's `/`-led `:file:` exists as an absolute path, Sphinx
+/// reads it as given and warns at the document and the directive's line
+/// (`SP/sphinx/directives/patches.py:65-73`). A Windows absolute path
+/// starts with its drive, which the patch does not see: it is read as
+/// docutils reads it, with no warning. Sphinx 9.1.0's stream, probed
+/// (scratch t19b3/spec_e2e_absolute.json, p_e2e_absolute.out).
+#[test]
+fn csv_table_warns_on_an_existing_absolute_file() {
+    let test = "t19b3-csv-absolute-file";
+    let src = temp_source(test, &[("data.csv", "a, *b\n")]);
+    let absolute = src.join("data.csv");
+    let index = format!(
+        "Title\n=====\n\n.. csv-table:: Abs\n   :file: {}\n",
+        absolute.display()
+    );
+    std::fs::write(src.join("index.rst"), index).unwrap();
+    let (result, written) = warning_stream(&src, &out_dir(test), &[]);
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    let patch_warning = if cfg!(windows) {
+        ""
+    } else {
+        "<SRCDIR>/index.rst:4: WARNING: \":file:\" option for csv-table directive now \
+         recognizes an absolute path as a relative path from source directory. Please update \
+         your document.\n"
+    };
+    assert_eq!(
+        written,
+        format!(
+            "{patch_warning}<SRCDIR>/index.rst:7: WARNING: Inline emphasis start-string without \
+             end-string. [docutils]\n"
+        )
+    );
+}
+
 /// docutils reads `:header-rows:` with `int()`, which reads no more than
 /// 4,300 digits, leading zeros among them: 4,300 zeros and a 1 is the
 /// option error Python's message words, not a table of one header row.

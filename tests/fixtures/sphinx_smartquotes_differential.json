@@ -792,6 +792,126 @@
       "pseudo_xml_off": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"3\" line=\"4\" source=\"<snippet>\" type=\"ERROR\">\n            <paragraph>\n                Error in \"replace\" directive: may contain a single paragraph only.\n        <system_message level=\"2\" line=\"4\" source=\"<snippet>\" type=\"WARNING\">\n            <paragraph>\n                Substitution definition \"x\" empty or invalid.\n            <literal_block xml:space=\"preserve\">\n                .. |x| replace::\n                \n                   One.\n                \n                   Two.\n",
       "rst": "T\n=\n\n.. |x| replace::\n\n   One.\n\n   Two.\n",
       "smartquotes_warnings": ""
+    },
+    {
+      "conf": {},
+      "name": "sx_directives.csv_unterminated_quote",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"3\" line=\"4\" source=\"<snippet>\" type=\"ERROR\">\n            <paragraph>\n                Error with CSV data in “csv-table” directive:\n                unexpected end of data\n            <literal_block xml:space=\"preserve\">\n                .. csv-table:: Tbl\n                \n                   \"abc\n",
+      "pseudo_xml_off": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"3\" line=\"4\" source=\"<snippet>\" type=\"ERROR\">\n            <paragraph>\n                Error with CSV data in \"csv-table\" directive:\n                unexpected end of data\n            <literal_block xml:space=\"preserve\">\n                .. csv-table:: Tbl\n                \n                   \"abc\n",
+      "rst": "T\n=\n\n.. csv-table:: Tbl\n\n   \"abc\n",
+      "smartquotes_warnings": ""
+    },
+    {
+      "conf": {},
+      "name": "sx_directives.csv_text_after_quote",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"3\" line=\"4\" source=\"<snippet>\" type=\"ERROR\">\n            <paragraph>\n                Error with CSV data in “csv-table” directive:\n                ‘,’ expected after ‘”’\n            <literal_block xml:space=\"preserve\">\n                .. csv-table:: Tbl\n                \n                   \"a\"b, c\n",
+      "pseudo_xml_off": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"3\" line=\"4\" source=\"<snippet>\" type=\"ERROR\">\n            <paragraph>\n                Error with CSV data in \"csv-table\" directive:\n                ',' expected after '\"'\n            <literal_block xml:space=\"preserve\">\n                .. csv-table:: Tbl\n                \n                   \"a\"b, c\n",
+      "rst": "T\n=\n\n.. csv-table:: Tbl\n\n   \"a\"b, c\n",
+      "smartquotes_warnings": ""
+    },
+    {
+      "conf": {},
+      "name": "sx_directives.csv_quote_inside_field",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <table>\n            <tgroup cols=\"2\">\n                <colspec colwidth=\"50\">\n                <colspec colwidth=\"50\">\n                <tbody>\n                    <row>\n                        <entry>\n                            <paragraph>\n                                a”b\n                        <entry>\n                            <paragraph>\n                                c\n",
+      "pseudo_xml_off": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <table>\n            <tgroup cols=\"2\">\n                <colspec colwidth=\"50\">\n                <colspec colwidth=\"50\">\n                <tbody>\n                    <row>\n                        <entry>\n                            <paragraph>\n                                a\"b\n                        <entry>\n                            <paragraph>\n                                c\n",
+      "rst": "T\n=\n\n.. csv-table::\n\n   a\"b, c\n",
+      "smartquotes_warnings": ""
+    },
+    {
+      "conf": {},
+      "name": "sx_directives.csv_inch_mark",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <table>\n            <tgroup cols=\"2\">\n                <colspec colwidth=\"50\">\n                <colspec colwidth=\"50\">\n                <tbody>\n                    <row>\n                        <entry>\n                            <paragraph>\n                                5” screen\n                        <entry>\n                            <paragraph>\n                                x\n",
+      "pseudo_xml_off": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <table>\n            <tgroup cols=\"2\">\n                <colspec colwidth=\"50\">\n                <colspec colwidth=\"50\">\n                <tbody>\n                    <row>\n                        <entry>\n                            <paragraph>\n                                5\" screen\n                        <entry>\n                            <paragraph>\n                                x\n",
+      "rst": "T\n=\n\n.. csv-table::\n\n   5\" screen, x\n",
+      "smartquotes_warnings": ""
+    },
+    {
+      "conf": {},
+      "name": "sx_directives.csv_unterminated_over_rows",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"3\" line=\"4\" source=\"<snippet>\" type=\"ERROR\">\n            <paragraph>\n                Error with CSV data in “csv-table” directive:\n                unexpected end of data\n            <literal_block xml:space=\"preserve\">\n                .. csv-table::\n                \n                   a, \"b\n                   c, d\n",
+      "pseudo_xml_off": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"3\" line=\"4\" source=\"<snippet>\" type=\"ERROR\">\n            <paragraph>\n                Error with CSV data in \"csv-table\" directive:\n                unexpected end of data\n            <literal_block xml:space=\"preserve\">\n                .. csv-table::\n                \n                   a, \"b\n                   c, d\n",
+      "rst": "T\n=\n\n.. csv-table::\n\n   a, \"b\n   c, d\n",
+      "smartquotes_warnings": ""
+    },
+    {
+      "conf": {},
+      "name": "sx_directives.csv_header_unterminated",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"3\" line=\"4\" source=\"<snippet>\" type=\"ERROR\">\n            <paragraph>\n                Error with CSV data in “csv-table” directive:\n                unexpected end of data\n            <literal_block xml:space=\"preserve\">\n                .. csv-table::\n                   :header: \"abc\n                \n                   a, b\n",
+      "pseudo_xml_off": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"3\" line=\"4\" source=\"<snippet>\" type=\"ERROR\">\n            <paragraph>\n                Error with CSV data in \"csv-table\" directive:\n                unexpected end of data\n            <literal_block xml:space=\"preserve\">\n                .. csv-table::\n                   :header: \"abc\n                \n                   a, b\n",
+      "rst": "T\n=\n\n.. csv-table::\n   :header: \"abc\n\n   a, b\n",
+      "smartquotes_warnings": ""
+    },
+    {
+      "conf": {},
+      "name": "sx_directives.csv_header_and_data_errors",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"3\" line=\"4\" source=\"<snippet>\" type=\"ERROR\">\n            <paragraph>\n                Error with CSV data in “csv-table” directive:\n                ‘,’ expected after ‘”’\n            <literal_block xml:space=\"preserve\">\n                .. csv-table::\n                   :header: \"a\"b\n                \n                   \"c\n",
+      "pseudo_xml_off": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"3\" line=\"4\" source=\"<snippet>\" type=\"ERROR\">\n            <paragraph>\n                Error with CSV data in \"csv-table\" directive:\n                ',' expected after '\"'\n            <literal_block xml:space=\"preserve\">\n                .. csv-table::\n                   :header: \"a\"b\n                \n                   \"c\n",
+      "rst": "T\n=\n\n.. csv-table::\n   :header: \"a\"b\n\n   \"c\n",
+      "smartquotes_warnings": ""
+    },
+    {
+      "conf": {},
+      "name": "sx_directives.csv_delim_after_quote",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"3\" line=\"4\" source=\"<snippet>\" type=\"ERROR\">\n            <paragraph>\n                Error with CSV data in “csv-table” directive:\n                ‘;’ expected after ‘”’\n            <literal_block xml:space=\"preserve\">\n                .. csv-table::\n                   :delim: ;\n                \n                   \"a\"b; c\n",
+      "pseudo_xml_off": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"3\" line=\"4\" source=\"<snippet>\" type=\"ERROR\">\n            <paragraph>\n                Error with CSV data in \"csv-table\" directive:\n                ';' expected after '\"'\n            <literal_block xml:space=\"preserve\">\n                .. csv-table::\n                   :delim: ;\n                \n                   \"a\"b; c\n",
+      "rst": "T\n=\n\n.. csv-table::\n   :delim: ;\n\n   \"a\"b; c\n",
+      "smartquotes_warnings": ""
+    },
+    {
+      "conf": {},
+      "name": "sx_directives.csv_space_delim_after_quote",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"3\" line=\"4\" source=\"<snippet>\" type=\"ERROR\">\n            <paragraph>\n                Error with CSV data in “csv-table” directive:\n                ‘ ‘ expected after ‘”’\n            <literal_block xml:space=\"preserve\">\n                .. csv-table::\n                   :delim: space\n                \n                   \"a\"b c\n",
+      "pseudo_xml_off": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"3\" line=\"4\" source=\"<snippet>\" type=\"ERROR\">\n            <paragraph>\n                Error with CSV data in \"csv-table\" directive:\n                ' ' expected after '\"'\n            <literal_block xml:space=\"preserve\">\n                .. csv-table::\n                   :delim: space\n                \n                   \"a\"b c\n",
+      "rst": "T\n=\n\n.. csv-table::\n   :delim: space\n\n   \"a\"b c\n",
+      "smartquotes_warnings": ""
+    },
+    {
+      "conf": {},
+      "name": "sx_directives.csv_quote_option_after_quote",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"3\" line=\"4\" source=\"<snippet>\" type=\"ERROR\">\n            <paragraph>\n                Error with CSV data in “csv-table” directive:\n                ‘,’ expected after ‘’’\n            <literal_block xml:space=\"preserve\">\n                .. csv-table::\n                   :quote: '\n                \n                   'a'b, c\n",
+      "pseudo_xml_off": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"3\" line=\"4\" source=\"<snippet>\" type=\"ERROR\">\n            <paragraph>\n                Error with CSV data in \"csv-table\" directive:\n                ',' expected after '''\n            <literal_block xml:space=\"preserve\">\n                .. csv-table::\n                   :quote: '\n                \n                   'a'b, c\n",
+      "rst": "T\n=\n\n.. csv-table::\n   :quote: '\n\n   'a'b, c\n",
+      "smartquotes_warnings": ""
+    },
+    {
+      "conf": {},
+      "name": "sx_directives.csv_escape_unterminated",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"3\" line=\"4\" source=\"<snippet>\" type=\"ERROR\">\n            <paragraph>\n                Error with CSV data in “csv-table” directive:\n                unexpected end of data\n            <literal_block xml:space=\"preserve\">\n                .. csv-table::\n                   :escape: \\\n                \n                   \"a\\\n",
+      "pseudo_xml_off": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"3\" line=\"4\" source=\"<snippet>\" type=\"ERROR\">\n            <paragraph>\n                Error with CSV data in \"csv-table\" directive:\n                unexpected end of data\n            <literal_block xml:space=\"preserve\">\n                .. csv-table::\n                   :escape: \\\n                \n                   \"a\\\n",
+      "rst": "T\n=\n\n.. csv-table::\n   :escape: \\\n\n   \"a\\\n",
+      "smartquotes_warnings": ""
+    },
+    {
+      "conf": {},
+      "name": "sx_directives.csv_quote_then_space",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"3\" line=\"4\" source=\"<snippet>\" type=\"ERROR\">\n            <paragraph>\n                Error with CSV data in “csv-table” directive:\n                ‘,’ expected after ‘”’\n            <literal_block xml:space=\"preserve\">\n                .. csv-table::\n                \n                   \"a\" , c\n",
+      "pseudo_xml_off": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"3\" line=\"4\" source=\"<snippet>\" type=\"ERROR\">\n            <paragraph>\n                Error with CSV data in \"csv-table\" directive:\n                ',' expected after '\"'\n            <literal_block xml:space=\"preserve\">\n                .. csv-table::\n                \n                   \"a\" , c\n",
+      "rst": "T\n=\n\n.. csv-table::\n\n   \"a\" , c\n",
+      "smartquotes_warnings": ""
+    },
+    {
+      "conf": {},
+      "name": "sx_directives.csv_doubled_quote",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <table>\n            <tgroup cols=\"2\">\n                <colspec colwidth=\"50\">\n                <colspec colwidth=\"50\">\n                <tbody>\n                    <row>\n                        <entry>\n                            <paragraph>\n                                a”b\n                        <entry>\n                            <paragraph>\n                                c\n",
+      "pseudo_xml_off": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <table>\n            <tgroup cols=\"2\">\n                <colspec colwidth=\"50\">\n                <colspec colwidth=\"50\">\n                <tbody>\n                    <row>\n                        <entry>\n                            <paragraph>\n                                a\"b\n                        <entry>\n                            <paragraph>\n                                c\n",
+      "rst": "T\n=\n\n.. csv-table::\n\n   \"a\"\"b\", c\n",
+      "smartquotes_warnings": ""
+    },
+    {
+      "conf": {},
+      "name": "sx_directives.csv_quoted_empty_then_text",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"3\" line=\"4\" source=\"<snippet>\" type=\"ERROR\">\n            <paragraph>\n                Error with CSV data in “csv-table” directive:\n                ‘,’ expected after ‘”’\n            <literal_block xml:space=\"preserve\">\n                .. csv-table::\n                \n                   \"\"x, c\n",
+      "pseudo_xml_off": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"3\" line=\"4\" source=\"<snippet>\" type=\"ERROR\">\n            <paragraph>\n                Error with CSV data in \"csv-table\" directive:\n                ',' expected after '\"'\n            <literal_block xml:space=\"preserve\">\n                .. csv-table::\n                \n                   \"\"x, c\n",
+      "rst": "T\n=\n\n.. csv-table::\n\n   \"\"x, c\n",
+      "smartquotes_warnings": ""
+    },
+    {
+      "conf": {},
+      "name": "sx_directives.csv_named_title_dropped",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"3\" line=\"4\" source=\"<snippet>\" type=\"ERROR\">\n            <paragraph>\n                Error with CSV data in “csv-table” directive:\n                unexpected end of data\n            <literal_block xml:space=\"preserve\">\n                .. csv-table:: Tbl\n                   :name: tbl\n                \n                   \"abc\n",
+      "pseudo_xml_off": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"3\" line=\"4\" source=\"<snippet>\" type=\"ERROR\">\n            <paragraph>\n                Error with CSV data in \"csv-table\" directive:\n                unexpected end of data\n            <literal_block xml:space=\"preserve\">\n                .. csv-table:: Tbl\n                   :name: tbl\n                \n                   \"abc\n",
+      "rst": "T\n=\n\n.. csv-table:: Tbl\n   :name: tbl\n\n   \"abc\n",
+      "smartquotes_warnings": ""
     }
   ],
   "docutils_version": "0.22.4",

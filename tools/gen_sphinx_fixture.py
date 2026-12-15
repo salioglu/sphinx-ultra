@@ -1424,6 +1424,26 @@ Term : "classifier" : 'c2'
     # ===== sx_body, appended (wave 5a T19b3): Sphinx filters an enumerated
     # list's start-value INFO, which docutils reports before the items =====
     ('sx_body', 'enum_start_unindent', 'T\n=\n\n3. a *b\n4. c\nPara.\n'),
+    # ===== sx_directives, appended (wave 5a T19b3): csv-table's dialect is
+    # strict, so an unterminated quoted field and text after a closing quote
+    # are CSV errors that drop the table, its title included; a quote inside
+    # an unquoted field is text =====
+    ('sx_directives', 'csv_unterminated_quote', 'T\n=\n\n.. csv-table:: Tbl\n\n   "abc\n'),
+    ('sx_directives', 'csv_text_after_quote', 'T\n=\n\n.. csv-table:: Tbl\n\n   "a"b, c\n'),
+    ('sx_directives', 'csv_quote_inside_field', 'T\n=\n\n.. csv-table::\n\n   a"b, c\n'),
+    ('sx_directives', 'csv_inch_mark', 'T\n=\n\n.. csv-table::\n\n   5" screen, x\n'),
+    ('sx_directives', 'csv_unterminated_over_rows', 'T\n=\n\n.. csv-table::\n\n   a, "b\n   c, d\n'),
+    ('sx_directives', 'csv_header_unterminated', 'T\n=\n\n.. csv-table::\n   :header: "abc\n\n   a, b\n'),
+    ('sx_directives', 'csv_header_and_data_errors', 'T\n=\n\n.. csv-table::\n   :header: "a"b\n\n   "c\n'),
+    ('sx_directives', 'csv_delim_after_quote', 'T\n=\n\n.. csv-table::\n   :delim: ;\n\n   "a"b; c\n'),
+    ('sx_directives', 'csv_space_delim_after_quote', 'T\n=\n\n.. csv-table::\n   :delim: space\n\n   "a"b c\n'),
+    ('sx_directives', 'csv_quote_option_after_quote', "T\n=\n\n.. csv-table::\n   :quote: '\n\n   'a'b, c\n"),
+    ('sx_directives', 'csv_escape_after_quote', 'T\n=\n\n.. csv-table::\n   :escape: \\\n\n   "a"b, c\n'),
+    ('sx_directives', 'csv_escape_unterminated', 'T\n=\n\n.. csv-table::\n   :escape: \\\n\n   "a\\\n'),
+    ('sx_directives', 'csv_quote_then_space', 'T\n=\n\n.. csv-table::\n\n   "a" , c\n'),
+    ('sx_directives', 'csv_doubled_quote', 'T\n=\n\n.. csv-table::\n\n   "a""b", c\n'),
+    ('sx_directives', 'csv_quoted_empty_then_text', 'T\n=\n\n.. csv-table::\n\n   ""x, c\n'),
+    ('sx_directives', 'csv_named_title_dropped', 'T\n=\n\n.. csv-table:: Tbl\n   :name: tbl\n\n   "abc\n'),
 ]
 
 
