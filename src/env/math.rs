@@ -607,4 +607,48 @@ mod tests {
             );
         }
     }
+
+    /// Under `numfig`, a `:name:`d equation's reference renders `()`:
+    /// `TocTreeCollector` numbers a `math_block` under its first id, the
+    /// name's (`myeq`), while `MathDomain.resolve_xref` looks the number
+    /// up under `equation-<label>` (`SP/sphinx/domains/math.py:99-134`)
+    /// and finds none. An equation with a label alone is numbered under
+    /// that id, `(1.2)` in the second equation of the first document of a
+    /// numbered toctree. Probed on Sphinx 9.1.0 (the rendered references
+    /// of this project's `a.html`: `S/t19b10/item6-math-name.out`).
+    #[test]
+    fn a_named_equation_has_no_number_under_numfig() {
+        let mut project = merge_project(&[
+            (
+                "index",
+                "Index\n=====\n\n.. toctree::\n   :numbered:\n\n   a\n",
+            ),
+            (
+                "a",
+                "A\n=\n\n.. math:: x\n   :label: why\n   :name: myeq\n\n\
+                 .. math:: y\n   :label: plain\n\nSee :eq:`why` and :eq:`plain`.\n",
+            ),
+        ]);
+        project.env.root_doc = "index".to_string();
+        let doctrees: BTreeMap<String, crate::doctree::Doctree> =
+            project.doctrees.iter().cloned().collect();
+        let load = |docname: &str| doctrees.get(docname).map(std::borrow::Cow::Borrowed);
+        crate::env::numbers::assign_section_numbers(&mut project.env, &load);
+        crate::env::numbers::assign_figure_numbers(&mut project.env, true, 1, &load);
+        let title = |label: &str| {
+            resolve_xref(&project.env, true, &MathConfig::default(), label)
+                .expect("the reference does not crash")
+                .expect("the label resolves")
+                .title
+        };
+        assert_eq!(
+            project.env.toc_fignumbers["a"]["displaymath"],
+            BTreeMap::from([
+                ("myeq".to_string(), vec![1, 1]),
+                ("equation-plain".to_string(), vec![1, 2]),
+            ])
+        );
+        assert_eq!(title("why"), "()");
+        assert_eq!(title("plain"), "(1.2)");
+    }
 }
