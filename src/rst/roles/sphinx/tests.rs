@@ -740,6 +740,47 @@ fn manpages_url_on_an_attribute_value_is_kept_as_written() {
     assert_eq!(crash(":manpage:`ls(1)`\n", config), None);
 }
 
+/// Decision 13: `TokenXRefRole.process_link`
+/// (`SP/sphinx/domains/std/__init__.py:703-718`) crashes Sphinx 9.1.0 on
+/// an implicit `~` title with two or more colons (`_, title =
+/// title.split(':')`, `ValueError`) and on an empty implicit title
+/// (`title[0]`, `IndexError`), whichever way the role is called. An
+/// explicit title, a title without a `~` and a disabled reference never
+/// reach either.
+//
+// oracle: Sphinx 9.1.0 (S/t19b5a/crash_probe.py, crash_probe.out).
+#[test]
+fn token_role_crashes_are_kept() {
+    let value_error = Some((
+        "ValueError".to_string(),
+        "too many values to unpack (expected 2)".to_string(),
+    ));
+    let index_error = Some((
+        "IndexError".to_string(),
+        "string index out of range".to_string(),
+    ));
+    for (rst, expected) in [
+        (":token:`~a:b:c`\n", &value_error),
+        (":token:`\\ `\n", &index_error),
+        (".. default-role:: token\n\n`~a:b:c`\n", &value_error),
+        (":std:token:`~a:b:c`\n", &value_error),
+        (":token:`x <~a:b:c>`\n", &None),
+        (":token:`a:b:c`\n", &None),
+        (":token:`!~a:b:c`\n", &None),
+        (":token:`!\\ `\n", &None),
+    ] {
+        assert_eq!(&crash(rst, ReadConfig::default()), expected, "{rst:?}");
+    }
+    let intersphinx = ReadConfig {
+        intersphinx: true,
+        ..ReadConfig::default()
+    };
+    assert_eq!(
+        crash(":external:std:token:`~a:b:c`\n", intersphinx),
+        value_error
+    );
+}
+
 /// Decision 13: the role inputs that crash Sphinx 9.1.0 — a trailing `&`
 /// in `guilabel` and `menuselection` (`IndexError`), a removed `:index:`
 /// entry type (`ValueError`), a Sphinx role called as the default role of

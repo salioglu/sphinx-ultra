@@ -881,14 +881,17 @@ impl<'a> Inliner<'a> {
                     escaped: &text,
                     ..*call
                 };
-                let nodes = roles::sphinx::xref(
+                match roles::sphinx::xref(
                     &call,
                     &xref_role,
                     &self.xref_env(),
                     self.state,
                     Some(inventory),
-                );
-                self.push_nodes(nodes);
+                    self.crash_location(),
+                ) {
+                    Ok(nodes) => self.push_nodes(nodes),
+                    Err(crash) => self.crash(crash),
+                }
             }
             crate::intersphinx::ExternalRole::Failed(diagnostic) => {
                 let mut node = Node::elem("pending_xref", self.span);
@@ -1088,7 +1091,13 @@ impl<'a> Inliner<'a> {
             }
             RoleFn::Download => {
                 let env = self.xref_env();
-                let mut nodes = roles::sphinx::download(&call, &env, self.state);
+                let mut nodes = match roles::sphinx::download(&call, &env, self.state, location) {
+                    Ok(nodes) => nodes,
+                    Err(crash) => {
+                        self.crash(crash);
+                        return;
+                    }
+                };
                 // `XRefRole.create_xref_node` stamps the reference with the
                 // role's source and line (`set_source_info`,
                 // `SP/sphinx/roles.py:138-139`), the text block's, which it
@@ -1111,8 +1120,10 @@ impl<'a> Inliner<'a> {
                     _ => XrefRole::EQ,
                 };
                 let env = self.xref_env();
-                let nodes = roles::sphinx::xref(&call, &xref_role, &env, self.state, None);
-                self.push_nodes(nodes);
+                match roles::sphinx::xref(&call, &xref_role, &env, self.state, None, location) {
+                    Ok(nodes) => self.push_nodes(nodes),
+                    Err(crash) => self.crash(crash),
+                }
             }
             // The domain's adapter calls its role with the role's full
             // name, whatever name it was called by — the default role's
@@ -1126,8 +1137,10 @@ impl<'a> Inliner<'a> {
                 };
                 let env = self.xref_env();
                 let xref_role = XrefRole::of_domain(*domain, role_name);
-                let nodes = roles::sphinx::xref(&call, &xref_role, &env, self.state, None);
-                self.push_nodes(nodes);
+                match roles::sphinx::xref(&call, &xref_role, &env, self.state, None, location) {
+                    Ok(nodes) => self.push_nodes(nodes),
+                    Err(crash) => self.crash(crash),
+                }
             }
             // `IntersphinxRole.run` opens with `assert self.name ==
             // self.orig_name.lower()` (`_resolve.py:379`): called by any

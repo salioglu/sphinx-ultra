@@ -1454,6 +1454,14 @@ Term : "classifier" : 'c2'
     # group's token and shows the name after the colon; a token with two
     # colons matches no token and stays text =====
     ('sx_directives', 'productionlist_tilde_hyphen_group_multi_colon', '.. productionlist:: python-grammar\n   atom: `~python-grammar:atom` | `a:b:c`\n'),
+    # ===== sx_sphinx_roles, appended (wave 5a T19b5a): the token role's
+    # process_link: the target loses its leading tildes; an implicit `~`
+    # title keeps what follows its one colon, or loses the `~` =====
+    ('sx_sphinx_roles', 'token_tilde_group', ':token:`~g:a`\n'),
+    ('sx_sphinx_roles', 'token_tilde_bare', ':token:`~a`\n'),
+    ('sx_sphinx_roles', 'token_group_no_tilde', ':token:`g:a`\n'),
+    ('sx_sphinx_roles', 'token_plain', ':token:`a`\n'),
+    ('sx_sphinx_roles', 'token_tilde_explicit_and_double', ':token:`x <~g:a>`\n\n:token:`~~a`\n\n:token:`~:a`\n'),
 ]
 
 

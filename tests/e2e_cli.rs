@@ -5270,6 +5270,46 @@ fn guilabel_trailing_ampersand_exits_two() {
     );
 }
 
+/// Decision 13: the token role's `process_link` crashes Sphinx 9.1.0 on
+/// an implicit `~` title with two colons (`ValueError`) and on an empty
+/// implicit title (`IndexError`), after the parse's records before it, in
+/// both CLI modes.
+//
+// oracle: Sphinx 9.1.0, `sphinx-build -b html` over each index.rst: exit
+//   2, the emphasis warning, then the exception
+//   (S/t19b5a/spec_e2e_token_*.json, p_before_e2e_token_*.out).
+#[test]
+fn token_role_crashes_exit_two() {
+    let warning =
+        "<SRCDIR>/index.rst:4: WARNING: Inline emphasis start-string without end-string. \
+         [docutils]\n";
+    for (test, token, exception) in [
+        (
+            "t19b5a-crash-token-colons",
+            ":token:`~a:b:c`",
+            "ValueError: too many values to unpack (expected 2)",
+        ),
+        (
+            "t19b5a-crash-token-empty",
+            ":token:`\\ `",
+            "IndexError: string index out of range",
+        ),
+    ] {
+        let index = format!("Title\n=====\n\n*oops\n\nPress {token}.\n");
+        let files = [("index.rst", index.as_str())];
+        let expected = format!(
+            "{warning}{}",
+            crash_report(None, exception, Some("<SRCDIR>/index.rst:6"))
+        );
+        assert_eq!(crash_stream(test, &files, &[], &[]), expected, "{test}");
+        assert_eq!(
+            native_crash_stream(&format!("{test}-native"), &files, &[]),
+            expected,
+            "{test}-native"
+        );
+    }
+}
+
 /// Decision 13: a `meta` field whose name is Python whitespace alone
 /// leaves `MetaBody.parsemeta` no token, and `tokens[0]` raises
 /// `IndexError` out of the directive

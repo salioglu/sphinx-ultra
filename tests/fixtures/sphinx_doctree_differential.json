@@ -4797,6 +4797,36 @@
       "name": "sx_directives.productionlist_tilde_hyphen_group_multi_colon",
       "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <productionlist>\n        <production tokenname=\"atom\" xml:space=\"preserve\">\n            <literal_strong ids=\"grammar-token-python-grammar-atom\">\n                atom\n             ::= \n            <pending_xref refdomain=\"std\" reftarget=\"python-grammar:atom\" reftype=\"token\">\n                <literal classes=\"xref\">\n                    atom\n             | `a:b:c`\n            \n",
       "rst": ".. productionlist:: python-grammar\n   atom: `~python-grammar:atom` | `a:b:c`\n"
+    },
+    {
+      "family": "sx_sphinx_roles",
+      "name": "sx_sphinx_roles.token_tilde_group",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <paragraph>\n        <pending_xref refdoc=\"index\" refdomain=\"std\" refexplicit=\"0\" reftarget=\"g:a\" reftype=\"token\" refwarn=\"0\">\n            <literal classes=\"xref std std-token\">\n                a\n",
+      "rst": ":token:`~g:a`\n"
+    },
+    {
+      "family": "sx_sphinx_roles",
+      "name": "sx_sphinx_roles.token_tilde_bare",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <paragraph>\n        <pending_xref refdoc=\"index\" refdomain=\"std\" refexplicit=\"0\" reftarget=\"a\" reftype=\"token\" refwarn=\"0\">\n            <literal classes=\"xref std std-token\">\n                a\n",
+      "rst": ":token:`~a`\n"
+    },
+    {
+      "family": "sx_sphinx_roles",
+      "name": "sx_sphinx_roles.token_group_no_tilde",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <paragraph>\n        <pending_xref refdoc=\"index\" refdomain=\"std\" refexplicit=\"0\" reftarget=\"g:a\" reftype=\"token\" refwarn=\"0\">\n            <literal classes=\"xref std std-token\">\n                g:a\n",
+      "rst": ":token:`g:a`\n"
+    },
+    {
+      "family": "sx_sphinx_roles",
+      "name": "sx_sphinx_roles.token_plain",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <paragraph>\n        <pending_xref refdoc=\"index\" refdomain=\"std\" refexplicit=\"0\" reftarget=\"a\" reftype=\"token\" refwarn=\"0\">\n            <literal classes=\"xref std std-token\">\n                a\n",
+      "rst": ":token:`a`\n"
+    },
+    {
+      "family": "sx_sphinx_roles",
+      "name": "sx_sphinx_roles.token_tilde_explicit_and_double",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <paragraph>\n        <pending_xref refdoc=\"index\" refdomain=\"std\" refexplicit=\"1\" reftarget=\"g:a\" reftype=\"token\" refwarn=\"0\">\n            <literal classes=\"xref std std-token\">\n                x\n    <paragraph>\n        <pending_xref refdoc=\"index\" refdomain=\"std\" refexplicit=\"0\" reftarget=\"a\" reftype=\"token\" refwarn=\"0\">\n            <literal classes=\"xref std std-token\">\n                ~a\n    <paragraph>\n        <pending_xref refdoc=\"index\" refdomain=\"std\" refexplicit=\"0\" reftarget=\":a\" reftype=\"token\" refwarn=\"0\">\n            <literal classes=\"xref std std-token\">\n                a\n",
+      "rst": ":token:`x <~g:a>`\n\n:token:`~~a`\n\n:token:`~:a`\n"
     }
   ],
   "conf_semantics": "a case's optional 'conf' dict is confoverrides applied on top of the base settings above; absent = defaults. The consumers map every key onto the parse options (ParseOptions.py or ParseOptions.read) and error on unmapped keys.",

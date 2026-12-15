@@ -713,8 +713,9 @@ pub(crate) fn download(
     call: &RoleCall<'_>,
     env: &XrefEnv<'_>,
     state: &mut DocumentState,
-) -> Vec<Node> {
-    xref(call, &XrefRole::DOWNLOAD, env, state, None)
+    location: LogLocation,
+) -> Result<Vec<Node>, SphinxCrash> {
+    xref(call, &XrefRole::DOWNLOAD, env, state, None, location)
 }
 
 /// `ws_re.sub(' ', text)` — the base `XRefRole.process_link` munging
@@ -751,8 +752,8 @@ pub(crate) enum LinkProcessing {
     /// `OptionXRefRole` (`SP/sphinx/domains/std/__init__.py:351-361`):
     /// `std:program` from the `ref_context`; the target untouched.
     Option,
-    /// `TokenXRefRole` (`:703-718`): the target untouched. Its `~`
-    /// handling is not modelled.
+    /// `TokenXRefRole` (`:703-718`): the target loses its leading `~`s,
+    /// and an implicit `~` title its group or its `~` ([`token_title`]).
     Token,
     /// `PyXRefRole` (`SP/sphinx/domains/python/__init__.py:559-585`), and
     /// `_PyDecoXRefRole`, which prefixes `@` to the title (`:588-600`).
@@ -969,6 +970,42 @@ fn shorten_tilde(title: &str, target: &str) -> (String, String) {
     (title, target)
 }
 
+/// `TokenXRefRole.process_link`'s implicit title
+/// (`SP/sphinx/domains/std/__init__.py:713-717`):
+///
+/// ```python
+/// if not self.has_explicit_title and title[0] == '~':
+///     if ':' in title:
+///         _, title = title.split(':')
+///     else:
+///         title = title[1:]
+/// ```
+///
+/// A `~` title keeps what follows its one colon, or loses the `~`. An
+/// empty title (`title[0]`, `IndexError`) and a `~` title with two or more
+/// colons (the unpacking, `ValueError`) crash Sphinx 9.1.0 (decision 13).
+fn token_title(title: String, location: LogLocation) -> Result<String, SphinxCrash> {
+    let Some(rest) = title.strip_prefix('~') else {
+        if title.is_empty() {
+            return Err(SphinxCrash::python(
+                "IndexError",
+                "string index out of range".to_string(),
+                location,
+            ));
+        }
+        return Ok(title);
+    };
+    match title.split_once(':') {
+        None => Ok(rest.to_string()),
+        Some((_, after)) if !after.contains(':') => Ok(after.to_string()),
+        Some(_) => Err(SphinxCrash::python(
+            "ValueError",
+            "too many values to unpack (expected 2)".to_string(),
+            location,
+        )),
+    }
+}
+
 /// `XRefRole.run` (`SP/sphinx/roles.py:100-160`) for `role`, called as
 /// `call.name` — `domain:name` for a domain's role, the name written or
 /// the default role's for a role registered without a domain — over the
@@ -980,14 +1017,16 @@ fn shorten_tilde(title: &str, target: &str) -> (String, String) {
 /// the `!` (`create_non_xref_node`). `external` is `Some(inventory)` for
 /// a node the `:external:` role produced — `Some(None)` when that role
 /// named no inventory — which the node carries as `intersphinx` and
-/// `inventory` (`_resolve.py:474-483`).
+/// `inventory` (`_resolve.py:474-483`). A `process_link` that crashes
+/// Sphinx 9.1.0 (decision 13) returns the crash, located at `location`.
 pub(crate) fn xref(
     call: &RoleCall<'_>,
     role: &XrefRole,
     env: &XrefEnv<'_>,
     state: &mut DocumentState,
     external: Option<Option<String>>,
-) -> Vec<Node> {
+    location: LogLocation,
+) -> Result<Vec<Node>, SphinxCrash> {
     let name = call.name;
     let (refdomain, reftype, classes) = match name.split_once(':') {
         None => (
@@ -1027,7 +1066,7 @@ pub(crate) fn xref(
         if role.result_nodes == ResultNodes::Math {
             node.set("refdomain", AttrValue::Str("math".to_string()));
         }
-        return vec![node];
+        return Ok(vec![node]);
     }
 
     // `create_xref_node`.
@@ -1087,7 +1126,14 @@ pub(crate) fn xref(
             }
         }
         LinkProcessing::Option => node.set("std:program", none(ctx.program)),
-        LinkProcessing::Token | LinkProcessing::CFamily => {}
+        LinkProcessing::Token => {
+            // `target.lstrip('~')`, explicit titles included.
+            target = target.trim_start_matches('~').to_string();
+            if !parts.explicit {
+                title = token_title(title, location)?;
+            }
+        }
+        LinkProcessing::CFamily => {}
         LinkProcessing::Py { deco } => {
             node.set("py:module", none(ctx.py_module));
             node.set("py:class", none(ctx.py_class));
@@ -1122,7 +1168,7 @@ pub(crate) fn xref(
     node.set("reftarget", AttrValue::Str(target.clone()));
     node.children.push(inner(title));
 
-    match role.result_nodes {
+    Ok(match role.result_nodes {
         ResultNodes::Plain => vec![node],
         ResultNodes::Math => {
             node.set("refdomain", AttrValue::Str("math".to_string()));
@@ -1153,7 +1199,7 @@ pub(crate) fn xref(
             state.ids.register(&target_id, None);
             vec![index, target_node, node]
         }
-    }
+    })
 }
 
 #[cfg(test)]
