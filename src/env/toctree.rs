@@ -3345,4 +3345,49 @@ mod tests {
             );
         }
     }
+
+    /// `_only_node_keep_children` on a toc's `only` nodes, with the tags
+    /// `{'html'}`: `html` keeps the children and `latex` drops them, with no
+    /// warning, and a node without `expr` raises `KeyError('expr')`, which
+    /// keeps them with a location-less warning naming `'expr'` (probed on
+    /// Sphinx 9.1.0: `S/t19b10/item2-keyerror.out`). No document builds a
+    /// toc `only` node without `expr`, so this fallback has no e2e.
+    #[test]
+    fn toc_only_children_follow_the_tags_and_keep_on_a_missing_expr() {
+        let tags = Tags::new(["html".to_string()]);
+        let copier = Copier {
+            maxdepth: 0,
+            collapse: false,
+            tags: &tags,
+        };
+        let only = |expr: Option<&str>| {
+            let mut node = Node::elem(kinds::ONLY, Span::ZERO);
+            if let Some(expr) = expr {
+                node.set("expr", AttrValue::Str(expr.to_string()));
+            }
+            node
+        };
+        for (expr, kept, warnings) in [
+            (Some("html"), true, Vec::new()),
+            (Some("latex"), false, Vec::new()),
+            (
+                None,
+                true,
+                vec!["WARNING: exception while evaluating only directive expression: 'expr'"],
+            ),
+        ] {
+            let mut sink = DiagnosticSink::default();
+            assert_eq!(
+                copier.keep_only_children(&only(expr), &mut sink),
+                kept,
+                "{expr:?}"
+            );
+            let rendered: Vec<String> = sink
+                .into_ordered()
+                .iter()
+                .map(|diagnostic| diagnostic.render(true))
+                .collect();
+            assert_eq!(rendered, warnings, "{expr:?}");
+        }
+    }
 }

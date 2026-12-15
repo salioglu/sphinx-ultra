@@ -18514,8 +18514,8 @@ mod tests {
             ),
             // a target in the content (CPython `using/cmdline.rst`)
             (
-                ".. versionremoved:: 3.14\n\n   ``-J`` is no longer reserved for use by Jython_,\n   and now has no special meaning.\n\n   .. _Jython: https://www.jython.org/\n",
-                "    <versionmodified type=\"versionremoved\" version=\"3.14\">\n        <paragraph translatable=\"0\">\n            <inline classes=\"versionmodified removed\">\n                Removed in version 3.14: \n            <literal>\n                -J\n             is no longer reserved for use by \n            <reference name=\"Jython\" refuri=\"https://www.jython.org/\">\n                Jython\n            ,\n            and now has no special meaning.\n        <target ids=\"jython\" names=\"jython\" refuri=\"https://www.jython.org/\">\n",
+                ".. versionremoved:: 3.14\n\n   :option:`!-J` is no longer reserved for use by Jython_,\n   and now has no special meaning.\n\n   .. _Jython: https://www.jython.org/\n",
+                "    <versionmodified type=\"versionremoved\" version=\"3.14\">\n        <paragraph translatable=\"0\">\n            <inline classes=\"versionmodified removed\">\n                Removed in version 3.14: \n            <literal classes=\"xref std std-option\">\n                -J\n             is no longer reserved for use by \n            <reference name=\"Jython\" refuri=\"https://www.jython.org/\">\n                Jython\n            ,\n            and now has no special meaning.\n        <target ids=\"jython\" names=\"jython\" refuri=\"https://www.jython.org/\">\n",
                 &[],
             ),
             // a directive in the content (CPython `c-api/contextvars.rst`)

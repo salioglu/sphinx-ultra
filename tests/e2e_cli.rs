@@ -3225,10 +3225,23 @@ fn sphinx_build_incremental_by_default_and_fresh_env() {
     );
 }
 
+/// `-q` keeps the warnings on stderr and drops the status lines the
+/// default prints on stdout, as Sphinx 9.1.0 does: its default run ends
+/// stdout with `build succeeded, 1 warning.`, its `-q` run prints nothing
+/// there (probed: `S/t19b10/item7-sphinx-quiet.out`).
 #[test]
 fn sphinx_build_quiet_keeps_warnings() {
-    let out = out_dir("sb-quiet");
     let src = fixture("basic_missing_ref");
+    let default_out = out_dir("sb-quiet-default");
+    let default = sphinx_build(&[src.to_str().unwrap(), default_out.to_str().unwrap()]);
+    assert!(default.status.success(), "stderr: {}", stderr_of(&default));
+    let default_stdout = String::from_utf8_lossy(&default.stdout);
+    assert!(
+        default_stdout.contains("build succeeded, 1 warning."),
+        "the default prints the status lines, stdout: {default_stdout}"
+    );
+
+    let out = out_dir("sb-quiet");
     let result = sphinx_build(&[src.to_str().unwrap(), out.to_str().unwrap(), "-q"]);
 
     assert!(result.status.success(), "stderr: {}", stderr_of(&result));
@@ -3237,9 +3250,10 @@ fn sphinx_build_quiet_keeps_warnings() {
         stderr.contains("WARNING: toctree contains reference"),
         "-q keeps warnings, stderr: {stderr}"
     );
-    assert!(
-        !stderr.contains("Build completed successfully"),
-        "-q suppresses progress output, stderr: {stderr}"
+    assert_eq!(
+        String::from_utf8_lossy(&result.stdout),
+        "",
+        "-q drops the status lines"
     );
 }
 
@@ -6211,13 +6225,33 @@ fn root_document_error(message: &str) -> String {
 /// run with `env` set and `extra` arguments: the build exits 2, and stderr
 /// holds what the `-w` file does, which is returned with the source
 /// directory spelled `<SRCDIR>/`.
+///
+/// No page is written: Sphinx crashes, or stops, before it writes one,
+/// except at resolve time ([`resolve_crash_stream`]); probed on a parse
+/// crash and a configuration crash (`S/t19b10/item8-*-crash-pages.out`).
 fn crash_stream(
     test: &str,
     files: &[(&str, &str)],
     env: &[(&str, &str)],
     extra: &[&str],
 ) -> String {
-    crash_stream_after(test, files, env, extra, false)
+    crash_stream_after(test, files, env, extra, false, true)
+}
+
+/// [`crash_stream`] for a crash at resolve time, which leaves the pages
+/// written unchecked. Sphinx 9.1.0 resolves each document as it writes
+/// it, so it has written the pages of the documents before the crashing
+/// one (`a.html` for `a_crash_at_resolve_time_prints_the_read_records_first`,
+/// probed: `S/t19b10/item8-resolve-crash-pages.out`); sphinx-ultra
+/// resolves every document before it writes any and writes none. Which
+/// pages a build writes is the HTML builder's (5b/5c).
+fn resolve_crash_stream(
+    test: &str,
+    files: &[(&str, &str)],
+    env: &[(&str, &str)],
+    extra: &[&str],
+) -> String {
+    crash_stream_after(test, files, env, extra, false, false)
 }
 
 /// [`crash_stream`] for a project whose conf.py holds statements the
@@ -6230,16 +6264,18 @@ fn conf_crash_stream(
     env: &[(&str, &str)],
     extra: &[&str],
 ) -> String {
-    crash_stream_after(test, files, env, extra, true)
+    crash_stream_after(test, files, env, extra, true, true)
 }
 
-/// [`crash_stream`], or with `notices` [`conf_crash_stream`].
+/// [`crash_stream`], with `notices` [`conf_crash_stream`], and without
+/// `no_pages` [`resolve_crash_stream`].
 fn crash_stream_after(
     test: &str,
     files: &[(&str, &str)],
     env: &[(&str, &str)],
     extra: &[&str],
     notices: bool,
+    no_pages: bool,
 ) -> String {
     let src = temp_source(test, files);
     let out = out_dir(test);
@@ -6281,7 +6317,37 @@ fn crash_stream_after(
             "{test}: the -w file holds what stderr does"
         );
     }
+    let pages = html_pages(&out);
+    assert!(
+        !no_pages || pages.is_empty(),
+        "{test}: Sphinx writes no page on a crash, sphinx-ultra wrote {pages:?}"
+    );
     written
+}
+
+/// The `.html` files under `out`, at any depth, relative to it; none when
+/// `out` does not exist.
+fn html_pages(out: &Path) -> Vec<PathBuf> {
+    fn walk(dir: &Path, out: &Path, pages: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(&path, out, pages);
+            } else if path
+                .extension()
+                .is_some_and(|extension| extension == "html")
+            {
+                pages.push(path.strip_prefix(out).unwrap().to_path_buf());
+            }
+        }
+    }
+    let mut pages = Vec::new();
+    walk(out, out, &mut pages);
+    pages.sort();
+    pages
 }
 
 /// The project of the stream-before-the-crash pins: a configuration
@@ -6622,7 +6688,7 @@ fn a_crash_at_resolve_time_prints_the_read_records_first() {
         ("orphan.rst", "Orphan\n======\n\nText.\n"),
     ];
     assert_eq!(
-        crash_stream("t17a2-stream-resolve", &files, &[], &[]),
+        resolve_crash_stream("t17a2-stream-resolve", &files, &[], &[]),
         format!(
             "\
 WARNING: logo file 'missing.png' does not exist
@@ -9836,7 +9902,7 @@ fn native_warning_stream(src: &Path, out: &Path) -> (Output, String) {
     let log = out.with_extension("w");
     let _ = std::fs::remove_file(&log);
     let result = build(&src, out, &["-w", log.to_str().unwrap()]);
-    let written = std::fs::read(&log).unwrap_or_default();
+    let written = std::fs::read(&log).unwrap();
     (result, srcdir_spelled(&written, &src))
 }
 
@@ -10892,4 +10958,109 @@ fn the_root_check_names_include_patterns_as_python_prints_them() {
         written,
         "<SRCDIR>/a.rst: WARNING: document isn't included in any toctree [toc.not_included]\n"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Toctree resolution and record order pins (wave 5a T19b10)
+// ---------------------------------------------------------------------------
+
+/// The `only` nodes of a document's toc are evaluated when a toctree that
+/// lists the document is resolved (`_only_node_keep_children`,
+/// `SP/sphinx/util/nodes.py:732-742`): an expression that does not
+/// evaluate warns once at the `.. only::` line, from the body's
+/// `OnlyNodeTransform`, and once more with no location, from the toc's
+/// copy, which `TocTreeCollector` builds without a source or a line. Both
+/// keep their content. Sphinx 9.1.0's `-b dummy` prints this stream
+/// (`S/t19b10/item2-toc-only-dummy.out`); its `-b html` prints two more
+/// location-less copies, from the toctrees and tocs its pages render
+/// (the HTML writer's, 5b/5c; `S/t19b10/item2-toc-only.out`).
+#[test]
+fn toc_only_expression_that_does_not_evaluate_warns_twice() {
+    let src = temp_source(
+        "t19b10-toc-only",
+        &[
+            ("conf.py", ""),
+            ("index.rst", "Index\n=====\n\n.. toctree::\n\n   a\n"),
+            (
+                "a.rst",
+                "A\n=\n\n.. only:: html and\n\n   Sub\n   ---\n\n   Text.\n\n\
+                 .. only:: latex\n\n   Gone\n   ----\n\n   Text.\n",
+            ),
+        ],
+    );
+    let warning = "WARNING: exception while evaluating only directive expression: \
+                   unexpected token 'end of template'\n  line 1\n";
+    let expected = format!("<SRCDIR>/a.rst:4: {warning}{warning}");
+    let (result, written) = warning_stream(&src, &out_dir("t19b10-toc-only"), &[]);
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(written, expected, "sphinx-build mode");
+    let (result, written) = native_warning_stream(&src, &out_dir("t19b10-toc-only-native"));
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(written, expected, "native");
+}
+
+/// A toctree in an included file is located at that file and the
+/// toctree's line in it, spelled as an absolute path
+/// (`TocTree.parse_content` logs with `location=toctree`, the node, whose
+/// source is the included file): Sphinx 9.1.0 prints this stream
+/// (`S/t19b10/item3-include-toctree.out`).
+#[test]
+fn toctree_in_an_included_file_is_located_at_its_absolute_path() {
+    let part = Path::new("sub").join("part.inc");
+    let src = temp_source(
+        "t19b10-include-toctree",
+        &[
+            ("conf.py", ""),
+            ("index.rst", "Index\n=====\n\n.. include:: sub/part.inc\n"),
+            (
+                part.to_str().unwrap(),
+                "Shared fragment.\n\n.. toctree::\n\n   nosuchdoc\n",
+            ),
+        ],
+    );
+    let expected = format!(
+        "<SRCDIR>/sub{}part.inc:3: WARNING: toctree contains reference to nonexisting \
+         document 'nosuchdoc' [toc.not_readable]\n",
+        std::path::MAIN_SEPARATOR
+    );
+    let (result, written) = warning_stream(&src, &out_dir("t19b10-include-toctree"), &[]);
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(written, expected, "sphinx-build mode");
+    let (result, written) = native_warning_stream(&src, &out_dir("t19b10-include-toctree-native"));
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(written, expected, "native");
+}
+
+/// A document's post-transform records print before its toctree's,
+/// whatever their lines: Sphinx 9.1.0 runs `ReferencesResolver` in
+/// `apply_post_transforms`, then resolves the document's toctrees
+/// (`get_and_resolve_doctree`), so the `undefined label` at line 8 comes
+/// before the toctree's `doesn't have a title` at line 4. Its `-b dummy`
+/// prints this stream (`S/t19b10/item4-record-order-dummy.out`); its
+/// `-b html` prints the toctree record four more times, from the toctrees
+/// its pages render (the HTML writer's, 5b/5c;
+/// `S/t19b10/item4-record-order.out`).
+#[test]
+fn post_transform_records_print_before_toctree_records() {
+    let src = temp_source(
+        "t19b10-record-order",
+        &[
+            ("conf.py", ""),
+            (
+                "index.rst",
+                "Index\n=====\n\n.. toctree::\n\n   notitle\n\nSee :ref:`missing`.\n",
+            ),
+            ("notitle.rst", "Just text.\n"),
+        ],
+    );
+    let expected = "\
+<SRCDIR>/index.rst:8: WARNING: undefined label: 'missing' [ref.ref]
+<SRCDIR>/index.rst:4: WARNING: toctree contains reference to document 'notitle' that doesn't have a title: no link will be generated [toc.no_title]
+";
+    let (result, written) = warning_stream(&src, &out_dir("t19b10-record-order"), &[]);
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(written, expected, "sphinx-build mode");
+    let (result, written) = native_warning_stream(&src, &out_dir("t19b10-record-order-native"));
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(written, expected, "native");
 }
