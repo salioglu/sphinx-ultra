@@ -592,11 +592,11 @@ impl<'a> Inliner<'a> {
     /// (end_index, underscore_count).
     ///
     /// Lookbehind: no whitespace or `\x00` before the end char
-    /// (`non_whitespace_escape_before`), except that with
-    /// `escaped_whitespace_ok` one escaped — itself preceded by `\x00`,
-    /// within the text after the start-string, which is what docutils
-    /// searches — may stand there (`non_unescaped_whitespace_escape_before`,
-    /// `states.py:781`, the interpreted-text and phrase-reference end).
+    /// (`non_whitespace_escape_before`). With `escaped_whitespace_ok` (the
+    /// interpreted-text and phrase-reference end,
+    /// `non_unescaped_whitespace_escape_before`, `states.py:781`) one may
+    /// stand there if a `\x00` precedes it, an escaped whitespace, within
+    /// the text after the start-string, which is all docutils searches.
     fn find_end_with_underscores(
         &self,
         from: usize,
