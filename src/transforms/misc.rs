@@ -33,17 +33,18 @@ pub struct ClassAttribute;
 
 impl Transform for ClassAttribute {
     fn apply(&self, cx: &mut TransformCx<'_>) {
-        // The schedule runs this row for a `note_pending` record only, and
-        // the arena keeps every identity it ever held, a node `remove` or
-        // `replace_self` took out of the tree included.
-        let pending = cx
-            .pending_record()
-            .and_then(|record| cx.tree.by_uid(record.node));
-        debug_assert!(pending.is_some(), "ClassAttribute without its pending node");
-        let Some(pending) = pending else {
+        // The schedule runs this row for a `note_pending` record only.
+        let Some(pending) = cx.startnode() else {
             return;
         };
-        let (classes, directive) = class_details(cx.tree.node(pending));
+        let classes = match cx.detail(pending, "class") {
+            Some(PyValue::StrList(classes)) => classes.clone(),
+            _ => Vec::new(),
+        };
+        let directive = match cx.detail(pending, "directive") {
+            Some(PyValue::Str(name)) => name.clone(),
+            _ => String::new(),
+        };
         let suitable = cx.tree.next_node(
             pending,
             |node| !passed_over(node.kind),
@@ -76,26 +77,6 @@ impl Transform for ClassAttribute {
         );
         cx.tree.replace_self(pending, vec![error]);
     }
-}
-
-/// The `class` and `directive` details of a ClassAttribute `pending` node.
-fn class_details(pending: &TxNode) -> (Vec<String>, String) {
-    let mut classes = Vec::new();
-    let mut directive = String::new();
-    let details = pending
-        .ext
-        .as_deref()
-        .and_then(|ext| ext.pending.as_deref())
-        .map(|pending| pending.details.as_slice())
-        .unwrap_or_default();
-    for (key, value) in details {
-        match (key.as_str(), value) {
-            ("class", PyValue::StrList(values)) => classes.clone_from(values),
-            ("directive", PyValue::Str(name)) => directive.clone_from(name),
-            _ => {}
-        }
-    }
-    (classes, directive)
 }
 
 /// Whether ClassAttribute passes over a node of `kind`: docutils'

@@ -846,29 +846,15 @@ pub struct TargetNotes;
 
 impl Transform for TargetNotes {
     fn apply(&self, cx: &mut TransformCx<'_>) {
-        // The schedule runs this row for a `note_pending` record only, and
-        // the arena keeps every identity it ever held.
-        let pending = cx
-            .pending_record()
-            .and_then(|record| cx.tree.by_uid(record.node));
-        debug_assert!(pending.is_some(), "TargetNotes without its pending node");
-        let Some(pending) = pending else {
+        // The schedule runs this row for a `note_pending` record only.
+        let Some(pending) = cx.startnode() else {
             return;
         };
         // `startnode.details.get('class', [])`.
-        let classes = cx
-            .tree
-            .node(pending)
-            .ext
-            .as_deref()
-            .and_then(|ext| ext.pending.as_deref())
-            .and_then(|pending| {
-                pending.details.iter().find_map(|(key, value)| match value {
-                    PyValue::StrList(classes) if key == "class" => Some(classes.clone()),
-                    _ => None,
-                })
-            })
-            .unwrap_or_default();
+        let classes = match cx.detail(pending, "class") {
+            Some(PyValue::StrList(classes)) => classes.clone(),
+            _ => Vec::new(),
+        };
         let root = cx.tree.root();
         let mut notes: HashMap<String, TxId> = HashMap::new();
         let mut nodelist = Vec::new();
@@ -927,7 +913,8 @@ impl Transform for TargetNotes {
 /// (`note_autofootnote_ref`) and is noted under the name as a footnote
 /// reference and a refname (`note_footnote_ref`). It goes in right after
 /// the node referring to the target, preceded by a space
-/// (`trim_footnote_reference_space` is off under Sphinx): a Text node, or
+/// (Sphinx's default `trim_footnote_reference_space = False`; Ultra does
+/// not map the setting): a Text node, or
 /// an `inline` holding it with the `:class:` values. A referring node with
 /// no parent, a root of the detached forest (one docutils has in the
 /// anonymous element a directive parsed it into), keeps its footnote
@@ -959,7 +946,7 @@ fn make_target_footnote(
                 .node_mut(reference)
                 .set("refuri", AttrValue::Str(refuri.to_string()));
             if !refuri.is_empty() {
-                let text = new_text(cx.tree, refuri);
+                let text = cx.tree.new_text(refuri);
                 cx.tree.append(reference, text);
             }
             cx.tree.append(paragraph, reference);
@@ -991,7 +978,7 @@ fn make_target_footnote(
         registries.autofootnote_refs.push(uid);
         registries.footnote_refs.push(&footnote_name, uid);
         registries.refnames.push(&footnote_name, uid);
-        let space = new_text(cx.tree, " ");
+        let space = cx.tree.new_text(" ");
         let space = if classes.is_empty() {
             space
         } else {
@@ -1020,13 +1007,6 @@ fn make_target_footnote(
         }
     }
     footnote
-}
-
-/// `nodes.Text(text)`, in no parent.
-fn new_text(tree: &mut TxTree, text: &str) -> TxId {
-    let node = tree.new_node(kinds::TEXT);
-    tree.node_mut(node).text = Some(text.to_string());
-    node
 }
 
 /// 640-012 `ExternalTargets` (`references.py:340-373`): every unresolved

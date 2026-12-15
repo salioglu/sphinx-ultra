@@ -626,6 +626,13 @@ impl TxTree {
         })
     }
 
+    /// `nodes.Text(text)`, in no parent.
+    pub fn new_text(&mut self, text: &str) -> TxId {
+        let node = self.new_node(kinds::TEXT);
+        self.node_mut(node).text = Some(text.to_string());
+        node
+    }
+
     /// The owned subtree `node`, placed in the arena in no parent, as a
     /// node a transform builds whole is (a reporter's `system_message`).
     /// Its nodes have no identity and register no id.

@@ -14,33 +14,11 @@ use std::fmt;
 
 use super::references::is_reference;
 use super::state::DocumentState;
-use super::tree::{TxId, TxNode, TxTree};
+use super::tree::{TxId, TxTree};
 use super::{Transform, TransformCx};
 use crate::doctree::pending::PyValue;
 use crate::doctree::{kinds, AttrValue};
 use crate::rst::{LogLocation, SphinxCrash};
-
-/// The pending node of the row that applies, docutils' `self.startnode`:
-/// the node of the `note_pending` record the schedule ran the row for.
-/// The arena keeps every identity it ever held, so it is found wherever
-/// it is, in the tree or in the detached forest.
-fn startnode(cx: &TransformCx<'_>) -> Option<TxId> {
-    let pending = cx
-        .pending_record()
-        .and_then(|record| cx.tree.by_uid(record.node));
-    debug_assert!(pending.is_some(), "a pending transform without its node");
-    pending
-}
-
-/// `pending.details.get(key)`: the value the directive stored under `key`.
-fn detail<'a>(pending: &'a TxNode, key: &str) -> Option<&'a PyValue> {
-    pending
-        .ext
-        .as_deref()
-        .and_then(|ext| ext.pending.as_deref())
-        .and_then(|pending| pending.details.iter().find(|(known, _)| known == key))
-        .map(|(_, value)| value)
-}
 
 /// `level < depth` for a `depth` detail, `sys.maxsize` when the directive
 /// has none. The directive keeps an `int` beyond `i64` as its decimal
@@ -72,17 +50,18 @@ pub struct SectNum;
 
 impl Transform for SectNum {
     fn apply(&self, cx: &mut TransformCx<'_>) {
-        let Some(pending) = startnode(cx) else {
+        let Some(pending) = cx.startnode() else {
             return;
         };
-        let node = cx.tree.node(pending);
-        let text_detail = |key| match detail(node, key) {
+        let text_detail = |key| match cx.detail(pending, key) {
             Some(PyValue::Str(text)) => text.clone(),
             _ => String::new(),
         };
         let numbering = Numbering {
-            maxdepth: detail(node, "depth").cloned(),
-            start: detail(node, "start").map_or_else(SectionNumber::one, SectionNumber::of),
+            maxdepth: cx.detail(pending, "depth").cloned(),
+            start: cx
+                .detail(pending, "start")
+                .map_or_else(SectionNumber::one, SectionNumber::of),
             prefix: text_detail("prefix"),
             suffix: text_detail("suffix"),
         };
@@ -144,7 +123,7 @@ fn number_sections(
                 .attrs
                 .classes
                 .push("sectnum".to_string());
-            let text = new_text(tree, &text);
+            let text = tree.new_text(&text);
             tree.append(generated, text);
             tree.insert(title, 0, generated);
             tree.node_mut(title).set("auto", AttrValue::Int(1));
@@ -248,13 +227,6 @@ impl fmt::Display for SectionNumber {
     }
 }
 
-/// `nodes.Text(text)`, in no parent.
-fn new_text(tree: &mut TxTree, text: &str) -> TxId {
-    let node = tree.new_node(kinds::TEXT);
-    tree.node_mut(node).text = Some(text.to_string());
-    node
-}
-
 /// 720 `Contents` (`parts.py:70-151`): the pending node in a contents
 /// topic becomes the table: a `bullet_list` with one `list_item` per
 /// section of the start node, each holding a `paragraph` with a
@@ -283,7 +255,7 @@ pub struct Contents;
 
 impl Transform for Contents {
     fn apply(&self, cx: &mut TransformCx<'_>) {
-        let Some(pending) = startnode(cx) else {
+        let Some(pending) = cx.startnode() else {
             return;
         };
         // The directive puts the pending node in its topic.
@@ -292,15 +264,14 @@ impl Transform for Contents {
         let Some(topic) = topic else {
             return;
         };
-        let node = cx.tree.node(pending);
-        let local = detail(node, "local").is_some();
-        let backlinks = match detail(node, "backlinks") {
+        let local = cx.detail(pending, "local").is_some();
+        let backlinks = match cx.detail(pending, "backlinks") {
             Some(PyValue::Str(choice)) if choice == "top" => Backlinks::Top,
             Some(PyValue::None) => Backlinks::None,
             // `entry`, the directive's choice or `toc_backlinks`.
             _ => Backlinks::Entry,
         };
-        let depth = detail(node, "depth").cloned();
+        let depth = cx.detail(pending, "depth").cloned();
         let start = if local {
             // `startnode.parent.parent`, then up to a section or the
             // document; a walk that runs out of parents raises.
@@ -483,7 +454,7 @@ fn filter_into(tree: &mut TxTree, state: &mut DocumentState, node: TxId, into: &
         kinds::IMAGE => {
             if let Some(AttrValue::Str(alt)) = tree.node(node).get("alt") {
                 let alt = alt.clone();
-                into.push(new_text(tree, &alt));
+                into.push(tree.new_text(&alt));
             }
         }
         kinds::PROBLEMATIC | kinds::REFERENCE | kinds::TARGET => {

@@ -46,7 +46,7 @@ use std::path::Path;
 
 use crate::diagnostics::{Category, Diagnostic, Location, OrderKey, Severity};
 use crate::doctree::messages;
-use crate::doctree::pending::PendingTransform;
+use crate::doctree::pending::{PendingTransform, PyValue};
 use crate::doctree::{kinds, AttrValue, Doctree, Node, Span};
 use crate::env::citation as env_citation;
 use crate::env::collectors::{downloads, images};
@@ -582,6 +582,32 @@ impl TransformCx<'_> {
             .iter()
             .copied()
             .find(|record| pending_key(record) == self.key)
+    }
+
+    /// The pending node of the row that applies, docutils'
+    /// `self.startnode`: the node of the `note_pending` record the schedule
+    /// ran the row for ([`Self::pending_record`]). The arena keeps every
+    /// identity it ever held, so it is found wherever it is, in the tree or
+    /// in the detached forest, a node `remove` or `replace_self` took out
+    /// of the tree included.
+    pub fn startnode(&self) -> Option<TxId> {
+        let pending = self
+            .pending_record()
+            .and_then(|record| self.tree.by_uid(record.node));
+        debug_assert!(pending.is_some(), "a pending transform without its node");
+        pending
+    }
+
+    /// `pending.details.get(key)` of the pending node at `pending`: the
+    /// value its directive stored under `key`.
+    pub fn detail(&self, pending: TxId, key: &str) -> Option<&PyValue> {
+        self.tree
+            .node(pending)
+            .ext
+            .as_deref()
+            .and_then(|ext| ext.pending.as_deref())
+            .and_then(|pending| pending.details.iter().find(|(known, _)| known == key))
+            .map(|(_, value)| value)
     }
 
     /// Sphinx's `logger.warning(message, type=…, subtype=…, location=node)`
