@@ -135,7 +135,7 @@ differential fixture generated from the pinned upstream toolchain.
 | **Read transforms** — docutils' and Sphinx's (targets, substitutions, footnotes and citations, auto-numbering, `docinfo`, glossary sorting, smart quotes, section numbering, `contents`, target notes, …) in Sphinx's order; the persisted doctree is Sphinx's post-read tree | ✅ Working (wave 5a) | the 765 Sphinx cases, their 114-case smart-quotes variant and the HTML oracle's 734 docutils snippets compared post-read and resolved, zero divergence; a 100-case read-state oracle (ids, registries, warnings), no row open |
 | **Build environment** — persisted `BuildEnvironment`, toctree graph and relations, `numfig` numbering, toctree consistency warnings (missing or excluded entries, orphans, multiple parents, circular toctrees), body toctree resolution, Sphinx's outdated-document computation | ✅ Working | 50-project / 139-document environment oracle, every resolved doctree and warning stream byte-for-byte |
 | **std, citation and math domains + cross-references** — labels, glossary terms, `option`/`envvar`/`confval`, citations, equations, `:ref:`/`:numref:`/`:doc:`/`:term:`/`:any:`/`:eq:`, nitpicky mode, Sphinx's dangling-reference warnings | ✅ Working | environment oracle |
-| **Python domain** — all fourteen `py:*` directives with a real signature grammar (`ast.unparse` port, PEP 695), doc fields, `:py:*:` resolution, `py-modindex` data, the bare `.. function::` spellings `primary_domain` routes to `py` | ✅ Working | environment oracle, 122 py signature/config cases |
+| **Python domain** — all fourteen `py:*` directives with a real signature grammar (`ast.unparse` port, PEP 695), doc fields, `:py:*:` resolution, `py-modindex` data, the bare `.. function::` spellings `primary_domain` routes to `py` | ✅ Working | environment oracle, 125 py signature/config cases |
 | **`include` / `literalinclude`** — full option sets incl. `:pyobject:`, `:diff:`, `:dedent:`; included files tracked as rebuild dependencies; a missing or circular include reported as docutils reports it | ✅ Working | environment oracle |
 | **intersphinx** — `intersphinx_mapping` validation, local and HTTPS inventories with TLS options and an on-disk cache, `:external:` roles | ✅ Working | 12-file `objects.inv` oracle |
 | **`searchindex.js`, `objects.inv`, `.buildinfo`** — Sphinx 9.1 formats: a port of `IndexBuilder` with the Snowball English stemmer, the inventory writer, `stable_hash` config/tag hashes | ✅ Working (0.6.0) | 25k-word stemming fixture; artifacts compared against `sphinx-build` for every HTML fixture |
@@ -143,7 +143,7 @@ differential fixture generated from the pinned upstream toolchain.
 | **Warnings and exit codes** — Sphinx's texts and `[type.subtype]` categories, docutils' reporter records in Sphinx's record grammar and order, `suppress_warnings`, `show_warning_types`, `-W`, `-w`, `--keep-going` | ✅ Working (records since wave 5a-1) | environment oracle (full warning stream), the warning stream and exit class of all 1,261 runnable core HTML-oracle cases (3 image-scale cases open, owned by the writer), CLI suite |
 | **Directive and role validation** — 10 + 10 built-in validators | ⚠️ Native `build` only | off in sphinx-build mode, which prints docutils' and Sphinx's own diagnostics instead |
 | **General index** — `genindex` data at Sphinx parity | ⚠️ Partial | environment oracle; no `genindex.html` page yet |
-| **`conf.py`** — read, not run: strings and numbers as CPython 3.12 reads them, booleans, nested lists/dicts/tuples, string concatenation, annotated and `;`-joined assignments; an unsupported construct is dropped with a notice naming its line, except for `rst_prolog`, `rst_epilog` and `source_suffix`, where it is a configuration error (exit 2) that `-D` rescues | ⚠️ Partial | CLI suite; dynamic values need the Python sidecar (M5) |
+| **`conf.py`** — read, not run: strings and numbers as CPython 3.12 reads them, booleans, nested lists/dicts/tuples, string concatenation, annotated and `;`-joined assignments; an unsupported construct is dropped with a notice naming its line, except for `rst_prolog`, `rst_epilog` and `source_suffix`, where it is a configuration error (exit 2; 1 in the native subcommand) that `-D` rescues in sphinx-build mode | ⚠️ Partial | CLI suite; dynamic values need the Python sidecar (M5) |
 | **HTML pages** | 🔴 Placeholder | each page is `<html><body>` + the escaped source; the 1,406-case HTML oracle is red by design until the writer lands |
 | **Themes, templates, `search.html`, `genindex.html`, static assets** | 🔴 Not yet | M2 wave 5b renders Sphinx's own `basic` and alabaster templates; the unwired M1 engine goes |
 | **Markdown / MyST** | 🔴 Not yet | a `.md` file is a document only if `source_suffix` names `.md`, and then the build stops with a configuration error naming it |
@@ -156,11 +156,14 @@ Four gaps are worth knowing before you point `-W` at a real project:
   `conf.py` is read, not run, so a value it computes (an f-string, a call,
   `.format()`, a change in `setup()`) stops the build with a configuration
   error naming the key; `-D rst_epilog=...` (or the key concerned) builds the
-  project without editing `conf.py`. Seven of the nine measured real-world
-  projects that set a prolog or epilog stop here. Two other blind spots of
-  the reader: assignments in a top-level `if`/`try` block are all read, the
-  last one winning, and `+=`/`.append()`/`del` on other keys are dropped with
-  a notice.
+  project without editing `conf.py`, except when conf.py sets the key as an
+  attribute (`app.config.rst_epilog = ...` in `setup()`), as an item of an
+  object other than `globals()`, `vars()` or `locals()`, or with `setattr`,
+  where the message asks for an edit of `conf.py`. Seven of the nine measured
+  real-world projects that set a prolog or epilog stop here. Two other blind
+  spots of the reader: assignments in a top-level `if`/`try` block are all
+  read, the last one winning, and `+=`/`.append()`/`del` on other keys are
+  dropped with a notice.
 - **Extensions are not loaded**, so their directives and roles print
   docutils' `Unknown directive type` / `Unknown interpreted text role`
   errors.

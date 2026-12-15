@@ -91,7 +91,7 @@ sphinx-ultra supports the same glob patterns as Sphinx:
 
 ## Built-in Exclusions
 
-sphinx-ultra automatically adds these exclusion patterns for common build artifacts and system files:
+The native `build` subcommand adds these exclusion patterns on top of Sphinx's; sphinx-build mode adds none of them and excludes only what Sphinx's `find_files` excludes, so a conf.py without `exclude_patterns = ['_build']` reads sources kept there, as Sphinx does:
 
 ```python
 built_in_excludes = [
@@ -106,7 +106,7 @@ built_in_excludes = [
 ]
 ```
 
-These are added automatically and don't need to be specified in your configuration.
+In sphinx-build mode, list in `exclude_patterns` whatever you want left out, as with Sphinx.
 
 ## Configuration Examples
 

@@ -186,14 +186,14 @@ schema, are listed in [configuration.md](configuration.md).
 The cache directory holds a blake3 fingerprint of the configuration, the
 serialized `BuildEnvironment` (`env.bin`), one doctree per document, and the
 intersphinx inventory cache. Any content-bearing configuration change, and
-`-E`, empties everything but the intersphinx inventory cache, once the build's
-set-up succeeded, so a remote inventory is not fetched again before
-`intersphinx_cache_limit` runs out; `-W`, `-n` and the order of
-`html_context` entries are deliberately excluded from the fingerprint. Only
-the entries the cache wrote are deleted, so a shared `-d` directory keeps
-other files. Cached documents
-still write their page on every build, so a warm build always produces a
-complete output tree.
+`-E`, deletes the cache's own entries (`doctrees/`, `env.bin`,
+`.config-fingerprint` and its `<64 hex digits>.json` entries) once the build's
+set-up succeeded, and keeps the intersphinx inventory cache and every file the
+cache did not write, so a remote inventory is not fetched again before
+`intersphinx_cache_limit` runs out and a shared `-d` directory keeps other
+files; `-W`, `-n` and the order of `html_context` entries are deliberately
+excluded from the fingerprint. Cached documents still write their page on
+every build, so a warm build always produces a complete output tree.
 
 A document that is not re-read prints none of its read-phase warnings again;
 a re-read one prints all of them. Consistency and cross-reference warnings,
@@ -228,21 +228,27 @@ Listing an extension has no effect until the extension ABI (M4), so the
 directives and roles an extension provides are unknown, and docutils reports
 each use, as `sphinx-build` would without the extension.
 
-**`cannot evaluate rst_epilog (conf.py, line N: ...)`** (exit 2; exit 1 in
-the native subcommand). `conf.py` computes the value (an f-string, a call,
+**`cannot evaluate rst_epilog (conf.py, line N: ...)`** (exit 2; exit 1 in the
+native subcommand). `conf.py` computes the value (an f-string, a call,
 `.format()`, a change in `setup()`), and sphinx-ultra reads conf.py without
 running it. These three keys change every document, so the value is never
-dropped. Pass the value with `-D rst_epilog=...` (or `-D rst_prolog=...`,
-`-D source_suffix=...`) in sphinx-build mode, or write it as a literal.
+dropped. Pass the value with `-D rst_epilog=...` (or `-D rst_prolog=...`, `-D
+source_suffix=...`) in sphinx-build mode, or write it as a literal. When the
+message says the override does not replace the value (conf.py changes
+`app.config.rst_epilog` in `setup()`, sets an item of that name on an object
+other than `globals()`, `vars()` or `locals()`, or calls `setattr`), edit
+conf.py: write the value as a top-level literal.
 
 **`Sphinx 9.1.0 crashes on this input; sphinx-ultra stops the build as it
-does.`** (exit 2). The line before names the exception Sphinx raises and the
-line after the location of the input. Sphinx cannot build the project
-either; fix the input.
+does.`** (exit 2). The line starts with the location of the input when the
+crash is in a document (`<path>/index.rst:6: Sphinx 9.1.0 crashes on this
+input; ...`), and the indented line two lines above it names the exception
+Sphinx raises. Sphinx cannot build the project either; fix the input.
 
-**`source_suffix maps '.md' to the file type markdown`** (exit 2). A
-Markdown document was discovered, and no Markdown parser is wired yet (MyST
-is M2 wave 6); exclude the files or pass `-D source_suffix=.rst`.
+**`source_suffix maps '.md' to the file type markdown`** (exit 2; exit 1 in
+the native subcommand). A Markdown document was discovered, and no Markdown
+parser is wired yet (MyST is M2 wave 6); exclude the files, or pass `-D
+source_suffix=.rst` in sphinx-build mode.
 
 **A `.md` or `.txt` file has no page.** Only files whose names end with a
 `source_suffix` are documents, `.rst` by default, as in Sphinx.

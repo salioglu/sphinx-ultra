@@ -62,9 +62,10 @@ place.
 change every document, so a value the reader cannot evaluate (any of the
 constructs above, a name, a chained assignment, an assignment inside a block,
 an attribute, item or `setattr` that names the key, a change through
-`app.config` in `setup()`) is never dropped: the build stops with a
-configuration error that names the key and the line, exit 2 in sphinx-build
-mode:
+`app.config` in `setup()`; a top-level `+=` of a literal to a value of its own
+type the reader holds, a string to a string or a list or tuple to one of its
+kind, is evaluated) is never dropped: the build stops with a configuration
+error that names the key and the line, exit 2 in sphinx-build mode:
 
 ```
 Configuration error!
@@ -74,16 +75,17 @@ Configuration error!
 
 `-D rst_prolog=...`, `-D rst_epilog=...` or `-D source_suffix=...` replaces
 the value and builds the project as Sphinx builds it, unless conf.py sets an
-attribute or item of that name or calls `setattr` with it (Sphinx stores
-those where an override does not reach them; the message then asks for an
-edit of conf.py). The native `build` subcommand, which takes no `-D`, exits 1
-with the same message naming the sphinx-build form of the command
-(`sphinx-ultra SOURCEDIR OUTPUTDIR -D rst_epilog=...`). An item assigned to a
-plain top-level dict literal (`html_context['rst_prolog'] = ...`) binds no
-key. A true value that is no string (`rst_prolog = 1`) gets Sphinx's type
-warning and fails the first document read with exit 2, as Sphinx crashes; a
-false one (`0`, `[]`, `b''`) only warns; a non-empty `bytes` value is the
-configuration error.
+attribute of that name (`app.config.rst_epilog = ...` in `setup()`), an item
+of that name on any object but `globals()`, `vars()` or `locals()`, or calls
+`setattr` with it (Sphinx stores those where an override does not reach them;
+the message then asks for an edit of conf.py, and the build stops with `-D`
+too). The native `build` subcommand, which takes no `-D`, exits 1 with the
+same message naming the sphinx-build form of the command (`sphinx-ultra
+SOURCEDIR OUTPUTDIR -D rst_epilog=...`). An item assigned to a plain top-level
+dict literal (`html_context['rst_prolog'] = ...`) binds no key. A true value
+that is no string (`rst_prolog = 1`) gets Sphinx's type warning and fails the
+first document read with exit 2, as Sphinx crashes; a false one (`0`, `[]`,
+`b''`) only warns; a non-empty `bytes` value is the configuration error.
 
 A `docutils.conf` next to `conf.py` is not read. When one exists, sphinx-build
 mode prints `NOTICE: docutils.conf is not read by sphinx-ultra: <path>` on
@@ -112,7 +114,7 @@ what the `.buildinfo` config hash is computed from (so the hash matches
 | `root_doc` / `master_doc` | Root of the toctree graph. One setting, as in Sphinx: conf.py's `master_doc` wins over its `root_doc`, `-D master_doc` over both, and `-D root_doc` yields to a `master_doc`. In sphinx-build mode a read that did not find the root stops with Sphinx's error (exit 2), and a project rooted at `index` that has a `contents` document and no `index` falls back to `contents` with Sphinx's warning | 0.5 / wave 5a-2 |
 | `source_suffix` | Which files are documents (default `.rst`; a string, a list or a dict, in the dict's order), in both CLI modes. A `-D` value is one suffix. A suffix mapped to a type other than `restructuredtext` stops the build once discovery finds a document of that type, with a configuration error naming it | wave 5a-2 |
 | `include_patterns`, `exclude_patterns` | Source discovery, with Sphinx 9.1's exact pattern semantics ([SPHINX_PATTERNS_COMPATIBILITY.md](SPHINX_PATTERNS_COMPATIBILITY.md)); `include_patterns = []` discovers nothing | 0.4 / wave 5a-2 |
-| `templates_path`, `html_static_path`, `html_extra_path` | Excluded from discovery, as Sphinx's `find_files` excludes them (the HTML builder's paths); their files are not copied yet | wave 5a-2 |
+| `templates_path`, `html_static_path`, `html_extra_path` | Excluded from discovery, as Sphinx's `find_files` excludes them (the HTML builder's paths). Their files are not copied as Sphinx copies them: every build copies the source directory's `_static/` into the output's `_static/` and its `_templates/` into the output's `_templates/`, whatever these keys say, and no other directory they name (Sphinx copies the `html_static_path` directories into `_static/` and the `html_extra_path` directories into the output root, and never copies templates) | wave 5a-2 |
 | `source_encoding` | Encoding of files inserted by `include`/`literalinclude` (default `utf-8-sig`); a non-UTF-8 value prints Sphinx's deprecation warning | 0.5 |
 | `numfig`, `numfig_format`, `numfig_secnum_depth` | Figure/table/code-block numbering and `:numref:` rendering (`numfig_format` and explicit titles formatted as Python's `str.format`/`%` format them since wave 5a-2) | 0.5 |
 | `nitpicky`, `nitpick_ignore`, `nitpick_ignore_regex` | Reference-resolution strictness. A `nitpick_ignore_regex` entry in syntax the `regex` crate does not support (look-around, back-references) ignores nothing and prints a notice | 0.4 / 0.5 |
@@ -144,13 +146,14 @@ neither a file under the configuration directory nor a URL is dropped with
 Sphinx's warning; `include_patterns`, `exclude_patterns`, `templates_path`,
 `rst_prolog`, `rst_epilog`, `smartquotes`, `smartquotes_excludes` and the two
 `*_signature_line_length` keys are type-checked the way `check_confval_types`
-checks them (a `-D` string value for a `*_signature_line_length` key warns
-and leaves the key unset, as it does under Sphinx), and so is the value set
-of `toc_object_entries_show_parents`; a `source_suffix` of the wrong type is
+checks them (a `-D` string value for a `*_signature_line_length` key warns and
+leaves the key unset, as it does under Sphinx), and so is the value set of
+`toc_object_entries_show_parents`; a `source_suffix` of the wrong type is
 Sphinx's `ConfigError`; an unknown `primary_domain` warns; and a value Sphinx
 crashes on (a non-string `source_suffix` item, an unreadable
-`SOURCE_DATE_EPOCH`) stops the build with exit 2 after the records before
-it.
+`SOURCE_DATE_EPOCH`, or a value that conf.py's `setup()` or a `config-inited`
+handler deletes or augments so that Sphinx crashes) stops the build with exit
+2 after the records before it.
 
 ## Overrides on the command line
 
@@ -267,7 +270,7 @@ add_module_names: true
 strip_signature_backslash: false
 modindex_common_prefix: []
 
-# Excluded from discovery; their files are not copied yet
+# Excluded from discovery; copied only as the key table says
 html_static_path: ["_static"]
 html_extra_path: []
 templates_path: ["_templates"]
