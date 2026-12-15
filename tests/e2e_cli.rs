@@ -8578,6 +8578,66 @@ fn csv_table_file_reads_python_line_ends() {
     assert_eq!(written, expected);
 }
 
+/// A message in a cell of a `:file:` csv-table stands at the line the
+/// directive's `content_offset` counts in the top-level input: under a
+/// three-line `rst_prolog` it is past the input's end, so it keeps the
+/// document and the absolute line (11, not 7); after an include likewise
+/// (20, not 11); with only an `rst_epilog` and the table at the end it is
+/// the epilog's first line. Sphinx 9.1.0's streams, probed (scratch
+/// tfinal/fix1/item1/fw1_csv_file_cells_{prolog,after_include,epilog_only}.out).
+#[test]
+fn csv_table_file_cell_messages_stand_at_the_absolute_line() {
+    type Row<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)], &'a str);
+    let rows: [Row; 3] = [
+        (
+            "tfinal-csv-cells-prolog",
+            "project = 'p'\nrst_prolog = 'One.\\n\\nTwo.\\n'\n",
+            &[(
+                "index.rst",
+                "Title\n=====\n\n.. csv-table:: Rel\n   :file: rel.csv\n",
+            )],
+            "<SRCDIR>/index.rst:11:",
+        ),
+        (
+            "tfinal-csv-cells-include",
+            "project = 'p'\nexclude_patterns = ['inc.rst']\n",
+            &[
+                (
+                    "index.rst",
+                    "Title\n=====\n\nPara.\n\n.. include:: inc.rst\n\n\
+                     .. csv-table:: After\n   :file: rel.csv\n",
+                ),
+                ("inc.rst", "Inc.\n\nMore.\n\nMore.\n"),
+            ],
+            "<SRCDIR>/index.rst:20:",
+        ),
+        (
+            "tfinal-csv-cells-epilog",
+            "project = 'p'\nrst_epilog = 'End.\\n'\n",
+            &[(
+                "index.rst",
+                "Title\n=====\n\n.. csv-table:: Rel\n   :file: rel.csv\n",
+            )],
+            "<rst_epilogue>:1:",
+        ),
+    ];
+    for (test, conf, files, location) in rows {
+        let mut all = vec![("conf.py", conf), ("rel.csv", "a, *b\n")];
+        all.extend_from_slice(files);
+        let src = temp_source(test, &all);
+        let (result, written) = warning_stream(&src, &out_dir(test), &[]);
+        assert!(result.status.success(), "{test}: {}", stderr_of(&result));
+        assert_eq!(
+            written,
+            format!(
+                "{location} WARNING: Inline emphasis start-string without end-string. \
+                 [docutils]\n"
+            ),
+            "{test}"
+        );
+    }
+}
+
 /// docutils reads `:header-rows:` with `int()`, which reads no more than
 /// 4,300 digits, leading zeros among them: 4,300 zeros and a 1 is the
 /// option error Python's message words, not a table of one header row.

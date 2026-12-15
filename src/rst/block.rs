@@ -8465,6 +8465,7 @@ impl BlockParser {
                 vec![(100 / max_cols) as i64; max_cols]
             }
         };
+        let (cell_origin, cell_first) = self.csv_cells_origin(&input);
         // Cells -> entry nodes; short rows extend with empty cells.
         let mut make_row = |cells: &[String]| -> Vec<Node> {
             let mut entries = Vec::with_capacity(max_cols);
@@ -8476,17 +8477,12 @@ impl BlockParser {
                         // cell's machine starts at the first content line
                         // (`tables.py:310-311`, `states.py:1951-1952`).
                         let cell_source = u16::try_from(self.sources.len()).ok();
-                        entry.children = self.parse_detached(
-                            cell,
-                            input.content_lineno,
-                            input.span.source,
-                            "entry",
-                            false,
-                        );
+                        entry.children =
+                            self.parse_detached(cell, cell_first, cell_origin, "entry", false);
                         if let (Some(cell_source), Some(csv_source)) = (cell_source, csv_source) {
                             self.state
                                 .span_remaps
-                                .insert(cell_source, (csv_source, input.content_lineno));
+                                .insert(cell_source, (csv_source, cell_first));
                         }
                     }
                 }
@@ -8525,6 +8521,44 @@ impl BlockParser {
             }
         }
         self.finish_table(table, &input, (title, title_messages), current, out);
+    }
+
+    /// Where the messages of a csv-table's cells are located: the source and
+    /// the line each cell's nested parse starts from. Every cell's machine
+    /// starts at the directive's `content_offset` (`build_table`,
+    /// `tables.py:310-311`), and the reporter reads that absolute line back
+    /// through the top-level input (`get_source_and_line`,
+    /// `SP/docutils/statemachine.py:358-383`). With content, that is the
+    /// first content line, which the input holds as it is. A `:file:` table
+    /// has no content: its `content_offset` is the line after the
+    /// directive's block counted in the input, which under `rst_prolog` or
+    /// after an include is past the end of the input (docutils then gives
+    /// no source, and the message has the document's source and the
+    /// absolute line), or, with only an `rst_epilog` and the table at the
+    /// end, a line of the epilog. A directive the input does not hold (a
+    /// detached parse) keeps its own line.
+    fn csv_cells_origin(&self, input: &DirectiveInput<'_>) -> (u16, u32) {
+        let own = (input.span.source, input.content_lineno);
+        if !input.content.is_empty() {
+            return own;
+        }
+        let in_input = self
+            .input
+            .iter()
+            .any(|line| (line.source, line.lineno) == (input.span.source, input.lineno));
+        if !in_input {
+            return own;
+        }
+        let absolute = self
+            .abs_line_number(input.span.source, input.lineno)
+            .saturating_add(input.content_lineno.saturating_sub(input.lineno));
+        match absolute
+            .checked_sub(1)
+            .and_then(|offset| self.input.get(offset as usize))
+        {
+            Some(line) => (line.source, line.lineno),
+            None => (0, absolute),
+        }
     }
 
     /// Sphinx's `CSVTable` patch (`SP/sphinx/directives/patches.py:58-81`),
