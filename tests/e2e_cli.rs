@@ -9535,6 +9535,30 @@ fn a_byte_order_mark_opening_conf_py_is_dropped() {
     }
 }
 
+/// An item named `source_suffix` of a plain dict literal (`html_context`)
+/// is neither Sphinx's configuration nor the module's namespace: Sphinx
+/// 9.1.0 builds with exit 0 and an empty stream, and so does sphinx-ultra,
+/// which drops the statement with its notice outside the stream (scratch
+/// tfinal/fix1/item5/ctx_item_suffix.out).
+#[test]
+fn an_item_of_a_plain_dict_named_like_a_key_builds() {
+    let test = "tfinal-ctx-item-suffix";
+    let src = temp_source(
+        test,
+        &[
+            (
+                "conf.py",
+                "source_suffix = \".rst\"\nhtml_context = {\"display_github\": True}\n\
+                 html_context[\"source_suffix\"] = source_suffix\n",
+            ),
+            ("index.rst", "T\n=\n\ntext\n"),
+        ],
+    );
+    let (result, written) = warning_stream(&src, &out_dir(test), &[]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert_eq!(written, "");
+}
+
 /// The native subcommand takes no `-D`, so its configuration error for an
 /// `rst_epilog` the reader cannot evaluate names the sphinx-build form of
 /// the command, which takes it; the exit status stays 1, and the form it

@@ -1,6 +1,6 @@
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::config::BuildConfig;
@@ -34,7 +34,35 @@ pub struct PythonConfigParser {
     /// key, does not keep: `source_suffix`'s first key is data
     /// ([`crate::config::SourceSuffix`]).
     dict_key_orders: HashMap<String, Vec<String>>,
+    /// The names whose latest binding is a top-level dict literal this
+    /// reader evaluated, and no statement since has named
+    /// ([`Self::plain_dict_item`]).
+    plain_dicts: HashSet<String>,
+    /// The names a statement in a `def` or a `class` body has named: a
+    /// call may rebind them at any later point ([`Self::plain_dict_item`]).
+    rebindable: HashSet<String>,
+    /// Whether a statement has reached the module's namespace otherwise
+    /// than by name (`globals()`, `exec`, a star import, ...): no name is
+    /// then known to hold a plain dict ([`Self::plain_dict_item`]).
+    namespace_reached: bool,
 }
+
+/// The names a statement that reaches the module's namespace otherwise
+/// than by a name it binds holds ([`PythonConfigParser::plain_dict_item`]).
+const NAMESPACE_REACHES: [&str; 12] = [
+    "globals",
+    "vars",
+    "locals",
+    "exec",
+    "eval",
+    "compile",
+    "setattr",
+    "delattr",
+    "__dict__",
+    "__import__",
+    "modules",
+    "builtins",
+];
 
 /// An [`Unevaluable`] binding while the parse goes on.
 #[derive(Debug, Clone)]
@@ -473,7 +501,51 @@ impl PythonConfigParser {
             unevaluable: Vec::new(),
             literal_types: HashMap::new(),
             dict_key_orders: HashMap::new(),
+            plain_dicts: HashSet::new(),
+            rebindable: HashSet::new(),
+            namespace_reached: false,
         })
+    }
+
+    /// Whether `stmt`, at `indent` in `scopes`, assigns only items of a
+    /// plain dict, named like a key of [`MUST_EVALUATE`] or not, which
+    /// binds none of the keys however it names them: the statement is at
+    /// the module's top level, a plain assignment whose every target is an
+    /// item of one bare name, and the latest binding of that name this
+    /// reader holds is a dict literal it evaluated, which no statement
+    /// since has named ([`Self::plain_dicts`]). Such a dict is neither
+    /// Sphinx's configuration nor the module's namespace
+    /// (`html_context['source_suffix'] = source_suffix`; Sphinx 9.1.0 builds,
+    /// scratch tfinal/fix1/item5/ctx_item_suffix.out). Any other item named
+    /// like a key stays a binding no override replaces (ruling R10). Also
+    /// notes what `stmt` tells of the names: one it names is no longer
+    /// known to hold a plain dict, unless it is that statement's dict; one
+    /// a body names may be rebound by a call; a reach into the namespace
+    /// forgets every name.
+    fn plain_dict_item(&mut self, stmt: &str, indent: usize, scopes: &[Scope]) -> bool {
+        let words: HashSet<&str> = stmt
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .filter(|word| !word.is_empty())
+            .collect();
+        let star_import = imported_names(stmt).is_some() && stmt.contains('*');
+        if star_import || NAMESPACE_REACHES.iter().any(|word| words.contains(word)) {
+            self.namespace_reached = true;
+        }
+        if !scopes.is_empty() {
+            self.rebindable
+                .extend(words.iter().map(|word| word.to_string()));
+        }
+        let base = (indent == 0 && scopes.is_empty())
+            .then(|| dict_item_base(stmt))
+            .flatten()
+            .filter(|base| {
+                !self.namespace_reached
+                    && self.plain_dicts.contains(*base)
+                    && !self.rebindable.contains(*base)
+            });
+        self.plain_dicts
+            .retain(|name| Some(name.as_str()) == base || !words.contains(name.as_str()));
+        base.is_some()
     }
 
     /// Constructs dropped during the last parse (never silently discarded).
@@ -599,7 +671,12 @@ impl PythonConfigParser {
             // A change in place of a key's list or dict, read in the
             // scopes around the statement, before a header opens its own.
             let changed = in_place_changes(stmt, indent, &scopes);
-            let (mut found, others) = bindings(stmt, indent, &mut scopes);
+            // An item of a plain dict binds no key: it is dropped as any
+            // other item is.
+            let (mut found, others) = match self.plain_dict_item(stmt, indent, &scopes) {
+                true => (Vec::new(), true),
+                false => bindings(stmt, indent, &mut scopes),
+            };
             found.extend(changed);
             if !found.is_empty() {
                 for (key, binding) in found {
@@ -632,6 +709,9 @@ impl PythonConfigParser {
                     // `t19b1/specs/generic_*`).
                     Ok(_) if !binds_module_name(&scopes, name) => {}
                     Ok((value, type_name)) => {
+                        if type_name == "dict" && indent == 0 && scopes.is_empty() {
+                            self.plain_dicts.insert(name.to_string());
+                        }
                         match python_dict_key_order(value_src).filter(|_| value.is_object()) {
                             Some(order) => self.dict_key_orders.insert(name.to_string(), order),
                             None => self.dict_key_orders.remove(name),
@@ -2821,6 +2901,44 @@ fn walrus_targets(stmt: &str) -> Vec<&str> {
         i += 1;
     }
     names
+}
+
+/// The one bare name `stmt` assigns items of, when it is a plain
+/// assignment whose every target is an item of that name
+/// (`name['key'] = value`, `name['a'] = name['b'] = value`) and that binds
+/// nothing else: no assignment expression, no `setattr` call
+/// ([`PythonConfigParser::plain_dict_item`]).
+fn dict_item_base(stmt: &str) -> Option<&str> {
+    if compound_header(stmt).is_some()
+        || keyword_rest(stmt, "del").is_some()
+        || imported_names(stmt).is_some()
+        || !walrus_targets(stmt).is_empty()
+        || !setattr_keys(stmt).is_empty()
+    {
+        return None;
+    }
+    let assignment = assignment(stmt);
+    if assignment.augmented.is_some() {
+        return None;
+    }
+    let mut base = None;
+    for target in &assignment.targets {
+        let bound = target_bindings(target);
+        let [(name, _)] = bound.items[..] else {
+            return None;
+        };
+        let bare = !name.is_empty()
+            && !name.starts_with(|c: char| c.is_ascii_digit())
+            && name.chars().all(|c| c.is_alphanumeric() || c == '_');
+        if !bare || !bound.names.is_empty() || !bound.attributes.is_empty() {
+            return None;
+        }
+        if base.is_some_and(|base| base != name) {
+            return None;
+        }
+        base = Some(name);
+    }
+    base
 }
 
 /// Whether `byte` can be part of an identifier (any non-ASCII byte is taken
@@ -6123,6 +6241,117 @@ e = 'esc\n'
                     );
                 }
             }
+        }
+    }
+
+    /// An item named like a key of a plain dict binds no key: at the
+    /// module's top level, a plain assignment whose targets are items of
+    /// one bare name whose latest binding is a dict literal this reader
+    /// evaluated, which no statement since has named (Sphinx 9.1.0 builds
+    /// `html_context['source_suffix'] = source_suffix` with exit 0, scratch
+    /// tfinal/fix1/item5/ctx_item_suffix.out). Every other shape stays a
+    /// binding no override replaces (ruling R10): fail closed.
+    #[test]
+    fn an_item_of_a_plain_dict_binds_no_key() {
+        const ITEM: &str = "an assignment to an item of that name";
+        let exempt = [
+            "source_suffix = '.rst'\nhtml_context = {'a': 1}\n\
+             html_context['source_suffix'] = source_suffix\n",
+            "d = {}\nd['a'] = 1\nd['rst_prolog'] = d['rst_epilog'] = 'x'\n",
+        ];
+        for content in exempt {
+            let p = parse(content);
+            assert!(p.unevaluable_bindings().is_empty(), "{content}");
+        }
+        // An attribute and a `setattr` call keep their own reasons.
+        let attribute = parse("d = {}\nd.rst_prolog = 'x'\nsetattr(d, 'rst_epilog', 'x')\n");
+        let reasons: Vec<(&str, &str)> = attribute
+            .unevaluable_bindings()
+            .into_iter()
+            .map(|binding| (binding.key, binding.reason.as_str()))
+            .collect();
+        assert_eq!(
+            reasons,
+            [
+                ("rst_prolog", "an assignment to an attribute of that name"),
+                ("rst_epilog", "a setattr call with that name"),
+            ]
+        );
+        let fatal: [(&str, &str, usize); 14] = [
+            (
+                "a name a statement since names otherwise",
+                "d = {}\nd.update({'b': 2})\nd['rst_prolog'] = 'x'\n",
+                3,
+            ),
+            ("a call as the base", "d = {}\nf()['rst_prolog'] = 'x'\n", 2),
+            (
+                "an attribute as the base",
+                "d = {}\nd.x['rst_prolog'] = 'x'\n",
+                2,
+            ),
+            ("a name never bound", "d['rst_prolog'] = 'x'\n", 1),
+            (
+                "a name bound to a list",
+                "d = [1]\nd['rst_prolog'] = 'x'\n",
+                2,
+            ),
+            (
+                "a name rebound to a call",
+                "d = {}\nd = f()\nd['rst_prolog'] = 'x'\n",
+                3,
+            ),
+            (
+                "a name rebound by a for",
+                "d = {}\nfor d in x: pass\nd['rst_prolog'] = 'x'\n",
+                3,
+            ),
+            (
+                "a name rebound by an import",
+                "d = {}\nimport m as d\nd['rst_prolog'] = 'x'\n",
+                3,
+            ),
+            (
+                "a dict in a block",
+                "if x:\n    d = {}\nd['rst_prolog'] = 'x'\n",
+                3,
+            ),
+            (
+                "an item in a block",
+                "d = {}\nif x:\n    d['rst_prolog'] = 'x'\n",
+                3,
+            ),
+            (
+                "an item in a function",
+                "d = {}\ndef f():\n    d['rst_prolog'] = 'x'\n",
+                3,
+            ),
+            (
+                "a name a function may rebind",
+                "def f():\n    global d\n    d = g()\nd = {}\nf()\nd['rst_prolog'] = 'x'\n",
+                6,
+            ),
+            (
+                "a reach into the namespace",
+                "d = {}\nglobals()['d'] = g\nd['rst_prolog'] = 'x'\n",
+                3,
+            ),
+            (
+                "a star import",
+                "d = {}\nfrom m import *\nd['rst_prolog'] = 'x'\n",
+                3,
+            ),
+        ];
+        for (name, content, line) in fatal {
+            let p = parse(content);
+            let bindings: Vec<(&str, usize, &str, bool)> = p
+                .unevaluable_bindings()
+                .into_iter()
+                .map(|binding| {
+                    let (key, line) = (binding.key, binding.line);
+                    (key, line, binding.reason.as_str(), binding.overridable)
+                })
+                .collect();
+            assert_eq!(bindings, [("rst_prolog", line, ITEM, false)], "{name}");
         }
     }
 
