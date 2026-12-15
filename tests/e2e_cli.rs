@@ -3229,6 +3229,66 @@ fn sphinx_build_doctreedir_flag() {
     );
 }
 
+/// With `-d DIR` the directory is the user's, where Sphinx only ever adds
+/// files: a foreign file and a foreign directory survive the first build,
+/// `-E` and a configuration change, while the cache's own stale entries
+/// (a doctree, a document entry) are still emptied by the last two
+/// (Sphinx 9.1.0 keeps the foreign entries through the same sequence:
+/// scratch tfinal/fix1/item7/d_foreign.out).
+#[test]
+fn a_doctree_dir_keeps_the_entries_the_cache_did_not_write() {
+    let test = "tfinal-d-foreign";
+    let src = temp_source(test, &[("index.rst", "Index\n=====\n\nText.\n")]);
+    let sandbox = out_dir(test);
+    let shared = sandbox.join("shared");
+    let out = sandbox.join("out");
+    std::fs::create_dir_all(shared.join("keepme")).unwrap();
+    std::fs::write(shared.join("notes.txt"), "precious\n").unwrap();
+    std::fs::write(shared.join("keepme").join("data.bin"), "x\n").unwrap();
+    let stale_doctree = shared.join("doctrees").join("stale.doctree");
+    let stale_entry = shared.join(format!("{}.json", "0".repeat(64)));
+    let plant = || {
+        std::fs::create_dir_all(stale_doctree.parent().unwrap()).unwrap();
+        std::fs::write(&stale_doctree, "stale").unwrap();
+        std::fs::write(&stale_entry, "{}").unwrap();
+    };
+    let build = |extra: &[&str]| {
+        let mut args = vec![
+            src.to_str().unwrap(),
+            out.to_str().unwrap(),
+            "-q",
+            "-d",
+            shared.to_str().unwrap(),
+        ];
+        args.extend_from_slice(extra);
+        let result = sphinx_build(&args);
+        assert!(result.status.success(), "{extra:?}: {}", stderr_of(&result));
+    };
+    let foreign_survives = |step: &str| {
+        assert_eq!(
+            std::fs::read_to_string(shared.join("notes.txt")).unwrap(),
+            "precious\n",
+            "{step}"
+        );
+        assert!(shared.join("keepme").join("data.bin").is_file(), "{step}");
+    };
+    build(&[]);
+    foreign_survives("first build");
+    assert!(shared.join(".config-fingerprint").is_file());
+    plant();
+    build(&["-E"]);
+    foreign_survives("-E");
+    assert!(!stale_doctree.exists() && !stale_entry.exists(), "-E");
+    plant();
+    std::fs::write(src.join("conf.py"), "project = 'q'\n").unwrap();
+    build(&[]);
+    foreign_survives("configuration change");
+    assert!(
+        !stale_doctree.exists() && !stale_entry.exists(),
+        "configuration change"
+    );
+}
+
 #[test]
 fn sphinx_build_incremental_by_default_and_fresh_env() {
     let sandbox = out_dir("sb-incremental");

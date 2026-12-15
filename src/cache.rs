@@ -24,8 +24,33 @@ use crate::error::BuildError;
 /// `intersphinx_cache_limit` (`_load.py:264-280`).
 const KEPT_ACROSS_CLEARS: [&str; 1] = [crate::intersphinx::CACHE_DIR_NAME];
 
-/// Empty `dir` of everything but [`KEPT_ACROSS_CLEARS`], creating it when
-/// it is missing.
+/// Whether `name` is an entry the cache writes in its directory, which it
+/// may delete: the doctrees (`doctrees/`, `SphinxBuilder::doctree_path`),
+/// the environment (`env.bin`, [`crate::env::ENV_FILENAME`]), the
+/// configuration's claim (`.config-fingerprint`) and a document's entry
+/// (`<blake3 hex>.json`, [`BuildCache::get_cache_file_path`]). With `-d` the
+/// directory is the user's, where Sphinx only ever adds files: every
+/// other entry stays.
+fn is_cache_entry(name: &std::ffi::OsStr) -> bool {
+    let Some(name) = name.to_str() else {
+        return false;
+    };
+    if matches!(
+        name,
+        "doctrees" | crate::env::ENV_FILENAME | ".config-fingerprint"
+    ) {
+        return true;
+    }
+    name.strip_suffix(".json").is_some_and(|hash| {
+        hash.len() == 64
+            && hash
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    })
+}
+
+/// Empty `dir` of the entries the cache writes ([`is_cache_entry`]), all
+/// but [`KEPT_ACROSS_CLEARS`], creating it when it is missing.
 fn empty_keeping_inventories(dir: &Path) -> Result<()> {
     if dir.is_dir() {
         for entry in std::fs::read_dir(dir)? {
@@ -33,6 +58,7 @@ fn empty_keeping_inventories(dir: &Path) -> Result<()> {
             if KEPT_ACROSS_CLEARS
                 .iter()
                 .any(|kept| entry.file_name() == *kept)
+                || !is_cache_entry(&entry.file_name())
             {
                 continue;
             }
@@ -711,6 +737,31 @@ mod tests {
     /// empty the cache directory of everything else, documents and
     /// doctrees, and keep `__intersphinx_cache__` with its files and their
     /// mtimes, which the next build reads before it would fetch.
+    /// The entries the cache writes, and nothing else, are its to delete.
+    #[test]
+    fn only_the_cache_s_own_entries_are_deleted() {
+        let hash = "0123456789abcdef".repeat(4);
+        for name in [
+            "doctrees",
+            "env.bin",
+            ".config-fingerprint",
+            format!("{hash}.json").as_str(),
+        ] {
+            assert!(is_cache_entry(std::ffi::OsStr::new(name)), "{name}");
+        }
+        for name in [
+            "notes.txt",
+            "keepme",
+            crate::intersphinx::CACHE_DIR_NAME,
+            "environment.pickle",
+            format!("{}.json", hash.to_uppercase()).as_str(),
+            format!("{}.json", &hash[1..]).as_str(),
+            "x.json",
+        ] {
+            assert!(!is_cache_entry(std::ffi::OsStr::new(name)), "{name}");
+        }
+    }
+
     #[test]
     fn the_inventory_cache_survives_a_configuration_change_and_a_fresh_environment() {
         let tmp = TempDir::new().unwrap();
