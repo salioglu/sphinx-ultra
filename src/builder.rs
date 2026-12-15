@@ -308,6 +308,12 @@ pub struct SphinxBuilder {
     /// Whether discovery excludes exactly what Sphinx's does
     /// ([`Self::discover_as_sphinx`]), without [`NATIVE_EXCLUDE_PATHS`].
     sphinx_discovery: bool,
+    /// Whether Sphinx's environment is fresh for this build (Sphinx's
+    /// `app._fresh_env_used`): no environment could be loaded from the
+    /// cache directory when the builder was made ([`Self::new`]), or `-E`
+    /// ([`Self::fresh_env`]) or a clean ([`Self::clean`]) discarded it. A
+    /// fresh environment discovers twice ([`Self::build`]).
+    fresh_env_used: bool,
 }
 
 /// [`BuildConfig`] fields deliberately kept *out* of the cache fingerprint.
@@ -643,6 +649,66 @@ fn md5_hex(input: &str) -> String {
     format!("{:x}", Md5::digest(input.as_bytes()))
 }
 
+/// What one discovery found ([`SphinxBuilder::discover`]): the documents,
+/// sorted, and the records Sphinx logs as it finds them.
+struct Discovery {
+    files: Vec<PathBuf>,
+    records: Vec<DiscoveryRecord>,
+}
+
+/// A record of Sphinx's `Project.discover` (`SP/sphinx/project.py:59-91`).
+enum DiscoveryRecord {
+    /// `multiple files found for the document`, rendered.
+    Collision(BuildWarning),
+}
+
+/// Which of Sphinx's discoveries logs a [`Discovery`]'s records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DiscoveryPass {
+    /// A fresh environment's, while Sphinx sets its application up.
+    Setup,
+    /// `Builder.read()`'s, after the [`Self::Setup`] one when
+    /// `after_setup`.
+    Read { after_setup: bool },
+}
+
+/// The `TypeError` Python raises for `find_files`' `exclude_patterns +
+/// templates_path + builder.get_asset_paths()`
+/// (`SP/sphinx/environment/__init__.py:490-495`), each operand named by
+/// its Python type; the asset paths are a list. `None` for two lists.
+///
+/// Probes: Sphinx 9.1.0 over every pair of `NoneType`, `bool`, `int`,
+/// `float`, `str`, `bytes`, `list`, `tuple` and `dict` (S/t19b6/out/matrix/).
+fn find_files_concatenation_error(exclude: &str, templates: &str) -> Option<String> {
+    python_add(exclude, templates)
+        .and_then(|sum| python_add(sum, "list"))
+        .err()
+}
+
+/// The type of Python's `left + right` for operands of the types named,
+/// or the `TypeError` message it raises: a sequence joins only its own
+/// type (`list_concat`, `tuple_concat`, `unicode_concatenate`, `bytes_concat`
+/// name the other operand), numbers add, and anything else has no `+`.
+fn python_add<'a>(left: &'a str, right: &'a str) -> Result<&'a str, String> {
+    let numeric = |type_name: &str| matches!(type_name, "bool" | "int" | "float");
+    match left {
+        "list" | "tuple" | "str" if right == left => Ok(left),
+        "list" | "tuple" | "str" => Err(format!(
+            "can only concatenate {left} (not \"{right}\") to {left}"
+        )),
+        "bytes" if right == "bytes" => Ok(left),
+        "bytes" => Err(format!("can't concat {right} to bytes")),
+        _ if numeric(left) && numeric(right) => Ok(if left == "float" || right == "float" {
+            "float"
+        } else {
+            "int"
+        }),
+        _ => Err(format!(
+            "unsupported operand type(s) for +: '{left}' and '{right}'"
+        )),
+    }
+}
+
 impl SphinxBuilder {
     pub fn new(mut config: BuildConfig, source_dir: PathBuf, output_dir: PathBuf) -> Result<Self> {
         // The intersphinx extension's `config-inited` step, for a caller
@@ -650,10 +716,11 @@ impl SphinxBuilder {
         // Sphinx logs for a rejected mapping, and running it again changes
         // nothing.
         config.init_intersphinx_mapping()?;
-        // A `conf.py` prolog or epilog this crate could not evaluate, which
-        // no override replaced, for a caller that has not checked: the CLI
-        // has, once its `-D` overrides were in. The same for a
-        // `source_suffix` Sphinx stops at as its configuration is set up.
+        // A `conf.py` prolog, epilog or `source_suffix` this crate could not
+        // evaluate, which no override replaced, for a caller that has not
+        // checked: the CLI has, once its `-D` overrides were in. The same
+        // for a `source_suffix` Sphinx stops at as its configuration is set
+        // up.
         config.check_evaluated()?;
         config.check_source_suffix()?;
         if let Some(crash) = config.source_suffix_config_crash() {
@@ -669,6 +736,14 @@ impl SphinxBuilder {
         // the two purely operational flags in `BuildConfig` are excluded —
         // see [`config_fingerprint`].
         let config_fingerprint = config_fingerprint(&config)?;
+        // Whether Sphinx's environment would be fresh, decided as Sphinx
+        // decides it and before the fingerprint wipe below: fresh when
+        // there is no environment to load, or it cannot be loaded or has
+        // another version (`_init_env`, `_load_existing_env`,
+        // `SP/sphinx/application.py:388-410`). A configuration change is
+        // not fresh: Sphinx loads its pickle and marks it `CONFIG_CHANGED`.
+        let loaded = BuildEnvironment::load(&cache_dir);
+        let fresh_env_used = loaded.is_none();
         let cache = BuildCache::new(
             cache_dir,
             config.max_cache_size_mb,
@@ -676,11 +751,14 @@ impl SphinxBuilder {
             &config_fingerprint,
         )?;
 
-        // Reuse whatever environment survived the fingerprint-wipe check
-        // above (BuildCache::new already discarded it if the config
-        // changed); a first build or an incompatible/corrupt env.bin both
-        // fall back to a fresh, empty environment.
-        let env = BuildEnvironment::load(cache.cache_dir()).unwrap_or_default();
+        // Reuse the environment unless the fingerprint-wipe check above
+        // discarded it (BuildCache::new empties the directory when the
+        // config changed); a first build or an incompatible/corrupt
+        // env.bin both fall back to a fresh, empty environment.
+        let env = match loaded {
+            Some(env) if !cache.config_changed() => env,
+            _ => BuildEnvironment::default(),
+        };
 
         // Canonicalize source_dir so it matches the canonicalized absolute paths
         // returned by matching::get_matching_files; without this, relative
@@ -738,6 +816,7 @@ impl SphinxBuilder {
             reparsed: std::sync::atomic::AtomicUsize::new(0),
             require_root_document: false,
             sphinx_discovery: false,
+            fresh_env_used,
         })
     }
 
@@ -811,8 +890,8 @@ impl SphinxBuilder {
         for message in outcome.infos {
             info!("{message}");
         }
-        // The stream's first records: Sphinx loads the inventories at
-        // `builder-inited`, before `build()` discovers a single document.
+        // Sphinx loads the inventories at `builder-inited`: after a fresh
+        // environment's first discovery, before `Builder.read()`'s.
         let mut sink = DiagnosticSink::default();
         for message in outcome.warnings {
             // Sphinx logs these without a location and without a type, so
@@ -878,6 +957,7 @@ impl SphinxBuilder {
     pub fn fresh_env(&mut self) -> Result<()> {
         self.cache.clear()?;
         self.env = BuildEnvironment::default();
+        self.fresh_env_used = true;
         Ok(())
     }
 
@@ -931,6 +1011,7 @@ impl SphinxBuilder {
         // nor the environment that was loaded from it.
         self.cache.clear()?;
         self.env = BuildEnvironment::default();
+        self.fresh_env_used = true;
         Ok(())
     }
 
@@ -957,8 +1038,9 @@ impl SphinxBuilder {
     /// document for the read and resolve phases — and the build flushes
     /// the sinks in the order Sphinx emits their records (`Builder.build`,
     /// `builders/__init__.py:389-466`; `read`, `:469-590`; `write`,
-    /// `:705-778`): intersphinx's inventory loading at builder init,
-    /// discovery, the `contents` fallback (`env-get-outdated`,
+    /// `:705-778`): a fresh environment's first discovery, intersphinx's
+    /// inventory loading at builder init, discovery (a fresh environment's
+    /// second), the `contents` fallback (`env-get-outdated`,
     /// [`Self::check_master_doc`]), the read sinks in sorted docname
     /// order, numbering (`env-get-updated`, which `check_dependents` runs
     /// before `check_consistency`), consistency, the resolve sinks in
@@ -971,19 +1053,36 @@ impl SphinxBuilder {
         // Ensure output directory exists
         tokio::fs::create_dir_all(&self.output_dir).await?;
 
-        // A `source_suffix` item that is no string crashes Sphinx's first
-        // discovery, which it runs while it sets its application up, before
-        // `builder-inited` loads the inventories (decision 13).
-        if let Some(crash) = self.config.source_suffix_discovery_crash() {
+        // Sphinx's application set-up (`Sphinx.__init__`,
+        // `SP/sphinx/application.py:331-340`): a fresh environment
+        // discovers its documents (`_post_init_env`, `:412-416`) before the
+        // builder's `init()` and `builder-inited` (`_init_builder`,
+        // `:428-430`), where intersphinx loads its inventories. Its crash
+        // ([`Self::discovery_crash`]) and its records come first.
+        let setup = if self.fresh_env_used {
+            let discovery = self.discover()?;
+            self.flush(self.discovery_records(&discovery, DiscoveryPass::Setup));
+            Some(discovery)
+        } else {
+            None
+        };
+        if let Some(crash) = self.builder_init_crash() {
             return Err(crash.into());
         }
-
         self.load_intersphinx_inventories()?;
 
-        // Discover all source files
-        let mut discovery = DiagnosticSink::default();
-        let source_files = self.discover_source_files(&mut discovery).await?;
-        self.flush(discovery);
+        // `Builder.read()` discovers again, after `builder-inited`, on every
+        // build (`SP/sphinx/builders/__init__.py:477`): a loaded
+        // environment's first discovery, with its crash and all its
+        // records; a fresh one's second, over the same files, with the
+        // records Sphinx logs again ([`DiscoveryPass::Read`]).
+        let after_setup = setup.is_some();
+        let discovery = match setup {
+            Some(discovery) => discovery,
+            None => self.discover()?,
+        };
+        self.flush(self.discovery_records(&discovery, DiscoveryPass::Read { after_setup }));
+        let source_files = discovery.files;
         info!("Discovered {} source files", source_files.len());
         self.check_master_doc(&source_files)?;
         self.check_source_filetypes(&source_files)?;
@@ -1252,21 +1351,128 @@ impl SphinxBuilder {
         patterns
     }
 
-    async fn discover_source_files(&self, sink: &mut DiagnosticSink) -> Result<Vec<PathBuf>> {
+    /// One of Sphinx's discoveries, `env.find_files` (`SP/sphinx/
+    /// environment/__init__.py:485-500`): the crash it raises
+    /// ([`Self::discovery_crash`]), or the documents it finds and the
+    /// records it logs ([`Self::discover_source_files`]).
+    fn discover(&self) -> Result<Discovery> {
+        if let Some(crash) = self.discovery_crash() {
+            return Err(crash.into());
+        }
+        self.discover_source_files()
+    }
+
+    /// The crash Sphinx's discovery raises (decision 13), in the order it
+    /// meets them:
+    ///
+    /// - `find_files` concatenates `exclude_patterns + templates_path +
+    ///   builder.get_asset_paths()` (`SP/sphinx/environment/__init__.py:
+    ///   490-495`), the last a list (the HTML builder's validators made
+    ///   `html_extra_path` and `html_static_path` lists), so any other type
+    ///   but two lists raises Python's `TypeError`
+    ///   ([`find_files_concatenation_error`], under the literal types
+    ///   [`BuildConfig::discovery_types`] carries);
+    /// - `get_matching_files` iterates `include_patterns`, which raises for
+    ///   a type that cannot be iterated, and takes `len()` of each item of
+    ///   a `bytes` (an `int`) ([`Self::include_patterns_error`]);
+    /// - `path2doc` tests each file name against the suffixes
+    ///   ([`BuildConfig::source_suffix_discovery_crash`]).
+    fn discovery_crash(&self) -> Option<SphinxCrash> {
+        let type_of = |key: &str| {
+            self.config
+                .discovery_types
+                .get(key)
+                .copied()
+                .unwrap_or("list")
+        };
+        if let Some(message) =
+            find_files_concatenation_error(type_of("exclude_patterns"), type_of("templates_path"))
+        {
+            return Some(SphinxCrash::python(
+                "TypeError",
+                message,
+                crate::rst::LogLocation::None,
+            ));
+        }
+        if let Some(message) = self.include_patterns_error() {
+            return Some(SphinxCrash::python(
+                "TypeError",
+                message,
+                crate::rst::LogLocation::None,
+            ));
+        }
+        self.config.source_suffix_discovery_crash()
+    }
+
+    /// The `TypeError` `compile_matchers(include_patterns)` raises
+    /// (`SP/sphinx/util/matching.py:63-66`) for the literal type of a
+    /// `conf.py` `include_patterns`: Python cannot iterate a `None` or a
+    /// number, and a `bytes` yields `int`s, whose `len()`
+    /// `_translate_pattern` takes. An empty `bytes` yields nothing.
+    fn include_patterns_error(&self) -> Option<String> {
+        match self.config.discovery_types.get("include_patterns").copied() {
+            Some(type_name @ ("NoneType" | "bool" | "int" | "float")) => {
+                Some(format!("'{type_name}' object is not iterable"))
+            }
+            Some("bytes") if !self.conf_literal_is_empty("include_patterns") => {
+                Some("object of type 'int' has no len()".to_string())
+            }
+            _ => None,
+        }
+    }
+
+    /// The crash the HTML builder's `init()` raises before `builder-inited`
+    /// (decision 13), as `BuiltinTemplateLoader.init` reads
+    /// `templates_path` (`SP/sphinx/jinja2glue.py:186-190`): `len()` of a
+    /// `None` or a number, and `confdir / item` for an item of a `bytes`
+    /// (an `int`). A fresh environment's discovery crashes before it on
+    /// every such type ([`find_files_concatenation_error`]), so only a
+    /// build that loads its environment meets it.
+    fn builder_init_crash(&self) -> Option<SphinxCrash> {
+        let message = match self.config.discovery_types.get("templates_path").copied() {
+            Some(type_name @ ("NoneType" | "bool" | "int" | "float")) => {
+                format!("object of type '{type_name}' has no len()")
+            }
+            Some("bytes") if !self.conf_literal_is_empty("templates_path") => {
+                "unsupported operand type(s) for /: '_StrPath' and 'int'".to_string()
+            }
+            _ => return None,
+        };
+        Some(SphinxCrash::python(
+            "TypeError",
+            message,
+            crate::rst::LogLocation::None,
+        ))
+    }
+
+    /// Whether `conf.py` gave `key` an empty string literal (a `bytes`
+    /// literal's value is read as one).
+    fn conf_literal_is_empty(&self, key: &str) -> bool {
+        self.config
+            .conf_values
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(str::is_empty)
+    }
+
+    /// The walk of one discovery: `Project.discover` over
+    /// `get_matching_files` (`SP/sphinx/project.py:59-91`).
+    fn discover_source_files(&self) -> Result<Discovery> {
         // Use pattern-based file discovery like Sphinx
         let include_patterns = &self.config.include_patterns;
         let exclude_patterns = self.discovery_excludes();
 
-        match matching::get_matching_files(&self.source_dir, include_patterns, &exclude_patterns) {
+        let files = match matching::get_matching_files(
+            &self.source_dir,
+            include_patterns,
+            &exclude_patterns,
+        ) {
             // Sphinx's Project.discover keeps only files with a configured
             // source suffix, regardless of include_patterns
-            Ok(files) => Ok(self.dedup_by_docname(
-                files
-                    .into_iter()
-                    .filter(|path| self.is_source_file(path))
-                    .collect(),
-                sink,
-            )),
+            Ok(files) => files
+                .into_iter()
+                .filter(|path| self.is_source_file(path))
+                .collect(),
             Err(e) => {
                 log::warn!(
                     "Pattern matching failed, falling back to simple discovery: {}",
@@ -1275,9 +1481,28 @@ impl SphinxBuilder {
                 // Fallback to old method if pattern matching fails
                 let mut files = Vec::new();
                 self.discover_files_sync(&self.source_dir, &mut files)?;
-                Ok(self.dedup_by_docname(files, sink))
+                files
+            }
+        };
+        let (files, records) = self.dedup_by_docname(files);
+        Ok(Discovery { files, records })
+    }
+
+    /// The records of `discovery` that `pass` logs, in a sink. Sphinx logs
+    /// `multiple files found` with `once=True`, so a fresh environment's
+    /// second discovery logs it no more.
+    fn discovery_records(&self, discovery: &Discovery, pass: DiscoveryPass) -> DiagnosticSink {
+        let mut sink = DiagnosticSink::default();
+        for record in &discovery.records {
+            match record {
+                DiscoveryRecord::Collision(warning) => {
+                    if pass != (DiscoveryPass::Read { after_setup: true }) {
+                        sink.push_next(warning.clone());
+                    }
+                }
             }
         }
+        sink
     }
 
     /// Sphinx's `Project.discover` collision handling
@@ -1304,7 +1529,8 @@ impl SphinxBuilder {
     /// comes out in filesystem order), and the kept path is rendered as a
     /// plain Python string repr (Sphinx's `%r` hits `_StrPath.__repr__` and
     /// prints `_StrPath('/path')`).
-    fn dedup_by_docname(&self, files: Vec<PathBuf>, sink: &mut DiagnosticSink) -> Vec<PathBuf> {
+    fn dedup_by_docname(&self, files: Vec<PathBuf>) -> (Vec<PathBuf>, Vec<DiscoveryRecord>) {
+        let mut records = Vec::new();
         let mut by_docname: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
         for path in &files {
             by_docname
@@ -1328,7 +1554,7 @@ impl SphinxBuilder {
                         .to_string()
                 })
                 .collect();
-            sink.push_next(BuildWarning::new(
+            records.push(DiscoveryRecord::Collision(BuildWarning::new(
                 // Logged with no `location`, so it prints bare.
                 PathBuf::new(),
                 None,
@@ -1338,18 +1564,19 @@ impl SphinxBuilder {
                     py_repr_str(&candidates[0].display().to_string()),
                 ),
                 WarningType::Other,
-            ));
+            )));
             dropped.extend(candidates.into_iter().skip(1));
         }
 
         if dropped.is_empty() {
-            return files;
+            return (files, records);
         }
         // Discovery order is otherwise preserved: only the losers go.
-        files
+        let files = files
             .into_iter()
             .filter(|path| !dropped.contains(path))
-            .collect()
+            .collect();
+        (files, records)
     }
 
     /// Fallback file discovery for when pattern matching fails
@@ -2715,6 +2942,390 @@ mod tests {
         )
         .unwrap();
         std::fs::write(source_dir.join("a.rst"), "A\n=\n\nBody.\n").unwrap();
+    }
+
+    /// `find_files`' concatenation raises Python's `TypeError` for every
+    /// pair of literal types but two lists.
+    //
+    // oracle: Sphinx 9.1.0, `exclude_patterns` and `templates_path` of each
+    //   pair of types, a fresh build (S/t19b6/specs/m_*.json,
+    //   S/t19b6/out/matrix/m_*.out).
+    #[test]
+    fn find_files_concatenation_follows_python() {
+        let rows: [(&str, &str, Option<&str>); 81] = [
+            (
+                "NoneType",
+                "NoneType",
+                Some("unsupported operand type(s) for +: 'NoneType' and 'NoneType'"),
+            ),
+            (
+                "NoneType",
+                "bool",
+                Some("unsupported operand type(s) for +: 'NoneType' and 'bool'"),
+            ),
+            (
+                "NoneType",
+                "bytes",
+                Some("unsupported operand type(s) for +: 'NoneType' and 'bytes'"),
+            ),
+            (
+                "NoneType",
+                "dict",
+                Some("unsupported operand type(s) for +: 'NoneType' and 'dict'"),
+            ),
+            (
+                "NoneType",
+                "float",
+                Some("unsupported operand type(s) for +: 'NoneType' and 'float'"),
+            ),
+            (
+                "NoneType",
+                "int",
+                Some("unsupported operand type(s) for +: 'NoneType' and 'int'"),
+            ),
+            (
+                "NoneType",
+                "list",
+                Some("unsupported operand type(s) for +: 'NoneType' and 'list'"),
+            ),
+            (
+                "NoneType",
+                "str",
+                Some("unsupported operand type(s) for +: 'NoneType' and 'str'"),
+            ),
+            (
+                "NoneType",
+                "tuple",
+                Some("unsupported operand type(s) for +: 'NoneType' and 'tuple'"),
+            ),
+            (
+                "bool",
+                "NoneType",
+                Some("unsupported operand type(s) for +: 'bool' and 'NoneType'"),
+            ),
+            (
+                "bool",
+                "bool",
+                Some("unsupported operand type(s) for +: 'int' and 'list'"),
+            ),
+            (
+                "bool",
+                "bytes",
+                Some("unsupported operand type(s) for +: 'bool' and 'bytes'"),
+            ),
+            (
+                "bool",
+                "dict",
+                Some("unsupported operand type(s) for +: 'bool' and 'dict'"),
+            ),
+            (
+                "bool",
+                "float",
+                Some("unsupported operand type(s) for +: 'float' and 'list'"),
+            ),
+            (
+                "bool",
+                "int",
+                Some("unsupported operand type(s) for +: 'int' and 'list'"),
+            ),
+            (
+                "bool",
+                "list",
+                Some("unsupported operand type(s) for +: 'bool' and 'list'"),
+            ),
+            (
+                "bool",
+                "str",
+                Some("unsupported operand type(s) for +: 'bool' and 'str'"),
+            ),
+            (
+                "bool",
+                "tuple",
+                Some("unsupported operand type(s) for +: 'bool' and 'tuple'"),
+            ),
+            ("bytes", "NoneType", Some("can't concat NoneType to bytes")),
+            ("bytes", "bool", Some("can't concat bool to bytes")),
+            ("bytes", "bytes", Some("can't concat list to bytes")),
+            ("bytes", "dict", Some("can't concat dict to bytes")),
+            ("bytes", "float", Some("can't concat float to bytes")),
+            ("bytes", "int", Some("can't concat int to bytes")),
+            ("bytes", "list", Some("can't concat list to bytes")),
+            ("bytes", "str", Some("can't concat str to bytes")),
+            ("bytes", "tuple", Some("can't concat tuple to bytes")),
+            (
+                "dict",
+                "NoneType",
+                Some("unsupported operand type(s) for +: 'dict' and 'NoneType'"),
+            ),
+            (
+                "dict",
+                "bool",
+                Some("unsupported operand type(s) for +: 'dict' and 'bool'"),
+            ),
+            (
+                "dict",
+                "bytes",
+                Some("unsupported operand type(s) for +: 'dict' and 'bytes'"),
+            ),
+            (
+                "dict",
+                "dict",
+                Some("unsupported operand type(s) for +: 'dict' and 'dict'"),
+            ),
+            (
+                "dict",
+                "float",
+                Some("unsupported operand type(s) for +: 'dict' and 'float'"),
+            ),
+            (
+                "dict",
+                "int",
+                Some("unsupported operand type(s) for +: 'dict' and 'int'"),
+            ),
+            (
+                "dict",
+                "list",
+                Some("unsupported operand type(s) for +: 'dict' and 'list'"),
+            ),
+            (
+                "dict",
+                "str",
+                Some("unsupported operand type(s) for +: 'dict' and 'str'"),
+            ),
+            (
+                "dict",
+                "tuple",
+                Some("unsupported operand type(s) for +: 'dict' and 'tuple'"),
+            ),
+            (
+                "float",
+                "NoneType",
+                Some("unsupported operand type(s) for +: 'float' and 'NoneType'"),
+            ),
+            (
+                "float",
+                "bool",
+                Some("unsupported operand type(s) for +: 'float' and 'list'"),
+            ),
+            (
+                "float",
+                "bytes",
+                Some("unsupported operand type(s) for +: 'float' and 'bytes'"),
+            ),
+            (
+                "float",
+                "dict",
+                Some("unsupported operand type(s) for +: 'float' and 'dict'"),
+            ),
+            (
+                "float",
+                "float",
+                Some("unsupported operand type(s) for +: 'float' and 'list'"),
+            ),
+            (
+                "float",
+                "int",
+                Some("unsupported operand type(s) for +: 'float' and 'list'"),
+            ),
+            (
+                "float",
+                "list",
+                Some("unsupported operand type(s) for +: 'float' and 'list'"),
+            ),
+            (
+                "float",
+                "str",
+                Some("unsupported operand type(s) for +: 'float' and 'str'"),
+            ),
+            (
+                "float",
+                "tuple",
+                Some("unsupported operand type(s) for +: 'float' and 'tuple'"),
+            ),
+            (
+                "int",
+                "NoneType",
+                Some("unsupported operand type(s) for +: 'int' and 'NoneType'"),
+            ),
+            (
+                "int",
+                "bool",
+                Some("unsupported operand type(s) for +: 'int' and 'list'"),
+            ),
+            (
+                "int",
+                "bytes",
+                Some("unsupported operand type(s) for +: 'int' and 'bytes'"),
+            ),
+            (
+                "int",
+                "dict",
+                Some("unsupported operand type(s) for +: 'int' and 'dict'"),
+            ),
+            (
+                "int",
+                "float",
+                Some("unsupported operand type(s) for +: 'float' and 'list'"),
+            ),
+            (
+                "int",
+                "int",
+                Some("unsupported operand type(s) for +: 'int' and 'list'"),
+            ),
+            (
+                "int",
+                "list",
+                Some("unsupported operand type(s) for +: 'int' and 'list'"),
+            ),
+            (
+                "int",
+                "str",
+                Some("unsupported operand type(s) for +: 'int' and 'str'"),
+            ),
+            (
+                "int",
+                "tuple",
+                Some("unsupported operand type(s) for +: 'int' and 'tuple'"),
+            ),
+            (
+                "list",
+                "NoneType",
+                Some("can only concatenate list (not \"NoneType\") to list"),
+            ),
+            (
+                "list",
+                "bool",
+                Some("can only concatenate list (not \"bool\") to list"),
+            ),
+            (
+                "list",
+                "bytes",
+                Some("can only concatenate list (not \"bytes\") to list"),
+            ),
+            (
+                "list",
+                "dict",
+                Some("can only concatenate list (not \"dict\") to list"),
+            ),
+            (
+                "list",
+                "float",
+                Some("can only concatenate list (not \"float\") to list"),
+            ),
+            (
+                "list",
+                "int",
+                Some("can only concatenate list (not \"int\") to list"),
+            ),
+            ("list", "list", None),
+            (
+                "list",
+                "str",
+                Some("can only concatenate list (not \"str\") to list"),
+            ),
+            (
+                "list",
+                "tuple",
+                Some("can only concatenate list (not \"tuple\") to list"),
+            ),
+            (
+                "str",
+                "NoneType",
+                Some("can only concatenate str (not \"NoneType\") to str"),
+            ),
+            (
+                "str",
+                "bool",
+                Some("can only concatenate str (not \"bool\") to str"),
+            ),
+            (
+                "str",
+                "bytes",
+                Some("can only concatenate str (not \"bytes\") to str"),
+            ),
+            (
+                "str",
+                "dict",
+                Some("can only concatenate str (not \"dict\") to str"),
+            ),
+            (
+                "str",
+                "float",
+                Some("can only concatenate str (not \"float\") to str"),
+            ),
+            (
+                "str",
+                "int",
+                Some("can only concatenate str (not \"int\") to str"),
+            ),
+            (
+                "str",
+                "list",
+                Some("can only concatenate str (not \"list\") to str"),
+            ),
+            (
+                "str",
+                "str",
+                Some("can only concatenate str (not \"list\") to str"),
+            ),
+            (
+                "str",
+                "tuple",
+                Some("can only concatenate str (not \"tuple\") to str"),
+            ),
+            (
+                "tuple",
+                "NoneType",
+                Some("can only concatenate tuple (not \"NoneType\") to tuple"),
+            ),
+            (
+                "tuple",
+                "bool",
+                Some("can only concatenate tuple (not \"bool\") to tuple"),
+            ),
+            (
+                "tuple",
+                "bytes",
+                Some("can only concatenate tuple (not \"bytes\") to tuple"),
+            ),
+            (
+                "tuple",
+                "dict",
+                Some("can only concatenate tuple (not \"dict\") to tuple"),
+            ),
+            (
+                "tuple",
+                "float",
+                Some("can only concatenate tuple (not \"float\") to tuple"),
+            ),
+            (
+                "tuple",
+                "int",
+                Some("can only concatenate tuple (not \"int\") to tuple"),
+            ),
+            (
+                "tuple",
+                "list",
+                Some("can only concatenate tuple (not \"list\") to tuple"),
+            ),
+            (
+                "tuple",
+                "str",
+                Some("can only concatenate tuple (not \"str\") to tuple"),
+            ),
+            (
+                "tuple",
+                "tuple",
+                Some("can only concatenate tuple (not \"list\") to tuple"),
+            ),
+        ];
+        for (exclude, templates, expected) in rows {
+            assert_eq!(
+                find_files_concatenation_error(exclude, templates).as_deref(),
+                expected,
+                "{exclude} + {templates}"
+            );
+        }
     }
 
     /// A library caller that builds from a loaded `conf.py` without the

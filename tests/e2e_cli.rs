@@ -10013,3 +10013,227 @@ fn statements_after_a_pep_701_fstring_read_as_sphinx_reads_them() {
         assert_eq!(&written, expected, "{name}");
     }
 }
+
+/// The `multiple files found` record of the T19b6 discovery projects
+/// (`page.rst` and `page.txt` under `source_suffix = ['.rst', '.txt']`), in
+/// this crate's spelling (a sorted list and a plain repr, T17c-38).
+const T19B6_COLLISION: &str = "WARNING: multiple files found for the document \"page\": page.rst, \
+                               page.txt\nUse '<SRCDIR>/page.rst' for the build.\n";
+
+/// The record `sphinx.ext.intersphinx` logs at `builder-inited` for the
+/// T19b6 projects' local `bad.inv`.
+const T19B6_INVENTORY: &str = "WARNING: failed to reach any of the inventories with the following \
+                               issues:\nunknown or unsupported inventory version: \
+                               ValueError('invalid inventory header: Not a Sphinx inventory \
+                               header')\n";
+
+/// The `conf.py` of the T19b6 discovery projects: an intersphinx mapping
+/// whose one inventory is a local file that is no inventory (`bad.inv`;
+/// the base URL is never fetched), and two suffixes.
+fn t19b6_conf(project: &str, extra: &str) -> String {
+    format!(
+        "project = '{project}'\nextensions = ['sphinx.ext.intersphinx']\n\
+         intersphinx_mapping = {{'x': ('https://example.invalid/', 'bad.inv')}}\n\
+         source_suffix = ['.rst', '.txt']\n{extra}"
+    )
+}
+
+/// The files of the T19b6 discovery projects but `conf.py`.
+const T19B6_FILES: [(&str, &str); 4] = [
+    (
+        "bad.inv",
+        "Not a Sphinx inventory header\nsome other content\n",
+    ),
+    ("index.rst", "Index\n=====\n\n.. toctree::\n\n   page\n"),
+    ("page.rst", "Page\n====\n"),
+    ("page.txt", "Page txt\n========\n"),
+];
+
+/// T17c-23, 5a1-14: Sphinx discovers while it sets its application up when
+/// its environment is fresh (no pickle, `-E`), before `builder-inited`
+/// loads the inventories, and again in `Builder.read()`, after them, on
+/// every build. `multiple files found` is logged `once=True`, so it prints
+/// at the first discovery: before the inventory record on a fresh build,
+/// after it on a build that loads the environment, a configuration change
+/// included (Sphinx loads its pickle and marks it `CONFIG_CHANGED`).
+//
+// oracle: Sphinx 9.1.0, the four builds of S/t19b6/specs/order.json
+//   (S/t19b6/order.base.out).
+#[test]
+fn discovery_records_fall_where_sphinx_discovers() {
+    let conf = t19b6_conf("p", "");
+    let mut files = vec![("conf.py", conf.as_str())];
+    files.extend(T19B6_FILES);
+    let src = temp_source("t19b6-order", &files);
+    let out = out_dir("t19b6-order");
+    let fresh = format!("{T19B6_COLLISION}{T19B6_INVENTORY}");
+    let loaded = format!("{T19B6_INVENTORY}{T19B6_COLLISION}");
+    for (build, extra, expected) in [
+        ("fresh", &[][..], &fresh),
+        ("warm", &[][..], &loaded),
+        ("-E", &["-E"][..], &fresh),
+        ("warm after -E", &[][..], &loaded),
+    ] {
+        let (result, written) = warning_stream(&src, &out, extra);
+        assert!(result.status.success(), "{build}: {}", stderr_of(&result));
+        assert_eq!(&written, expected, "{build}");
+    }
+    std::fs::write(src.join("conf.py"), t19b6_conf("q", "")).unwrap();
+    let (result, written) = warning_stream(&src, &out, &[]);
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(written, loaded, "configuration change");
+}
+
+/// The T19b6 discovery project with `extra` appended to its `conf.py`,
+/// built into `out`: the build's exit status and its warning stream.
+fn t19b6_build(src: &Path, out: &Path, extra_conf: &str, args: &[&str]) -> (Option<i32>, String) {
+    std::fs::write(src.join("conf.py"), t19b6_conf("p", extra_conf)).unwrap();
+    let (result, written) = warning_stream(src, out, args);
+    (result.status.code(), written)
+}
+
+/// T17c-22, T17c-28 (D4): Sphinx's discovery crashes (decision 13) where
+/// that discovery runs: a fresh environment's before `builder-inited`
+/// loads the inventories, a loaded one's after it. `find_files` joins
+/// `exclude_patterns + templates_path + get_asset_paths()` first, so its
+/// `TypeError` comes before the `source_suffix` one; `get_matching_files`
+/// then iterates `include_patterns`. A `templates_path` Python cannot take
+/// `len()` of crashes the HTML builder's `init()` before `builder-inited`,
+/// which only a loaded environment reaches (a fresh one's discovery
+/// crashes first). Each crash follows the configuration's type warning.
+//
+// oracle: Sphinx 9.1.0, S/t19b6/specs/{excl_tuple,ss_crash,both,tmpl_None,
+//   tmpl_str}.json and S/t19b6/specs/l_incl_{None,bytes}.json (the
+//   `loaded` and `-E` builds; S/t19b6/out/base/, S/t19b6/out/loaded/).
+#[test]
+fn discovery_crashes_fall_where_sphinx_discovers() {
+    let tuple_warning = "WARNING: The config value `exclude_patterns' has type `tuple'; expected \
+                         `str'.\n";
+    let concat = crash_report(
+        None,
+        "TypeError: can only concatenate tuple (not \"list\") to tuple",
+        None,
+    );
+    let suffix = crash_report(
+        None,
+        "TypeError: endswith first arg must be str or a tuple of str, not int",
+        None,
+    );
+    let none_warning =
+        "WARNING: The config value `templates_path' has type `NoneType'; expected `list'.\n";
+    let include_warning =
+        "WARNING: The config value `include_patterns' has type `NoneType'; expected `str'.\n";
+    let bytes_warning =
+        "WARNING: The config value `include_patterns' has type `bytes'; expected `str'.\n";
+    let cases = [
+        (
+            "t19b6-crash-exclude-tuple",
+            "exclude_patterns = ('_build',)\n",
+            format!("{tuple_warning}{concat}"),
+            format!("{tuple_warning}{T19B6_INVENTORY}{concat}"),
+        ),
+        (
+            "t19b6-crash-suffix",
+            "source_suffix = ['.rst', 1]\n",
+            suffix.clone(),
+            format!("{T19B6_INVENTORY}{suffix}"),
+        ),
+        (
+            "t19b6-crash-both",
+            "source_suffix = ['.rst', 1]\nexclude_patterns = ('_build',)\n",
+            format!("{tuple_warning}{concat}"),
+            format!("{tuple_warning}{T19B6_INVENTORY}{concat}"),
+        ),
+        (
+            "t19b6-crash-templates-none",
+            "templates_path = None\n",
+            format!(
+                "{none_warning}{}",
+                crash_report(
+                    None,
+                    "TypeError: can only concatenate list (not \"NoneType\") to list",
+                    None
+                )
+            ),
+            format!(
+                "{none_warning}{}",
+                crash_report(
+                    None,
+                    "TypeError: object of type 'NoneType' has no len()",
+                    None
+                )
+            ),
+        ),
+        (
+            "t19b6-crash-templates-str",
+            "templates_path = '_x'\n",
+            format!(
+                "WARNING: The config value `templates_path' has type `str'; expected \
+                 `list'.\n{}",
+                crash_report(
+                    None,
+                    "TypeError: can only concatenate list (not \"str\") to list",
+                    None
+                )
+            ),
+            format!(
+                "WARNING: The config value `templates_path' has type `str'; expected \
+                 `list'.\n{T19B6_INVENTORY}{}",
+                crash_report(
+                    None,
+                    "TypeError: can only concatenate list (not \"str\") to list",
+                    None
+                )
+            ),
+        ),
+        (
+            "t19b6-crash-include-none",
+            "include_patterns = None\n",
+            format!(
+                "{include_warning}{}",
+                crash_report(None, "TypeError: 'NoneType' object is not iterable", None)
+            ),
+            format!(
+                "{include_warning}{T19B6_INVENTORY}{}",
+                crash_report(None, "TypeError: 'NoneType' object is not iterable", None)
+            ),
+        ),
+        (
+            "t19b6-crash-include-bytes",
+            "include_patterns = b'ab'\n",
+            format!(
+                "{bytes_warning}{}",
+                crash_report(None, "TypeError: object of type 'int' has no len()", None)
+            ),
+            format!(
+                "{bytes_warning}{T19B6_INVENTORY}{}",
+                crash_report(None, "TypeError: object of type 'int' has no len()", None)
+            ),
+        ),
+    ];
+    for (test, extra, fresh, loaded) in cases {
+        let mut files = vec![];
+        files.extend(T19B6_FILES);
+        let src = temp_source(test, &files);
+        let out = out_dir(test);
+        let (status, written) = t19b6_build(&src, &out, extra, &[]);
+        assert_eq!((status, written), (Some(2), fresh.clone()), "{test}: fresh");
+
+        let out = out_dir(&format!("{test}-loaded"));
+        let (status, _) = t19b6_build(&src, &out, "", &[]);
+        assert_eq!(status, Some(0), "{test}: the build before");
+        let (status, written) = t19b6_build(&src, &out, extra, &[]);
+        assert_eq!((status, written), (Some(2), loaded), "{test}: loaded");
+        let (status, written) = t19b6_build(&src, &out, extra, &["-E"]);
+        assert_eq!((status, written), (Some(2), fresh), "{test}: -E");
+    }
+
+    // The native subcommand crashes alike.
+    let conf = t19b6_conf("p", "exclude_patterns = ('_build',)\n");
+    let mut files = vec![("conf.py", conf.as_str())];
+    files.extend(T19B6_FILES);
+    assert_eq!(
+        native_crash_stream("t19b6-crash-native", &files, &[]),
+        format!("{tuple_warning}{concat}")
+    );
+}
