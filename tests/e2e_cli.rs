@@ -3746,13 +3746,15 @@ fn warning_stream(src: &Path, out: &Path, extra: &[&str]) -> (Output, String) {
 }
 
 /// `bytes` as strict UTF-8 with the canonical `src` (and the separator
-/// after it) spelled `<SRCDIR>/`.
+/// after it) spelled `<SRCDIR>/`, both as a path prints and as it prints
+/// in a Python repr, which doubles each backslash of a Windows path.
 fn srcdir_spelled(bytes: &[u8], src: &Path) -> String {
     let root = sphinx_ultra::utils::canonicalize_simplified(src).unwrap();
-    String::from_utf8(bytes.to_vec()).unwrap().replace(
-        &format!("{}{}", root.display(), std::path::MAIN_SEPARATOR),
-        "<SRCDIR>/",
-    )
+    let printed = format!("{}{}", root.display(), std::path::MAIN_SEPARATOR);
+    String::from_utf8(bytes.to_vec())
+        .unwrap()
+        .replace(&printed, "<SRCDIR>/")
+        .replace(&printed.replace('\\', "\\\\"), "<SRCDIR>/")
 }
 
 /// Rewrites `path` with its own bytes, so its mtime moves past the build
