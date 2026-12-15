@@ -489,8 +489,8 @@ fn configure(args: &RunArgs) -> Result<Configured> {
     // A conf.py `config-inited` handler at the default priority runs after
     // the override warnings and before every handler of Sphinx's own; one
     // that crashes Sphinx, unless an override sets the key it adds to, ends
-    // the configuration there. Asked before the overrides, whose round trip
-    // drops it.
+    // the configuration there. Asked before the overrides, whose
+    // `ConfigError` yields to it.
     let overridden = |key: &str| {
         args.overrides
             .iter()
@@ -504,7 +504,6 @@ fn configure(args: &RunArgs) -> Result<Configured> {
     // `ConfigError` fails the configuration, but only once Sphinx reads
     // the value, after the `config-inited` handler that crashes it first
     // (S/t19b8a/specs/pair_inited_bad_bool.json).
-    let discovery_types = config.discovery_types.clone();
     let mut records = Vec::new();
     for (key, value) in &args.overrides {
         match config.apply_override(key, value) {
@@ -514,17 +513,6 @@ fn configure(args: &RunArgs) -> Result<Configured> {
             Err(error) => return Err(error),
         }
     }
-    // The overrides' round trip drops the conf.py literals' discovery types
-    // (serde-skipped); an override of a discovery key is a list
-    // (`convert_overrides` splits it at its commas), which replaces the
-    // literal's type and its type warning.
-    config.discovery_types = discovery_types
-        .into_iter()
-        .filter(|(key, _)| !overridden(key))
-        .collect();
-    config.confval_type_mismatches.retain(|(key, _)| {
-        !(sphinx_ultra::python_config::DISCOVERY_KEYS.contains(&key.as_str()) && overridden(key))
-    });
     if let Some(crash) = inited_crash {
         return Ok(Configured {
             config,
@@ -533,16 +521,6 @@ fn configure(args: &RunArgs) -> Result<Configured> {
             crash: Some(crash),
             error: None,
         });
-    }
-    // Sphinx reads a `-D source_suffix` override, never what conf.py bound
-    // the module's name to; a binding of an attribute or an item of that
-    // name it reads over the override (`Unevaluable::overridable`), which
-    // stays. (The prolog's and the epilog's overrides drop their bindings
-    // as they apply.)
-    if overridden("source_suffix") {
-        config
-            .unevaluable
-            .retain(|binding| binding.key != "source_suffix" || !binding.overridable);
     }
     // A `conf.py` prolog, epilog or source_suffix this crate could not
     // evaluate fails the configuration, unless an override replaced it:

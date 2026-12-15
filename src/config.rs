@@ -1701,9 +1701,15 @@ impl BuildConfig {
         // `source_suffix` is typed `Any`: the override is the text as given,
         // which `convert_source_suffix` makes the one suffix it names
         // ([`SourceSuffix::from_override`]), whatever `conf.py` said.
+        // Sphinx reads the override, never what `conf.py` bound the
+        // module's name to, which this crate may not have evaluated; a
+        // binding of an attribute or an item of that name it reads over the
+        // override (`Unevaluable::overridable`), which stays.
         if key == "source_suffix" {
             self.source_suffix = SourceSuffix::from_override(value);
             self.source_suffix_error = None;
+            self.unevaluable
+                .retain(|binding| binding.key != "source_suffix" || !binding.overridable);
             self.conf_values.insert(
                 key.to_string(),
                 serde_json::Value::String(value.to_string()),
@@ -1801,10 +1807,16 @@ impl BuildConfig {
         }
 
         // Serde-skipped state does not survive the round trip; carry it.
-        applied.confval_type_mismatches = std::mem::take(&mut self.confval_type_mismatches);
-        applied.unevaluable = std::mem::take(&mut self.unevaluable);
-        applied.decoration_crashes = std::mem::take(&mut self.decoration_crashes);
-        applied.source_suffix_error = self.source_suffix_error.take();
+        applied.carry_transient_fields(self);
+        // An override of a discovery key is a list (`convert_overrides`
+        // splits it at its commas), which replaces the literal's type and
+        // its type warning.
+        if crate::python_config::DISCOVERY_KEYS.contains(&key) {
+            applied.discovery_types.remove(key);
+            applied
+                .confval_type_mismatches
+                .retain(|(mismatched, _)| mismatched != key);
+        }
         // `check_confval_types` reads the override, which `Config.__getattr__`
         // takes before `conf.py`'s value, and a bool override has the one
         // type the key allows, as a `str` key's does: nothing to report
@@ -1912,6 +1924,19 @@ impl BuildConfig {
         })
     }
 
+    /// Move every field serde skips ([`TRANSIENT_FIELDS`]) from `from`
+    /// into `self`: what a `-D` override's round trip through JSON
+    /// ([`Self::apply_override`]) would drop, so that a library caller that
+    /// applies overrides and builds sees the same configuration as the CLI.
+    fn carry_transient_fields(&mut self, from: &mut Self) {
+        self.source_suffix_error = from.source_suffix_error.take();
+        self.confval_type_mismatches = std::mem::take(&mut from.confval_type_mismatches);
+        self.unevaluable = std::mem::take(&mut from.unevaluable);
+        self.config_crashes = std::mem::take(&mut from.config_crashes);
+        self.discovery_types = std::mem::take(&mut from.discovery_types);
+        self.decoration_crashes = std::mem::take(&mut from.decoration_crashes);
+    }
+
     #[allow(dead_code)]
     pub fn save_to_file<P: AsRef<std::path::Path>>(&self, path: P) -> Result<()> {
         let content = if path.as_ref().extension().and_then(|s| s.to_str()) == Some("yaml")
@@ -1997,6 +2022,115 @@ output:
         // No config files
         let config = BuildConfig::auto_detect(root).unwrap();
         assert_eq!(config, BuildConfig::default());
+    }
+
+    /// The fields of [`BuildConfig`] serde skips, in declaration order:
+    /// what [`BuildConfig::carry_transient_fields`] carries across a `-D`
+    /// override's round trip.
+    const TRANSIENT_FIELDS: [&str; 6] = [
+        "source_suffix_error",
+        "confval_type_mismatches",
+        "unevaluable",
+        "config_crashes",
+        "discovery_types",
+        "decoration_crashes",
+    ];
+
+    /// An override's round trip through JSON keeps every field serde
+    /// skips, so that a library caller that applies `-D` overrides and
+    /// builds without the CLI sees what the CLI does. The fields serde
+    /// skips are those `Debug` prints and JSON leaves out: a new one fails
+    /// here until it is listed and carried.
+    #[test]
+    fn an_override_carries_every_transient_field() {
+        let default = BuildConfig::default();
+        let json = serde_json::to_value(&default).unwrap();
+        let debug = format!("{default:#?}");
+        let skipped: Vec<&str> = debug
+            .lines()
+            .filter_map(|line| line.strip_prefix("    "))
+            .filter(|line| !line.starts_with(' '))
+            .filter_map(|line| line.split_once(": ").map(|(name, _)| name))
+            .filter(|name| json.get(name).is_none())
+            .collect();
+        assert_eq!(skipped, TRANSIENT_FIELDS);
+
+        let temp_dir = TempDir::new().unwrap();
+        let conf = temp_dir.path().join("conf.py");
+        fs::write(
+            &conf,
+            "rst_prolog = f'{x}'\nrst_epilog = 1\nsource_suffix = 1\n\
+             exclude_patterns = ('_build',)\ndef setup(app):\n    del app.config.rst_prolog\n",
+        )
+        .unwrap();
+        let mut config = BuildConfig::from_conf_py(&conf).unwrap();
+        let transient = |config: &BuildConfig| {
+            [
+                format!("{:?}", config.source_suffix_error),
+                format!("{:?}", config.confval_type_mismatches),
+                format!("{:?}", config.unevaluable),
+                format!("{:?}", config.config_crashes),
+                format!("{:?}", config.discovery_types),
+                format!("{:?}", config.decoration_crashes),
+            ]
+        };
+        let before = transient(&config);
+        for (field, (set, unset)) in TRANSIENT_FIELDS
+            .iter()
+            .zip(before.iter().zip(transient(&default)))
+        {
+            assert_ne!(*set, unset, "{field} is set");
+        }
+        assert_eq!(config.apply_override("project", "Other").unwrap(), None);
+        assert_eq!(config.project, "Other");
+        assert_eq!(transient(&config), before);
+    }
+
+    /// The overrides change the transient state Sphinx would: a `-D
+    /// source_suffix` replaces a `conf.py` binding of the name this crate
+    /// could not evaluate, but not one of an attribute of that name
+    /// ([`crate::python_config::Unevaluable::overridable`]), and an
+    /// override of a discovery key, a list, drops the literal's type and
+    /// its type warning. One code path for the CLI and a library caller.
+    #[test]
+    fn overrides_replace_what_conf_py_bound() {
+        let temp_dir = TempDir::new().unwrap();
+        let conf = temp_dir.path().join("conf.py");
+        let read = |content: &str| {
+            fs::write(&conf, content).unwrap();
+            BuildConfig::from_conf_py(&conf).unwrap()
+        };
+
+        let mut config = read("source_suffix = f'{x}'\n");
+        assert!(config.check_evaluated().is_err());
+        assert_eq!(
+            config.apply_override("source_suffix", ".txt").unwrap(),
+            None
+        );
+        assert!(config.check_evaluated().is_ok());
+
+        let mut config =
+            read("source_suffix = ['.rst']\ndef setup(app):\n    app.config.source_suffix = x\n");
+        assert!(config.check_evaluated().is_err());
+        assert_eq!(
+            config.apply_override("source_suffix", ".txt").unwrap(),
+            None
+        );
+        assert!(config.check_evaluated().is_err());
+
+        let mut config = read("exclude_patterns = ('_build',)\ntemplates_path = 'x'\n");
+        assert_eq!(
+            config.apply_override("exclude_patterns", "drafts").unwrap(),
+            None
+        );
+        assert_eq!(
+            config.discovery_types.into_iter().collect::<Vec<_>>(),
+            [("templates_path", "str")]
+        );
+        assert_eq!(
+            config.confval_type_mismatches,
+            [("templates_path".to_string(), "str".to_string())]
+        );
     }
 
     #[test]
