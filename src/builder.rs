@@ -660,6 +660,26 @@ struct Discovery {
 enum DiscoveryRecord {
     /// `multiple files found for the document`, rendered.
     Collision(BuildWarning),
+    /// `Ignored unreadable document %r.`: the file's docname, and its path
+    /// relative to the source directory with `/` separators.
+    Unreadable { docname: String, relative: String },
+}
+
+/// The place of the file at `relative` (to the source directory) in
+/// Sphinx's walk (`os.walk` top-down, `get_matching_files` sorting each
+/// directory's files and subdirectories): a directory's files come before
+/// its subdirectories, each in sorted order.
+fn walk_order_key(relative: &Path) -> Vec<(bool, std::ffi::OsString)> {
+    let components: Vec<&std::ffi::OsStr> = relative
+        .components()
+        .map(|component| component.as_os_str())
+        .collect();
+    let last = components.len().saturating_sub(1);
+    components
+        .into_iter()
+        .enumerate()
+        .map(|(index, name)| (index != last, name.to_os_string()))
+        .collect()
 }
 
 /// Which of Sphinx's discoveries logs a [`Discovery`]'s records.
@@ -1484,13 +1504,19 @@ impl SphinxBuilder {
                 files
             }
         };
-        let (files, records) = self.dedup_by_docname(files);
+        let (files, records) = self.admit(files);
         Ok(Discovery { files, records })
     }
 
-    /// The records of `discovery` that `pass` logs, in a sink. Sphinx logs
-    /// `multiple files found` with `once=True`, so a fresh environment's
-    /// second discovery logs it no more.
+    /// The records of `discovery` that `pass` logs, in a sink, in Sphinx's
+    /// walk order. Sphinx logs `multiple files found` with `once=True`, so
+    /// a fresh environment's second discovery logs it no more, and
+    /// `Ignored unreadable document %r.` at `location=docname`, which
+    /// renders `doc2path(docname)`: at a fresh environment's first
+    /// discovery the docname has no file yet, so it is
+    /// `<docname><source_suffix[0]>`; `Builder.read()` holds its records
+    /// until the read is done (`pending_warnings`), when a later file of
+    /// the docname may be its document's.
     fn discovery_records(&self, discovery: &Discovery, pass: DiscoveryPass) -> DiagnosticSink {
         let mut sink = DiagnosticSink::default();
         for record in &discovery.records {
@@ -1500,21 +1526,41 @@ impl SphinxBuilder {
                         sink.push_next(warning.clone());
                     }
                 }
+                DiscoveryRecord::Unreadable { docname, relative } => {
+                    let document = match pass {
+                        DiscoveryPass::Setup => None,
+                        DiscoveryPass::Read { .. } => discovery
+                            .files
+                            .iter()
+                            .find(|path| self.docname_of_path(path) == *docname)
+                            .cloned(),
+                    };
+                    sink.push_next(BuildWarning::new(
+                        document.unwrap_or_else(|| self.undiscovered_path(docname)),
+                        None,
+                        format!("Ignored unreadable document {}.", py_repr_str(relative)),
+                        WarningType::Other,
+                    ));
+                }
             }
         }
         sink
     }
 
-    /// Sphinx's `Project.discover` collision handling
-    /// (`SP/sphinx/project.py:64-79`): two files that map to one docname
-    /// are not two documents. Sphinx keeps the first its directory walk
-    /// yields, which takes a directory's files in sorted order
-    /// (`get_matching_files`, `SP/sphinx/util/matching.py:115-160`), so of
-    /// `page.rst` and `page.txt` it keeps `page.rst`, whatever order
-    /// `source_suffix` names their suffixes in; and it warns `multiple files
-    /// found for the document "%s"` once and names the file it kept. Two
-    /// files can only collide when `source_suffix` names more than one
-    /// suffix: the docname is the file's path less its suffix.
+    /// Sphinx's `Project.discover` over the files the walk matched
+    /// (`SP/sphinx/project.py:64-91`), in the walk's order
+    /// ([`walk_order_key`]): a file whose docname an earlier file took is
+    /// no document (a collision); otherwise one Sphinx can read
+    /// (`os.access(R_OK)`, [`crate::env::collectors::is_readable`]) is, and
+    /// one it cannot read is ignored with a record. Sphinx keeps the first
+    /// file of a docname its walk yields, which takes a directory's files
+    /// in sorted order (`get_matching_files`,
+    /// `SP/sphinx/util/matching.py:115-160`), so of `page.rst` and
+    /// `page.txt` it keeps `page.rst`, whatever order `source_suffix` names
+    /// their suffixes in, unless it cannot read `page.rst`; and it warns
+    /// `multiple files found for the document "%s"` once and names the file
+    /// it kept. Two files can only collide when `source_suffix` names more
+    /// than one suffix: the docname is the file's path less its suffix.
     ///
     /// Everything downstream of discovery is keyed by docname alone — the
     /// persisted doctree, `env.all_docs`, `plan_read`'s source map, the
@@ -1522,61 +1568,77 @@ impl SphinxBuilder {
     /// alternated between them across builds, the loser's edits never
     /// invalidated anything, and two threads wrote one output path at once.
     ///
-    /// Two deliberate deviations from Sphinx's message, both because
-    /// Sphinx's own rendering is an artifact rather than a contract: the
-    /// listed files are the colliding *documents* in sorted order (Sphinx
-    /// globs `docname.*`, so its list picks up non-source neighbours and
-    /// comes out in filesystem order), and the kept path is rendered as a
-    /// plain Python string repr (Sphinx's `%r` hits `_StrPath.__repr__` and
-    /// prints `_StrPath('/path')`).
-    fn dedup_by_docname(&self, files: Vec<PathBuf>) -> (Vec<PathBuf>, Vec<DiscoveryRecord>) {
-        let mut records = Vec::new();
-        let mut by_docname: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
+    /// Two deliberate deviations from Sphinx's collision message, both
+    /// because Sphinx's own rendering is an artifact rather than a
+    /// contract: the listed files are the colliding *documents* in sorted
+    /// order (Sphinx globs `docname.*`, so its list picks up non-source
+    /// neighbours and comes out in filesystem order), and the kept path is
+    /// rendered as a plain Python string repr (Sphinx's `%r` hits
+    /// `_StrPath.__repr__` and prints `_StrPath('/path')`).
+    ///
+    /// The documents keep the order of `files`.
+    fn admit(&self, files: Vec<PathBuf>) -> (Vec<PathBuf>, Vec<DiscoveryRecord>) {
+        let mut by_docname: BTreeMap<String, Vec<&PathBuf>> = BTreeMap::new();
         for path in &files {
             by_docname
                 .entry(self.docname_of_path(path))
                 .or_default()
-                .push(path.clone());
+                .push(path);
         }
+        let mut walk: Vec<&PathBuf> = files.iter().collect();
+        walk.sort_by_cached_key(|path| {
+            walk_order_key(path.strip_prefix(&self.source_dir).unwrap_or(path))
+        });
 
-        let mut dropped: BTreeSet<PathBuf> = BTreeSet::new();
-        for (docname, mut candidates) in by_docname {
-            if candidates.len() < 2 {
-                continue;
+        let mut records = Vec::new();
+        let mut admitted: BTreeMap<String, &PathBuf> = BTreeMap::new();
+        let mut collided: BTreeSet<String> = BTreeSet::new();
+        for path in walk {
+            let docname = self.docname_of_path(path);
+            if let Some(kept) = admitted.get(&docname) {
+                if !collided.insert(docname.clone()) {
+                    continue;
+                }
+                let mut candidates = by_docname[&docname].clone();
+                candidates.sort();
+                let listed: Vec<String> = candidates
+                    .iter()
+                    .map(|path| {
+                        path.strip_prefix(&self.source_dir)
+                            .unwrap_or(path)
+                            .display()
+                            .to_string()
+                    })
+                    .collect();
+                records.push(DiscoveryRecord::Collision(BuildWarning::new(
+                    // Logged with no `location`, so it prints bare.
+                    PathBuf::new(),
+                    None,
+                    format!(
+                        "multiple files found for the document \"{docname}\": {}\nUse {} for the build.",
+                        listed.join(", "),
+                        py_repr_str(&kept.display().to_string()),
+                    ),
+                    WarningType::Other,
+                )));
+            } else if crate::env::collectors::is_readable(path) {
+                admitted.insert(docname, path);
+            } else {
+                let relative = path.strip_prefix(&self.source_dir).unwrap_or(path);
+                records.push(DiscoveryRecord::Unreadable {
+                    docname,
+                    relative: relative.to_string_lossy().replace('\\', "/"),
+                });
             }
-            candidates.sort();
-            let listed: Vec<String> = candidates
-                .iter()
-                .map(|path| {
-                    path.strip_prefix(&self.source_dir)
-                        .unwrap_or(path)
-                        .display()
-                        .to_string()
-                })
-                .collect();
-            records.push(DiscoveryRecord::Collision(BuildWarning::new(
-                // Logged with no `location`, so it prints bare.
-                PathBuf::new(),
-                None,
-                format!(
-                    "multiple files found for the document \"{docname}\": {}\nUse {} for the build.",
-                    listed.join(", "),
-                    py_repr_str(&candidates[0].display().to_string()),
-                ),
-                WarningType::Other,
-            )));
-            dropped.extend(candidates.into_iter().skip(1));
         }
 
-        if dropped.is_empty() {
-            return (files, records);
-        }
-        // Discovery order is otherwise preserved: only the losers go.
-        let files = files
-            .into_iter()
-            .filter(|path| !dropped.contains(path))
+        let kept: BTreeSet<&PathBuf> = admitted.into_values().collect();
+        let documents = files
+            .iter()
+            .filter(|path| kept.contains(path))
+            .cloned()
             .collect();
-        (files, records)
+        (documents, records)
     }
 
     /// Fallback file discovery for when pattern matching fails

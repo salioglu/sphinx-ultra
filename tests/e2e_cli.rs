@@ -10237,3 +10237,181 @@ fn discovery_crashes_fall_where_sphinx_discovers() {
         format!("{tuple_warning}{concat}")
     );
 }
+
+/// Sets the Unix mode of `path`.
+#[cfg(unix)]
+fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// Whether the test can read `path` despite its mode: it runs as root.
+#[cfg(unix)]
+fn reads_anyway(path: &Path) -> bool {
+    std::fs::File::open(path).is_ok()
+}
+
+/// T17c-12: Sphinx skips a discovered file it cannot read (`os.access(R_OK)`
+/// fails, a broken symbolic link included) and warns `Ignored unreadable
+/// document %r.` at `location=docname`, the file's posix path relative to
+/// the source directory in Python's repr (`SP/sphinx/project.py:80-91`).
+/// The record has no `once`, so a fresh environment's two discoveries
+/// print it twice. The location is `doc2path(docname)`: at the first
+/// discovery the docname has no file yet, so it is
+/// `<docname><source_suffix[0]>`; the second's records are held until the
+/// read is done (`pending_warnings`), when an unreadable `page.rst` left
+/// `page.txt` the document's file. Only an admitted file collides: an
+/// unreadable `page.rst` leaves `page.txt` no collision.
+//
+// oracle: Sphinx 9.1.0, the four builds of S/t19b6/specs/unreadable_e2e.json
+//   (S/t19b6/out/base/unreadable_e2e.out); the double record is the triage's
+//   doubt on T17c-12 (plan.md section 8).
+#[cfg(unix)]
+#[test]
+fn unreadable_documents_are_ignored_as_sphinx_ignores_them() {
+    let sep = std::path::MAIN_SEPARATOR;
+    let cafe = format!("zz{sep}café it's.rst");
+    let deep = format!("sub{sep}deep.rst");
+    let mut files = vec![
+        ("conf.py", t19b6_conf("p", "")),
+        (
+            "bad.inv",
+            "Not a Sphinx inventory header\nsome other content\n".to_string(),
+        ),
+        (
+            "index.rst",
+            "Index\n=====\n\n.. toctree::\n\n   page\n   b\n".to_string(),
+        ),
+        ("page.rst", "Page\n====\n".to_string()),
+        ("page.txt", "Page txt\n========\n".to_string()),
+        ("b.rst", "B\n=\n".to_string()),
+        ("b.txt", "B\n=\n".to_string()),
+        ("secret.rst", "S\n=\n".to_string()),
+        ("alt.txt", "A\n=\n".to_string()),
+    ];
+    files.push((deep.as_str(), "D\n=\n".to_string()));
+    files.push((cafe.as_str(), "C\n=\n".to_string()));
+    let files: Vec<(&str, &str)> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
+    let src = temp_source("t19b6-unreadable", &files);
+    let locked = [
+        "secret.rst",
+        "alt.txt",
+        "page.rst",
+        deep.as_str(),
+        cafe.as_str(),
+    ];
+    for name in locked {
+        set_mode(&src.join(name), 0o000);
+    }
+    std::os::unix::fs::symlink("nowhere.rst", src.join("broken.rst")).unwrap();
+    if reads_anyway(&src.join("secret.rst")) {
+        for name in locked {
+            set_mode(&src.join(name), 0o644);
+        }
+        eprintln!("skipped: the test runs as root");
+        return;
+    }
+
+    let unreadable = |page: &str| {
+        format!(
+            "<SRCDIR>/alt.rst: WARNING: Ignored unreadable document 'alt.txt'.\n\
+             <SRCDIR>/broken.rst: WARNING: Ignored unreadable document 'broken.rst'.\n\
+             <SRCDIR>/{page}: WARNING: Ignored unreadable document 'page.rst'.\n\
+             <SRCDIR>/secret.rst: WARNING: Ignored unreadable document 'secret.rst'.\n\
+             <SRCDIR>/sub{sep}deep.rst: WARNING: Ignored unreadable document 'sub/deep.rst'.\n\
+             <SRCDIR>/zz{sep}café it's.rst: WARNING: Ignored unreadable document \"zz/café \
+             it's.rst\".\n"
+        )
+    };
+    let collision = "WARNING: multiple files found for the document \"b\": b.rst, b.txt\n\
+                     Use '<SRCDIR>/b.rst' for the build.\n";
+    // The first discovery's records, the collision among them in walk
+    // order.
+    let first = unreadable("page.rst").replacen(
+        "<SRCDIR>/broken.rst",
+        &format!("{collision}<SRCDIR>/broken.rst"),
+        1,
+    );
+    let fresh = format!("{first}{T19B6_INVENTORY}{}", unreadable("page.txt"));
+    let loaded = format!(
+        "{T19B6_INVENTORY}{}",
+        unreadable("page.txt").replacen(
+            "<SRCDIR>/broken.rst",
+            &format!("{collision}<SRCDIR>/broken.rst"),
+            1,
+        )
+    );
+
+    let out = out_dir("t19b6-unreadable");
+    let mut outcomes = vec![];
+    for extra in [&[][..], &[][..], &["-E"][..]] {
+        let (result, written) = warning_stream(&src, &out, extra);
+        outcomes.push((result.status.code(), written));
+    }
+    std::fs::write(src.join("conf.py"), t19b6_conf("q", "")).unwrap();
+    let (result, written) = warning_stream(&src, &out, &[]);
+    outcomes.push((result.status.code(), written));
+    for name in locked {
+        set_mode(&src.join(name), 0o644);
+    }
+    let expected = [&fresh, &loaded, &fresh, &loaded];
+    for ((status, written), (build, expected)) in outcomes.into_iter().zip(
+        ["fresh", "warm", "-E", "config change"]
+            .iter()
+            .zip(expected),
+    ) {
+        assert_eq!(status, Some(0), "{build}");
+        assert_eq!(&written, expected, "{build}");
+    }
+    assert!(out.join("page.html").is_file(), "page.txt is the page");
+}
+
+/// T17c-31: `os.walk` skips a directory it cannot list, silently; one it
+/// can list but not search yields its entries as files, which
+/// `os.access` then cannot read: `Ignored unreadable document`, twice on a
+/// fresh build and once on a warm one.
+//
+// oracle: Sphinx 9.1.0, S/t19b6/specs/udir_e2e.json
+//   (S/t19b6/out/base/udir_e2e.out).
+#[cfg(unix)]
+#[test]
+fn an_unreadable_directory_is_skipped_as_os_walk_skips_it() {
+    let sep = std::path::MAIN_SEPARATOR;
+    let locked_page = format!("locked{sep}a.rst");
+    let noexec_page = format!("noexec{sep}b.rst");
+    let noexec_file = format!("noexec{sep}c.txt");
+    let src = temp_source(
+        "t19b6-unreadable-dir",
+        &[
+            ("conf.py", "project = 'p'\n"),
+            ("index.rst", "Index\n=====\n\n.. toctree::\n\n   z\n"),
+            (locked_page.as_str(), "A\n=\n"),
+            (noexec_page.as_str(), "B\n=\n"),
+            (noexec_file.as_str(), "c\n"),
+            ("z.rst", "Z\n=\n"),
+        ],
+    );
+    set_mode(&src.join("locked"), 0o000);
+    set_mode(&src.join("noexec"), 0o644);
+    if std::fs::read_dir(src.join("locked")).is_ok() {
+        set_mode(&src.join("locked"), 0o755);
+        set_mode(&src.join("noexec"), 0o755);
+        eprintln!("skipped: the test runs as root");
+        return;
+    }
+    let out = out_dir("t19b6-unreadable-dir");
+    let record = format!(
+        "<SRCDIR>/noexec{sep}b.rst: WARNING: Ignored unreadable document 'noexec/b.rst'.\n"
+    );
+    let mut outcomes = vec![];
+    for _ in ["fresh", "warm"] {
+        let (result, written) = warning_stream(&src, &out, &[]);
+        outcomes.push((result.status.code(), written));
+    }
+    set_mode(&src.join("locked"), 0o755);
+    set_mode(&src.join("noexec"), 0o755);
+    assert_eq!(
+        outcomes,
+        [(Some(0), record.repeat(2)), (Some(0), record.clone())]
+    );
+}

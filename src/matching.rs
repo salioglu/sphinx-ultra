@@ -187,11 +187,24 @@ pub fn get_matching_files<P: AsRef<Path>>(
             return Ok(());
         }
 
-        for entry in std::fs::read_dir(dir)? {
-            let entry = entry?;
+        // `os.walk` skips, silently, a directory it cannot list, and one
+        // whose listing fails partway (its `onerror` is `None`).
+        let Ok(entries) =
+            std::fs::read_dir(dir).and_then(|entries| entries.collect::<Result<Vec<_>, _>>())
+        else {
+            return Ok(());
+        };
+        for entry in entries {
             let path = entry.path();
+            // `DirEntry.is_dir()`: the entry's own type, a symbolic link
+            // followed (`followlinks=True`), `False` when it cannot tell.
+            let is_dir = match entry.file_type() {
+                Ok(file_type) if file_type.is_symlink() => path.is_dir(),
+                Ok(file_type) => file_type.is_dir(),
+                Err(_) => false,
+            };
 
-            if path.is_dir() {
+            if is_dir {
                 // Prune excluded directories like Sphinx's get_matching_files,
                 // which filters os.walk dirs by matching the bare relative path
                 // against the exclude matchers (a trailing-slash pattern like
@@ -212,7 +225,11 @@ pub fn get_matching_files<P: AsRef<Path>>(
                         matched_files,
                     )?;
                 }
-            } else if path.is_file() {
+            } else {
+                // `os.walk` yields every entry that is no directory as a
+                // file: one it cannot stat (in a directory it cannot
+                // search) and a broken symbolic link too, which discovery
+                // then finds unreadable.
                 // Get relative path from base directory
                 let relative_path = path.strip_prefix(base_dir)?;
                 let normalized_path = normalize_path(relative_path);

@@ -18,6 +18,6 @@ fn in_srcdir(srcdir: &Path, path: &str) -> PathBuf {
 
 /// `os.access(path, os.R_OK)`, as far as the build can tell: whether it
 /// can open the file, or list the directory, at `path`.
-fn is_readable(path: &Path) -> bool {
+pub(crate) fn is_readable(path: &Path) -> bool {
     std::fs::File::open(path).is_ok() || std::fs::read_dir(path).is_ok()
 }
