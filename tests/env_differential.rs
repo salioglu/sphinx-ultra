@@ -421,7 +421,10 @@ fn build_project(project: &Project) -> Built {
 }
 
 /// The builder a fixture project is built with: the oracle builds with
-/// Sphinx's dummy builder, whose tags `.. only::` reads in the resolve pass.
+/// Sphinx's dummy builder, whose tags `.. only::` reads in the resolve pass
+/// and which has no asset paths for discovery to leave out, and it walks
+/// what Sphinx walks, so the native subcommand's exclusions (`_build/`,
+/// hidden directories, `__pycache__`) are off, as in sphinx-build mode.
 fn harness_builder(
     config: BuildConfig,
     source_dir: PathBuf,
@@ -429,6 +432,7 @@ fn harness_builder(
 ) -> anyhow::Result<SphinxBuilder> {
     let mut builder = SphinxBuilder::new(config, source_dir, output_dir)?;
     builder.set_builder_kind(BuilderKind::Dummy);
+    builder.discover_as_sphinx();
     Ok(builder)
 }
 
@@ -444,6 +448,13 @@ fn harness_config() -> BuildConfig {
         // (`tools/gen_env_fixture.py`), and the extension list steers the
         // read: `:external:` is a role only with intersphinx loaded.
         extensions: Vec::new(),
+        // Sphinx's defaults (`SP/sphinx/config.py:259`,
+        // `SP/sphinx/builders/html/__init__.py:1478`), which sphinx-build
+        // mode starts from when conf.py leaves them unset; the native
+        // subcommand's `['_templates']` and `['_static']` would leave a
+        // document under `_templates/` out of discovery.
+        templates_path: Vec::new(),
+        html_static_path: Vec::new(),
         ..BuildConfig::default()
     }
 }
@@ -3821,5 +3832,104 @@ fn source_encoding_is_threaded_from_the_build_configuration_into_the_parser() {
         stats.warning_details.is_empty(),
         "{:?}",
         stats.warning_details
+    );
+}
+
+/// The harness discovers the documents its oracle does. Sphinx's dummy
+/// builder has no asset paths (`Builder.get_asset_paths()` returns `[]`,
+/// `SP/sphinx/builders/__init__.py:209-211`; only the HTML builder's
+/// returns `html_extra_path + html_static_path`,
+/// `SP/sphinx/builders/html/__init__.py:406-407`), `templates_path`
+/// defaults to `[]` (`SP/sphinx/config.py:259`) and `html_static_path` to
+/// `[]`, and Sphinx walks `_build/`, hidden directories and `__pycache__`
+/// like any other. So with Sphinx's defaults every `.rst` below is a
+/// document, and with the three settings set only `templates_path` leaves
+/// one out. Sphinx 9.1.0 `-b dummy` prints these streams
+/// (`S/t19b7/specs/harness_default.json` -> `S/t19b7/harness_default.out`,
+/// `S/t19b7/specs/tmpl_dummy.json` -> `S/t19b7/tmpl_dummy.out`).
+#[test]
+fn the_harness_discovers_as_its_dummy_oracle_does() {
+    let bogus = |title: &str| format!("{title}\n{}\n\n.. bogus::\n", "=".repeat(title.len()));
+    let stream = |files: &[(&str, String)], config: BuildConfig| {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let source_dir = tmp.path().join("source");
+        for (path, text) in files {
+            let path = source_dir.join(path.split('/').collect::<PathBuf>());
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let source_dir = sphinx_ultra::utils::canonicalize_simplified(&source_dir).unwrap();
+        let mut builder = harness_builder(config, source_dir.clone(), tmp.path().join("build"))
+            .expect("builder setup");
+        let stats = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(builder.build())
+            .expect("build");
+        let root = format!("{}{}", source_dir.display(), std::path::MAIN_SEPARATOR);
+        stats
+            .warning_details
+            .iter()
+            .map(|warning| {
+                let line = warning.render(true).replace(&root, "<SRCDIR>/");
+                line.replace(std::path::MAIN_SEPARATOR, "/")
+            })
+            .collect::<Vec<String>>()
+    };
+    let unknown = |path: &str| {
+        format!(
+            "<SRCDIR>/{path}:4: ERROR: Unknown directive type \"bogus\".\n\n.. bogus:: [docutils]"
+        )
+    };
+    let not_included = |path: &str| {
+        format!(
+            "<SRCDIR>/{path}: WARNING: document isn't included in any toctree [toc.not_included]"
+        )
+    };
+    let expected = |paths: &[&str]| {
+        let mut lines: Vec<String> = paths.iter().map(|path| unknown(path)).collect();
+        lines.extend(paths.iter().map(|path| not_included(path)));
+        lines
+    };
+
+    let files = [
+        ("index.rst", "Index\n=====\n".to_string()),
+        ("_templates/t.rst", bogus("T")),
+        ("_static/s.rst", bogus("S")),
+        ("_extra/e.rst", bogus("E")),
+        ("_build/b.rst", bogus("B")),
+        (".hidden/h.rst", bogus("H")),
+        ("__pycache__/p.rst", bogus("P")),
+    ];
+    assert_eq!(
+        stream(&files, harness_config()),
+        expected(&[
+            ".hidden/h.rst",
+            "__pycache__/p.rst",
+            "_build/b.rst",
+            "_extra/e.rst",
+            "_static/s.rst",
+            "_templates/t.rst",
+        ]),
+        "Sphinx's defaults"
+    );
+
+    let set = BuildConfig {
+        templates_path: vec![PathBuf::from("_templates")],
+        html_static_path: vec![PathBuf::from("_static")],
+        html_extra_path: vec![PathBuf::from("_extra")],
+        ..harness_config()
+    };
+    let files = [
+        ("index.rst", "Index\n=====\n".to_string()),
+        ("_templates/t.rst", bogus("T")),
+        ("_static/s.rst", bogus("S")),
+        ("_extra/e.rst", "E\n=\n\n.. bogus::\n".to_string()),
+    ];
+    assert_eq!(
+        stream(&files, set),
+        expected(&["_extra/e.rst", "_static/s.rst"]),
+        "the three settings set"
     );
 }

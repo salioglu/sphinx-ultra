@@ -36,7 +36,8 @@ use crate::utils::py_repr_str;
 
 /// Subdirectory of the cache dir holding one bincode doctree per document.
 /// It lives inside the `.config-fingerprint`-governed cache directory, so a
-/// configuration change wipes these along with everything else.
+/// configuration change wipes these with everything but intersphinx's
+/// inventory cache.
 const DOCTREE_SUBDIR: &str = "doctrees";
 
 /// Magic prefix identifying a persisted doctree file ("sphinx-ultra
@@ -1426,20 +1427,24 @@ impl SphinxBuilder {
 
     /// The exclude patterns of discovery, in the order Sphinx's
     /// `env.find_files` passes them (`SP/sphinx/environment/__init__.py:
-    /// 485-495`): `exclude_patterns`, `templates_path`, then the HTML
-    /// builder's asset paths, `html_extra_path` and `html_static_path`
-    /// (`get_asset_paths`, `SP/sphinx/builders/html/__init__.py:406-407`),
-    /// each entry as written, a pattern matched against the srcdir-relative
-    /// path; then `Project.discover`'s [`SPHINX_EXCLUDE_PATHS`]. That is
-    /// all of Sphinx's, and all of sphinx-build mode's
+    /// 485-495`): `exclude_patterns`, `templates_path`, then the builder's
+    /// asset paths, each entry as written, a pattern matched against the
+    /// srcdir-relative path; then `Project.discover`'s
+    /// [`SPHINX_EXCLUDE_PATHS`]. Only the HTML builder has asset paths,
+    /// `html_extra_path` and `html_static_path`
+    /// (`SP/sphinx/builders/html/__init__.py:406-407`); the dummy builder's
+    /// are the base builder's `[]` (`SP/sphinx/builders/__init__.py:
+    /// 209-211`). That is all of Sphinx's, and all of sphinx-build mode's
     /// ([`Self::discover_as_sphinx`]); the native subcommand adds
     /// [`NATIVE_EXCLUDE_PATHS`].
     fn discovery_excludes(&self) -> Vec<String> {
         let as_pattern = |path: &PathBuf| path.to_string_lossy().into_owned();
         let mut patterns = self.config.exclude_patterns.clone();
         patterns.extend(self.config.templates_path.iter().map(as_pattern));
-        patterns.extend(self.config.html_extra_path.iter().map(as_pattern));
-        patterns.extend(self.config.html_static_path.iter().map(as_pattern));
+        if self.builder_kind == BuilderKind::Html {
+            patterns.extend(self.config.html_extra_path.iter().map(as_pattern));
+            patterns.extend(self.config.html_static_path.iter().map(as_pattern));
+        }
         patterns.extend(SPHINX_EXCLUDE_PATHS.map(str::to_string));
         if !self.sphinx_discovery {
             patterns.extend(NATIVE_EXCLUDE_PATHS.map(str::to_string));

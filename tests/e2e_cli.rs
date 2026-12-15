@@ -1293,6 +1293,53 @@ fn discovery_excludes_what_sphinx_excludes() {
     documents(&native, &[], &excluded);
 }
 
+/// With `templates_path`, `html_static_path` and `html_extra_path` left
+/// unset, sphinx-build mode starts from Sphinx's defaults, all `[]`
+/// (`SP/sphinx/config.py:259`, `SP/sphinx/builders/html/__init__.py:1478`),
+/// not the native subcommand's `['_templates']` and `['_static']`: an
+/// `.rst` under `_templates/`, `_static/` or `_extra/` is a document.
+/// Sphinx 9.1.0 prints this stream (`S/t19b7/specs/tmpl_default.json` ->
+/// `S/t19b7/tmpl_default.out`).
+#[test]
+fn unset_template_and_asset_paths_leave_out_nothing() {
+    let bogus = "T\n=\n\n.. bogus::\n";
+    let files = [
+        ("conf.py", "project = 'p'\n"),
+        ("index.rst", "Index\n=====\n"),
+        ("_templates/t.rst", bogus),
+        ("_static/s.rst", bogus),
+        ("_extra/e.rst", "E\n=\n"),
+    ];
+    let src = temp_source("t19b7-unset-asset-paths", &files);
+    let out = out_dir("t19b7-unset-asset-paths");
+    let (result, written) = warning_stream(&src, &out, &[]);
+    assert!(result.status.success(), "stderr: {}", stderr_of(&result));
+    let sep = std::path::MAIN_SEPARATOR;
+    let unknown = |dir: &str, name: &str| {
+        format!(
+            "<SRCDIR>/{dir}{sep}{name}:4: ERROR: Unknown directive type \"bogus\".\n\n\
+             .. bogus:: [docutils]\n"
+        )
+    };
+    let not_included = |dir: &str, name: &str| {
+        format!(
+            "<SRCDIR>/{dir}{sep}{name}: WARNING: document isn't included in any toctree \
+             [toc.not_included]\n"
+        )
+    };
+    assert_eq!(
+        written,
+        [
+            unknown("_static", "s.rst"),
+            unknown("_templates", "t.rst"),
+            not_included("_extra", "e.rst"),
+            not_included("_static", "s.rst"),
+            not_included("_templates", "t.rst"),
+        ]
+        .concat()
+    );
+}
+
 /// A logger warning's location goes through Sphinx's `doc2path`
 /// (`SphinxLogRecordTranslator`, `SP/sphinx/util/logging.py:500-525`;
 /// `Project.doc2path`, `SP/sphinx/project.py:114-128`): `location=docname`
