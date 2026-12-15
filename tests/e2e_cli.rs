@@ -5797,6 +5797,103 @@ WARNING: unknown role name: external+myinv:py:class
     );
 }
 
+/// An `:external:` role that names no domain searches the document's
+/// default domain, then std: `primary_domain` until `.. default-domain::`
+/// changes it, std alone when there is none or it is std
+/// (`SP/sphinx/ext/intersphinx/_resolve.py:426-435`). Each project writes
+/// one reference against the fixture inventory, so its one record has no
+/// order to disagree on (Ultra reports a role-name failure at resolve time,
+/// decision 17). Sphinx 9.1.0's streams, probed
+/// (`S/t19b5b/specs/<name>.json`, `S/t19b5b/base/<name>.out`; the probes
+/// name the inventory's base `https://docs.example.invalid/`).
+#[test]
+fn an_external_role_without_a_domain_searches_the_documents_default_domain() {
+    let not_in_std = |line: u32| {
+        format!(
+            "<SRCDIR>/index.rst:{line}: WARNING: role for external cross-reference not found \
+             in domains 'std': 'func' [intersphinx.external]\n"
+        )
+    };
+    let title = "Title\n=====\n\n";
+    let no_primary = "primary_domain = None\n";
+    for (test, conf, body, expected) in [
+        // pd_none
+        (
+            "t19b5b-pd-none",
+            no_primary,
+            ":external+inv:func:`f`\n",
+            not_in_std(4),
+        ),
+        // pd_none_hint
+        (
+            "t19b5b-pd-none-hint",
+            no_primary,
+            ":external+inv:cmdoption:`f`\n",
+            "<SRCDIR>/index.rst:4: WARNING: role for external cross-reference not found in \
+             domains 'std': 'cmdoption' (perhaps you meant one of: 'std:option') \
+             [intersphinx.external]\n"
+                .to_string(),
+        ),
+        // pd_none_ref: std answers `ref`, and `example` is in the inventory.
+        (
+            "t19b5b-pd-none-ref",
+            no_primary,
+            ":external+inv:ref:`example` and :external+inv:ref:`nolabel`\n",
+            "<SRCDIR>/index.rst:4: WARNING: external std:ref reference target not found: \
+             nolabel [ref.ref]\n"
+                .to_string(),
+        ),
+        // pd_none_dd_py: `.. default-domain::` gives the document one.
+        (
+            "t19b5b-pd-none-dd-py",
+            no_primary,
+            ".. default-domain:: py\n\n:external+inv:func:`g`\n",
+            "<SRCDIR>/index.rst:6: WARNING: external py:func reference target not found: g \
+             [ref.func]\n"
+                .to_string(),
+        ),
+        // dd_std
+        (
+            "t19b5b-dd-std",
+            "",
+            ".. default-domain:: std\n\n:external+inv:func:`f`\n",
+            not_in_std(6),
+        ),
+        // dd_std_then_py: the directive changes the domain for the text
+        // after it; `mymod.greet` is in the inventory.
+        (
+            "t19b5b-dd-std-then-py",
+            "",
+            ".. default-domain:: std\n\n:external+inv:func:`f`\n\n\
+             .. default-domain:: py\n\n:external+inv:func:`mymod.greet`\n",
+            not_in_std(6),
+        ),
+        // dd_unknown: a name no domain is registered under leaves none.
+        (
+            "t19b5b-dd-unknown",
+            "",
+            ".. default-domain:: nosuch\n\n:external+inv:func:`f`\n",
+            not_in_std(6),
+        ),
+    ] {
+        let conf = format!(
+            "extensions = ['sphinx.ext.intersphinx']\n\
+             intersphinx_mapping = {{'inv': ('https://docs.example.invalid/', 'local.inv')}}\n\
+             {conf}"
+        );
+        let index = format!("{title}{body}");
+        let src = temp_source(test, &[("conf.py", conf.as_str()), ("index.rst", &index)]);
+        std::fs::copy(
+            fixture("intersphinx").join("local.inv"),
+            src.join("local.inv"),
+        )
+        .unwrap();
+        let (result, written) = warning_stream(&src, &out_dir(test), &[]);
+        assert!(result.status.success(), "{test}: {}", stderr_of(&result));
+        assert_eq!(written, expected, "{test}");
+    }
+}
+
 /// A resolver that logs a warning and still resolves the reference
 /// resolves it on every path that calls it. `MathDomain.resolve_any_xref`
 /// is the domain's `resolve_xref` (`SP/sphinx/domains/math.py:136-150`).

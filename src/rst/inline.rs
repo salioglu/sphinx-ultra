@@ -860,8 +860,12 @@ impl<'a> Inliner<'a> {
     /// grammar but not which inventories loaded, and Sphinx checks the
     /// inventory *first* — so deferring the whole report to resolution is
     /// what keeps the precedence between the two right.
+    ///
+    /// A role that names no domain searches the document's default domain
+    /// (`env.current_document.default_domain`, `_resolve.py:426-435`).
     fn emit_external_xref(&mut self, orig_name: &str, call: &RoleCall<'_>) {
-        match crate::intersphinx::external_role(orig_name) {
+        let default_domain = self.dispatch.default_domain.map(roles::DomainId::name);
+        match crate::intersphinx::external_role(orig_name, default_domain) {
             crate::intersphinx::ExternalRole::Xref {
                 inventory,
                 domain,

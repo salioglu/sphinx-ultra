@@ -1112,7 +1112,7 @@ fn the_dispatcher_only_claims_names_sphinxs_does() {
 #[test]
 fn an_external_role_name_resolves_to_a_domain_and_role() {
     assert_eq!(
-        external_role("external:py:func"),
+        external_role("external:py:func", Some("py")),
         ExternalRole::Xref {
             inventory: None,
             domain: "py".to_string(),
@@ -1121,7 +1121,7 @@ fn an_external_role_name_resolves_to_a_domain_and_role() {
         "the domain split must not be confused by the leading `external:`"
     );
     assert_eq!(
-        external_role("external+other:std:ref"),
+        external_role("external+other:std:ref", Some("py")),
         ExternalRole::Xref {
             inventory: Some("other".to_string()),
             domain: "std".to_string(),
@@ -1129,7 +1129,7 @@ fn an_external_role_name_resolves_to_a_domain_and_role() {
         }
     );
     assert_eq!(
-        external_role("external:ref"),
+        external_role("external:ref", Some("py")),
         ExternalRole::Xref {
             inventory: None,
             domain: "std".to_string(),
@@ -1138,7 +1138,7 @@ fn an_external_role_name_resolves_to_a_domain_and_role() {
         "no domain given: the default domain (py) has no `ref`, so std wins"
     );
     assert_eq!(
-        external_role("external:func"),
+        external_role("external:func", Some("py")),
         ExternalRole::Xref {
             inventory: None,
             domain: "py".to_string(),
@@ -1150,7 +1150,7 @@ fn an_external_role_name_resolves_to_a_domain_and_role() {
 
 #[test]
 fn a_malformed_external_role_reports_sphinxs_exact_warning() {
-    let failed = |name: &str| match external_role(name) {
+    let failed = |name: &str| match external_role(name, Some("py")) {
         ExternalRole::Failed(diagnostic) => diagnostic,
         other => panic!("{name} should have failed, got {other:?}"),
     };
@@ -1184,6 +1184,59 @@ fn a_malformed_external_role_reports_sphinxs_exact_warning() {
         failed("external:cmdoption").message,
         "role for external cross-reference not found in domains 'py', 'std': 'cmdoption' \
          (perhaps you meant one of: 'std:option')"
+    );
+}
+
+/// With no domain written, the role searches the document's default
+/// domain (`primary_domain` until `.. default-domain::` changes it), then
+/// std; with no default domain, or std as the default, it searches std
+/// alone (`_resolve.py:426-435`). Sphinx 9.1.0's messages, probed
+/// (`S/t19b5b/base/pd_none.out`, `dd_std.out`, `pd_none_hint.out`,
+/// `pd_none_ref.out`, `pd_none_dd_py.out`).
+#[test]
+fn an_external_role_without_a_domain_searches_the_default_domain_then_std() {
+    let failed =
+        |name: &str, default_domain: Option<&str>| match external_role(name, default_domain) {
+            ExternalRole::Failed(diagnostic) => diagnostic.message,
+            other => panic!("{name} under {default_domain:?} should have failed, got {other:?}"),
+        };
+    let xref = |domain: &str, role: &str| ExternalRole::Xref {
+        inventory: Some("inv".to_string()),
+        domain: domain.to_string(),
+        role: role.to_string(),
+    };
+
+    for default_domain in [None, Some("std")] {
+        assert_eq!(
+            failed("external+inv:func", default_domain),
+            "role for external cross-reference not found in domains 'std': 'func'",
+            "{default_domain:?}: std alone is searched"
+        );
+        assert_eq!(
+            failed("external+inv:cmdoption", default_domain),
+            "role for external cross-reference not found in domains 'std': 'cmdoption' \
+             (perhaps you meant one of: 'std:option')",
+            "{default_domain:?}"
+        );
+        assert_eq!(
+            external_role("external+inv:ref", default_domain),
+            xref("std", "ref"),
+            "{default_domain:?}"
+        );
+    }
+    assert_eq!(
+        external_role("external+inv:func", Some("py")),
+        xref("py", "func")
+    );
+    assert_eq!(
+        external_role("external+inv:ref", Some("py")),
+        xref("std", "ref"),
+        "py has no `ref`, so std answers"
+    );
+    // A written domain ignores the default domain.
+    assert_eq!(
+        external_role("external+inv:py:func", None),
+        xref("py", "func")
     );
 }
 

@@ -1105,10 +1105,27 @@ fn element_from_result(
 // 5. The `:external:` role (`_resolve.py:350-533`)
 // ---------------------------------------------------------------------------
 
-/// Sphinx's `primary_domain` default, which is what
-/// `env.current_document.default_domain` holds for a document with no
-/// `.. default-domain::` (`sphinx/config.py`, `primary_domain = 'py'`).
-const DEFAULT_DOMAIN: &str = "py";
+/// The domains an `:external:` role that names no domain searches, in
+/// order (`_resolve.py:426-435`): std alone when the document has no
+/// default domain or its default domain is std, else the default domain,
+/// then std.
+///
+/// `DOMAINS` models py and std only (decision 16 keeps c, cpp, js and rst
+/// out), so any other default domain (`c`, `cpp`, `js`, `rst`, `math`,
+/// ...) is searched as py: a recorded divergence, where Sphinx searches
+/// that domain's roles.
+fn default_domain_candidates(default_domain: Option<&str>) -> Vec<&'static DomainSpec> {
+    let std = domain("std").expect("std is always registered");
+    match default_domain {
+        None | Some("std") => vec![std],
+        Some(name) => {
+            let default = domain(name)
+                .or_else(|| domain("py"))
+                .expect("py is always registered");
+            vec![default, std]
+        }
+    }
+}
 
 /// Whether a role name is one `IntersphinxDispatcher` claims
 /// (`_resolve.py:358-366`). The name is the one the author *wrote*: the
@@ -1172,7 +1189,11 @@ pub enum ExternalRole {
 /// inventories, and is applied at resolution time by
 /// [`external_inventory_missing`] so its warning still wins the race Sphinx
 /// gives it (it is checked first).
-pub fn external_role(name: &str) -> ExternalRole {
+///
+/// `default_domain` is the name of `env.current_document.default_domain`
+/// where the role is written: `primary_domain` until a
+/// `.. default-domain::` changes it, `None` when the document has none.
+pub fn external_role(name: &str, default_domain: Option<&str>) -> ExternalRole {
     let (inventory, suffix) = match inventory_and_name_suffix(name) {
         Ok(parsed) => parsed,
         Err(message) => return ExternalRole::Failed(Diagnostic::external(message)),
@@ -1217,15 +1238,8 @@ pub fn external_role(name: &str) -> ExternalRole {
         };
     }
 
-    // No domain given: try the default domain, then std.
-    let candidates: Vec<&DomainSpec> = if DEFAULT_DOMAIN == "std" {
-        vec![domain("std").expect("std is always registered")]
-    } else {
-        vec![
-            domain(DEFAULT_DOMAIN).expect("the default domain is always registered"),
-            domain("std").expect("std is always registered"),
-        ]
-    };
+    // No domain given: try the document's default domain, then std.
+    let candidates = default_domain_candidates(default_domain);
     for spec in &candidates {
         if spec.has_role(role_name) {
             return ExternalRole::Xref {
