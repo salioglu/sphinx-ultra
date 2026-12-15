@@ -8551,11 +8551,14 @@ impl BlockParser {
             return;
         };
         if std::path::Path::new(path.as_str()).exists() {
+            // Sphinx's `self.lineno` is `abs_line_number()`: it counts
+            // rst_prolog's lines and included lines.
+            let line = self.abs_line_number(input.span.source, input.lineno);
             self.log_warning(
                 "\":file:\" option for csv-table directive now recognizes an absolute path as a \
                  relative path from source directory. Please update your document."
                     .to_string(),
-                super::LogLocation::DocLine(input.lineno),
+                super::LogLocation::DocLine(line),
             );
             return;
         }
@@ -8643,6 +8646,20 @@ impl BlockParser {
         if read.is_ok() {
             self.record_file_dependency(&full);
         }
+        // docutils reads the file's lines with `splitlines()` and gives the
+        // reader each one with a `\n` (tables.py:355, 391): every Python line
+        // boundary (`\r\n`, a lone `\r`, `\f`, ...) ends a CSV line, so the
+        // strict dialect never sees a `\r` after a closing quote.
+        let read = read.map(|text| {
+            crate::utils::py_splitlines(&text).into_iter().fold(
+                String::with_capacity(text.len()),
+                |mut out, line| {
+                    out.push_str(line);
+                    out.push('\n');
+                    out
+                },
+            )
+        });
         read.map_err(|_| {
             // Unlike raw's io.error_string (InputError: prefix), the csv
             // path formats the bare OSError.

@@ -7837,6 +7837,98 @@ fn csv_table_warns_on_an_existing_absolute_file() {
     );
 }
 
+/// The patch warning's line is Sphinx's `self.lineno`, the
+/// `abs_line_number()` that counts rst_prolog's lines and the lines an
+/// include inserts. Sphinx 9.1.0's stream, probed (scratch
+/// t19b3/fix1/spec_e2e_abs_prolog.json, p_e2e_abs_prolog.out).
+#[test]
+fn csv_table_absolute_file_warning_counts_prolog_and_included_lines() {
+    let test = "t19b3-csv-absolute-file-prolog";
+    let src = temp_source(
+        test,
+        &[
+            ("data.csv", "a, b\n"),
+            (
+                "conf.py",
+                "project = 'Temp'\nrst_prolog = 'One.\\n\\nTwo.\\n'\n\
+                 exclude_patterns = ['inc.rst']\n",
+            ),
+        ],
+    );
+    let absolute = src.join("data.csv");
+    let absolute = absolute.display();
+    std::fs::write(
+        src.join("index.rst"),
+        format!(
+            "Title\n=====\n\n.. csv-table:: Abs\n   :file: {absolute}\n\n\
+             .. include:: inc.rst\n\n.. csv-table:: After\n   :file: {absolute}\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        src.join("inc.rst"),
+        format!("Inc.\n\n.. csv-table:: Inside\n   :file: {absolute}\n"),
+    )
+    .unwrap();
+    let (result, written) = warning_stream(&src, &out_dir(test), &[]);
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    let expected = if cfg!(windows) {
+        String::new()
+    } else {
+        [8, 16, 21]
+            .iter()
+            .map(|line| {
+                format!(
+                    "<SRCDIR>/index.rst:{line}: WARNING: \":file:\" option for csv-table \
+                     directive now recognizes an absolute path as a relative path from source \
+                     directory. Please update your document.\n"
+                )
+            })
+            .collect()
+    };
+    assert_eq!(written, expected);
+}
+
+/// docutils reads a csv-table `:file:` with `splitlines()`, so `\r\n`, a
+/// lone `\r` and `\f` end CSV lines and a quoted field before one is not
+/// followed by a stray `\r` the strict dialect rejects. Each table builds;
+/// the `*` cells show each row read. Sphinx 9.1.0's stream, probed
+/// (scratch t19b3/fix1/spec_csv_crlf.json, p_csv_crlf.native.out).
+#[test]
+fn csv_table_file_reads_python_line_ends() {
+    let test = "t19b3-csv-crlf-file";
+    let src = temp_source(
+        test,
+        &[
+            (
+                "index.rst",
+                "Title\n=====\n\n.. csv-table:: CRLF\n   :file: crlf.csv\n\n\
+                 .. csv-table:: CR\n   :file: cr.csv\n\n\
+                 .. csv-table:: FF\n   :file: ff.csv\n\n\
+                 .. csv-table:: Span\n   :file: span.csv\n\n\
+                 .. csv-table:: Plain\n   :file: plain.csv\n",
+            ),
+            ("crlf.csv", "a,\"*b\"\r\nc,\"d\"\r\n"),
+            ("cr.csv", "a,\"*b\"\rc,\"d\"\r"),
+            ("ff.csv", "a,\"*b\"\x0cc,\"*d\"\n"),
+            ("span.csv", "\"*a\r\nb\",c\r\nx,\"*y\"\r\n"),
+            ("plain.csv", "a, *b\r\nc, *d\r\n"),
+        ],
+    );
+    let (result, written) = warning_stream(&src, &out_dir(test), &[]);
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    let expected: String = [7, 10, 13, 13, 16, 16, 19, 19]
+        .iter()
+        .map(|line| {
+            format!(
+                "<SRCDIR>/index.rst:{line}: WARNING: Inline emphasis start-string without \
+                 end-string. [docutils]\n"
+            )
+        })
+        .collect();
+    assert_eq!(written, expected);
+}
+
 /// docutils reads `:header-rows:` with `int()`, which reads no more than
 /// 4,300 digits, leading zeros among them: 4,300 zeros and a 1 is the
 /// option error Python's message words, not a table of one header row.
