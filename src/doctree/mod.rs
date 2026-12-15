@@ -745,6 +745,35 @@ mod tests {
         assert_eq!(restored.root.kind, kinds::DOCUMENT);
     }
 
+    /// A cached doctree whose attribute map claims a huge length decodes
+    /// to an error, not an allocation that aborts the process.
+    #[test]
+    fn a_corrupted_extra_map_length_decodes_to_an_error() {
+        let mut root = Node::elem(kinds::DOCUMENT, Span::ZERO);
+        let mut target = Node::elem(kinds::TARGET, Span::ZERO);
+        target.set("refuri", AttrValue::Str("zqzqzq".into()));
+        root.children.push(target);
+        let doctree = Doctree {
+            root,
+            sources: default_sources(),
+        };
+        let bytes = to_bincode(&doctree);
+        assert!(from_bincode(&bytes).is_ok());
+        // `[map length 1][key length 6]refuri[value]`: the map's varint
+        // length stands two bytes before the key.
+        let key = bytes
+            .windows(6)
+            .position(|window| window == b"refuri")
+            .expect("the key is in the encoding");
+        assert_eq!(&bytes[key - 2..key], &[1, 6]);
+        let mut corrupted = bytes[..key - 2].to_vec();
+        // A u64 varint: 253, then eight little-endian bytes.
+        corrupted.push(253);
+        corrupted.extend_from_slice(&(u64::MAX / 2).to_le_bytes());
+        corrupted.extend_from_slice(&bytes[key - 1..]);
+        assert!(from_bincode(&corrupted).is_err());
+    }
+
     #[test]
     fn elem_constructs_with_kind_and_span() {
         let n = Node::elem(

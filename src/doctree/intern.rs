@@ -128,7 +128,10 @@ impl<'de> Visitor<'de> for ExtraVisitor {
     where
         A: MapAccess<'de>,
     {
-        let mut out = Vec::with_capacity(map.size_hint().unwrap_or(0));
+        // The length comes from the bytes being read, which a corrupted
+        // cache file can make anything: it sizes the first allocation, up
+        // to a bound, and never more (a short map grows as it reads).
+        let mut out = Vec::with_capacity(map.size_hint().unwrap_or(0).min(1024));
         while let Some((key, value)) = map.next_entry::<String, AttrValue>()? {
             out.push((Cow::Owned(key), value));
         }
