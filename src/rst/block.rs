@@ -176,6 +176,15 @@ fn adornment_char(text: &str) -> Option<char> {
     }
 }
 
+/// docutils' `line` pattern, `(nonalphanum7bit)\1* *$`
+/// (`SP/docutils/parsers/rst/states.py:1257`): an adornment line, trailing
+/// spaces allowed (a raw `rst_prolog`/`rst_epilog` line keeps them). The
+/// adornment character and the marker without the spaces.
+fn adornment_line(text: &str) -> Option<(char, &str)> {
+    let marker = text.trim_end_matches(' ');
+    adornment_char(marker).map(|ch| (ch, marker))
+}
+
 fn char_len(text: &str) -> usize {
     text.chars().count()
 }
@@ -1153,10 +1162,11 @@ impl BlockParser {
     /// [`Self::push_lines`] without docutils' `string2lines`: `lines` as
     /// they are, tabs and trailing whitespace kept, as Sphinx inserts the
     /// lines of `rst_prolog` and `rst_epilog` (`str.splitlines()`,
-    /// `SP/sphinx/util/rst.py:98`, `:114`). A line of spaces alone reads as
-    /// a blank line: the state machine's `blank` pattern (` *$`) matches
-    /// it, and its block readers, which strip a line to test it, end a
-    /// block at it.
+    /// `SP/sphinx/util/rst.py:98`, `:114`). The line tests read such a
+    /// line as docutils does ([`LineRec`]'s indentation and blankness, the
+    /// adornment, paragraph and substitution tests): a line of spaces
+    /// alone is blank (the state machine's `blank` pattern, ` *$`) but
+    /// keeps its spaces, which a literal block holds less its indentation.
     fn push_raw_lines(
         &mut self,
         path: Arc<str>,
@@ -1169,11 +1179,7 @@ impl BlockParser {
         let mut start = 0u32;
         for (lineno, line) in (first_lineno..).zip(lines) {
             let end = start + line.len() as u32;
-            recs.push(if line.bytes().all(|byte| byte == b' ') {
-                LineRec::new(id, lineno, start, start, "")
-            } else {
-                LineRec::new(id, lineno, start, end, line)
-            });
+            recs.push(LineRec::new(id, lineno, start, end, line));
             start = end + 1;
         }
         self.sources.push(Arc::clone(&path), Arc::from(text))?;
@@ -1785,7 +1791,7 @@ impl BlockParser {
         // The text paths end past the end, except where the paragraph or
         // definition-list parse records otherwise.
         self.ending = Ending::PastEnd;
-        if let Some(c) = adornment_char(text) {
+        if let Some((c, _)) = adornment_line(text) {
             return self.handle_adornment(lines, pos, c, match_titles, out);
         }
         self.handle_text(lines, pos, match_titles, out)
@@ -1817,7 +1823,9 @@ impl BlockParser {
         out: &mut Vec<Node>,
     ) -> Option<SectionStart> {
         let line = lines[*pos];
-        let len = char_len(self.sources.line_text(line));
+        // `len(context[0].strip())`, `len(overline.rstrip())`: the marker
+        // without the trailing spaces the `line` pattern allows.
+        let len = char_len(self.sources.line_text(line).trim_end_matches(' '));
         let next = lines.get(*pos + 1).copied();
         let next_is_text = next.map(|n| !n.is_blank()).unwrap_or(false);
 
@@ -1875,7 +1883,7 @@ impl BlockParser {
             ));
             return self.handle_text(lines, pos, match_titles, out);
         }
-        if adornment_char(self.sources.line_text(title_line)).is_some() {
+        if adornment_line(self.sources.line_text(title_line)).is_some() {
             let literal = format!(
                 "{}\n{}",
                 self.sources.line_text(line),
@@ -1902,11 +1910,21 @@ impl BlockParser {
                 2,
                 false,
             )),
-            Some(u) if adornment_char(self.sources.line_text(u)).is_none() => Some((
-                "Missing matching underline for section title overline.",
-                3,
-                true,
-            )),
+            // `self.transitions['underline'][0].match(underline.rstrip())`.
+            Some(u)
+                if adornment_char(
+                    self.sources
+                        .line_text(u)
+                        .trim_end_matches(crate::utils::py_isspace),
+                )
+                .is_none() =>
+            {
+                Some((
+                    "Missing matching underline for section title overline.",
+                    3,
+                    true,
+                ))
+            }
             _ => None,
         };
         if let Some((text, consume, third_in_literal)) = missing_underline {
@@ -1936,7 +1954,11 @@ impl BlockParser {
             return None;
         }
         let under = under.unwrap();
-        let under_text = self.sources.line_text(under);
+        // `overline != underline`, both right-stripped.
+        let under_text = self
+            .sources
+            .line_text(under)
+            .trim_end_matches(crate::utils::py_isspace);
         if adornment_char(under_text) != Some(ch) || char_len(under_text) != len {
             // Different char or different length: both are a mismatch.
             let literal = format!(
@@ -1956,8 +1978,9 @@ impl BlockParser {
             *pos += 3;
             return None;
         }
-        // Title column width (leading spaces included) wider than the
-        // adornment: section is still created, WARNING inside.
+        // Title column width (leading spaces included, `title.rstrip()`)
+        // wider than the adornment: section is still created, WARNING
+        // inside.
         let mut msgs = Vec::new();
         let raw = format!(
             "{}\n{}\n{}",
@@ -1965,7 +1988,12 @@ impl BlockParser {
             self.sources.line_text(title_line),
             self.sources.line_text(under)
         );
-        if column_width(self.sources.line_text(title_line)) > len {
+        let title_width = column_width(
+            self.sources
+                .line_text(title_line)
+                .trim_end_matches(crate::utils::py_isspace),
+        );
+        if title_width > len {
             msgs.push(self.report(
                 messages::WARNING,
                 "Title overline too short.",
@@ -2012,22 +2040,35 @@ impl BlockParser {
 
         if let Some(next) = next {
             if !next.is_blank() && next.indent() == 0 {
-                if let Some(ch) = adornment_char(self.sources.line_text(next)) {
-                    let title_len = column_width(self.sources.line_text(line));
-                    let ul_len = char_len(self.sources.line_text(next));
+                if let Some((ch, underline)) = adornment_line(self.sources.line_text(next)) {
+                    // `Text.underline`: `title = context[0].rstrip()` —
+                    // rstrip ONLY, so a leading NBSP stays in the title
+                    // (round F, `round_f` pin; `trim()` had eaten it) — and
+                    // `underline = match.string.rstrip()`.
+                    let title = self
+                        .sources
+                        .line_text(line)
+                        .trim_end_matches(crate::utils::py_isspace);
+                    let title_len = column_width(title);
+                    let ul_len = char_len(underline);
                     if ul_len >= title_len || ul_len >= 4 {
-                        let raw = format!(
+                        // The messages quote the lines as they are
+                        // (`context[0] + '\n' + self.state_machine.line`);
+                        // the section's source is the stripped pair.
+                        let blocktext = format!(
                             "{}\n{}",
                             self.sources.line_text(line),
                             self.sources.line_text(next)
                         );
+                        let raw = format!("{title}\n{underline}");
+                        let title = title.to_string();
                         if !match_titles {
                             let msg = self.report(
                                 messages::ERROR,
                                 "Unexpected section title.",
                                 next.source,
                                 next.lineno,
-                                vec![messages::literal_block(&raw)],
+                                vec![messages::literal_block(&blocktext)],
                             );
                             out.push(msg);
                             *pos += 2;
@@ -2040,20 +2081,12 @@ impl BlockParser {
                                 "Title underline too short.",
                                 next.source,
                                 next.lineno,
-                                vec![messages::literal_block(&raw)],
+                                vec![messages::literal_block(&blocktext)],
                             ));
                         }
                         let span = self.span_of(lines, *pos, *pos + 1);
                         let title_lineno = line.lineno;
                         let underline_lineno = next.lineno;
-                        // `Text.underline`: `title = context[0].rstrip()` —
-                        // rstrip ONLY, so a leading NBSP stays in the title
-                        // (round F, `round_f` pin; `trim()` had eaten it).
-                        let title = self
-                            .sources
-                            .line_text(line)
-                            .trim_end_matches(crate::utils::py_isspace)
-                            .to_string();
                         *pos += 2;
                         return Some(SectionStart {
                             title,
@@ -2094,7 +2127,20 @@ impl BlockParser {
     fn parse_paragraph_like(&mut self, lines: &[LineRec], pos: &mut usize, out: &mut Vec<Node>) {
         let start = *pos;
         let mut end = *pos;
-        while end < lines.len() && !lines[end].is_blank() && lines[end].indent() == 0 {
+        // `get_text_block` reads the lines after the first up to one that
+        // `strip()` empties (`SP/docutils/statemachine.py:1353-1363`): a
+        // raw `rst_prolog`/`rst_epilog` line of a tab, which the `blank`
+        // pattern does not match, ends the paragraph and opens the next.
+        while end < lines.len()
+            && !lines[end].is_blank()
+            && lines[end].indent() == 0
+            && (end == start
+                || !self
+                    .sources
+                    .line_text(lines[end])
+                    .trim_matches(crate::utils::py_isspace)
+                    .is_empty())
+        {
             end += 1;
         }
         // `Text.paragraph`: `data = '\n'.join(lines).rstrip()` — Python's
@@ -2105,7 +2151,9 @@ impl BlockParser {
         let joined = joined.trim_end_matches(crate::utils::py_isspace);
         let (text, expect_literal) = strip_literal_colons(joined);
         let span = self.span_of(lines, start, end.saturating_sub(1));
-        if !text.is_empty() {
+        // Only a bare `::` makes no paragraph (`return [], 1`); a raw line
+        // of a tab, which right-strips to nothing, makes an empty one.
+        if !text.is_empty() || !expect_literal {
             let result = self.inline(&text, span, lines[start].lineno);
             let mut para = Node::elem(kinds::PARAGRAPH, span);
             para.children = result.nodes;
@@ -2348,7 +2396,8 @@ impl BlockParser {
         while scan < lines.len() {
             let l = lines[scan];
             if l.is_blank() {
-                pending_blanks.push(l);
+                // `trim_left` strips a raw line of spaces too.
+                pending_blanks.push(l.dedented(content_indent));
                 scan += 1;
                 continue;
             }
@@ -2585,7 +2634,7 @@ impl BlockParser {
                     && !l.is_blank()
                     && Self::bullet_marker(text).is_none()
                     && parse_enumerator(text).is_none()
-                    && adornment_char(text).is_none()
+                    && adornment_line(text).is_none()
                     && field_marker(text).is_none()
                     && option_group_marker(text).is_none()
                     && !text.starts_with(".. ")
@@ -6186,9 +6235,11 @@ impl BlockParser {
         let mut was_empty = true;
         let mut indent_len = 0usize;
         for &rec in input.content.iter() {
-            // `if not line:` — every source line is right-stripped by
-            // `string2lines`, so a whitespace-only line IS empty here.
-            if rec.is_blank() {
+            // `if not line:` — a document's lines are right-stripped by
+            // `string2lines`, so a whitespace-only line is empty here; a
+            // raw `rst_prolog`/`rst_epilog` line of spaces is not, and is
+            // an indented line below, as in Sphinx.
+            if self.sources.line_text(rec).is_empty() {
                 if in_definition {
                     if let Some(last) = entries.last_mut() {
                         last.1.push(rec);
@@ -10445,6 +10496,15 @@ impl BlockParser {
             let within = marker.remainder_start.saturating_sub(seg_start);
             let base = last_text.len() - last_text.trim_start().len();
             (self.rewrap_from(last, base + within), last.lineno)
+        };
+        // `block[0] = (block[0].strip() + ' ')[start:-1]`
+        // (`states.py:2161-2162`): the line the remainder is on, stripped,
+        // so a raw `rst_prolog`/`rst_epilog` line's trailing whitespace
+        // reaches neither the embedded directive nor its rawsource.
+        let rem_rec = {
+            let text = self.sources.line_text(rem_rec);
+            let len = text.trim_end_matches(crate::utils::py_isspace).len();
+            self.rewrap_range(rem_rec, 0, len)
         };
         let mut content_block: Vec<LineRec> = block[used..].to_vec();
 
@@ -16451,7 +16511,9 @@ fn indented_block(
         .unwrap_or(0);
     let block: Vec<LineRec> = lines[start..block_end]
         .iter()
-        .map(|l| if l.is_blank() { *l } else { l.dedented(base) })
+        // `trim_left` strips a blank line too: a raw line of spaces keeps
+        // what the block's indentation leaves of it.
+        .map(|l| l.dedented(base))
         .collect();
     let terminator = lines
         .get(block_end)

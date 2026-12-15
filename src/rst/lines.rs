@@ -30,10 +30,26 @@ pub struct LineRec {
     /// Byte range of the current view into the processed text of `source`.
     pub start: u32,
     pub end: u32,
-    /// Cached leading-space count. Computed once at record construction and
-    /// derived arithmetically on dedent — re-scanning per nesting level made
-    /// deep nesting O(depth^3) (measured: 800-level nest took ~0.5s).
+    /// Cached indentation: the byte length of the leading run of spaces
+    /// and tabs when the view starts with a space, else 0. Computed once at
+    /// record construction and derived arithmetically on dedent —
+    /// re-scanning per nesting level made deep nesting O(depth^3)
+    /// (measured: 800-level nest took ~0.5s). A document's lines hold no
+    /// tab (`string2lines` expanded them), so for them this is the
+    /// leading-space count; a raw `rst_prolog`/`rst_epilog` line keeps its
+    /// tabs, and docutils' two tests then differ: a line is indented when
+    /// it starts with a space (the ` +` pattern), and `get_indented`
+    /// measures it by `len(line) - len(line.lstrip())`, so a tab after the
+    /// first space counts (`SP/docutils/statemachine.py:1395-1413`).
     indent: u32,
+    /// The tabs in the leading run: bit `i` is set when byte `i` of the run
+    /// is a tab (the first 32 bytes; a tab further in counts as a space),
+    /// so that a dedent knows whether the view it leaves starts with one.
+    run_tabs: u32,
+    /// Whether the line holds spaces alone (or nothing): the state
+    /// machine's `blank` pattern, ` *$`. A raw line of spaces keeps them
+    /// (`get_indented` strips only the block's indentation from it).
+    blank: bool,
 }
 
 impl LineRec {
@@ -41,31 +57,55 @@ impl LineRec {
     /// `start..end` slice of the source's processed text.
     pub(crate) fn new(source: u16, lineno: u32, start: u32, end: u32, line_text: &str) -> LineRec {
         debug_assert_eq!(line_text.len(), (end - start) as usize);
-        let indent = (line_text.len() - line_text.trim_start_matches(' ').len()) as u32;
+        let bytes = line_text.as_bytes();
+        let run = if bytes.first() == Some(&b' ') {
+            bytes
+                .iter()
+                .take_while(|byte| matches!(byte, b' ' | b'\t'))
+                .count()
+        } else {
+            0
+        };
+        let run_tabs = bytes[..run]
+            .iter()
+            .take(32)
+            .enumerate()
+            .filter(|(_, byte)| **byte == b'\t')
+            .fold(0u32, |tabs, (at, _)| tabs | 1 << at);
         LineRec {
             source,
             lineno,
             start,
             end,
-            indent,
+            indent: run as u32,
+            run_tabs,
+            blank: bytes.iter().all(|byte| *byte == b' '),
         }
     }
 
     pub(crate) fn is_blank(&self) -> bool {
-        self.start == self.end
+        self.blank || self.start == self.end
     }
 
     pub(crate) fn indent(&self) -> usize {
         self.indent as usize
     }
 
-    /// Dedent by `n` columns (leading columns are spaces by construction;
-    /// marker lines are re-wrapped with [`LineRec::new`] instead).
+    /// Dedent by `n` bytes of the leading run (docutils' `trim_left`;
+    /// marker lines are re-wrapped with [`LineRec::new`] instead). A view
+    /// left starting with a tab is not indented.
     pub(crate) fn dedented(&self, n: usize) -> LineRec {
         let n = n.min(self.indent()) as u32;
+        let run_tabs = self.run_tabs.checked_shr(n).unwrap_or(0);
+        let indent = if run_tabs & 1 == 1 {
+            0
+        } else {
+            self.indent - n
+        };
         LineRec {
             start: self.start + n,
-            indent: self.indent - n,
+            indent,
+            run_tabs: if indent == 0 { 0 } else { run_tabs },
             ..*self
         }
     }
@@ -262,6 +302,50 @@ mod tests {
         let l = Lines::new("    four\n\tone-tab");
         assert_eq!(l.recs[0].indent(), 4);
         assert_eq!(l.recs[1].indent(), 8);
+    }
+
+    /// A raw `rst_prolog` line keeps its tabs and spaces
+    /// (`Parser::push_raw_lines`). docutils indents a line that starts with
+    /// a space (` +`), and `get_indented` measures it by
+    /// `len(line) - len(line.lstrip())`: `   \tquote` is a block quote
+    /// `quote`, and `\tquote` indents nothing (Sphinx 9.1.0, fixture cases
+    /// `sx_config.tab_after_spaces`, `sx_config.rst_prolog_tab_continuation`).
+    /// A line of spaces is blank (` *$`) but keeps them, and a dedent that
+    /// leaves a tab first leaves the view unindented.
+    #[test]
+    fn a_raw_line_is_indented_and_blank_as_docutils_reads_it() {
+        let text = "   \tquote\n\tquote\n      \n  \t\n  \t  b";
+        let rec = |at: usize| {
+            let (start, line) = text
+                .split('\n')
+                .scan(0usize, |offset, line| {
+                    let start = *offset;
+                    *offset += line.len() + 1;
+                    Some((start, line))
+                })
+                .nth(at)
+                .unwrap();
+            LineRec::new(0, 1, start as u32, (start + line.len()) as u32, line)
+        };
+        assert_eq!((rec(0).indent(), rec(0).is_blank()), (4, false));
+        assert_eq!(rec(0).dedented(4).slice(text), "quote");
+        assert_eq!((rec(1).indent(), rec(1).is_blank()), (0, false));
+        // A line of spaces: blank, and a dedent keeps the rest of it.
+        assert_eq!((rec(2).indent(), rec(2).is_blank()), (6, true));
+        assert_eq!(rec(2).dedented(3).slice(text), "   ");
+        assert!(rec(2).dedented(3).is_blank());
+        // Spaces and a tab alone: indented, not blank; dedented to nothing,
+        // blank.
+        assert_eq!((rec(3).indent(), rec(3).is_blank()), (3, false));
+        assert!(rec(3).dedented(3).is_blank());
+        // A dedent that leaves the tab first: not indented, so no further
+        // dedent cuts it.
+        let tab_first = rec(4).dedented(2);
+        assert_eq!((tab_first.slice(text), tab_first.indent()), ("\t  b", 0));
+        assert_eq!(tab_first.dedented(1).slice(text), "\t  b");
+        // One past the tab: the two spaces after it.
+        let past_tab = rec(4).dedented(3);
+        assert_eq!((past_tab.slice(text), past_tab.indent()), ("  b", 2));
     }
 
     #[test]

@@ -15,8 +15,16 @@
 //!
 //! Sphinx inserts the prolog's lines as `str.splitlines()` gives them,
 //! without docutils' `string2lines` (tab expansion, right-stripping), and
-//! so does this module ([`Sources::add_source`]): a tab stays a tab, which
-//! indents nothing, and trailing whitespace stays in the text.
+//! so does this module ([`Sources::add_source`]): a tab stays a tab and
+//! trailing whitespace stays in the text, and the block parser's line
+//! tests read such a line as docutils' do. A line is indented when it
+//! starts with a space, and a tab after that space counts in its
+//! indentation, so a tab first indents nothing; a line of spaces is blank
+//! but a literal block keeps what its indentation leaves of it; a line
+//! that only a tab and spaces fill ends a paragraph and opens the next;
+//! and a title, an underline, an overline, a transition and a
+//! substitution definition's first line are read without their trailing
+//! whitespace.
 
 use super::lines::LineRec;
 

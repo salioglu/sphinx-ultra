@@ -1358,6 +1358,26 @@ Term : "classifier" : 'c2'
     # ===== sx_smartquotes, appended (wave 5a T18c; smart-quotes report
     # §6.4): `centered` is a text element smart quotes educate =====
     ('sx_smartquotes', 'centered_hlist', '.. centered:: "Centered" text\n\n.. hlist::\n\n   * "a"\n   * \'b\'\n'),
+    # ===== sx_config, appended (wave 5a T19b2; ruling r1.1's eight cases):
+    # raw rst_prolog/rst_epilog lines that docutils' line tests read
+    # stripped — trailing whitespace on a title, an underline, an overline
+    # title, a transition and a substitution definition, a tab after spaces
+    # in an indent, a whitespace-only line in a literal block, and a
+    # tab-only line;
+    ('sx_config', 'ws_title_in_epilog', 'T\n=\n\nText.\n', {'rst_epilog': 'Sub   \n---\n\nText.\n'}),
+    ('sx_config', 'ws_underline', 'T\n=\n\nText.\n', {'rst_epilog': 'Sub\n---   \n\nText.\n'}),
+    ('sx_config', 'ws_overline_title', 'T\n=\n\nText.\n', {'rst_prolog': '=====\nTitle   \n=====\n\nPara.\n'}),
+    ('sx_config', 'ws_transition', 'T\n=\n\nText.\n', {'rst_prolog': 'Para one.\n\n----------   \n\nPara two.\n'}),
+    ('sx_config', 'ws_substitution_image', 'T\n=\n\nText |b|.\n', {'rst_prolog': '.. |b| replace:: B   \n   continued   \n'}),
+    ('sx_config', 'tab_after_spaces', 'T\n=\n\nText.\n', {'rst_prolog': 'Para\n\n   \tquote\n'}),
+    ('sx_config', 'ws_literal_blank_inner', 'T\n=\n\nText.\n', {'rst_prolog': '::\n\n   code\n      \n   more\n'}),
+    ('sx_config', 'tab_only_line', 'T\n=\n\nText.\n', {'rst_prolog': 'Para\n\t\nmore\n'}),
+    # the same rules where a block reads them: a tab-only line before a
+    # blank line makes an empty paragraph, and a list item's and a glossary
+    # definition's line of spaces keeps what their indentation leaves =====
+    ('sx_config', 'tab_only_line_before_blank', 'T\n=\n\nText.\n', {'rst_prolog': 'Para\n\t\n\nmore\n'}),
+    ('sx_config', 'ws_literal_blank_in_list_item', 'T\n=\n\nText.\n', {'rst_prolog': '- item::\n\n      code\n          \n      more\n'}),
+    ('sx_config', 'ws_literal_blank_in_glossary', 'T\n=\n\nText.\n', {'rst_prolog': '.. glossary::\n\n   term\n      def::\n\n         code\n             \n         more\n'}),
 ]
 
 

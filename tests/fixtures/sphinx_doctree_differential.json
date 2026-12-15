@@ -4317,6 +4317,105 @@
       "name": "sx_smartquotes.centered_hlist",
       "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <centered>\n        \"Centered\" text\n    <hlist ncolumns=\"2\">\n        <hlistcol>\n            <bullet_list>\n                <list_item>\n                    <paragraph>\n                        \"a\"\n        <hlistcol>\n            <bullet_list>\n                <list_item>\n                    <paragraph>\n                        'b'\n",
       "rst": ".. centered:: \"Centered\" text\n\n.. hlist::\n\n   * \"a\"\n   * 'b'\n"
+    },
+    {
+      "conf": {
+        "rst_epilog": "Sub   \n---\n\nText.\n"
+      },
+      "family": "sx_config",
+      "name": "sx_config.ws_title_in_epilog",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <paragraph>\n            Text.\n        <section ids=\"sub\" names=\"sub\">\n            <title>\n                Sub\n            <paragraph>\n                Text.\n",
+      "rst": "T\n=\n\nText.\n"
+    },
+    {
+      "conf": {
+        "rst_epilog": "Sub\n---   \n\nText.\n"
+      },
+      "family": "sx_config",
+      "name": "sx_config.ws_underline",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <paragraph>\n            Text.\n        <section ids=\"sub\" names=\"sub\">\n            <title>\n                Sub\n            <paragraph>\n                Text.\n",
+      "rst": "T\n=\n\nText.\n"
+    },
+    {
+      "conf": {
+        "rst_prolog": "=====\nTitle   \n=====\n\nPara.\n"
+      },
+      "family": "sx_config",
+      "name": "sx_config.ws_overline_title",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"title\" names=\"title\">\n        <title>\n            Title\n        <paragraph>\n            Para.\n        <section ids=\"t\" names=\"t\">\n            <title>\n                T\n            <paragraph>\n                Text.\n",
+      "rst": "T\n=\n\nText.\n"
+    },
+    {
+      "conf": {
+        "rst_prolog": "Para one.\n\n----------   \n\nPara two.\n"
+      },
+      "family": "sx_config",
+      "name": "sx_config.ws_transition",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <paragraph>\n        Para one.\n    <transition>\n    <paragraph>\n        Para two.\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <paragraph>\n            Text.\n",
+      "rst": "T\n=\n\nText.\n"
+    },
+    {
+      "conf": {
+        "rst_prolog": ".. |b| replace:: B   \n   continued   \n"
+      },
+      "family": "sx_config",
+      "name": "sx_config.ws_substitution_image",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <substitution_definition names=\"b\">\n        B\n        continued\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <paragraph>\n            Text \n            B\n            continued\n            .\n",
+      "rst": "T\n=\n\nText |b|.\n"
+    },
+    {
+      "conf": {
+        "rst_prolog": "Para\n\n   \tquote\n"
+      },
+      "family": "sx_config",
+      "name": "sx_config.tab_after_spaces",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <paragraph>\n        Para\n    <block_quote>\n        <paragraph>\n            quote\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <paragraph>\n            Text.\n",
+      "rst": "T\n=\n\nText.\n"
+    },
+    {
+      "conf": {
+        "rst_prolog": "::\n\n   code\n      \n   more\n"
+      },
+      "family": "sx_config",
+      "name": "sx_config.ws_literal_blank_inner",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <literal_block xml:space=\"preserve\">\n        code\n           \n        more\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <paragraph>\n            Text.\n",
+      "rst": "T\n=\n\nText.\n"
+    },
+    {
+      "conf": {
+        "rst_prolog": "Para\n\t\nmore\n"
+      },
+      "family": "sx_config",
+      "name": "sx_config.tab_only_line",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <paragraph>\n        Para\n    <paragraph>\n        \t\n        more\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <paragraph>\n            Text.\n",
+      "rst": "T\n=\n\nText.\n"
+    },
+    {
+      "conf": {
+        "rst_prolog": "Para\n\t\n\nmore\n"
+      },
+      "family": "sx_config",
+      "name": "sx_config.tab_only_line_before_blank",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <paragraph>\n        Para\n    <paragraph>\n    <paragraph>\n        more\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <paragraph>\n            Text.\n",
+      "rst": "T\n=\n\nText.\n"
+    },
+    {
+      "conf": {
+        "rst_prolog": "- item::\n\n      code\n          \n      more\n"
+      },
+      "family": "sx_config",
+      "name": "sx_config.ws_literal_blank_in_list_item",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <bullet_list bullet=\"-\">\n        <list_item>\n            <paragraph>\n                item:\n            <literal_block xml:space=\"preserve\">\n                code\n                    \n                more\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <paragraph>\n            Text.\n",
+      "rst": "T\n=\n\nText.\n"
+    },
+    {
+      "conf": {
+        "rst_prolog": ".. glossary::\n\n   term\n      def::\n\n         code\n             \n         more\n"
+      },
+      "family": "sx_config",
+      "name": "sx_config.ws_literal_blank_in_glossary",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <glossary sorted=\"0\">\n        <definition_list classes=\"glossary\">\n            <definition_list_item>\n                <term ids=\"term-term\">\n                    term\n                    <index entries=\"('single',\\ 'term',\\ 'term-term',\\ 'main',\\ None)\">\n                <definition>\n                    <paragraph>\n                        def:\n                    <literal_block xml:space=\"preserve\">\n                        code\n                            \n                        more\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <paragraph>\n            Text.\n",
+      "rst": "T\n=\n\nText.\n"
     }
   ],
   "conf_semantics": "a case's optional 'conf' dict is confoverrides applied on top of the base settings above; absent = defaults. The consumers map every key onto the parse options (ParseOptions.py or ParseOptions.read) and error on unmapped keys.",
