@@ -347,6 +347,13 @@ CASES += [
         "Title\n=====\n\n.. line-block::\n\n   First bad_ line\n   Second bad_ line\n",
     ),
 ]
+# A field body in an ordinary field list: `state.location.field_body`'s list
+# opens the document, so DocInfo (340) turns it into docinfo; after a
+# paragraph the list stays a field list, and the unknown reference is
+# located through the field body's paragraph.
+CASES += [
+    ("state.location.field_body_mid", "Para.\n\n:field: body bad_\n"),
+]
 
 
 # ---------------------------------------------------------------------------

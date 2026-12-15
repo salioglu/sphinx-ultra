@@ -6071,6 +6071,58 @@
         "<SRCDIR>/index.rst:4: ERROR: Unknown target name: \"bad\". [docutils]",
         "<SRCDIR>/index.rst:5: ERROR: Unknown target name: \"bad\". [docutils]"
       ]
+    },
+    {
+      "final_position": [
+        null,
+        null
+      ],
+      "id_trace": [
+        [
+          "sphinx.transforms.references.SphinxDanglingReferences",
+          "system_message",
+          "id1",
+          false
+        ],
+        [
+          "sphinx.transforms.references.SphinxDanglingReferences",
+          "problematic",
+          "id2",
+          true
+        ]
+      ],
+      "name": "state.location.field_body_mid",
+      "pseudo_xml": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <paragraph>\n        Para.\n    <field_list>\n        <field>\n            <field_name>\n                field\n            <field_body>\n                <paragraph>\n                    body \n                    <problematic ids=\"id2\" refid=\"id1\">\n                        bad_\n",
+      "registries_post_parse": {
+        "autofootnote_refs": [],
+        "autofootnotes": [],
+        "citation_refs": [],
+        "citations": [],
+        "footnote_refs": [],
+        "footnotes": [],
+        "indirect_targets": [],
+        "names": [],
+        "refnames": [
+          [
+            "bad",
+            [
+              [
+                "reference",
+                [],
+                true
+              ]
+            ]
+          ]
+        ],
+        "substitution_defs": [],
+        "substitution_names": [],
+        "symbol_footnote_refs": [],
+        "symbol_footnotes": []
+      },
+      "rst": "Para.\n\n:field: body bad_\n",
+      "warnings": [
+        "<SRCDIR>/index.rst:3: ERROR: Unknown target name: \"bad\". [docutils]"
+      ]
     }
   ],
   "docutils_version": "0.22.4",
