@@ -542,7 +542,7 @@ fn configure(args: &RunArgs) -> Result<Configured> {
     // A `conf.py` prolog, epilog or source_suffix this crate could not
     // evaluate fails the configuration, unless an override replaced it:
     // Sphinx never reads a value `-D` overrides.
-    config.check_evaluated()?;
+    config.check_evaluated(!args.sphinx_build_mode)?;
     for (key, value) in &args.html_defines {
         config
             .html_context
@@ -763,6 +763,8 @@ async fn run_build(args: RunArgs) -> Result<i32> {
     if sphinx_mode {
         builder.require_root_document();
         builder.discover_as_sphinx();
+    } else {
+        builder.native_cli();
     }
 
     let stats = match builder.build().await {

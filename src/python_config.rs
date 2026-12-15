@@ -122,13 +122,36 @@ pub struct Unevaluable {
 }
 
 impl std::fmt::Display for Unevaluable {
+    /// The configuration error as sphinx-build mode words it
+    /// ([`Unevaluable::write_message`]).
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.write_message(f, false)
+    }
+}
+
+impl Unevaluable {
+    /// The configuration error as the native subcommand words it, which
+    /// takes no `-D`: the override it offers is spelled in the sphinx-build
+    /// form of the command ([`Unevaluable::write_message`]).
+    pub fn native_message(&self) -> String {
+        struct Native<'a>(&'a Unevaluable);
+        impl std::fmt::Display for Native<'_> {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                self.0.write_message(f, true)
+            }
+        }
+        Native(self).to_string()
+    }
+
     /// The configuration error: Sphinx names its configuration file the
     /// same way when it cannot compile it, `(conf.py, line N)`. It offers
     /// the `-D` override that builds without an edit to `conf.py` only for
     /// a binding the override replaces; any other changes an attribute or
     /// an item of that name, of Sphinx's configuration or of an object
-    /// this reader cannot tell from it, which no override replaces.
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    /// this reader cannot tell from it, which no override replaces. With
+    /// `native`, for the native subcommand, which has no `-D`, the
+    /// override is offered as the sphinx-build form of the command.
+    fn write_message(&self, f: &mut std::fmt::Formatter<'_>, native: bool) -> std::fmt::Result {
         let file = if self.file.is_empty() {
             "conf.py"
         } else {
@@ -152,7 +175,13 @@ impl std::fmt::Display for Unevaluable {
             line = self.line,
             reason = self.reason,
         )?;
-        if self.overridable {
+        if self.overridable && native {
+            write!(
+                f,
+                "run `sphinx-ultra SOURCEDIR OUTPUTDIR -D {key}=...` (`sphinx-ultra build` takes \
+                 no -D) to build without editing conf.py{rescue}"
+            )
+        } else if self.overridable {
             write!(
                 f,
                 "set it with -D {key}=... to build without editing conf.py{rescue}"
@@ -5636,10 +5665,19 @@ e = 'esc\n'
             ]
         );
         assert_eq!(
-            config.check_evaluated().unwrap_err().to_string(),
+            config.check_evaluated(false).unwrap_err().to_string(),
             "cannot evaluate rst_epilog (conf.py, line 1: unsupported expression): sphinx-ultra \
              reads conf.py without running it, so rst_prolog and rst_epilog must be string \
              literals; set it with -D rst_epilog=... to build without editing conf.py"
+        );
+        // The native subcommand takes no `-D`: it names the sphinx-build
+        // form of the command.
+        assert_eq!(
+            config.check_evaluated(true).unwrap_err().to_string(),
+            "cannot evaluate rst_epilog (conf.py, line 1: unsupported expression): sphinx-ultra \
+             reads conf.py without running it, so rst_prolog and rst_epilog must be string \
+             literals; run `sphinx-ultra SOURCEDIR OUTPUTDIR -D rst_epilog=...` (`sphinx-ultra \
+             build` takes no -D) to build without editing conf.py"
         );
     }
 

@@ -1489,14 +1489,18 @@ impl BuildConfig {
     /// ([`crate::python_config::Unevaluable::overridable`]): no override
     /// builds while one stands, so no error that offers one is shown
     /// before it. The error names the key and, for a binding an override
-    /// replaces, the override that builds without an edit to `conf.py`.
-    pub fn check_evaluated(&self) -> Result<()> {
+    /// replaces, the override that builds without an edit to `conf.py`:
+    /// with `native`, for the native subcommand, which takes no `-D`, in
+    /// the sphinx-build form of the command
+    /// ([`crate::python_config::Unevaluable::native_message`]).
+    pub fn check_evaluated(&self, native: bool) -> Result<()> {
         let first = self
             .unevaluable
             .iter()
             .find(|binding| !binding.overridable)
             .or(self.unevaluable.first());
         match first {
+            Some(binding) if native => Err(anyhow::anyhow!("{}", binding.native_message())),
             Some(binding) => Err(anyhow::anyhow!("{binding}")),
             None => Ok(()),
         }
@@ -2274,21 +2278,21 @@ output:
         };
 
         let mut config = read("source_suffix = f'{x}'\n");
-        assert!(config.check_evaluated().is_err());
+        assert!(config.check_evaluated(false).is_err());
         assert_eq!(
             config.apply_override("source_suffix", ".txt").unwrap(),
             None
         );
-        assert!(config.check_evaluated().is_ok());
+        assert!(config.check_evaluated(false).is_ok());
 
         let mut config =
             read("source_suffix = ['.rst']\ndef setup(app):\n    app.config.source_suffix = x\n");
-        assert!(config.check_evaluated().is_err());
+        assert!(config.check_evaluated(false).is_err());
         assert_eq!(
             config.apply_override("source_suffix", ".txt").unwrap(),
             None
         );
-        assert!(config.check_evaluated().is_err());
+        assert!(config.check_evaluated(false).is_err());
 
         let mut config = read("exclude_patterns = ('_build',)\ntemplates_path = 'x'\n");
         assert_eq!(
@@ -2986,7 +2990,7 @@ output:
         // Sphinx reads the override, never what conf.py bound the key to:
         // neither the binding this crate could not evaluate nor the value
         // its reader crashes on.
-        assert!(config.check_evaluated().is_ok());
+        assert!(config.check_evaluated(false).is_ok());
         assert_eq!(config.decoration_crashes, Vec::new());
         assert_eq!(
             crate::rst::ReadConfig::from(&config),
@@ -3033,7 +3037,7 @@ output:
             assert_eq!(config.apply_override(key, value).unwrap(), None, "{key}");
         }
         assert_eq!(
-            config.check_evaluated().unwrap_err().to_string(),
+            config.check_evaluated(false).unwrap_err().to_string(),
             "cannot evaluate rst_epilog (conf.py, line 2: an import): sphinx-ultra reads \
              conf.py without running it, so rst_prolog and rst_epilog must be string literals; \
              set it with -D rst_epilog=... to build without editing conf.py"
@@ -3079,7 +3083,10 @@ output:
                          it, so rst_prolog and rst_epilog must be string literals; conf.py \
                          changes an attribute or item of that name, which a -D rst_prolog=... \
                          override does not replace, so edit conf.py";
-        assert_eq!(config.check_evaluated().unwrap_err().to_string(), attribute);
+        assert_eq!(
+            config.check_evaluated(false).unwrap_err().to_string(),
+            attribute
+        );
         assert_eq!(config.apply_override("rst_prolog", "x").unwrap(), None);
         let left: Vec<(&str, usize)> = config
             .unevaluable
@@ -3087,9 +3094,15 @@ output:
             .map(|binding| (binding.key, binding.line))
             .collect();
         assert_eq!(left, [("rst_epilog", 2), ("rst_prolog", 5)]);
-        assert_eq!(config.check_evaluated().unwrap_err().to_string(), attribute);
+        assert_eq!(
+            config.check_evaluated(false).unwrap_err().to_string(),
+            attribute
+        );
         assert_eq!(config.apply_override("rst_epilog", "y").unwrap(), None);
-        assert_eq!(config.check_evaluated().unwrap_err().to_string(), attribute);
+        assert_eq!(
+            config.check_evaluated(false).unwrap_err().to_string(),
+            attribute
+        );
     }
 
     /// The read-side keys of wave 5a T17a take a `-D` override as Sphinx's

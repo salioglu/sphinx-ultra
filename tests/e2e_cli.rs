@@ -7584,11 +7584,16 @@ fn an_unevaluable_source_suffix_is_a_configuration_error() {
         .output()
         .expect("binary should run");
     assert_eq!(native.status.code(), Some(1), "{}", stderr_of(&native));
+    // The native subcommand takes no `-D`: its error names the
+    // sphinx-build form of the command.
+    let native_error = "Error: cannot evaluate source_suffix (conf.py, line 1: trailing \
+                        expression): sphinx-ultra reads conf.py without running it, so \
+                        source_suffix must be a string, list, tuple or dict literal; run \
+                        `sphinx-ultra SOURCEDIR OUTPUTDIR -D source_suffix=...` (`sphinx-ultra \
+                        build` takes no -D) to build without editing conf.py (the override is \
+                        one suffix, read as reStructuredText)";
     assert!(
-        stderr_of(&native).contains(
-            &error["\nConfiguration error!\n\n    sphinx.errors.ConfigError: ".len()
-                ..error.len() - 1]
-        ),
+        stderr_of(&native).lines().any(|line| line == native_error),
         "{}",
         stderr_of(&native)
     );
@@ -9496,6 +9501,48 @@ fn unevaluable_rst_prolog_is_a_configuration_error() {
          -D rst_prolog=... to build without editing conf.py\n"
     );
     assert_eq!(String::from_utf8(result.stderr).unwrap(), written);
+}
+
+/// The native subcommand takes no `-D`, so its configuration error for an
+/// `rst_epilog` the reader cannot evaluate names the sphinx-build form of
+/// the command, which takes it; the exit status stays 1, and the form it
+/// names builds. Sphinx 9.1.0 builds the project with exit 0 (it runs
+/// conf.py); sphinx-ultra's native message is its own (scratch
+/// tfinal/fix1/item2/native_unevaluable_epilog.out).
+#[test]
+fn the_native_configuration_error_names_the_form_that_takes_d() {
+    let test = "tfinal-native-d-hint";
+    let src = temp_source(
+        test,
+        &[
+            (
+                "conf.py",
+                "import os\nversion = os.environ.get(\"V\", \"1.0\")\n\
+                 rst_epilog = \".. |v| replace:: \" + version\n",
+            ),
+            ("index.rst", "Title\n=====\n\nText |v|.\n"),
+        ],
+    );
+    let result = build(&src, &out_dir(test), &[]);
+    assert_eq!(result.status.code(), Some(1), "{}", stderr_of(&result));
+    let message = "Error: cannot evaluate rst_epilog (conf.py, line 3: trailing expression): \
+                   sphinx-ultra reads conf.py without running it, so rst_prolog and rst_epilog \
+                   must be string literals; run `sphinx-ultra SOURCEDIR OUTPUTDIR -D \
+                   rst_epilog=...` (`sphinx-ultra build` takes no -D) to build without editing \
+                   conf.py";
+    let stderr = stderr_of(&result);
+    assert!(
+        stderr.lines().any(|line| line == message),
+        "stderr: {stderr}"
+    );
+    // The form the message names.
+    let (rescued, written) = warning_stream(
+        &src,
+        &out_dir(&format!("{test}-rescued")),
+        &["-D", "rst_epilog=.. |v| replace:: 2.0"],
+    );
+    assert_eq!(rescued.status.code(), Some(0), "{}", stderr_of(&rescued));
+    assert_eq!(written, "");
 }
 
 /// Sphinx never reads a value a `-D` override replaces, so a `-D` for an

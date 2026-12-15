@@ -319,6 +319,9 @@ pub struct SphinxBuilder {
     /// Whether discovery excludes exactly what Sphinx's does
     /// ([`Self::discover_as_sphinx`]), without [`NATIVE_EXCLUDE_PATHS`].
     sphinx_discovery: bool,
+    /// Whether the build runs for the native subcommand, which takes no
+    /// `-D` ([`Self::native_cli`]).
+    native_cli: bool,
     /// Whether Sphinx's environment is fresh for this build (Sphinx's
     /// `app._fresh_env_used`): no environment could be loaded from the
     /// cache directory when the builder was made ([`Self::new`]), or `-E`
@@ -789,7 +792,7 @@ impl SphinxBuilder {
         // checked: the CLI has, once its `-D` overrides were in. The same
         // for a `source_suffix` Sphinx stops at as its configuration is set
         // up.
-        config.check_evaluated()?;
+        config.check_evaluated(false)?;
         config.check_source_suffix()?;
         if let Some(crash) = config.source_suffix_config_crash() {
             return Err(crash.into());
@@ -885,6 +888,7 @@ impl SphinxBuilder {
             reparsed: std::sync::atomic::AtomicUsize::new(0),
             require_root_document: false,
             sphinx_discovery: false,
+            native_cli: false,
             fresh_env_used,
             clear_before_read: false,
         })
@@ -995,6 +999,13 @@ impl SphinxBuilder {
     /// a project with no root document builds the documents it has.
     pub fn require_root_document(&mut self) {
         self.require_root_document = true;
+    }
+
+    /// The build runs for the native subcommand, which takes no `-D`: an
+    /// error that offers an override spells it in the sphinx-build form of
+    /// the command ([`Self::check_source_filetypes`]).
+    pub fn native_cli(&mut self) {
+        self.native_cli = true;
     }
 
     /// Discover the documents Sphinx does, sphinx-build mode's rule: leave
@@ -1308,10 +1319,16 @@ impl SphinxBuilder {
         let Some((docname, path, suffix, filetype)) = unreadable else {
             return Ok(());
         };
+        let rescue = if self.native_cli {
+            "run `sphinx-ultra SOURCEDIR OUTPUTDIR -D source_suffix=<suffix>` (`sphinx-ultra \
+             build` takes no -D) to build the documents of one suffix without editing conf.py"
+        } else {
+            "set -D source_suffix=<suffix> to build the documents of one suffix without editing \
+             conf.py"
+        };
         Err(crate::error::ConfigError(format!(
             "source_suffix maps {} to the file type {filetype}, and the document {} ({}) has \
-             that suffix: sphinx-ultra reads only reStructuredText documents; set -D \
-             source_suffix=<suffix> to build the documents of one suffix without editing conf.py",
+             that suffix: sphinx-ultra reads only reStructuredText documents; {rescue}",
             py_repr_str(suffix),
             py_repr_str(&docname),
             path.display()
