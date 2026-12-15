@@ -40,6 +40,10 @@ use crate::utils::py_repr_str;
 /// inventory cache.
 const DOCTREE_SUBDIR: &str = "doctrees";
 
+/// The stack of a read worker ([`SphinxBuilder::read_phase`]): 16 MiB,
+/// about five times what a doctree at the parser's nesting cap needs.
+const READ_WORKER_STACK: usize = 16 * 1024 * 1024;
+
 /// Magic prefix identifying a persisted doctree file ("sphinx-ultra
 /// doctree"). Together with [`DOCTREE_FORMAT_VERSION`] it forms the 8-byte
 /// header [`SphinxBuilder::store_doctree`] writes ahead of the bincode blob.
@@ -1936,9 +1940,15 @@ impl SphinxBuilder {
                 .collect::<BTreeSet<String>>(),
         );
 
-        // Configure rayon thread pool
+        // The read pool: no more workers than files (`-j 100000` asks for
+        // more threads than the system gives), each with a stack that holds
+        // a doctree nested to the parser's cap (`MAX_NEST_DEPTH`) as a
+        // warm build decodes it from the cache: the debug binary needs
+        // about 3.2 MiB there (scratch tfinal/fix1/item8/stack_measure.out),
+        // the default is 2 MiB.
         let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(self.parallel_jobs)
+            .num_threads(self.parallel_jobs.min(files.len()).max(1))
+            .stack_size(READ_WORKER_STACK)
             .build()?;
 
         let fresh = Arc::clone(self.parser.fresh_roles());

@@ -3289,6 +3289,45 @@ fn a_doctree_dir_keeps_the_entries_the_cache_did_not_write() {
     );
 }
 
+/// A document nested to the parser's cap (`MAX_NEST_DEPTH`, 200 levels)
+/// builds, then builds warm twice from the cache with the same exit
+/// status: a warm build decodes its doctree on a read worker, whose stack
+/// is set for it (the debug binary needs about 3.2 MiB, the default is
+/// 2 MiB; scratch tfinal/fix1/item8/stack_measure.out). Sphinx 9.1.0
+/// itself stops with `RecursionError` from about 150 levels (exit 2), a
+/// cold-build difference this test does not touch. Not on Windows: its
+/// main thread has a 1 MiB stack, which this change does not raise
+/// (carried).
+#[cfg(not(windows))]
+#[test]
+fn a_document_nested_to_the_cap_builds_warm_as_it_builds_cold() {
+    let test = "tfinal-nest-warm";
+    let index = format!("{}x\n", "- ".repeat(200));
+    let src = temp_source(test, &[("index.rst", index.as_str())]);
+    let out = out_dir(test);
+    let statuses: Vec<Option<i32>> = (0..3)
+        .map(|_| {
+            sphinx_build(&[src.to_str().unwrap(), out.to_str().unwrap(), "-q"])
+                .status
+                .code()
+        })
+        .collect();
+    assert!(statuses[0].is_some(), "{statuses:?}");
+    assert_eq!(statuses, [statuses[0]; 3]);
+}
+
+/// `-j` larger than the documents runs one worker per document: Sphinx
+/// 9.1.0 builds one document with `-j 100000`, exit 0, empty stream
+/// (scratch tfinal/fix1/item8/j100000.out).
+#[test]
+fn a_job_count_past_the_documents_builds() {
+    let test = "tfinal-j-100000";
+    let src = temp_source(test, &[("index.rst", "T\n=\n\ntext\n")]);
+    let (result, written) = warning_stream(&src, &out_dir(test), &["-j", "100000"]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert_eq!(written, "");
+}
+
 #[test]
 fn sphinx_build_incremental_by_default_and_fresh_env() {
     let sandbox = out_dir("sb-incremental");
