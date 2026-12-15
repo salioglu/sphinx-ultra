@@ -111,6 +111,9 @@ impl LineRec {
     /// left starting with a tab is not indented.
     pub(crate) fn dedented(&self, n: usize) -> LineRec {
         let n = n.min(self.indent()) as u32;
+        // `run_tabs` covers the first 32 bytes of the leading run only: a
+        // tab further in reads as a space here, so a view left starting
+        // with one is taken as indented.
         let run_tabs = self.run_tabs.checked_shr(n).unwrap_or(0);
         let indent = if run_tabs & 1 == 1 {
             0

@@ -120,12 +120,14 @@ impl BuildCache {
         Ok(cache)
     }
 
-    /// The cache directory this cache was constructed with (post config-
-    /// fingerprint validation/wipe). Callers that persist their own files
-    /// alongside the document cache -- e.g. `BuildEnvironment::save`'s
-    /// `env.bin` -- ride the same directory and are therefore covered by
-    /// the same fingerprint-mismatch wipe, all but intersphinx's inventory
-    /// cache ([`KEPT_ACROSS_CLEARS`]).
+    /// The cache directory this cache was constructed with. Callers that
+    /// persist their own files alongside the document cache -- e.g.
+    /// `BuildEnvironment::save`'s `env.bin` -- ride the same directory and
+    /// are therefore covered by the same fingerprint-mismatch wipe, all but
+    /// intersphinx's inventory cache ([`KEPT_ACROSS_CLEARS`]). A changed
+    /// fingerprint does not empty it at construction: the build empties it
+    /// once past Sphinx's application set-up
+    /// ([`Self::commit_configuration`]).
     pub fn cache_dir(&self) -> &Path {
         &self.cache_dir
     }

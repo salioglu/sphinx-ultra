@@ -907,7 +907,11 @@ pub fn run_merge_transforms(
         // loop does. No stage-M row raises today: every `cx.crash` site is
         // a row before `SphinxDomains` (850-040), which stage R runs, and
         // [`crate::read::merge_document`] never merges a read that
-        // crashed. A stage-M row that raises stops the rows after it here.
+        // crashed. A stage-M row that raises stops the rows after it here,
+        // but a future stage-M crash site also needs `merge_document` to
+        // handle it: that function looks for a crash only before stage M,
+        // so it would keep the environment entries the rows before made
+        // and return every record the document logged.
         if doc.state().crash.is_some() {
             break;
         }

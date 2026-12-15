@@ -474,6 +474,9 @@ fn duplicates_before_crash(
             .collect()
     }
     let registry = &outcome.output.registry;
+    // Only the four registrations that warn about a duplicate replay:
+    // `..RegistryExport::default()` leaves out `program_options` and
+    // `py_modules`, whose registrations never warn.
     let registry = RegistryExport {
         std_objects: made_before(&registry.std_objects, |record| record.seq, &before),
         py_objects: made_before(&registry.py_objects, |record| record.seq, &before),
