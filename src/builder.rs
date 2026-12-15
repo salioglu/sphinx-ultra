@@ -708,6 +708,40 @@ fn find_files_concatenation_error(exclude: &str, templates: &str) -> Option<Stri
         .err()
 }
 
+/// The `DocumentError` Sphinx's `find_files` raises when its walk fails
+/// with an `OSError` (`SP/sphinx/environment/__init__.py:516-519`):
+/// `Failed to scan documents in <srcdir>: <repr of the error>`, the repr
+/// the one Python gives an `OSError` subclass with an errno and its
+/// message (`PermissionError(13, 'Permission denied')`). Sphinx raises it
+/// on purpose, so its report says no crash.
+fn scan_failure(srcdir: &Path, error: &std::io::Error) -> SphinxCrash {
+    let class = match error.kind() {
+        std::io::ErrorKind::NotFound => "FileNotFoundError",
+        std::io::ErrorKind::PermissionDenied => "PermissionError",
+        std::io::ErrorKind::AlreadyExists => "FileExistsError",
+        _ => "OSError",
+    };
+    let message = error.to_string();
+    let repr = match error.raw_os_error() {
+        Some(errno) => {
+            let strerror = message
+                .strip_suffix(&format!(" (os error {errno})"))
+                .unwrap_or(&message);
+            format!("{class}({errno}, {})", py_repr_str(strerror))
+        }
+        None => format!("{class}({})", py_repr_str(&message)),
+    };
+    SphinxCrash {
+        category: Some("Document error"),
+        deliberate: true,
+        ..SphinxCrash::python(
+            "sphinx.errors.DocumentError",
+            format!("Failed to scan documents in {}: {repr}", srcdir.display()),
+            crate::rst::LogLocation::None,
+        )
+    }
+}
+
 /// The type of Python's `left + right` for operands of the types named,
 /// or the `TypeError` message it raises: a sequence joins only its own
 /// type (`list_concat`, `tuple_concat`, `unicode_concatenate`, `bytes_concat`
@@ -1443,9 +1477,13 @@ impl SphinxBuilder {
     ///   but two lists raises Python's `TypeError`
     ///   ([`find_files_concatenation_error`], under the literal types
     ///   [`BuildConfig::discovery_types`] carries);
-    /// - `get_matching_files` iterates `include_patterns`, which raises for
-    ///   a type that cannot be iterated, and takes `len()` of each item of
-    ///   a `bytes` (an `int`) ([`Self::include_patterns_error`]);
+    /// - `get_matching_files` compiles the exclude patterns
+    ///   ([`Self::discovery_excludes`]), then the include ones, in order: a
+    ///   translation Python's `re` rejects raises `re.error`
+    ///   ([`matching::python_pattern_error`]), and iterating
+    ///   `include_patterns` raises for a type that cannot be iterated, or
+    ///   takes `len()` of each item of a `bytes` (an `int`)
+    ///   ([`Self::include_patterns_error`]);
     /// - `path2doc` tests each file name against the suffixes
     ///   ([`BuildConfig::source_suffix_discovery_crash`]).
     fn discovery_crash(&self) -> Option<SphinxCrash> {
@@ -1465,12 +1503,25 @@ impl SphinxBuilder {
                 crate::rst::LogLocation::None,
             ));
         }
+        let pattern_error = |patterns: &[String]| {
+            patterns.iter().find_map(|pattern| {
+                matching::python_pattern_error(pattern).map(|message| {
+                    SphinxCrash::python("re.error", message, crate::rst::LogLocation::None)
+                })
+            })
+        };
+        if let Some(crash) = pattern_error(&self.discovery_excludes()) {
+            return Some(crash);
+        }
         if let Some(message) = self.include_patterns_error() {
             return Some(SphinxCrash::python(
                 "TypeError",
                 message,
                 crate::rst::LogLocation::None,
             ));
+        }
+        if let Some(crash) = pattern_error(&self.config.include_patterns) {
+            return Some(crash);
         }
         self.config.source_suffix_discovery_crash()
     }
@@ -1527,34 +1578,25 @@ impl SphinxBuilder {
     }
 
     /// The walk of one discovery: `Project.discover` over
-    /// `get_matching_files` (`SP/sphinx/project.py:59-91`).
+    /// `get_matching_files` (`SP/sphinx/project.py:59-91`). A walk that
+    /// fails (an `OSError`) ends the build as `find_files` does, with
+    /// `DocumentError('Failed to scan documents in %s: %r')`
+    /// (`SP/sphinx/environment/__init__.py:516-519`, [`scan_failure`]).
     fn discover_source_files(&self) -> Result<Discovery> {
-        // Use pattern-based file discovery like Sphinx
         let include_patterns = &self.config.include_patterns;
         let exclude_patterns = self.discovery_excludes();
 
-        let files = match matching::get_matching_files(
-            &self.source_dir,
-            include_patterns,
-            &exclude_patterns,
-        ) {
-            // Sphinx's Project.discover keeps only files with a configured
-            // source suffix, regardless of include_patterns
-            Ok(files) => files
+        let files: Vec<PathBuf> =
+            matching::get_matching_files(&self.source_dir, include_patterns, &exclude_patterns)
+                .map_err(|error| match error.downcast::<std::io::Error>() {
+                    Ok(error) => anyhow::Error::new(scan_failure(&self.source_dir, &error)),
+                    Err(error) => anyhow::anyhow!("{error}"),
+                })?
                 .into_iter()
+                // Sphinx's Project.discover keeps only files with a
+                // configured source suffix, regardless of include_patterns
                 .filter(|path| self.is_source_file(path))
-                .collect(),
-            Err(e) => {
-                log::warn!(
-                    "Pattern matching failed, falling back to simple discovery: {}",
-                    e
-                );
-                // Fallback to old method if pattern matching fails
-                let mut files = Vec::new();
-                self.discover_files_sync(&self.source_dir, &mut files)?;
-                files
-            }
-        };
+                .collect();
         let (files, records) = self.admit(files);
         Ok(Discovery { files, records })
     }
@@ -1690,31 +1732,6 @@ impl SphinxBuilder {
             .cloned()
             .collect();
         (documents, records)
-    }
-
-    /// Fallback file discovery for when pattern matching fails
-    fn discover_files_sync(&self, dir: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
-        for entry in std::fs::read_dir(dir)? {
-            let entry = entry?;
-            let path = entry.path();
-
-            if path.is_dir() {
-                // Skip hidden directories and build artifacts
-                if let Some(name) = path.file_name() {
-                    if name.to_string_lossy().starts_with('.')
-                        || name == "_build"
-                        || name == "__pycache__"
-                    {
-                        continue;
-                    }
-                }
-
-                self.discover_files_sync(&path, files)?;
-            } else if self.is_source_file(&path) {
-                files.push(path);
-            }
-        }
-        Ok(())
     }
 
     /// Whether discovery treats `path` as a document: whether its name ends
@@ -3055,6 +3072,30 @@ mod tests {
         )
         .unwrap();
         std::fs::write(source_dir.join("a.rst"), "A\n=\n\nBody.\n").unwrap();
+    }
+
+    /// A walk that fails ends the build with Sphinx's `DocumentError`,
+    /// which names the source directory and the `OSError`'s repr.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_scan_is_sphinx_s_document_error() {
+        let srcdir = Path::new("/docs");
+        let report = |error: std::io::Error| scan_failure(srcdir, &error).report();
+        assert_eq!(
+            report(std::io::Error::from_raw_os_error(13)),
+            "\nDocument error!\n\n    sphinx.errors.DocumentError: Failed to scan documents in \
+             /docs: PermissionError(13, 'Permission denied')\n"
+        );
+        assert_eq!(
+            report(std::io::Error::from_raw_os_error(2)),
+            "\nDocument error!\n\n    sphinx.errors.DocumentError: Failed to scan documents in \
+             /docs: FileNotFoundError(2, 'No such file or directory')\n"
+        );
+        assert_eq!(
+            report(std::io::Error::other("it broke")),
+            "\nDocument error!\n\n    sphinx.errors.DocumentError: Failed to scan documents in \
+             /docs: OSError('it broke')\n"
+        );
     }
 
     /// `find_files`' concatenation raises Python's `TypeError` for every

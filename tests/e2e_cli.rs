@@ -10576,3 +10576,118 @@ fn a_failed_build_leaves_the_next_one_fresh() {
     std::fs::remove_file(src.join("z.md")).unwrap();
     assert_eq!(build("", &[]), (Some(0), fresh), "after markdown");
 }
+
+/// T17c-32: discovery has no pattern-less fallback. A pattern whose
+/// translation Python's `re` rejects crashes Sphinx's discovery as
+/// `compile_matchers` meets it, the exclude patterns before the include
+/// ones (decision 13): `re.error`, its position counted in the
+/// translated expression.
+//
+// oracle: Sphinx 9.1.0, S/t19b6/specs/{excl_badrange,incl_badrange,
+//   excl_dash,star_bad,esc_bad,cls_caret_range,excl_first}.json
+//   (S/t19b6/out/base/).
+#[test]
+fn a_pattern_python_rejects_crashes_discovery() {
+    for (test, conf, error) in [
+        (
+            "t19b6-pattern-exclude-range",
+            "exclude_patterns = ['[z-a]']\n",
+            "bad character range z-a at position 1",
+        ),
+        (
+            "t19b6-pattern-include-range",
+            "include_patterns = ['**', '[z-a]']\n",
+            "bad character range z-a at position 1",
+        ),
+        (
+            "t19b6-pattern-dash",
+            "exclude_patterns = ['[a--b]x']\n",
+            "bad character range a-- at position 1",
+        ),
+        (
+            "t19b6-pattern-after-star",
+            "exclude_patterns = ['*[z-a]']\n",
+            "bad character range z-a at position 6",
+        ),
+        (
+            "t19b6-pattern-after-escape",
+            "exclude_patterns = ['a.b[z-a]']\n",
+            "bad character range z-a at position 5",
+        ),
+        (
+            "t19b6-pattern-escaped-caret",
+            "exclude_patterns = ['[^-!]x']\n",
+            "bad character range \\^-! at position 1",
+        ),
+        (
+            "t19b6-pattern-exclude-first",
+            "exclude_patterns = ['[z-a]']\ninclude_patterns = None\n",
+            "bad character range z-a at position 1",
+        ),
+    ] {
+        let conf = format!("project = 'p'\n{conf}");
+        let files = [("conf.py", conf.as_str()), ("index.rst", "Index\n=====\n")];
+        let warning = if conf.contains("None") {
+            "WARNING: The config value `include_patterns' has type `NoneType'; expected `str'.\n"
+        } else {
+            ""
+        };
+        assert_eq!(
+            crash_stream(test, &files, &[], &[]),
+            format!(
+                "{warning}{}",
+                crash_report(None, &format!("re.error: {error}"), None)
+            ),
+            "{test}"
+        );
+    }
+}
+
+/// T17c-32: a pattern Python's `re` accepts matches as Python reads its
+/// translation, where a character class's `[`, `&&`, `~~` and a `]` in
+/// first place are literal characters, and `[!]` closes at once.
+//
+// oracle: Sphinx 9.1.0, S/t19b6/specs/cls_*.json (S/t19b6/out/base/cls_*.out).
+#[test]
+fn patterns_match_as_python_reads_them() {
+    let documents = ["&x", "-x", "[x", "]x", "^x", "ax", "~x"];
+    for (pattern, excluded) in [
+        ("[[]x.rst", &["[x"][..]),
+        ("[a&&b]x.rst", &["&x", "ax"][..]),
+        ("[a~~b]x.rst", &["~x", "ax"][..]),
+        ("[^q]x.rst", &["^x"][..]),
+        ("[]a]x.rst", &["]x", "ax"][..]),
+        ("[a-]x.rst", &["-x", "ax"][..]),
+        ("[!-a]x.rst", &["&x", "-x", "~x"][..]),
+        ("[!]x]x.rst", &[][..]),
+    ] {
+        let test = format!(
+            "t19b6-class-{}",
+            pattern
+                .bytes()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        );
+        let conf = format!("project = 'p'\nexclude_patterns = [{pattern:?}]\n");
+        let names: Vec<String> = documents
+            .iter()
+            .map(|document| format!("{document}.rst"))
+            .collect();
+        let mut files = vec![("conf.py", conf.as_str()), ("index.rst", "Index\n=====\n")];
+        files.extend(names.iter().map(|name| (name.as_str(), "T\n=\n")));
+        let src = temp_source(&test, &files);
+        let (result, written) = warning_stream(&src, &out_dir(&test), &[]);
+        assert!(result.status.success(), "{pattern}: {}", stderr_of(&result));
+        let expected: String = documents
+            .iter()
+            .filter(|document| !excluded.contains(document))
+            .map(|document| {
+                format!(
+                    "<SRCDIR>/{document}.rst: WARNING: document isn't included in any toctree \
+                     [toc.not_included]\n"
+                )
+            })
+            .collect();
+        assert_eq!(written, expected, "{pattern}");
+    }
+}
