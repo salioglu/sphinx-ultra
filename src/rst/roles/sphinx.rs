@@ -970,6 +970,30 @@ fn shorten_tilde(title: &str, target: &str) -> (String, String) {
     (title, target)
 }
 
+/// `refnode.attributes.update(env.ref_context)`: only the keys that
+/// EXIST, and the two list values (`py:classes`, `py:modules`) by
+/// reference, which the balanced directive nesting has drained back to
+/// `[]` — `""` — by the time the doctree is serialized ([`RefContext`]).
+/// A `None` prints as pformat prints `None`, `"True"`.
+fn copy_ref_context(node: &mut Node, ctx: &RefContext<'_>) {
+    let none = |value: Option<&str>| AttrValue::Str(value.unwrap_or("True").to_string());
+    if ctx.py_class_key {
+        node.set("py:class", none(ctx.py_class));
+    }
+    if ctx.py_classes_key {
+        node.set("py:classes", AttrValue::Str(String::new()));
+    }
+    if ctx.py_module_key {
+        node.set("py:module", none(ctx.py_module));
+    }
+    if ctx.py_modules_key {
+        node.set("py:modules", AttrValue::Str(String::new()));
+    }
+    if let Some(program) = ctx.program {
+        node.set("std:program", AttrValue::Str(program.to_string()));
+    }
+}
+
 /// `TokenXRefRole.process_link`'s implicit title
 /// (`SP/sphinx/domains/std/__init__.py:713-717`):
 ///
@@ -1104,26 +1128,7 @@ pub(crate) fn xref(
         LinkProcessing::Base => target = collapse_whitespace(&target),
         LinkProcessing::Any => {
             target = collapse_whitespace(&target);
-            // `refnode.attributes.update(env.ref_context)`: only the keys
-            // that EXIST, and the two list values (`py:classes`,
-            // `py:modules`) by reference, which the balanced directive
-            // nesting has drained back to `[]` — `""` — by the time the
-            // doctree is serialized ([`RefContext`]).
-            if ctx.py_class_key {
-                node.set("py:class", none(ctx.py_class));
-            }
-            if ctx.py_classes_key {
-                node.set("py:classes", AttrValue::Str(String::new()));
-            }
-            if ctx.py_module_key {
-                node.set("py:module", none(ctx.py_module));
-            }
-            if ctx.py_modules_key {
-                node.set("py:modules", AttrValue::Str(String::new()));
-            }
-            if let Some(program) = ctx.program {
-                node.set("std:program", AttrValue::Str(program.to_string()));
-            }
+            copy_ref_context(&mut node, &ctx);
         }
         LinkProcessing::Option => node.set("std:program", none(ctx.program)),
         LinkProcessing::Token => {
