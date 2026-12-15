@@ -11,11 +11,6 @@ tests/fixtures/sphinx_docutils_doctree_differential.json instead: the
 post-read and dummy-resolved doctrees of the HTML oracle's docutils snippets
 (see `generate_html_oracle_docutils` below).
 
-PYTHONNOUSERSITE=1 is NOT optional: `uv run` keeps the user's site-packages
-on sys.path, and a user-site Pygments there silently re-records every
-`code:: python` case as tokenized output. Regenerating without the flag
-produces spurious fixture churn.
-
 THE SPHINX ORACLE. This fixture records what a REAL `sphinx-build` read phase
 produces for each snippet: the probe-validated minimal deterministic harness
 (docs/plans/2026-08-13-m2-wave3-probes.md, section "## sphinx-oracle",
@@ -1685,6 +1680,8 @@ def generate_sphinx_snippets() -> int:
     # to the env fixture: enough headroom to reorganize a family, not enough
     # to delete one silently. Corpus policy is EXTEND-only, so a regen that
     # trips a floor means cases were lost, not that the floor is stale.
+    # Wave 5a (T19b10) raises sx_directives and sx_parts, which T18a-T18c
+    # grew, to the same bar (136 and 58 cases at the time).
     assert len(CASES) >= 400, f"corpus degenerated: {len(CASES)} cases"
 
     for reason in EXCLUDED.values():
@@ -1697,7 +1694,7 @@ def generate_sphinx_snippets() -> int:
         "sx_admonitions": 34,
         "sx_body": 30,
         "sx_image": 8,
-        "sx_directives": 46,
+        "sx_directives": 118,
         "sx_roles": 19,
         "sx_std": 25,
         "py": 49,
@@ -1706,7 +1703,7 @@ def generate_sphinx_snippets() -> int:
         "sx_smartquotes": 26,
         "sx_sphinx_roles": 28,
         "sx_config": 16,
-        "sx_parts": 16,
+        "sx_parts": 50,
     }
     counts: dict = {}
     for case in CASES:

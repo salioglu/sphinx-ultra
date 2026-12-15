@@ -957,13 +957,16 @@ mod tests {
             parses[corpus as usize] += 1;
         });
         assert!(
-            parses[0] >= 2 * 735 && parses[1] >= 493 && parses[2] >= 89 && parses[3] >= 99,
+            parses[0] >= 2 * 830 && parses[1] >= 761 && parses[2] >= 138 && parses[3] >= 100,
             "too few parses: {parses:?}"
         );
-        // The docutils corpus's rejected substitution definition (both
-        // modes) and the read-state corpus's rejected substitution
+        // The docutils corpus's rejected substitution definitions (four per
+        // mode) and the read-state corpus's rejected substitution
         // definitions and tables.
-        assert!(detached_roots >= 2 + 5, "{detached_roots} detached roots");
+        assert!(
+            detached_roots >= 2 * 4 + 5,
+            "{detached_roots} detached roots"
+        );
     }
 
     /// Whether `node`'s parent links lead to the root.

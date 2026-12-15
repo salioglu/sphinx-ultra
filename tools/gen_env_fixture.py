@@ -1,15 +1,10 @@
 #!/usr/bin/env python3
 """Generate tests/fixtures/env_differential.json from Sphinx 9.1.0.
 
-Regenerate with:
+Regenerate with the locked core oracle profile:
 
-    PYTHONNOUSERSITE=1 uv run --python 3.12 --with 'sphinx==9.1.0' \
-        --with 'docutils==0.22.4' python tools/gen_env_fixture.py
-
-PYTHONNOUSERSITE=1 is NOT optional: `uv run` keeps the user's site-packages
-on sys.path, and a user-site Pygments there silently re-records every
-`code:: python` case as tokenized output. Regenerating without the flag
-produces spurious fixture churn.
+    PYTHONNOUSERSITE=1 uv run --locked --python 3.12 \
+        --project tools/oracle_profiles/core python tools/gen_env_fixture.py
 
 THE ENVIRONMENT-LAYER ORACLE. Where tools/gen_sphinx_fixture.py records
 per-SNIPPET read-phase pseudo-XML, this generator records per-PROJECT

@@ -3697,20 +3697,21 @@ pub(crate) mod tests {
     /// reachable exactly once from the root or from `detached`, and every
     /// node a location override names at least once), checked explicitly on
     /// every input of the four parse corpora ([`for_each_corpus_parse`]).
-    /// The corpora hold 444 location overrides.
+    /// The corpora hold 739 location overrides.
     ///
-    /// Only the docutils and read-state corpora register nodes: the other
-    /// two hold no reference, footnote, citation or substitution definition
-    /// (their targets are labels and `refuri` targets, which no registry
-    /// keeps), and the one node the sphinx corpus holds is the pending
-    /// `rst-class` of `sx_directives.rst_class`. The docutils corpus
-    /// registers 186 nodes over the two modes and keeps one detached
-    /// subtree per mode (`substitutions.replace_auto_footnote_error`). The
-    /// read-state corpus registers 107 nodes and keeps five detached
-    /// subtrees: the definitions of `state.rejected_subst_autofootnote` and
+    /// The docutils corpus registers 234 nodes over the two modes and keeps
+    /// four detached subtrees per mode: those of
+    /// `substitutions.replace_auto_footnote_error` and of the three
+    /// `dir_parts.contents_in_replace*` cases. The read-state corpus
+    /// registers 111 nodes and keeps five detached subtrees: the
+    /// definitions of `state.rejected_subst_autofootnote` and
     /// `state.rejected_subst_indirect_target`, the title and the content of
     /// `state.rejected_table_refs` and the content of
-    /// `state.rejected_list_table_refs`. Those counts are the floors below.
+    /// `state.rejected_list_table_refs`. The sphinx corpus registers 81
+    /// nodes and the env corpus 13, none in a detached subtree, most of
+    /// them the pending transforms of `contents`, `sectnum`, `rst-class`,
+    /// `header` and `footer`. The docutils and read-state counts are the
+    /// floors below.
     #[test]
     fn every_registered_uid_is_reachable_once() {
         /// Per corpus: parses checked, distinct nodes registered, detached
@@ -3737,26 +3738,26 @@ pub(crate) mod tests {
             tally.overrides += state.loc_overrides.len();
         });
 
-        // 735 docutils cases twice, 493 sphinx cases, 89 env documents, 99
-        // read-state cases; the check is not vacuous.
+        // 830 docutils cases twice, 761 sphinx cases, 138 env documents,
+        // 100 read-state cases; the check is not vacuous.
         let [docutils, sphinx, env, read_state] = &tallies;
         assert!(
-            docutils.parses >= 2 * 735
-                && sphinx.parses >= 493
-                && env.parses >= 89
-                && read_state.parses >= 99,
+            docutils.parses >= 2 * 830
+                && sphinx.parses >= 761
+                && env.parses >= 138
+                && read_state.parses >= 100,
             "too few parses checked: {tallies:?}"
         );
         assert!(
-            docutils.registered >= 2 * 93 && docutils.detached >= 2,
+            docutils.registered >= 234 && docutils.detached >= 2 * 4,
             "the docutils corpus stopped exercising the check: {tallies:?}"
         );
         assert!(
-            read_state.registered >= 107 && read_state.detached >= 5,
+            read_state.registered >= 111 && read_state.detached >= 5,
             "the read-state corpus stopped exercising the check: {tallies:?}"
         );
         assert!(
-            tallies.iter().map(|tally| tally.overrides).sum::<usize>() >= 444,
+            tallies.iter().map(|tally| tally.overrides).sum::<usize>() >= 739,
             "the corpora stopped exercising the override check: {tallies:?}"
         );
     }
