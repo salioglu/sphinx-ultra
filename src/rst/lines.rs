@@ -50,6 +50,14 @@ pub struct LineRec {
     /// machine's `blank` pattern, ` *$`. A raw line of spaces keeps them
     /// (`get_indented` strips only the block's indentation from it).
     blank: bool,
+    /// Whether `lstrip()` empties the line: whitespace alone (or nothing).
+    /// `get_indented` reads such a line as blank — it neither sets the
+    /// block's indentation nor ends the block — where the state machine's
+    /// ` *$` does not, so a raw `  \t` is indented and not [`blank`] but
+    /// void (`SP/docutils/statemachine.py:1403-1411`). A dedent keeps it.
+    ///
+    /// [`blank`]: LineRec::is_blank
+    void: bool,
 }
 
 impl LineRec {
@@ -80,11 +88,18 @@ impl LineRec {
             indent: run as u32,
             run_tabs,
             blank: bytes.iter().all(|byte| *byte == b' '),
+            void: line_text.chars().all(crate::utils::py_isspace),
         }
     }
 
     pub(crate) fn is_blank(&self) -> bool {
         self.blank || self.start == self.end
+    }
+
+    /// Whether `lstrip()` empties the view (see the `void` field). Every
+    /// blank line is void; a raw line of spaces and tabs is void too.
+    pub(crate) fn is_void(&self) -> bool {
+        self.void || self.start == self.end
     }
 
     pub(crate) fn indent(&self) -> usize {
@@ -338,6 +353,11 @@ mod tests {
         // blank.
         assert_eq!((rec(3).indent(), rec(3).is_blank()), (3, false));
         assert!(rec(3).dedented(3).is_blank());
+        // ... but void, as `lstrip()` reads it, and still void when a dedent
+        // leaves the tab; a line of spaces is void, a line with text is not.
+        assert!(rec(3).is_void() && rec(3).dedented(2).is_void());
+        assert!(!rec(3).dedented(2).is_blank());
+        assert!(rec(2).is_void() && !rec(0).is_void() && !rec(4).is_void());
         // A dedent that leaves the tab first: not indented, so no further
         // dedent cuts it.
         let tab_first = rec(4).dedented(2);

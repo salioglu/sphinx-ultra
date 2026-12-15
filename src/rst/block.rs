@@ -2226,7 +2226,26 @@ impl BlockParser {
         if first.indent() > 0 {
             // Indented literal block.
             let (block, consumed, _indent, terminator) = indented_block(lines, p);
-            let text = self.join_lines(&block);
+            // The state machine's `get_indented` drops the block's leading
+            // lines that `strip()` empties, and `literal_block` its trailing
+            // ones (`SP/docutils/statemachine.py:810-812`,
+            // `SP/docutils/parsers/rst/states.py:2948-2949`). Only a raw
+            // `rst_prolog`/`rst_epilog` line of spaces and tabs is left void
+            // by the dedent; a block of nothing else is no literal block, and
+            // the quoted reading starts after it.
+            let lead = block.iter().take_while(|l| l.is_void()).count();
+            let trail = block[lead..]
+                .iter()
+                .rev()
+                .take_while(|l| l.is_void())
+                .count();
+            let block = &block[lead..block.len() - trail];
+            if block.is_empty() {
+                *pos = p + consumed;
+                self.parse_literal_block(lines, pos, out);
+                return;
+            }
+            let text = self.join_lines(block);
             let span = self.span_of(lines, p, p + consumed - 1);
             let mut lb = Node::elem(kinds::LITERAL_BLOCK, span);
             lb.set("xml:space", AttrValue::Str("preserve".to_string()));
@@ -2681,7 +2700,13 @@ impl BlockParser {
         // `Body.indent`'s `get_indented()`.
         self.note_top_block(lines[through_blank_lines(lines, start + consumed - 1)]);
         let span = self.span_of(lines, start, start + consumed - 1);
-        out.extend(self.block_quote_elements(&block, span));
+        // The state machine's `get_indented` drops the block's leading
+        // lines that `strip()` empties: a raw `rst_prolog`/`rst_epilog`
+        // line of spaces and a tab that the dedent leaves void
+        // (`SP/docutils/statemachine.py:810-812`). A block of nothing else
+        // quotes nothing, and is not parsed again as an indented block.
+        let lead = block.iter().take_while(|l| l.is_void()).count();
+        out.extend(self.block_quote_elements(&block[lead..], span));
         if let Some((source, lineno)) = terminator {
             out.push(self.msg_sm(
                 messages::WARNING,
@@ -16506,9 +16531,12 @@ fn indented_block(
         None => return (Vec::new(), 0, 0, None),
     };
     let block_end = last_content + 1;
+    // `get_indented` measures only the lines `lstrip()` leaves text on: a
+    // raw line of spaces and a tab is indented, and in the block, but sets
+    // no indentation (`SP/docutils/statemachine.py:1403-1411`).
     let base = lines[start..block_end]
         .iter()
-        .filter(|l| !l.is_blank())
+        .filter(|l| !l.is_void())
         .map(|l| l.indent())
         .min()
         .unwrap_or(0);
@@ -16518,9 +16546,11 @@ fn indented_block(
         // what the block's indentation leaves of it.
         .map(|l| l.dedented(base))
         .collect();
+    // The block finishes properly when its last line is one `strip()`
+    // empties (`blank_finish`, `SP/docutils/statemachine.py:1399-1400`).
     let terminator = lines
         .get(block_end)
-        .filter(|l| !l.is_blank())
+        .filter(|l| !l.is_blank() && !lines[last_content].is_void())
         .map(|l| (l.source, l.lineno));
     (block, block_end - start, base, terminator)
 }

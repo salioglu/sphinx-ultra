@@ -1378,6 +1378,37 @@ Term : "classifier" : 'c2'
     ('sx_config', 'tab_only_line_before_blank', 'T\n=\n\nText.\n', {'rst_prolog': 'Para\n\t\n\nmore\n'}),
     ('sx_config', 'ws_literal_blank_in_list_item', 'T\n=\n\nText.\n', {'rst_prolog': '- item::\n\n      code\n          \n      more\n'}),
     ('sx_config', 'ws_literal_blank_in_glossary', 'T\n=\n\nText.\n', {'rst_prolog': '.. glossary::\n\n   term\n      def::\n\n         code\n             \n         more\n'}),
+    # ===== sx_config, appended (wave 5a T19b2 review round 1): a line of
+    # spaces and a tab that `lstrip()` empties is blank to `get_indented` —
+    # it neither sets the block's indentation nor ends the block, a literal
+    # block drops it at its end, and a block ending on it ends with a blank
+    # finish =====
+    ('sx_config', 'ws_tab_line_in_literal', 'T\n=\n\nText.\n', {'rst_prolog': '::\n\n      code\n  \t\n      more\n'}),
+    ('sx_config', 'ws_tab_line_in_block_quote', 'T\n=\n\nText.\n', {'rst_prolog': 'Para\n\n      a\n  \t\n      b\n'}),
+    ('sx_config', 'ws_tab_line_ends_literal', 'T\n=\n\nText.\n', {'rst_prolog': '::\n\n      code\n  \t\n'}),
+    ('sx_config', 'ws_tab_line_ends_literal_before_para', 'T\n=\n\nText.\n', {'rst_prolog': '::\n\n      code\n  \t\n\nPara.\n'}),
+    ('sx_config', 'ws_tab_line_ends_block_quote', 'T\n=\n\nText.\n', {'rst_prolog': 'Para\n\n      a\n  \t\n'}),
+    ('sx_config', 'ws_tab_line_ends_block_quote_at_para', 'T\n=\n\nText.\n', {'rst_prolog': 'Para\n\n      a\n  \t\nNext.\n'}),
+    ('sx_config', 'ws_wide_tab_line_in_literal', 'T\n=\n\nText.\n', {'rst_prolog': '::\n\n   code\n        \t\n   more\n'}),
+    ('sx_config', 'ws_tab_line_opens_block_quote', 'T\n=\n\nText.\n', {'rst_prolog': 'Para\n\n  \t\n      a\n'}),
+    # and where the block is narrower than the line: a block quote ends on
+    # the tab's paragraph, a literal block drops the line at either end,
+    # and a block of such lines alone is no block
+    ('sx_config', 'ws_tab_line_ends_narrow_block_quote', 'T\n=\n\nText.\n', {'rst_prolog': 'Para\n\n  a\n  \t\n'}),
+    ('sx_config', 'ws_tab_line_ends_narrow_block_quote_at_para', 'T\n=\n\nText.\n', {'rst_prolog': 'Para\n\n  a\n  \t\nNext.\n'}),
+    ('sx_config', 'ws_tab_line_in_narrow_block_quote', 'T\n=\n\nText.\n', {'rst_prolog': 'Para\n\n  a\n  \t\n  b\n'}),
+    ('sx_config', 'ws_tab_line_ends_narrow_literal', 'T\n=\n\nText.\n', {'rst_prolog': '::\n\n  code\n  \t\n'}),
+    ('sx_config', 'ws_tab_line_in_narrow_literal', 'T\n=\n\nText.\n', {'rst_prolog': '::\n\n  code\n  \t\n  more\n'}),
+    ('sx_config', 'ws_tab_line_then_blank_ends_block_quote', 'T\n=\n\nText.\n', {'rst_prolog': 'Para\n\n  a\n  \t\n\nNext.\n'}),
+    ('sx_config', 'ws_tab_line_alone_after_paragraph', 'T\n=\n\nText.\n', {'rst_prolog': 'Para\n\n  \t\n'}),
+    ('sx_config', 'ws_tab_line_alone_after_literal_marker', 'T\n=\n\nText.\n', {'rst_prolog': '::\n\n  \t\n\nPara.\n'}),
+    ('sx_config', 'ws_tab_line_after_literal_blank', 'T\n=\n\nText.\n', {'rst_prolog': '::\n\n  code\n\n  \t\n'}),
+    ('sx_config', 'ws_tab_line_opens_narrow_block_quote', 'T\n=\n\nText.\n', {'rst_prolog': 'Para\n\n  \t\n  a\n'}),
+    ('sx_config', 'ws_tab_line_opens_narrow_literal', 'T\n=\n\nText.\n', {'rst_prolog': '::\n\n  \t\n  code\n'}),
+    ('sx_config', 'ws_tab_line_in_directive', 'T\n=\n\nText.\n', {'rst_prolog': '.. note::\n\n   a\n  \t\n   b\n'}),
+    ('sx_config', 'ws_tab_line_in_list_item', 'T\n=\n\nText.\n', {'rst_prolog': '- a\n\n  b\n \t\n  c\n'}),
+    ('sx_config', 'ws_tab_line_in_field', 'T\n=\n\nText.\n', {'rst_prolog': ':f: a\n\n   b\n  \t\n   c\n'}),
+    ('sx_config', 'ws_tab_line_in_definition', 'T\n=\n\nText.\n', {'rst_prolog': 'term\n   a\n  \t\n   b\n'}),
 ]
 
 
