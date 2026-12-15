@@ -26168,6 +26168,12 @@ mod structure_directive_tests {
                     "    <productionlist>\n        <production tokenname=\"a\" xml:space=\"preserve\">\n            <literal_strong ids=\"grammar-token-a\">\n                a\n             ::= \n            b\n            \n",
                     &[],
                 ),
+                // productionlist_tilde_hyphen_group_multi_colon
+                (
+                    ".. productionlist:: python-grammar\n   atom: `~python-grammar:atom` | `a:b:c`\n",
+                    "    <productionlist>\n        <production tokenname=\"atom\" xml:space=\"preserve\">\n            <literal_strong ids=\"grammar-token-python-grammar-atom\">\n                atom\n             ::= \n            <pending_xref refdomain=\"std\" reftarget=\"python-grammar:atom\" reftype=\"token\">\n                <literal classes=\"xref\">\n                    atom\n             | `a:b:c`\n            \n",
+                    &[],
+                ),
             ],
             true,
         ));

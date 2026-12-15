@@ -1449,6 +1449,11 @@ Term : "classifier" : 'c2'
     ('sx_directives', 'toctree_numbered_past_i64', 'T\n=\n\n.. toctree::\n   :numbered: 99999999999999999999\n'),
     ('sx_directives', 'toctree_numbered_below_i64', 'T\n=\n\n.. toctree::\n   :numbered: -99999999999999999999\n'),
     ('sx_directives', 'toctree_numbered_padded_past_i64', 'T\n=\n\n.. toctree::\n   :numbered: +0099_999_999_999_999_999_999\n'),
+    # ===== sx_directives, appended (wave 5a T19b4a): a production's token
+    # with a tilde and a hyphenated group, CPython's form, refers to the
+    # group's token and shows the name after the colon; a token with two
+    # colons matches no token and stays text =====
+    ('sx_directives', 'productionlist_tilde_hyphen_group_multi_colon', '.. productionlist:: python-grammar\n   atom: `~python-grammar:atom` | `a:b:c`\n'),
 ]
 
 

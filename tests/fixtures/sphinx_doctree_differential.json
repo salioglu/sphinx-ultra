@@ -4791,6 +4791,12 @@
       "name": "sx_directives.toctree_numbered_padded_past_i64",
       "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <compound classes=\"toctree-wrapper\">\n            <toctree caption=\"True\" entries=\"\" glob=\"0\" hidden=\"0\" includefiles=\"\" includehidden=\"0\" maxdepth=\"-1\" numbered=\"99999999999999999999\" parent=\"index\" rawentries=\"\" titlesonly=\"0\">\n",
       "rst": "T\n=\n\n.. toctree::\n   :numbered: +0099_999_999_999_999_999_999\n"
+    },
+    {
+      "family": "sx_directives",
+      "name": "sx_directives.productionlist_tilde_hyphen_group_multi_colon",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <productionlist>\n        <production tokenname=\"atom\" xml:space=\"preserve\">\n            <literal_strong ids=\"grammar-token-python-grammar-atom\">\n                atom\n             ::= \n            <pending_xref refdomain=\"std\" reftarget=\"python-grammar:atom\" reftype=\"token\">\n                <literal classes=\"xref\">\n                    atom\n             | `a:b:c`\n            \n",
+      "rst": ".. productionlist:: python-grammar\n   atom: `~python-grammar:atom` | `a:b:c`\n"
     }
   ],
   "conf_semantics": "a case's optional 'conf' dict is confoverrides applied on top of the base settings above; absent = defaults. The consumers map every key onto the parse options (ParseOptions.py or ParseOptions.read) and error on unmapped keys.",
