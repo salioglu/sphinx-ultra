@@ -6397,6 +6397,16 @@ fn unreadable_source_date_epoch_exits_two() {
             "{test}"
         );
     }
+    // The native subcommand reads `SOURCE_DATE_EPOCH` as sphinx-build mode
+    // does (decision 13: an input both modes take crashes both).
+    assert_eq!(
+        native_crash_stream(
+            "t19b8b-crash-epoch-gmtime-int-native",
+            &[conf, index],
+            &[("SOURCE_DATE_EPOCH", "-67768040609740801")]
+        ),
+        gmtime_int
+    );
 }
 
 /// Python's `float()` and `int()` read a decimal digit of any script as
@@ -7955,6 +7965,23 @@ fn html_define_values_read_through_int() {
             "t19b8a-a-empty",
             &["x="][..],
             "facb2a529db0d42b53d6cb5231fa773c",
+        ),
+        // The JSON-number boundaries: `i64::MIN`, `u64::MAX` and a
+        // negative int (S/t19b8a/out/a_hash_probe.sphinx.out).
+        (
+            "t19b8b-a-i64-min",
+            &["x=-9223372036854775808"][..],
+            "b2dbb8b09ecd94434e9c38a67137417e",
+        ),
+        (
+            "t19b8b-a-u64-max",
+            &["x=18446744073709551615"][..],
+            "b18ef29eaae8e91e0254d351e1112a0b",
+        ),
+        (
+            "t19b8b-a-negative",
+            &["x=-5"][..],
+            "9faa2e287589378620335ce482648d9d",
         ),
     ] {
         let extra: Vec<&str> = defines.iter().flat_map(|define| ["-A", define]).collect();

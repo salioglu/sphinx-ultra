@@ -469,9 +469,9 @@ impl PythonConfigParser {
         self.unevaluable_bindings().into_iter().next()
     }
 
-    /// Every such binding, the first by line first (at one line,
-    /// `rst_prolog` first), at most two per key: a key's first that a `-D`
-    /// override replaces, and its first that none does
+    /// Every such binding, the first by line first (at one line, in the
+    /// order of [`MUST_EVALUATE`]), at most two per key: a key's first that
+    /// a `-D` override replaces, and its first that none does
     /// ([`Unevaluable::overridable`]), which an earlier binding of the key
     /// must not hide.
     pub fn unevaluable_bindings(&self) -> Vec<&Unevaluable> {
