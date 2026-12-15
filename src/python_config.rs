@@ -3973,7 +3973,10 @@ impl PyLiteralParser {
         self.pos += 1;
         self.dict_depth += 1;
         let mut map = serde_json::Map::new();
+        // The keys in the order the literal first wrote them, and the same
+        // keys as a set, so a repeated key is found without a scan.
         let mut keys: Vec<String> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
         loop {
             self.skip_ws();
             if self.peek() == Some('}') {
@@ -3994,7 +3997,7 @@ impl PyLiteralParser {
             }
             self.pos += 1;
             let value = self.parse_value()?;
-            if !keys.contains(&key) {
+            if seen.insert(key.clone()) {
                 keys.push(key.clone());
             }
             map.insert(key, value);
@@ -5774,6 +5777,22 @@ e = 'esc\n'
                 "{content}"
             );
         }
+    }
+
+    /// A dict literal keeps a repeated key where it first stood, with the
+    /// last value: CPython 3.12 reads `{'b': 1, 'a': 2, 'b': 3}` as keys
+    /// `['b', 'a']` and `b` 3 (scratch tfinal/fix1/item13/repeated_key.out).
+    #[test]
+    fn a_repeated_dict_key_keeps_its_first_place() {
+        let src = "{'b': 1, 'a': 2, 'b': 3}";
+        assert_eq!(
+            python_dict_key_order(src),
+            Some(vec!["b".to_string(), "a".to_string()])
+        );
+        assert_eq!(
+            parse_python_literal(src),
+            Ok(serde_json::json!({"a": 2, "b": 3}))
+        );
     }
 
     /// CPython reads no more than 200 nested parentheses, brackets and
