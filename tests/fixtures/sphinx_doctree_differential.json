@@ -4857,6 +4857,30 @@
       "name": "sx_sphinx_roles.c_empty_title",
       "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <paragraph>\n        <pending_xref refdoc=\"index\" refdomain=\"c\" refexplicit=\"0\" reftarget=\"\" reftype=\"func\" refwarn=\"0\">\n            <literal classes=\"xref c c-func\">\n                ()\n    <paragraph>\n        <pending_xref refdoc=\"index\" refdomain=\"cpp\" refexplicit=\"0\" reftarget=\"\" reftype=\"any\" refwarn=\"0\">\n            <literal classes=\"xref cpp cpp-any\">\n",
       "rst": ":c:func:`\\ `\n\n:cpp:any:`\\ `\n"
+    },
+    {
+      "family": "sx_directives",
+      "name": "sx_directives.figure_rst_class_caption",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"doc\" names=\"doc\">\n        <title>\n            Doc\n        <figure ids=\"id1\">\n            <image candidates=\"{'*': 'x.png'}\" uri=\"x.png\">\n            <caption classes=\"cap\">\n                The caption.\n",
+      "rst": "Doc\n===\n\n.. figure:: x.png\n\n   .. rst-class:: cap\n\n   The caption.\n"
+    },
+    {
+      "family": "sx_directives",
+      "name": "sx_directives.figure_rst_class_only",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"doc\" names=\"doc\">\n        <title>\n            Doc\n        <figure>\n            <image candidates=\"{'*': 'x.png'}\" uri=\"x.png\">\n            <system_message level=\"3\" line=\"True\" source=\"<snippet>\" type=\"ERROR\">\n                <paragraph>\n                    No suitable element following \"rst-class\" directive\n                <literal_block xml:space=\"preserve\">\n                    .. rst-class:: cap\n",
+      "rst": "Doc\n===\n\n.. figure:: x.png\n\n   .. rst-class:: cap\n"
+    },
+    {
+      "family": "sx_directives",
+      "name": "sx_directives.figure_rst_class_label",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"doc\" names=\"doc\">\n        <title>\n            Doc\n        <target refid=\"f2\">\n        <figure ids=\"id1 f2\" names=\"f2\">\n            <image candidates=\"{'*': 'x.png'}\" uri=\"x.png\">\n            <caption classes=\"cap\">\n                Second caption.\n        <paragraph>\n            See \n            <pending_xref refdoc=\"index\" refdomain=\"std\" refexplicit=\"0\" reftarget=\"f2\" reftype=\"ref\" refwarn=\"1\">\n                <inline classes=\"xref std std-ref\">\n                    f2\n            .\n",
+      "rst": "Doc\n===\n\n.. _f2:\n\n.. figure:: x.png\n\n   .. rst-class:: cap\n\n   Second caption.\n\nSee :ref:`f2`.\n"
+    },
+    {
+      "family": "sx_directives",
+      "name": "sx_directives.figure_target_caption",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"doc\" names=\"doc\">\n        <title>\n            Doc\n        <figure ids=\"id1\">\n            <image candidates=\"{'*': 'x.png'}\" uri=\"x.png\">\n            <caption ids=\"t1\" names=\"t1\">\n                The caption.\n",
+      "rst": "Doc\n===\n\n.. figure:: x.png\n\n   .. _t1:\n\n   The caption.\n"
     }
   ],
   "conf_semantics": "a case's optional 'conf' dict is confoverrides applied on top of the base settings above; absent = defaults. The consumers map every key onto the parse options (ParseOptions.py or ParseOptions.read) and error on unmapped keys.",

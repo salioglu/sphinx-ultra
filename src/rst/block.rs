@@ -10125,7 +10125,11 @@ impl BlockParser {
                     legend_children.push(child);
                     continue;
                 }
-                if child.kind == kinds::TARGET {
+                // `isinstance(first_node, (nodes.target, nodes.pending))`
+                // passes through to the figure (`images.py:167`): a
+                // `.. rst-class::` first in the content stays before the
+                // caption it sets the class of.
+                if child.kind == kinds::TARGET || child.kind == "pending" {
                     figure.children.push(child);
                 } else if child.kind == kinds::PARAGRAPH {
                     // `caption.source = child.source; caption.line =

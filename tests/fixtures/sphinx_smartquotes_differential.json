@@ -912,6 +912,14 @@
       "pseudo_xml_off": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"3\" line=\"4\" source=\"<snippet>\" type=\"ERROR\">\n            <paragraph>\n                Error with CSV data in \"csv-table\" directive:\n                unexpected end of data\n            <literal_block xml:space=\"preserve\">\n                .. csv-table:: Tbl\n                   :name: tbl\n                \n                   \"abc\n",
       "rst": "T\n=\n\n.. csv-table:: Tbl\n   :name: tbl\n\n   \"abc\n",
       "smartquotes_warnings": ""
+    },
+    {
+      "conf": {},
+      "name": "sx_directives.figure_rst_class_only",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"doc\" names=\"doc\">\n        <title>\n            Doc\n        <figure>\n            <image candidates=\"{'*': 'x.png'}\" uri=\"x.png\">\n            <system_message level=\"3\" line=\"True\" source=\"<snippet>\" type=\"ERROR\">\n                <paragraph>\n                    No suitable element following “rst-class” directive\n                <literal_block xml:space=\"preserve\">\n                    .. rst-class:: cap\n",
+      "pseudo_xml_off": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"doc\" names=\"doc\">\n        <title>\n            Doc\n        <figure>\n            <image candidates=\"{'*': 'x.png'}\" uri=\"x.png\">\n            <system_message level=\"3\" line=\"True\" source=\"<snippet>\" type=\"ERROR\">\n                <paragraph>\n                    No suitable element following \"rst-class\" directive\n                <literal_block xml:space=\"preserve\">\n                    .. rst-class:: cap\n",
+      "rst": "Doc\n===\n\n.. figure:: x.png\n\n   .. rst-class:: cap\n",
+      "smartquotes_warnings": ""
     }
   ],
   "docutils_version": "0.22.4",

@@ -8780,6 +8780,30 @@ fn csv_table_file_cell_messages_stand_at_the_absolute_line() {
     }
 }
 
+/// A `.. rst-class::` first in a figure's content stays in the figure as
+/// docutils passes a `pending` through (`images.py:167`), so the caption,
+/// the legend and the label stand: Sphinx 9.1.0 builds with an empty
+/// stream and resolves `:ref:` to the figure (scratch
+/// tfinal/fix1/item9/fig_class_ref.out).
+#[test]
+fn a_figure_keeps_its_caption_after_an_rst_class() {
+    let test = "tfinal-fig-class-ref";
+    let src = temp_source(
+        test,
+        &[
+            ("x.png", ""),
+            (
+                "index.rst",
+                "Doc\n===\n\n.. _f2:\n\n.. figure:: x.png\n\n   .. rst-class:: cap\n\n   \
+                 Second caption.\n\n   Legend text.\n\nSee :ref:`f2`.\n",
+            ),
+        ],
+    );
+    let (result, written) = warning_stream(&src, &out_dir(test), &[]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert_eq!(written, "");
+}
+
 /// docutils reads `:header-rows:` with `int()`, which reads no more than
 /// 4,300 digits, leading zeros among them: 4,300 zeros and a 1 is the
 /// option error Python's message words, not a table of one header row.

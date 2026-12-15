@@ -1467,6 +1467,15 @@ Term : "classifier" : 'c2'
     ('sx_sphinx_roles', 'c_anonymous', ':c:func:`@a.f`\n\n:cpp:type:`@1x::@_y z@@q @`\n\n:c:func:`x <@a>`\n\n:c:type:`@aé @b-c`\n'),
     ('sx_sphinx_roles', 'c_ref_context', '.. py:module:: m\n\n:c:func:`h`\n\n:cpp:func:`k`\n\n.. program:: prog\n\n:c:data:`d`\n'),
     ('sx_sphinx_roles', 'c_empty_title', ':c:func:`\\ `\n\n:cpp:any:`\\ `\n'),
+    # ===== sx_directives, appended (wave 5a final review, D-transforms-1):
+    # a figure passes a `pending` first child through, as a target, so a
+    # `.. rst-class::` first in its content sets its caption's class (the
+    # legend of the review's probe is outside this corpus's kinds; its
+    # stream is pinned in tests/e2e_cli.rs) =====
+    ('sx_directives', 'figure_rst_class_caption', 'Doc\n===\n\n.. figure:: x.png\n\n   .. rst-class:: cap\n\n   The caption.\n'),
+    ('sx_directives', 'figure_rst_class_only', 'Doc\n===\n\n.. figure:: x.png\n\n   .. rst-class:: cap\n'),
+    ('sx_directives', 'figure_rst_class_label', 'Doc\n===\n\n.. _f2:\n\n.. figure:: x.png\n\n   .. rst-class:: cap\n\n   Second caption.\n\nSee :ref:`f2`.\n'),
+    ('sx_directives', 'figure_target_caption', 'Doc\n===\n\n.. figure:: x.png\n\n   .. _t1:\n\n   The caption.\n'),
 ]
 
 
