@@ -8009,14 +8009,15 @@ impl BlockParser {
         toctree.set("maxdepth", AttrValue::Int(maxdepth));
         // sphinx `int_or_nothing` (directives/other.py:36): a bare
         // `:numbered:` is depth 999, not 999_999 ([`Conv::IntOrNothing`]).
+        // An int past i64 is kept as the Python int's digits, as the
+        // sectnum and contents pendings keep theirs; the numbering reads it
+        // as the deepest depth of its sign ([`crate::env::numbers`]).
         let numbered = match opt_get(&input.options, "numbered") {
-            Some(OptVal::Int(n)) => *n,
-            // An int past i64: as deep as a depth goes.
-            Some(OptVal::Str(big)) if big.starts_with('-') => i64::MIN,
-            Some(OptVal::Str(_)) => i64::MAX,
-            _ => 0,
+            Some(OptVal::Int(n)) => AttrValue::Int(*n),
+            Some(OptVal::Str(big)) => AttrValue::Str(big.clone()),
+            _ => AttrValue::Int(0),
         };
-        toctree.set("numbered", AttrValue::Int(numbered));
+        toctree.set("numbered", numbered);
         toctree.set("parent", AttrValue::Str(self.docname.clone()));
         toctree.set(
             "titlesonly",

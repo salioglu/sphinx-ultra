@@ -4773,6 +4773,24 @@
       "name": "sx_directives.csv_named_title_dropped",
       "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <system_message level=\"3\" line=\"4\" source=\"<snippet>\" type=\"ERROR\">\n            <paragraph>\n                Error with CSV data in \"csv-table\" directive:\n                unexpected end of data\n            <literal_block xml:space=\"preserve\">\n                .. csv-table:: Tbl\n                   :name: tbl\n                \n                   \"abc\n",
       "rst": "T\n=\n\n.. csv-table:: Tbl\n   :name: tbl\n\n   \"abc\n"
+    },
+    {
+      "family": "sx_directives",
+      "name": "sx_directives.toctree_numbered_past_i64",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <compound classes=\"toctree-wrapper\">\n            <toctree caption=\"True\" entries=\"\" glob=\"0\" hidden=\"0\" includefiles=\"\" includehidden=\"0\" maxdepth=\"-1\" numbered=\"99999999999999999999\" parent=\"index\" rawentries=\"\" titlesonly=\"0\">\n",
+      "rst": "T\n=\n\n.. toctree::\n   :numbered: 99999999999999999999\n"
+    },
+    {
+      "family": "sx_directives",
+      "name": "sx_directives.toctree_numbered_below_i64",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <compound classes=\"toctree-wrapper\">\n            <toctree caption=\"True\" entries=\"\" glob=\"0\" hidden=\"0\" includefiles=\"\" includehidden=\"0\" maxdepth=\"-1\" numbered=\"-99999999999999999999\" parent=\"index\" rawentries=\"\" titlesonly=\"0\">\n",
+      "rst": "T\n=\n\n.. toctree::\n   :numbered: -99999999999999999999\n"
+    },
+    {
+      "family": "sx_directives",
+      "name": "sx_directives.toctree_numbered_padded_past_i64",
+      "pseudo_xml": "<document source=\"<snippet>\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <compound classes=\"toctree-wrapper\">\n            <toctree caption=\"True\" entries=\"\" glob=\"0\" hidden=\"0\" includefiles=\"\" includehidden=\"0\" maxdepth=\"-1\" numbered=\"99999999999999999999\" parent=\"index\" rawentries=\"\" titlesonly=\"0\">\n",
+      "rst": "T\n=\n\n.. toctree::\n   :numbered: +0099_999_999_999_999_999_999\n"
     }
   ],
   "conf_semantics": "a case's optional 'conf' dict is confoverrides applied on top of the base settings above; absent = defaults. The consumers map every key onto the parse options (ParseOptions.py or ParseOptions.read) and error on unmapped keys.",

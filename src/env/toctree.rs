@@ -700,7 +700,10 @@ pub fn note_toctree(env: &mut BuildEnvironment, docname: &str, toctree: &Node) {
     if matches!(toctree.get("glob"), Some(AttrValue::Int(n)) if *n != 0) {
         env.glob_toctrees.insert(docname.to_string());
     }
-    if matches!(toctree.get("numbered"), Some(AttrValue::Int(n)) if *n != 0) {
+    // A `:numbered:` past i64 is kept as its digits, never zero.
+    if matches!(toctree.get("numbered"), Some(AttrValue::Int(n)) if *n != 0)
+        || matches!(toctree.get("numbered"), Some(AttrValue::Str(_)))
+    {
         env.numbered_toctrees.insert(docname.to_string());
     }
 

@@ -223,7 +223,9 @@ impl SecnumWalker<'_, '_, '_> {
                         toctree_index,
                         &mut subnode.children,
                         secnums,
-                        depth - 1,
+                        // Python's int has no floor: the smallest depth
+                        // stays below 1.
+                        depth.saturating_sub(1),
                         titlenode.take(),
                     );
                     self.numstack.pop();
@@ -521,10 +523,14 @@ pub(crate) fn clean_astext(node: &Node) -> String {
     out
 }
 
-/// `toctreenode.get('numbered', 0)` — the `:numbered:` depth.
+/// `toctreenode.get('numbered', 0)` — the `:numbered:` depth. A depth
+/// past i64 is kept as its digits: as deep as a depth goes, or, negative,
+/// as shallow, which numbers nothing.
 fn numbered_depth(toctree: &Node) -> i64 {
     match toctree.get("numbered") {
         Some(AttrValue::Int(depth)) => *depth,
+        Some(AttrValue::Str(big)) if big.starts_with('-') => i64::MIN,
+        Some(AttrValue::Str(_)) => i64::MAX,
         _ => 0,
     }
 }
@@ -695,6 +701,36 @@ mod tests {
             "{}",
             env.tocs["a"].pformat()
         );
+    }
+
+    /// A `:numbered:` past i64 stays the Python int it is: past the
+    /// largest it numbers every level, below the smallest none, as a depth
+    /// of -1 does. Sphinx 9.1.0's `env.toc_secnumbers`, probed (scratch
+    /// t19b3/secnum.py, secnum.out).
+    #[test]
+    fn a_numbered_depth_past_i64_numbers_as_its_sign_says() {
+        for (depth, numbered) in [
+            (
+                "99999999999999999999",
+                vec![vec![1], vec![1, 1], vec![1, 1, 1]],
+            ),
+            ("-99999999999999999999", vec![vec![], vec![], vec![]]),
+        ] {
+            let index = format!("Index\n=====\n\n.. toctree::\n   :numbered: {depth}\n\n   a\n");
+            let (mut env, doctrees) = read(&[
+                ("index", &index),
+                ("a", "A\n=\n\nSub\n---\n\nSubsub\n~~~~~~\n\nText.\n"),
+            ]);
+            assert!(env.numbered_toctrees.contains("index"), "{depth}");
+            let load = loader(&doctrees);
+            assign_section_numbers(&mut env, &load);
+            let anchors = ["", "#sub", "#subsub"].map(String::from);
+            assert_eq!(
+                secnums(&env, "a"),
+                anchors.into_iter().zip(numbered).collect::<Vec<_>>(),
+                "{depth}"
+            );
+        }
     }
 
     #[test]

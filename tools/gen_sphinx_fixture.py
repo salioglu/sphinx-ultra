@@ -1444,6 +1444,11 @@ Term : "classifier" : 'c2'
     ('sx_directives', 'csv_doubled_quote', 'T\n=\n\n.. csv-table::\n\n   "a""b", c\n'),
     ('sx_directives', 'csv_quoted_empty_then_text', 'T\n=\n\n.. csv-table::\n\n   ""x, c\n'),
     ('sx_directives', 'csv_named_title_dropped', 'T\n=\n\n.. csv-table:: Tbl\n   :name: tbl\n\n   "abc\n'),
+    # ===== sx_directives, appended (wave 5a T19b3): a toctree keeps a
+    # `:numbered:` past i64 as the Python int it is =====
+    ('sx_directives', 'toctree_numbered_past_i64', 'T\n=\n\n.. toctree::\n   :numbered: 99999999999999999999\n'),
+    ('sx_directives', 'toctree_numbered_below_i64', 'T\n=\n\n.. toctree::\n   :numbered: -99999999999999999999\n'),
+    ('sx_directives', 'toctree_numbered_padded_past_i64', 'T\n=\n\n.. toctree::\n   :numbered: +0099_999_999_999_999_999_999\n'),
 ]
 
 
