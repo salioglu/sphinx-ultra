@@ -2553,4 +2553,36 @@ mod tests {
                 .join("\n")
         );
     }
+
+    /// Totality of the three formatters: arbitrary format strings and
+    /// arguments either format or give an error, never a panic.
+    mod proptests {
+        use super::super::{format, format_map, percent, Value};
+        use proptest::prelude::*;
+
+        /// Format strings over the characters the field and conversion
+        /// grammars branch on, or arbitrary text.
+        fn format_text() -> impl Strategy<Value = String> {
+            prop_oneof!["[{}!:%<>=^+\\- #0-9.,_a-zA-Z\\[\\]]{0,40}", "\\PC{0,40}",]
+        }
+
+        proptest! {
+            #[test]
+            fn format_never_panics(
+                text in format_text(),
+                value in "\\PC{0,12}",
+                none in any::<bool>(),
+            ) {
+                let argument = if none { Value::None } else { Value::Str(&value) };
+                let keywords = [("number", argument), ("name", Value::Str("n"))];
+                let _ = format(&text, &keywords);
+                let _ = format_map(&text, &keywords);
+            }
+
+            #[test]
+            fn percent_never_panics(text in format_text(), arg in "\\PC{0,12}") {
+                let _ = percent(&text, &arg);
+            }
+        }
+    }
 }
