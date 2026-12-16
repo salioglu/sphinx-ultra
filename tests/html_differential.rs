@@ -25,7 +25,7 @@ use support::html_oracle::{
     materialize_case_inputs, parse_inventory, parse_keep, read_record, resolve_ultra_binary,
     status_name, walk_tree, warning_diagnostics_with_roots, write_logical_file, AuxComponent,
     CaseRecord, CaseResult, CaseStatus, Diagnostic, IndexDocument, InventoryRecord, Keep, Policy,
-    ReportInputs,
+    ProfileRecord, ReportInputs,
 };
 use support::text_diff::first_differing_line;
 
@@ -1529,6 +1529,20 @@ fn html_oracle_exhaustive() {
             (profile.clone(), platform)
         })
         .collect::<BTreeMap<_, _>>();
+    // Each profile's builds export SOURCE_DATE_EPOCH exactly when its ledger lists the shim.
+    let source_date_epochs = suite
+        .profiles
+        .iter()
+        .map(|(profile, document)| {
+            let epoch = document
+                .profiles
+                .get(profile)
+                .and_then(source_date_epoch_of)
+                .map(str::to_string);
+            (profile.clone(), epoch)
+        })
+        .collect::<BTreeMap<_, _>>();
+    let source_date_epochs = Arc::new(source_date_epochs);
     let total_cases = all_cases.len();
     let excluded_cases = all_cases
         .iter()
@@ -1569,13 +1583,17 @@ fn html_oracle_exhaustive() {
         let sender = sender.clone();
         let run_root = run_root.clone();
         let fixture_root = fixture_root.clone();
+        let source_date_epochs = Arc::clone(&source_date_epochs);
         workers.push(std::thread::spawn(move || loop {
             let case = queue.lock().unwrap().pop_front();
             let Some(case) = case else {
                 break;
             };
             let profile_root = fixture_root.join(&case.profile);
-            let result = run_html_case(&case, &profile_root, &run_root, keep);
+            let source_date_epoch = source_date_epochs
+                .get(&case.profile)
+                .and_then(Option::as_deref);
+            let result = run_html_case(&case, &profile_root, &run_root, keep, source_date_epoch);
             sender
                 .send(result)
                 .expect("report receiver should remain open");
@@ -1634,16 +1652,30 @@ fn selected_ultra_binary() -> String {
         .unwrap_or(selected)
 }
 
+/// The value of the `source_date_epoch=<n>` entry of a profile's determinism shims.
+fn source_date_epoch_of(profile: &ProfileRecord) -> Option<&str> {
+    profile
+        .determinism_shims
+        .iter()
+        .find_map(|shim| shim.strip_prefix("source_date_epoch="))
+}
+
 /// Ultra's html build of one case, as both harnesses run it: quiet, its
 /// warning stream written to `warnings_path`, and, like the reference
 /// build, from the source directory, so cwd-relative paths in its output
 /// are source-relative.
+///
+/// `Some(n)` sets `SOURCE_DATE_EPOCH=n` for the build; `None` removes it from the child's
+/// environment, whatever the test process inherited. Callers pass `source_date_epoch_of` the
+/// case's profile: a profile's references were built under the variable exactly when its
+/// ledger lists the shim.
 fn html_build_command(
     binary: &str,
     input_dir: &Path,
     output_dir: &Path,
     cache_dir: &Path,
     warnings_path: &Path,
+    source_date_epoch: Option<&str>,
 ) -> Command {
     let mut command = Command::new(binary);
     command
@@ -1655,7 +1687,47 @@ fn html_build_command(
         .arg("-q")
         .arg("-w")
         .arg(warnings_path);
+    match source_date_epoch {
+        Some(value) => command.env("SOURCE_DATE_EPOCH", value),
+        None => command.env_remove("SOURCE_DATE_EPOCH"),
+    };
     command
+}
+
+#[test]
+fn the_build_command_exports_source_date_epoch_when_the_ledger_lists_the_shim() {
+    let profile = |shims: &[&str]| -> ProfileRecord {
+        serde_json::from_value(json!({
+            "sphinx": "9.1.0", "docutils": "0.22.4", "platform": "linux", "needs_version": null,
+            "needs_commit": null, "needs_tree": null, "lock_path": "tools/oracle_profiles/core/uv.lock",
+            "lock_sha256": "0".repeat(64), "determinism_shims": shims,
+        }))
+        .unwrap()
+    };
+    assert_eq!(
+        source_date_epoch_of(&profile(&[
+            "uuid.uuid4=counter",
+            "source_date_epoch=1700000000"
+        ])),
+        Some("1700000000")
+    );
+    assert_eq!(
+        source_date_epoch_of(&profile(&["uuid.uuid4=counter"])),
+        None
+    );
+    let exported = |epoch: Option<&str>| {
+        let dir = Path::new("d");
+        html_build_command("sphinx-ultra", dir, dir, dir, dir, epoch)
+            .get_envs()
+            .find(|(key, _)| key.to_str() == Some("SOURCE_DATE_EPOCH"))
+            .map(|(_, value)| value.map(|value| value.to_string_lossy().into_owned()))
+    };
+    assert_eq!(
+        exported(Some("1700000000")),
+        Some(Some("1700000000".to_string()))
+    );
+    // Not listed: the variable is removed from the build, whatever the test process inherited.
+    assert_eq!(exported(None), Some(None));
 }
 
 fn run_html_case(
@@ -1663,6 +1735,7 @@ fn run_html_case(
     profile_root: &Path,
     run_root: &Path,
     keep: Keep,
+    source_date_epoch: Option<&str>,
 ) -> Result<CaseResult, String> {
     let run_dir = run_root
         .join(&case.profile)
@@ -1699,6 +1772,7 @@ fn run_html_case(
         &actual_dir,
         &cache_dir,
         &warnings_path,
+        source_date_epoch,
     ));
     let actual_status = process_status(&process);
     let mut diagnostics = if actual_status.is_some() {
@@ -1886,6 +1960,7 @@ fn run_aux_case(
     case: &CaseRecord,
     profile_root: &Path,
     run_root: &Path,
+    source_date_epoch: Option<&str>,
 ) -> Result<Vec<Diagnostic>, String> {
     let run_dir = run_root
         .join(&case.profile)
@@ -1895,7 +1970,7 @@ fn run_aux_case(
         fs::remove_dir_all(&run_dir)
             .map_err(|error| format!("remove stale run {}: {error}", run_dir.display()))?;
     }
-    let outcome = compare_aux_outputs(case, profile_root, &run_dir);
+    let outcome = compare_aux_outputs(case, profile_root, &run_dir, source_date_epoch);
     let removed = fs::remove_dir_all(&run_dir)
         .map_err(|error| format!("remove {}: {error}", run_dir.display()));
     let diagnostics = outcome?;
@@ -1907,6 +1982,7 @@ fn compare_aux_outputs(
     case: &CaseRecord,
     profile_root: &Path,
     run_dir: &Path,
+    source_date_epoch: Option<&str>,
 ) -> Result<Vec<Diagnostic>, String> {
     let input_dir = run_dir.join("input");
     let output_dir = run_dir.join("output");
@@ -1924,6 +2000,7 @@ fn compare_aux_outputs(
         &output_dir,
         &cache_dir,
         &warnings_path,
+        source_date_epoch,
     ));
     let mut diagnostics = match process_status(&process) {
         Some(actual_status) => {
@@ -1992,6 +2069,11 @@ fn run_aux_cases(run_dir_name: &str) -> Vec<(CaseRecord, Vec<Diagnostic>)> {
     let profile_root = manifest_dir.join("tests/fixtures/html_oracle/core");
     let ledger = IndexDocument::load(&profile_root.join("index.json"))
         .unwrap_or_else(|error| panic!("cannot load the core HTML oracle ledger: {error}"));
+    let source_date_epoch = ledger
+        .profiles
+        .get("core")
+        .and_then(source_date_epoch_of)
+        .map(str::to_string);
     let cases = ledger
         .cases
         .into_iter()
@@ -2016,8 +2098,13 @@ fn run_aux_cases(run_dir_name: &str) -> Vec<(CaseRecord, Vec<Diagnostic>)> {
                 scope.spawn(|| {
                     let mut finished = Vec::new();
                     while let Some(case) = cases.get(next_case.fetch_add(1, Ordering::Relaxed)) {
-                        let diagnostics = run_aux_case(case, &profile_root, &run_root)
-                            .unwrap_or_else(|error| panic!("{}: {error}", case_key(case)));
+                        let diagnostics = run_aux_case(
+                            case,
+                            &profile_root,
+                            &run_root,
+                            source_date_epoch.as_deref(),
+                        )
+                        .unwrap_or_else(|error| panic!("{}: {error}", case_key(case)));
                         finished.push((
                             case_key(case),
                             diagnostics
