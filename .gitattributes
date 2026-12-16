@@ -20,6 +20,12 @@
 # cannot be mistaken for text.
 *.inv -text
 
+# The HTML oracle's writer-coverage project inputs (wave 5b T1a) are copied
+# into a reference build byte for byte: their static files, templates and
+# extra files must reach Sphinx and sphinx-ultra unchanged on every platform.
+tests/fixtures/html_*/** -text
+tests/fixtures/smartquotes_default/** -text
+
 # HTML oracle fixtures are byte-exact hashed references, never text. They are
 # captured Sphinx output, not source: `linguist-generated` collapses them in
 # pull-request diffs and keeps them out of the language statistics. (Code

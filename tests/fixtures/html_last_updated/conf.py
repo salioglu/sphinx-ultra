@@ -1,0 +1,5 @@
+project = 'Last Updated'
+copyright = '2001-%Y, The Authors'
+html_theme = 'basic'
+html_last_updated_fmt = '%Y-%m-%d %H:%M'
+today_fmt = '%d %B %Y'

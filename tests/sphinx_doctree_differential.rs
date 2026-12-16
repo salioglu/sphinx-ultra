@@ -3,7 +3,9 @@
 //! produces, for two committed corpora:
 //!
 //! - `sphinx_doctree_differential.json`, one-snippet reads under the
-//!   fixture's own settings (smartquotes off, keep_warnings on);
+//!   fixture's own settings (smartquotes off, keep_warnings on) — compared
+//!   strictly against `KNOWN_SNIPPET_READ_GAPS`
+//!   (tests/support/fixture_conf.rs);
 //! - `sphinx_docutils_doctree_differential.json`, the post-read doctrees of
 //!   the HTML oracle's docutils snippets, each read under the oracle's own
 //!   `conf.py` (keep_warnings off) — compared strictly against
@@ -161,16 +163,84 @@ fn a_mapped_conf_translates_onto_the_parse_options() {
     );
 }
 
+#[test]
+fn write_only_conf_keys_are_accepted_and_steer_no_read() {
+    let conf: BTreeMap<String, serde_json::Value> = serde_json::from_str(
+        r#"{"copyright": "2019, Basic <Author>", "highlight_options": {"stripall": true},
+            "html_baseurl": "https://docs.example.org/alt", "html_codeblock_linenos_style": "table",
+            "html_compact_lists": false, "html_favicon": "missing-favicon.ico", "html_logo": "missing-logo.png",
+            "html_permalinks": false, "html_show_copyright": false, "html_show_sourcelink": false,
+            "html_show_sphinx": false, "html_sidebars": {"**": []}, "html_theme": "basic",
+            "html_theme_options": {"nosidebar": true}, "html_title": "", "pygments_style": "sphinx"}"#,
+    )
+    .unwrap();
+    assert_eq!(conf.len(), 16);
+    let parse = support::fixture_conf::snippet_parse_options(&conf).unwrap();
+    let plain = support::fixture_conf::snippet_parse_options(&BTreeMap::new()).unwrap();
+    assert_eq!((&parse.py, &parse.read), (&plain.py, &plain.read));
+    assert!(support::fixture_conf::snippet_conf_values(&conf).is_empty());
+    let unknown = BTreeMap::from([("html_no_such_key".to_string(), serde_json::json!(1))]);
+    assert!(support::fixture_conf::snippet_parse_options(&unknown).is_err());
+}
+
+#[test]
+fn the_owner_list_holds_the_5b_tasks_in_plan_order() {
+    let owners = support::read_gaps::OWNERS;
+    let at = |name: &str| {
+        owners
+            .iter()
+            .position(|owner| *owner == name)
+            .unwrap_or_else(|| panic!("{name}"))
+    };
+    let tasks: Vec<&str> = owners
+        .iter()
+        .copied()
+        .filter(|owner| owner.starts_with("5b-T"))
+        .collect();
+    assert_eq!(tasks.len(), 57);
+    assert_eq!((tasks[0], tasks[tasks.len() - 1]), ("5b-T1a", "5b-T42"));
+    assert!(
+        at("5a-T19a") < at("5b-T1a") && at("5b-T12c") < at("5b-T13") && at("5b-T13") < at("5b-T14")
+    );
+    assert!(at("5b-T12b") < at("5b-T12b2") && at("5b-T12b2") < at("5b-T12c"));
+    assert!(at("5b-T19") < at("5b-T30a") && at("5b-T30a") < at("5b-T20"));
+    assert!(at("5b-T25b") < at("5b-T25a") && at("5b-T25a") < at("5b-T25c"));
+    assert!(at("5b-T29") < at("5b-T30b") && at("5b-T39") < at("5b-T41"));
+    assert_eq!(&owners[owners.len() - 2..], ["5c", "post-5b (lexers)"]);
+    assert_eq!(owners.iter().collect::<BTreeSet<_>>().len(), owners.len());
+}
+
+#[test]
+fn snippet_gap_rows_name_a_cause_and_t1c_or_t1d() {
+    for (case, reason) in support::fixture_conf::KNOWN_SNIPPET_READ_GAPS {
+        let (cause, owner) = reason
+            .rsplit_once(": ")
+            .unwrap_or_else(|| panic!("{case}: {reason:?}"));
+        assert!(!cause.is_empty(), "{case}");
+        assert!(matches!(owner, "5b-T1c" | "5b-T1d"), "{case}: {owner}");
+        assert!(
+            support::read_gaps::OWNERS.contains(&owner),
+            "{case}: {owner}"
+        );
+    }
+}
+
 /// The read settings of a build whose configuration sets `keep_warnings`
-/// and `smartquotes` as `settings` records them: a [`BuildConfig`] with
-/// M1's validation off (decision 7), projected the way a dummy build
+/// and `smartquotes` as `settings` records them, and the entries of the
+/// case's `conf` the read settings take from the configuration
+/// ([`support::fixture_conf::snippet_conf_values`]): a [`BuildConfig`]
+/// with M1's validation off (decision 7), projected the way a dummy build
 /// projects it.
-fn read_settings_of(settings: &FixtureSettings) -> ReadSettings {
+fn read_settings_of(
+    settings: &FixtureSettings,
+    conf: &BTreeMap<String, serde_json::Value>,
+) -> ReadSettings {
     ReadSettings::from_config(
         &BuildConfig {
             validate_directives: false,
             keep_warnings: settings.keep_warnings,
             smartquotes: settings.smartquotes,
+            conf_values: support::fixture_conf::snippet_conf_values(conf),
             ..BuildConfig::default()
         },
         BuilderKind::Dummy,
@@ -187,6 +257,8 @@ fn read_pformat(rst: &str, parse: &ParseOptions, settings: &ReadSettings) -> Str
         .pformat()
 }
 
+/// Holds Sphinx's post-read doctree of every snippet case, each read under
+/// its own `conf`, to `KNOWN_SNIPPET_READ_GAPS`.
 #[test]
 fn matches_sphinx_oracle_pformat() {
     let raw = include_str!(concat!(
@@ -207,33 +279,27 @@ fn matches_sphinx_oracle_pformat() {
         fixture.cases.len()
     );
 
-    let settings = read_settings_of(&fixture.settings);
-    let mut mismatches = Vec::new();
+    // Every case whose pformat differs, by name: Sphinx's and ours, a panic
+    // or a conf error written as our text.
+    let mut mismatches: BTreeMap<String, (String, String)> = BTreeMap::new();
     for case in &fixture.cases {
-        let parse = match support::fixture_conf::snippet_parse_options(&case.conf) {
-            Ok(parse) => parse,
-            Err(err) => {
-                mismatches.push(format!("[{}] CONF ERROR: {err}", case.name));
-                continue;
+        let actual = match support::fixture_conf::snippet_parse_options(&case.conf) {
+            Ok(parse) => {
+                let rst = case.rst.clone();
+                let settings = read_settings_of(&fixture.settings, &case.conf);
+                std::panic::catch_unwind(move || read_pformat(&rst, &parse, &settings))
+                    .unwrap_or_else(|_| "PANICKED\n".to_string())
             }
+            Err(err) => format!("CONF ERROR: {err}\n"),
         };
-        let rst = case.rst.clone();
-        let settings = settings.clone();
-        let ours = std::panic::catch_unwind(move || read_pformat(&rst, &parse, &settings));
-        match ours {
-            Err(_) => mismatches.push(format!("[{}] PANICKED on:\n{}", case.name, case.rst)),
-            Ok(got) if got != case.pseudo_xml => mismatches.push(format!(
-                "[{}] MISMATCH\n--- rst ---\n{}\n--- sphinx 9.1.0 ---\n{}\n--- ours ---\n{}",
-                case.name, case.rst, case.pseudo_xml, got
-            )),
-            Ok(_) => {}
+        if actual != case.pseudo_xml {
+            mismatches.insert(case.name.clone(), (case.pseudo_xml.clone(), actual));
         }
     }
-    assert!(
-        mismatches.is_empty(),
-        "{} divergence(s) from the sphinx 9.1.0 oracle:\n\n{}",
-        mismatches.len(),
-        mismatches.join("\n\n")
+    assert_gaps(
+        "KNOWN_SNIPPET_READ_GAPS",
+        support::fixture_conf::KNOWN_SNIPPET_READ_GAPS,
+        &mismatches,
     );
 }
 
