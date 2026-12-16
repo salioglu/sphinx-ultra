@@ -30,7 +30,6 @@ exclude = [
     "/tests",
     "*.sh",
     "/sphinx-ultra.yaml",
-    "/static/*.md",
     "/assets",
     "/deny.toml",
     "/release-please-config.json",
@@ -81,9 +80,6 @@ flate2 = "1.0"
 
 # Template engine ("loader" enables owned template storage in the Environment)
 minijinja = { version = "2.12", features = ["loader"] }
-
-# Path utilities
-pathdiff = "0.2"
 
 # Binary serialization (cached doctree round-trip)
 bincode = { version = "2", features = ["serde"] }

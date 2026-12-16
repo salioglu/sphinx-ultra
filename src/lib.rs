@@ -33,7 +33,6 @@ pub mod document;
 pub mod env;
 pub mod error;
 pub mod extensions;
-pub mod html_builder;
 pub mod intersphinx;
 pub mod inventory;
 pub mod matching;
@@ -45,7 +44,6 @@ pub mod read;
 pub mod rst;
 pub mod search;
 pub mod source_date_epoch;
-pub mod template;
 pub mod transforms;
 pub mod utils;
 pub mod validation;
@@ -64,12 +62,9 @@ pub use document::Document;
 pub use env::BuildEnvironment;
 pub use error::BuildError;
 pub use extensions::{ExtensionLoader, SphinxApp, SphinxExtension};
-pub use html_builder::HTMLBuilder;
 pub use inventory::{posix_join, InvObject, Inventory, InventoryFile, InventoryItem};
 pub use parser::Parser;
 pub use python_config::{ConfPyConfig, PythonConfigParser};
-pub use search::SearchIndex;
-pub use template::TemplateEngine;
 pub use utils::{analyze_project, ProjectStats};
 pub use validation::{
     ConstraintEngine, ConstraintValidator, ContentItem, FieldValue, ValidationConfig,

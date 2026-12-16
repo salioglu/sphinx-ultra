@@ -3673,7 +3673,7 @@ fn page_census(
                 } else if finding.category == "unexpected-file"
                     && finding.path.starts_with("_templates/")
                 {
-                    // M1's `copy_static_assets` copies the project's templates.
+                    // M1's template copy copied the project's templates.
                     census
                         .features
                         .insert(gap_fix("m1-templates-copy", "5b-T3"));
