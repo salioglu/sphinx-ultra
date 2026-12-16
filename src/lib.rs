@@ -48,6 +48,7 @@ pub mod source_date_epoch;
 pub mod transforms;
 pub mod utils;
 pub mod validation;
+pub(crate) mod vendored;
 
 pub use builder::{BuildStats, SphinxBuilder};
 pub use config::BuildConfig;

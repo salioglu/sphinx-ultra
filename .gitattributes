@@ -33,3 +33,11 @@ tests/fixtures/smartquotes_default/** -text
 # third-party template scripts embedded in them, such as sphinx-needs'
 # permalink.html, are dismissed as test fixtures.)
 tests/fixtures/html_oracle/** -text linguist-generated=true
+
+# vendor/ holds files of other projects (Sphinx's basic theme and stemmers,
+# alabaster, generated Pygments stylesheets, licence texts), verbatim and
+# hash-checked against vendor/PROVENANCE.json by tools/vendor_theme_files.py
+# and src/vendored.rs. Three PNGs hold CR bytes: no end-of-line conversion
+# may touch them, so the hashes are of the checkout's bytes on every
+# platform. `linguist-vendored` keeps them out of the language statistics.
+vendor/** -text linguist-vendored
