@@ -517,6 +517,7 @@ fn duplicates_before_crash(
             path: inputs.source_path,
             source_dir: inputs.source_dir,
             label_locations: &HashMap::new(),
+            dropped: &outcome.state().dropped,
         },
         &mut parse_time,
     );

@@ -574,6 +574,13 @@ pub struct DocumentState {
     /// ([`crate::transforms::tree::TxTree::from_parse`]), leaving this
     /// empty.
     pub detached: Vec<Node>,
+    /// The subtrees the parser discarded that hold an id and no node a
+    /// registry or a pending record holds ([`Self::detach`]). docutils'
+    /// `document.ids` keeps the node each id names, and
+    /// `StandardDomain.process_doc` still reads an explicit target's there
+    /// (`SP/sphinx/domains/std/__init__.py:946`), so its label outlives the
+    /// node ([`crate::env::std_domain::DocumentSource::dropped`]).
+    pub(crate) dropped: Vec<Node>,
     /// How many identities the document has minted ([`Self::mint_uid`]).
     pub next_uid: u32,
     /// What the citation transforms' tree halves (619) leave the citation
@@ -820,7 +827,8 @@ impl DocumentState {
     /// its id is taken ([`Self::ids`]) but names no node in the read
     /// transforms' arena ([`crate::transforms::tree::TxTree::by_id`]), and
     /// its start tag is what a later `Duplicate ID` names it by
-    /// ([`ParseOnlyState::dropped_id_holders`]).
+    /// ([`ParseOnlyState::dropped_id_holders`]), and the std domain's label
+    /// pass finds it in [`Self::dropped`].
     pub(crate) fn detach(&mut self, nodes: impl IntoIterator<Item = Node>) {
         let mut held: Option<HashSet<Uid>> = None;
         for node in nodes {
@@ -837,6 +845,9 @@ impl DocumentState {
                 }
             }
             note_id_holders(&node, &mut self.parse.dropped_id_holders);
+            if holds_an_id(&node) {
+                self.dropped.push(node);
+            }
         }
     }
 
@@ -971,6 +982,11 @@ fn identities(node: &Node, out: &mut Vec<Uid>) {
     for child in &node.children {
         identities(child, out);
     }
+}
+
+/// Whether a node of the tree under `node` holds an id.
+fn holds_an_id(node: &Node) -> bool {
+    !node.attrs.ids.is_empty() || node.children.iter().any(holds_an_id)
 }
 
 /// Records, for each id a node of the subtree at `node` carries, the start

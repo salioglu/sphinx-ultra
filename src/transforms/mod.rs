@@ -1237,6 +1237,7 @@ fn sphinx_domains(
             path: inputs.source_path,
             source_dir: inputs.source_dir,
             label_locations,
+            dropped: &output.state.dropped,
         },
         inputs.doc2path,
     );
