@@ -1,0 +1,7 @@
+<SRCDIR>/a.rst:9: WARNING: download file not readable: <SRCDIR>/missing.txt [download.not_readable]
+<SRCDIR>/a.rst:15: WARNING: download file not readable: <SRCDIR>/f .txt [download.not_readable]
+<SRCDIR>/index.rst:4: WARNING: toctree contains reference to document 'a' that doesn't have a title: no link will be generated [toc.no_title]
+<SRCDIR>/index.rst:4: WARNING: toctree contains reference to document 'a' that doesn't have a title: no link will be generated [toc.no_title]
+<SRCDIR>/index.rst:4: WARNING: toctree contains reference to document 'a' that doesn't have a title: no link will be generated [toc.no_title]
+<SRCDIR>/index.rst:4: WARNING: toctree contains reference to document 'a' that doesn't have a title: no link will be generated [toc.no_title]
+<SRCDIR>/index.rst:4: WARNING: toctree contains reference to document 'a' that doesn't have a title: no link will be generated [toc.no_title]

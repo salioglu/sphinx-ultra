@@ -1,0 +1,1 @@
+<SRCDIR>/index.rst:1: WARNING: .. acks content is not a list

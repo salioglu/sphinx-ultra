@@ -1,0 +1,5 @@
+<SRCDIR>/index.rst:4: WARNING: Substitution definition "x" empty or invalid.
+
+.. |x| replace::
+
+   .. header:: H [docutils]

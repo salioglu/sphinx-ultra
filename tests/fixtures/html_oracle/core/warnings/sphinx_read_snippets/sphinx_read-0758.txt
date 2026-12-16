@@ -1,0 +1,24 @@
+<SRCDIR>/index.rst:7: WARNING: Unparseable C++ cross-reference: 'a.b::c'
+Error in cross-reference.
+If shorthand ref:
+  Invalid C++ declaration: Expected end of definition. [error at 1]
+    a.b::c
+    -^
+If full function ref:
+  Error when parsing function declaration.
+  If the function has no return type:
+    Error in declarator or parameters-and-qualifiers
+    Invalid C++ declaration: Expecting "(" in parameters-and-qualifiers. [error at 1]
+      a.b::c
+      -^
+  If the function has a return type:
+    Error in declarator or parameters-and-qualifiers
+    If pointer to member declarator:
+      Invalid C++ declaration: Expected identifier in nested name. [error at 1]
+        a.b::c
+        -^
+    If declarator-id:
+      Invalid C++ declaration: Expected identifier in nested name. [error at 1]
+        a.b::c
+        -^
+

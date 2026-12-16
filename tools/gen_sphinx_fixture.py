@@ -2209,7 +2209,7 @@ HTML_ORACLE_ROOT = REPO_ROOT / "tests" / "fixtures" / "html_oracle" / "core"
 HTML_ORACLE_SOURCE_SET = "docutils_snippets"
 # The ledger's built docutils snippets; its one other docutils snippet,
 # docutils-0500, is a `reference-crash` (Sphinx 9.1.0 crashes reading it).
-HTML_ORACLE_DOCUTILS_CASES = 734
+HTML_ORACLE_DOCUTILS_CASES = 829
 SRCDIR_TOKEN = "<SRCDIR>"
 
 

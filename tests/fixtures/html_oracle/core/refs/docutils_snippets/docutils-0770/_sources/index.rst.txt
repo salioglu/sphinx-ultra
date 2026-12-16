@@ -1,0 +1,3 @@
+.. default-role:: literal
+
+`x`

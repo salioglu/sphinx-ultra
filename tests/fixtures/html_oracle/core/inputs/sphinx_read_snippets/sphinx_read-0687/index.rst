@@ -1,0 +1,4 @@
+.. note::
+
+   .. productionlist::
+      a: b

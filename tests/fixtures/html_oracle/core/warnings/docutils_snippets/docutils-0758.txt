@@ -1,0 +1,3 @@
+<SRCDIR>/index.rst:10: ERROR: Error parsing meta tag attribute "bad": missing "=".
+
+:description bad: x [docutils]

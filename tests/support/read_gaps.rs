@@ -39,8 +39,8 @@ use std::collections::BTreeSet;
 
 /// The owners of gap rows in the order their tasks land: a row is owned by
 /// the latest task that fixes one of its families. Wave 5b's tasks follow
-/// the two bare `5b` names (which 5b-T1b removes) in the order of the wave
-/// 5b plan, then `5c` and the lexers past 5b.
+/// in the order of the wave 5b plan, then the c and cpp domains' milestone,
+/// `5c` and the lexers past 5b.
 pub const OWNERS: &[&str] = &[
     "5a-T7",
     "5a-T8",
@@ -63,8 +63,6 @@ pub const OWNERS: &[&str] = &[
     "5a-T18b",
     "5a-T18c",
     "5a-T19a",
-    "5b (oracle regen)",
-    "5b",
     "5b-T1a",
     "5b-T1b",
     "5b-T1c",
@@ -122,6 +120,7 @@ pub const OWNERS: &[&str] = &[
     "5b-T39",
     "5b-T41",
     "5b-T42",
+    "M5 (c/cpp domains)",
     "5c",
     "post-5b (lexers)",
 ];

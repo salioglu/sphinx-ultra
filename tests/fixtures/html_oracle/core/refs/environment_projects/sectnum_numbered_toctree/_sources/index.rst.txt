@@ -1,0 +1,7 @@
+Root
+====
+
+.. toctree::
+   :numbered:
+
+   sub

@@ -1,0 +1,6 @@
+<SRCDIR>/index.rst:6: ERROR: Invalid context: the "date" directive can only be used within a substitution definition. [docutils]
+<SRCDIR>/index.rst:4: WARNING: Substitution definition "x" empty or invalid.
+
+.. |x| replace::
+
+   .. date:: [docutils]

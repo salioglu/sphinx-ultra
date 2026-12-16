@@ -1,0 +1,1 @@
+<SRCDIR>/a.rst:4: ERROR: Unknown interpreted text role "red". [docutils]

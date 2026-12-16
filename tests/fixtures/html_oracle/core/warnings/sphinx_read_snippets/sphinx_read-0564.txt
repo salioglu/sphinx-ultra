@@ -1,0 +1,2 @@
+<SRCDIR>/index.rst:1: WARNING: equation not found: x [ref.eq]
+<SRCDIR>/index.rst:1: WARNING: equation not found: b [ref.eq]

@@ -1,0 +1,1 @@
+<SRCDIR>/index.rst:4: WARNING: Pygments lexer name 'python   ' is not known [misc.highlighting_failure]

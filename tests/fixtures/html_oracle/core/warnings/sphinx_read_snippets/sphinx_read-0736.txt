@@ -1,0 +1,7 @@
+<SRCDIR>/index.rst:4: ERROR: Error with CSV data in "csv-table" directive:
+unexpected end of data
+
+.. csv-table::
+
+   a, "b
+   c, d [docutils]

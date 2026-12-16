@@ -1,0 +1,6 @@
+<SRCDIR>/index.rst:8: WARNING: .. hlist content is not a list
+WARNING: unknown role name: external:py:func
+<SRCDIR>/index.rst:8: ERROR: Unknown interpreted text role "external:py:func". [docutils]
+<SRCDIR>/orphan.rst:11: WARNING: .. hlist content is not a list
+WARNING: unknown role name: external:py:func
+<SRCDIR>/orphan.rst:10: ERROR: Unknown interpreted text role "external:py:func". [docutils]

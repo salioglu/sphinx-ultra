@@ -1,0 +1,16 @@
+<SRCDIR>/index.rst:4: ERROR: Error in "sectnum" directive:
+invalid option value: (option: "depth"; value: 'x')
+invalid literal for int() with base 10: 'x'.
+
+.. sectnum::
+   :depth: x [docutils]
+<SRCDIR>/index.rst:7: ERROR: Error in "sectnum" directive:
+invalid option value: (option: "prefix"; value: None)
+argument required but none supplied.
+
+.. sectnum::
+   :prefix: [docutils]
+<SRCDIR>/index.rst:10: ERROR: Error in "sectnum" directive:
+no content permitted.
+
+.. sectnum:: arg [docutils]

@@ -1,0 +1,10 @@
+<SRCDIR>/index.rst:1: ERROR: Unknown directive type "function".
+
+.. function:: f(x) [docutils]
+<SRCDIR>/index.rst:5: ERROR: Unknown interpreted text role "func". [docutils]
+<SRCDIR>/index.rst:5: ERROR: Unknown interpreted text role "class". [docutils]
+<SRCDIR>/index.rst:5: ERROR: Unknown interpreted text role "data". [docutils]
+<SRCDIR>/index.rst:5: ERROR: Unknown interpreted text role "mod". [docutils]
+<SRCDIR>/index.rst:5: ERROR: Unknown interpreted text role "exc". [docutils]
+<SRCDIR>/index.rst:5: ERROR: Unknown interpreted text role "type". [docutils]
+<SRCDIR>/index.rst:5: ERROR: Unknown interpreted text role "obj". [docutils]

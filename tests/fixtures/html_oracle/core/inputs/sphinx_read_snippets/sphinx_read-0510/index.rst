@@ -1,0 +1,4 @@
+--opt=value      Desc "one" -- x.
+-x arg           Desc 'two'.
+--long=<"q">     Desc it's.
+--a, --b         Two --options.

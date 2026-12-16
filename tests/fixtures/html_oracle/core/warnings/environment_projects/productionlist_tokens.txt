@@ -1,0 +1,1 @@
+<SRCDIR>/index.rst:9: WARNING: duplicate token description of term, other instance in b

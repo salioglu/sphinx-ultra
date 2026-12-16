@@ -888,6 +888,9 @@ fn committed_ledgers_load_and_validate() {
     let core = &suite.profiles["core"].profiles["core"];
     assert_eq!(core.docutils, "0.22.4");
     assert_eq!(core.needs_version, None);
+    assert!(core
+        .determinism_shims
+        .contains(&"source_date_epoch=1700000000".to_string()));
     let local_needs = &suite.profiles["local_needs"].profiles["local_needs"];
     assert_eq!(local_needs.docutils, "0.21.2");
     assert_eq!(local_needs.needs_version.as_deref(), Some("8.5.0"));
@@ -2331,9 +2334,66 @@ const GAP_OWNERS: &[&str] = &[
     "5a-T18a",
     "5a-T18b",
     "5a-T18c",
-    "5b (oracle regen)",
-    "5b",
+    "5b-T1a",
+    "5b-T1b",
+    "5b-T1c",
+    "5b-T1d",
+    "5b-T2a",
+    "5b-T2b",
+    "5b-T3",
+    "5b-T4",
+    "5b-T5",
+    "5b-T6",
+    "5b-T7",
+    "5b-T8a",
+    "5b-T8b",
+    "5b-T9",
+    "5b-T10a",
+    "5b-T10b",
+    "5b-T10c",
+    "5b-T11",
+    "5b-T12a",
+    "5b-T12b",
+    "5b-T12b2",
+    "5b-T12c",
+    "5b-T13",
+    "5b-T14",
+    "5b-T15a",
+    "5b-T15b",
+    "5b-T16a",
+    "5b-T16b",
+    "5b-T17",
+    "5b-T18a",
+    "5b-T18b",
+    "5b-T19",
+    "5b-T30a",
+    "5b-T20",
+    "5b-T21",
+    "5b-T22",
+    "5b-T23",
+    "5b-T24",
+    "5b-T25b",
+    "5b-T25a",
+    "5b-T25c",
+    "5b-T26",
+    "5b-T27",
+    "5b-T28",
+    "5b-T29",
+    "5b-T30b",
+    "5b-T31",
+    "5b-T32",
+    "5b-T33",
+    "5b-T34",
+    "5b-T35",
+    "5b-T36",
+    "5b-T37",
+    "5b-T38",
+    "5b-T39",
+    "5b-T41",
+    "5b-T42",
+    "M5 (c/cpp domains)",
     "5c",
+    "post-5b (lexers)",
 ];
 
 /// One fix family of a gap row and the task that fixes it.
@@ -2364,7 +2424,7 @@ impl GapCensus {
         }
     }
 
-    /// `"<families>: <owner>"`, the families in `F1`…`F12`, `INV:`, `SI:`
+    /// `"<families>: <owner>"`, the families in `F1`…`F19`, `INV:`, `SI:`
     /// order, a `?` family for anything unexplained.
     fn reason(&self) -> String {
         let mut families = self.fixes.iter().map(|fix| fix.family).collect::<Vec<_>>();
@@ -2415,17 +2475,51 @@ fn family_sort_key(family: &str) -> (bool, u32, &str) {
 /// hyperlink target`; Substitutions' and Footnotes' since T11, F4's
 /// `Undefined substitution referenced` and `Too many … footnote
 /// references`): a record one side alone prints is unexplained.
-const REPORTER_MESSAGE_FIXES: &[(&str, GapFix)] = &[("Cannot scale image!", gap_fix("F8", "5b"))];
+const REPORTER_MESSAGE_FIXES: &[(&str, GapFix)] =
+    &[("Cannot scale image!", gap_fix("F8", "5b-T25c"))];
 
 /// Logger records Ultra does not print, by message [TW §6.3, §7.3]. The
 /// unreferenced-footnote warning (`[ref.footnote]`, F6) is printed since
 /// T11, the image collector's `image file not readable` (F3) since T13a,
 /// and the citation and math domains' `Citation [X] is not referenced.`
 /// and `citation not found` (F6) and `equation not found` (F10) since
-/// T13b.
+/// T13b. The HTML write step's records, which the writer of wave 5b prints:
+/// the highlighter's (F13), the static and extra path checks' (F14), the
+/// theme option check's (F15), the sidebar pattern check's (F16), the
+/// sidebar toctree's per-page copies of an untitled entry's record (F17,
+/// [GS §5]; the multiset diff of `warning_record_diff` leaves them on the
+/// expected side) and the `epub_copyright` type check a list `copyright`
+/// meets under `SOURCE_DATE_EPOCH` (F18). The c and cpp domains'
+/// `resolve_xref` records of a cross-reference their declaration parsers
+/// reject (F19), with the parsers' error trees: the design leaves both
+/// domains past wave 5.
 const MISSING_LOGGER_FIXES: &[(&str, GapFix)] = &[
     ("Configuration error!", gap_fix("F9", "5a-T3")),
-    ("Could not obtain image size. ", gap_fix("F8", "5b")),
+    ("Could not obtain image size. ", gap_fix("F8", "5b-T25c")),
+    ("[misc.highlighting_failure]", gap_fix("F13", "5b-T38")),
+    ("html_extra_path entry ", gap_fix("F14", "5b-T12c")),
+    ("html_static_path entry ", gap_fix("F14", "5b-T12c")),
+    ("unsupported theme option ", gap_fix("F15", "5b-T12b")),
+    (
+        " matches two patterns in html_sidebars: ",
+        gap_fix("F16", "5b-T18b"),
+    ),
+    (
+        "that doesn't have a title: no link will be generated",
+        gap_fix("F17", "5b-T28"),
+    ),
+    (
+        "The config value `epub_copyright' has type ",
+        gap_fix("F18", "5b-T10c"),
+    ),
+    (
+        "Unparseable C cross-reference: ",
+        gap_fix("F19", "M5 (c/cpp domains)"),
+    ),
+    (
+        "Unparseable C++ cross-reference: ",
+        gap_fix("F19", "M5 (c/cpp domains)"),
+    ),
 ];
 
 /// The messages of the M1 directive and role validators
@@ -2466,22 +2560,15 @@ fn warning_census(case: &CaseRecord, diagnostics: &[Diagnostic]) -> GapCensus {
     };
     let mut census = GapCensus::default();
     for record in &expected_only {
-        let message = warning_record_message(record).unwrap_or(record);
-        let fixes = if let Some((_, fix)) = REPORTER_MESSAGE_FIXES
-            .iter()
-            .find(|(pattern, _)| record.ends_with(" [docutils]") && record.contains(pattern))
-        {
-            vec![*fix]
-        } else if let Some((_, fix)) = MISSING_LOGGER_FIXES
-            .iter()
-            .find(|(pattern, _)| record.contains(pattern))
-        {
-            vec![*fix]
-        } else {
-            census.unexplained.push(format!("expected only: {message}"));
-            continue;
-        };
-        census.fixes.extend(fixes);
+        match expected_only_fix(record) {
+            Some(fix) => {
+                census.fixes.insert(fix);
+            }
+            None => {
+                let message = warning_record_message(record).unwrap_or(record);
+                census.unexplained.push(format!("expected only: {message}"));
+            }
+        }
     }
     for record in &actual_only {
         let message = warning_record_message(record).unwrap_or(record);
@@ -2492,6 +2579,21 @@ fn warning_census(case: &CaseRecord, diagnostics: &[Diagnostic]) -> GapCensus {
         }
     }
     census
+}
+
+/// The family of a record only the reference prints: a `[docutils]` record by
+/// `REPORTER_MESSAGE_FIXES`, then any record by `MISSING_LOGGER_FIXES`, each
+/// by the first pattern the record contains.
+fn expected_only_fix(record: &str) -> Option<GapFix> {
+    REPORTER_MESSAGE_FIXES
+        .iter()
+        .find(|(pattern, _)| record.ends_with(" [docutils]") && record.contains(pattern))
+        .or_else(|| {
+            MISSING_LOGGER_FIXES
+                .iter()
+                .find(|(pattern, _)| record.contains(pattern))
+        })
+        .map(|(_, fix)| *fix)
 }
 
 /// The warning records only one side prints, `(expected_only, actual_only)`.
@@ -2592,19 +2694,52 @@ fn warning_record_message(line: &str) -> Option<&str> {
 /// only one side holds or holds differently. The two the census knew, a
 /// title's dangling reference kept as its raw source (`INV:word_`) and a
 /// label PropagateTargets or IndirectHyperlinks changes
-/// (`INV:target-transforms`), are fixed since T10: every mismatch is now
-/// unexplained.
+/// (`INV:target-transforms`), are fixed since T10. Two causes are known
+/// now: an inventory whose differing lines are all its `# Project: ` header
+/// (`INV:project`, the project name a build without `project` gets, 5b-T10b),
+/// and an anonymous label only the reference lists (`INV:anon-label`, a
+/// `std:label` record whose display name is `-`: the label of a target its
+/// directive dropped, which Sphinx's standard domain still collects from the
+/// document's names at read time, 5b-T1c). That cause reads only the
+/// display name, so it has a limit: a titled label whose title equals its
+/// name also prints the display name `-`, and its missing record is given to
+/// 5b-T1c too. Every other mismatch is unexplained.
 fn inventory_census(diagnostics: &[Diagnostic]) -> GapCensus {
     let mut census = GapCensus::default();
-    census
-        .unexplained
-        .extend(diagnostics.iter().map(|diagnostic| {
-            format!(
+    for diagnostic in diagnostics {
+        if only_project_lines_differ(&diagnostic.expected, &diagnostic.actual) {
+            census.fixes.insert(gap_fix("INV:project", "5b-T10b"));
+        } else if diagnostic.category == "inventory-missing-record"
+            && diagnostic
+                .expected
+                .split_once(" std:label ")
+                .is_some_and(|(_, rest)| rest.ends_with(" -"))
+        {
+            census.fixes.insert(gap_fix("INV:anon-label", "5b-T1c"));
+        } else {
+            census.unexplained.push(format!(
                 "{}: expected {:?}, actual {:?}",
                 diagnostic.category, diagnostic.expected, diagnostic.actual
-            )
-        }));
+            ));
+        }
+    }
     census
+}
+
+/// Whether two inventory texts differ, and every line that differs, on both
+/// sides, starts with `# Project: `.
+fn only_project_lines_differ(expected: &str, actual: &str) -> bool {
+    let expected = expected.lines().collect::<Vec<_>>();
+    let actual = actual.lines().collect::<Vec<_>>();
+    let mut differing = (0..expected.len().max(actual.len()))
+        .filter(|&line| expected.get(line) != actual.get(line))
+        .peekable();
+    differing.peek().is_some()
+        && differing.all(|line| {
+            [expected.get(line), actual.get(line)]
+                .iter()
+                .all(|side| side.is_some_and(|text| text.starts_with("# Project: ")))
+        })
 }
 
 /// The causes of a `searchindex.js` mismatch [TW A18, BASE §2.9]. The ones
@@ -2777,6 +2912,96 @@ fn aux_gate_diff_reports_regressions_and_fixed_rows() {
 }
 
 #[test]
+fn the_census_attributes_the_5b_records() {
+    for (record, family, owner) in [
+        ("<SRCDIR>/index.rst:1: WARNING: Cannot scale image!\n  Could not get size from \"x.png\":\n  Requires Python Imaging Library. [docutils]", "F8", "5b-T25c"),
+        ("<SRCDIR>/index.rst:1: WARNING: Could not obtain image size. :scale: option is ignored.", "F8", "5b-T25c"),
+        ("<SRCDIR>/index.rst:4: WARNING: Pygments lexer name 'python   ' is not known [misc.highlighting_failure]", "F13", "5b-T38"),
+        ("<SRCDIR>/index.rst:1: WARNING: Lexing literal_block 'int price = 3 @ 4;' as \"c\" resulted in an error at token: '@'. Retrying in relaxed mode. [misc.highlighting_failure]", "F13", "5b-T38"),
+        ("WARNING: html_extra_path entry 'missing_extra' does not exist", "F14", "5b-T12c"),
+        ("WARNING: html_static_path entry 'missing_static' does not exist", "F14", "5b-T12c"),
+        ("WARNING: unsupported theme option 'no_such_option' given", "F15", "5b-T12b"),
+        ("WARNING: page notes/extra matches two patterns in html_sidebars: '**' and 'notes/*'", "F16", "5b-T18b"),
+        ("<SRCDIR>/index.rst:6: WARNING: toctree contains reference to document 'untitled' that doesn't have a title: no link will be generated [toc.no_title]", "F17", "5b-T28"),
+        ("WARNING: The config value `epub_copyright' has type `list'; expected `str'.", "F18", "5b-T10c"),
+        ("<SRCDIR>/index.rst:1: WARNING: Unparseable C cross-reference: 'int ('\nInvalid C declaration: …", "F19", "M5 (c/cpp domains)"),
+        ("<SRCDIR>/index.rst:1: WARNING: Unparseable C++ cross-reference: 'int ('\nError when parsing (type) expression.\n…", "F19", "M5 (c/cpp domains)"),
+    ] {
+        assert_eq!(expected_only_fix(record), Some(gap_fix(family, owner)), "{record}");
+    }
+    assert_eq!(
+        expected_only_fix("WARNING: no family knows this record"),
+        None
+    );
+    let header = |project: &str| {
+        format!("# Sphinx inventory version 2\n# Project: {project}\n# Version: \n# The remainder of this file is compressed using zlib.\nindex std:doc -1 index.html Title\n")
+    };
+    let mut diagnostic = aux_diagnostic("objects-inventory-value", "objects.inv");
+    diagnostic.expected = header("Project name not set");
+    diagnostic.actual = header("Sphinx Ultra Project");
+    assert_eq!(
+        inventory_census(&[diagnostic.clone()]).reason(),
+        "INV:project: 5b-T10b"
+    );
+    diagnostic.actual = header("Sphinx Ultra Project").replace("Title", "Other");
+    assert_eq!(inventory_census(&[diagnostic]).reason(), "?: ?");
+}
+
+#[test]
+fn the_census_gives_an_anonymous_label_only_the_reference_lists_to_t1c() {
+    let mut diagnostic = aux_diagnostic("inventory-missing-record", "objects.inv");
+    diagnostic.expected = "t std:label -1 index.html#$ -".to_string();
+    assert_eq!(
+        inventory_census(&[diagnostic.clone()]).reason(),
+        "INV:anon-label: 5b-T1c"
+    );
+    // A titled label, or an anonymous one only Ultra lists, is not that cause.
+    diagnostic.expected = "t std:label -1 index.html#$ Title".to_string();
+    assert_eq!(inventory_census(&[diagnostic.clone()]).reason(), "?: ?");
+    diagnostic.category = "inventory-extra-record".to_string();
+    diagnostic.actual = std::mem::take(&mut diagnostic.expected).replace("Title", "-");
+    assert_eq!(inventory_census(&[diagnostic]).reason(), "?: ?");
+}
+
+#[test]
+fn the_aux_table_names_known_owners_and_the_list_is_in_plan_order() {
+    for (case, _, reason) in KNOWN_AUX_GAPS {
+        let owner = reason
+            .rsplit_once(": ")
+            .map(|(_, owner)| owner)
+            .unwrap_or_else(|| panic!("{case}"));
+        assert!(GAP_OWNERS.contains(&owner), "{case}: {owner}");
+    }
+    let at = |name: &str| {
+        GAP_OWNERS
+            .iter()
+            .position(|owner| *owner == name)
+            .unwrap_or_else(|| panic!("{name}"))
+    };
+    assert_eq!(
+        GAP_OWNERS
+            .iter()
+            .filter(|owner| owner.starts_with("5b-T"))
+            .count(),
+        57
+    );
+    assert!(
+        at("5a-T18c") < at("5b-T1a")
+            && at("5b-T30a") < at("5b-T20")
+            && at("5b-T25b") < at("5b-T25a")
+    );
+    assert_eq!(
+        &GAP_OWNERS[GAP_OWNERS.len() - 2..],
+        ["5c", "post-5b (lexers)"]
+    );
+    assert!(at("5b-T42") < at("M5 (c/cpp domains)") && at("M5 (c/cpp domains)") < at("5c"));
+    // No bare wave name is left: every owner is a task, the c/cpp milestone, `5c` or the lexer carve-out.
+    assert!(GAP_OWNERS.iter().all(|owner| owner.starts_with("5a-T")
+        || owner.starts_with("5b-T")
+        || matches!(*owner, "M5 (c/cpp domains)" | "5c" | "post-5b (lexers)")));
+}
+
+#[test]
 fn gap_census_reason_lists_families_in_order_and_the_latest_owner() {
     let census = |fixes: &[(&'static str, &'static str)], unexplained: &[&str]| GapCensus {
         fixes: fixes
@@ -2790,11 +3015,11 @@ fn gap_census_reason_lists_families_in_order_and_the_latest_owner() {
             &[
                 ("F10", "5a-T13b"),
                 ("F2", "5a-T3"),
-                ("F8b", "5b"),
+                ("F8b", "5b-T25c"),
                 ("F8", "5a-T14"),
             ][..],
             &[][..],
-            "F2+F8+F8b+F10: 5b",
+            "F2+F8+F8b+F10: 5b-T25c",
         ),
         // A family two tasks fix is listed once, under the later owner.
         (
@@ -3018,7 +3243,7 @@ fn aux_gate_failure_lists_duplicates_regressions_and_fixed_rows() {
     let table: &[(&str, AuxComponent, &str)] = &[
         ("core/s/dup", Warnings, "F1: 5a-T8"),
         ("core/s/dup", Warnings, "F3: 5a-T13a"),
-        ("core/s/fixed", SearchIndex, "SI:x: 5b"),
+        ("core/s/fixed", SearchIndex, "SI:x: 5b-T25c"),
     ];
     let diff = AuxGateDiff {
         regressions: vec![key("core/s/new", Warnings), key("core/s/eol", ObjectsInv)],
@@ -3058,21 +3283,39 @@ regressions (not in KNOWN_AUX_GAPS): 2
     core/s/eol ObjectsInv: objects-inventory-value (synthetic)
         only a final line break differs
 fixed (delete these rows): 1
-    (\"core/s/fixed\", AuxComponent::SearchIndex, \"SI:x: 5b\"),"
+    (\"core/s/fixed\", AuxComponent::SearchIndex, \"SI:x: 5b-T25c\"),"
     );
 }
 
 /// Every `(case_key, component)` pair whose output differs from the oracle
 /// today, checked strictly by `html_oracle_aux_gate`; `html_oracle_aux_census`
 /// prints the current set as rows. A row's reason is `"<families>: <owner>"`:
-/// every fix family its mismatch holds (`F1`…`F12` for the warning stream,
+/// every fix family its mismatch holds (`F1`…`F19` for the warning stream,
+/// F13 to F19 being the records of `MISSING_LOGGER_FIXES` past wave 5a:
+/// highlighting, the static and extra paths, theme options, sidebar
+/// patterns, the sidebar toctree's untitled entries, `epub_copyright`, the
+/// c and cpp domains' unparseable cross-references;
 /// `SI:<cause>` for `searchindex.js`, `INV:<cause>` for `objects.inv`) and
 /// the latest task that fixes one of them. Rows stay one per line, as the
 /// census prints them, so a task deletes or re-attributes a row by editing
 /// one line and a grep for an owner shows whole rows.
 #[rustfmt::skip]
 const KNOWN_AUX_GAPS: &[(&str, AuxComponent, &str)] = &[
-    ("core/docutils_snippets/docutils-0447", AuxComponent::Warnings, "F8: 5b"),
-    ("core/docutils_snippets/docutils-0449", AuxComponent::Warnings, "F8: 5b"),
-    ("core/docutils_snippets/docutils-0450", AuxComponent::Warnings, "F8: 5b"),
+    ("core/docutils_snippets/docutils-0447", AuxComponent::Warnings, "F8: 5b-T25c"),
+    ("core/docutils_snippets/docutils-0449", AuxComponent::Warnings, "F8: 5b-T25c"),
+    ("core/docutils_snippets/docutils-0450", AuxComponent::Warnings, "F8: 5b-T25c"),
+    ("core/environment_projects/roles_download", AuxComponent::Warnings, "F17: 5b-T28"),
+    ("core/environment_projects/title_directive", AuxComponent::Warnings, "F17: 5b-T28"),
+    ("core/html_projects/html_static_files", AuxComponent::Warnings, "F14: 5b-T12c"),
+    ("core/html_projects/html_theme_basic", AuxComponent::Warnings, "F18: 5b-T10c"),
+    ("core/html_projects/html_theme_options", AuxComponent::Warnings, "F15: 5b-T12b"),
+    ("core/html_projects/html_toctree_warnings", AuxComponent::Warnings, "F17: 5b-T28"),
+    ("core/html_projects/html_user_templates", AuxComponent::Warnings, "F16: 5b-T18b"),
+    ("core/html_projects/smartquotes_default", AuxComponent::ObjectsInv, "INV:project: 5b-T10b"),
+    ("core/sphinx_read_snippets/sphinx_read-0590", AuxComponent::Warnings, "F13: 5b-T38"),
+    ("core/sphinx_read_snippets/sphinx_read-0674", AuxComponent::ObjectsInv, "INV:anon-label: 5b-T1c"),
+    ("core/sphinx_read_snippets/sphinx_read-0758", AuxComponent::Warnings, "F19: M5 (c/cpp domains)"),
+    ("core/sphinx_read_snippets/sphinx_read-0759", AuxComponent::Warnings, "F19: M5 (c/cpp domains)"),
+    ("core/sphinx_read_snippets/sphinx_read-0761", AuxComponent::Warnings, "F19: M5 (c/cpp domains)"),
+    ("core/sphinx_read_snippets/sphinx_read-0775", AuxComponent::Warnings, "F13: 5b-T38"),
 ];

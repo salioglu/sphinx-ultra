@@ -1,0 +1,12 @@
+<SRCDIR>/index.rst:3: ERROR: Error parsing meta tag attribute "lang="unterminated": attribute "lang" missing end quote (").
+
+:description lang="unterminated: x [docutils]
+<SRCDIR>/index.rst:3: ERROR: Error parsing meta tag attribute "=x": missing attribute name before "=".
+
+:description =x: y [docutils]
+<SRCDIR>/index.rst:3: ERROR: Error parsing meta tag attribute "b="c"d": attribute "b" end quote (") not followed by whitespace.
+
+:a b="c"d: e [docutils]
+<SRCDIR>/index.rst:3: ERROR: Error parsing meta tag attribute "b=": missing value after "b=".
+
+:a b=: e [docutils]

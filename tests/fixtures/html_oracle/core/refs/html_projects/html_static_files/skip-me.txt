@@ -1,0 +1,1 @@
+exclude_patterns names skip-me.*, but the copy matches ./skip-me.txt: copied.

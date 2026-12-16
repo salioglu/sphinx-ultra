@@ -5137,6 +5137,671 @@
       "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <table>\n        <tgroup cols=\"2\">\n            <colspec colwidth=\"3\">\n            <colspec colwidth=\"3\">\n            <tbody>\n                <row>\n                    <entry>\n                        <paragraph>\n                            a\n                    <entry>\n                        <paragraph>\n                            b\n                            c\n",
       "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <table>\n        <tgroup cols=\"2\">\n            <colspec colwidth=\"3\">\n            <colspec colwidth=\"3\">\n            <tbody>\n                <row>\n                    <entry>\n                        <paragraph>\n                            a\n                    <entry>\n                        <paragraph>\n                            b\n                            c\n",
       "rst": "=== ===\na   b\n\u001f   c\n=== ===\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0736",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"title\" names=\"title\">\n        <title refid=\"id1\">\n            Title\n        <topic classes=\"contents\" ids=\"contents\" names=\"contents\">\n            <title>\n                Contents\n            <bullet_list>\n                <list_item>\n                    <paragraph>\n                        <reference ids=\"id1\" refid=\"title\">\n                            Title\n                    <bullet_list>\n                        <list_item>\n                            <paragraph>\n                                <reference ids=\"id2\" refid=\"sec\">\n                                    Sec\n        <section ids=\"sec\" names=\"sec\">\n            <title refid=\"id2\">\n                Sec\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"title\" names=\"title\">\n        <title refid=\"id1\">\n            Title\n        <topic classes=\"contents\" ids=\"contents\" names=\"contents\">\n            <title>\n                Contents\n            <bullet_list>\n                <list_item>\n                    <paragraph>\n                        <reference ids=\"id1\" refid=\"title\">\n                            Title\n                    <bullet_list>\n                        <list_item>\n                            <paragraph>\n                                <reference ids=\"id2\" refid=\"sec\">\n                                    Sec\n        <section ids=\"sec\" names=\"sec\">\n            <title refid=\"id2\">\n                Sec\n",
+      "rst": "Title\n=====\n\n.. contents::\n\nSec\n---\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0737",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"title\" names=\"title\">\n        <title>\n            Title\n        <topic classes=\"contents a b local\" ids=\"table-of-contents\" names=\"table\\ of\\ contents\">\n            <title>\n                Table of \n                <emphasis>\n                    Contents\n            <bullet_list>\n                <list_item>\n                    <paragraph>\n                        <reference ids=\"id1\" refid=\"sec\">\n                            Sec\n        <section ids=\"sec\" names=\"sec\">\n            <title>\n                Sec\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"title\" names=\"title\">\n        <title>\n            Title\n        <topic classes=\"contents a b local\" ids=\"table-of-contents\" names=\"table\\ of\\ contents\">\n            <title>\n                Table of \n                <emphasis>\n                    Contents\n            <bullet_list>\n                <list_item>\n                    <paragraph>\n                        <reference ids=\"id1\" refid=\"sec\">\n                            Sec\n        <section ids=\"sec\" names=\"sec\">\n            <title>\n                Sec\n",
+      "rst": "Title\n=====\n\n.. contents:: Table of *Contents*\n   :depth: 2\n   :local:\n   :backlinks: none\n   :class: a B\n\nSec\n---\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0738",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "rst": ".. contents::\n   :backlinks: top\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0739",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "rst": ".. contents::\n   :depth: -1\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0740",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "rst": ".. contents::\n   :backlinks: bogus\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0741",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <note>\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <note>\n",
+      "rst": ".. note::\n\n   .. contents::\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0742",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <bullet_list bullet=\"*\">\n        <list_item>\n            <paragraph>\n                item\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <bullet_list bullet=\"*\">\n        <list_item>\n            <paragraph>\n                item\n",
+      "rst": "* item\n\n  .. contents::\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0743",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <sidebar>\n        <title>\n            S\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <sidebar>\n        <title>\n            S\n",
+      "rst": ".. sidebar:: S\n\n   .. contents::\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0744",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"contents\" names=\"contents\">\n        <title refid=\"id2\">\n            Contents\n        <topic classes=\"contents\" ids=\"id1\">\n            <title>\n                Contents\n            <bullet_list>\n                <list_item>\n                    <paragraph>\n                        <reference ids=\"id2\" refid=\"contents\">\n                            Contents\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"contents\" names=\"contents\">\n        <title refid=\"id2\">\n            Contents\n        <topic classes=\"contents\" ids=\"id1\">\n            <title>\n                Contents\n            <bullet_list>\n                <list_item>\n                    <paragraph>\n                        <reference ids=\"id2\" refid=\"contents\">\n                            Contents\n",
+      "rst": "Contents\n========\n\n.. contents::\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0745",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "rst": ".. contents:: *unclosed\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0746",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "rst": ".. sectnum::\n   :depth: 2\n   :start: 3\n   :prefix: A.\n   :suffix: )\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0747",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "rst": ".. section-numbering::\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0748",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "rst": ".. sectnum::\n   :depth: x\n\n.. sectnum::\n   :prefix:\n\n.. sectnum:: arg\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0749",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "rst": ".. target-notes::\n   :class: x y\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0750",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "rst": ".. target-notes:: arg\n\n.. target-notes::\n   :name: x\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0751",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"a, b\" name=\"keywords\">\n    <meta content=\"d\" lang=\"en\" name=\"description\">\n    <paragraph>\n        Para.\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"a, b\" name=\"keywords\">\n    <meta content=\"d\" lang=\"en\" name=\"description\">\n    <paragraph>\n        Para.\n",
+      "rst": "Para.\n\n.. meta::\n   :keywords: a, b\n   :description lang=en: d\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0752",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"fine\" name=\"ok\">\n    <section ids=\"title\" names=\"title\">\n        <title>\n            Title\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"fine\" name=\"ok\">\n    <section ids=\"title\" names=\"title\">\n        <title>\n            Title\n",
+      "rst": "Title\n=====\n\n.. meta::\n\n.. meta::\n   :empty:\n\n.. meta::\n   :description bad: x\n\n.. meta::\n   not a field\n\n.. meta::\n   :ok: fine\n   trailing paragraph\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0753",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "rst": ".. meta::\n   :description bad: x\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0754",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <paragraph>\n        Para.\n    <paragraph>\n        Para.\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <paragraph>\n        Para.\n    <paragraph>\n        Para.\n",
+      "rst": "Para.\n\n.. meta::\n   :d bad: x\n\nPara.\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0755",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <paragraph>\n        Para.\n    <paragraph>\n        Para.\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <paragraph>\n        Para.\n    <paragraph>\n        Para.\n",
+      "rst": "Para.\n\n.. meta::\n   :d bad: x\n\n\nPara.\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0756",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <paragraph>\n        Para.\n    <paragraph>\n        Para.\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <paragraph>\n        Para.\n    <paragraph>\n        Para.\n",
+      "rst": "Para.\n\n.. meta::\n   :d bad: x\n\n\n\nPara.\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0757",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <paragraph>\n            Para.\n        <paragraph>\n            Para.\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <paragraph>\n            Para.\n        <paragraph>\n            Para.\n",
+      "rst": "T\n=\n\nPara.\n\n.. meta::\n   :d bad: x\n\nPara.\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0758",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"title\" names=\"title\">\n        <title>\n            Title\n        <note>\n            <paragraph>\n                more\n        <paragraph>\n            more2\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"title\" names=\"title\">\n        <title>\n            Title\n        <note>\n            <paragraph>\n                more\n        <paragraph>\n            more2\n",
+      "rst": "Title\n=====\n\n.. note::\n\n   .. meta::\n      :description bad: x\n\n   more\n\nmore2\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0759",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"b\" name=\"a\">\n    <paragraph>\n        Para.\n    <paragraph>\n        Para.\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"b\" name=\"a\">\n    <paragraph>\n        Para.\n    <paragraph>\n        Para.\n",
+      "rst": "Para.\n\n.. meta::\n   :a: b\n\n.. meta::\n   :d bad: x\n\nPara.\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0760",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <paragraph>\n        Para.\n    <note>\n        <paragraph>\n            n\n    <paragraph>\n        Para.\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <paragraph>\n        Para.\n    <note>\n        <paragraph>\n            n\n    <paragraph>\n        Para.\n",
+      "rst": "Para.\n\n.. note:: n\n\n.. meta::\n   :d bad: x\n\nPara.\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0761",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <paragraph>\n        Para.\n    <target refid=\"t\">\n    <paragraph ids=\"t\" names=\"t\">\n        Para.\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <paragraph>\n        Para.\n    <target refid=\"t\">\n    <paragraph ids=\"t\" names=\"t\">\n        Para.\n",
+      "rst": "Para.\n\n.. _t:\n\n.. meta::\n   :d bad: x\n\nPara.\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0762",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <paragraph>\n        Para.\n    <paragraph>\n        Para.\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <paragraph>\n        Para.\n    <paragraph>\n        Para.\n",
+      "rst": "Para.\n\n.. meta::\n   :empty:\n\nPara.\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0763",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"v\" name=\"k\">\n    <rubric>\n        R\n    <paragraph>\n        Para.\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"v\" name=\"k\">\n    <rubric>\n        R\n    <paragraph>\n        Para.\n",
+      "rst": ".. rubric:: R\n\n.. meta::\n   :k: v\n\nPara.\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0764",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" title=\"The Title\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <paragraph>\n        Para.\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" title=\"The Title\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <paragraph>\n        Para.\n",
+      "rst": ".. title:: The Title\n\nPara.\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0765",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "rst": ".. title::\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0766",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <decoration>\n        <header>\n            <paragraph>\n                H \n                <emphasis>\n                    e\n        <footer>\n            <paragraph>\n                F\n    <paragraph>\n        Para.\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <decoration>\n        <header>\n            <paragraph>\n                H \n                <emphasis>\n                    e\n        <footer>\n            <paragraph>\n                F\n    <paragraph>\n        Para.\n",
+      "rst": ".. header:: H *e*\n\n.. footer:: F\n\nPara.\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0767",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "rst": ".. header::\n\n.. footer::\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0768",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <paragraph>\n        <inline classes=\"custom\">\n            x\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <paragraph>\n        <inline classes=\"custom\">\n            x\n",
+      "rst": ".. role:: custom\n\n:custom:`x`\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0769",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"title\" names=\"title\">\n        <title>\n            Title\n        <paragraph>\n            <problematic ids=\"id2\" refid=\"id1\">\n                :y:`q`\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"title\" names=\"title\">\n        <title>\n            Title\n        <paragraph>\n            <problematic ids=\"id2\" refid=\"id1\">\n                :y:`q`\n",
+      "rst": "Title\n=====\n\n.. role::\n\n.. role:: bad name\n\n.. role:: x(nonexistent)\n\n.. role:: y(raw)\n\n.. default-role:: nonexistent\n\n:y:`q`\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0770",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <paragraph>\n        <literal>\n            x\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <paragraph>\n        <literal>\n            x\n",
+      "rst": ".. default-role:: literal\n\n`x`\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0771",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "rst": ".. restructuredtext-test-directive:: arg\n   :option: v\n\n   content\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0772",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"2\" name=\"b\">\n    <meta content=\"1\" name=\"a\">\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"2\" name=\"b\">\n    <meta content=\"1\" name=\"a\">\n",
+      "rst": ".. meta::\n   :a: 1\n\n.. meta::\n   :b: 2\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0773",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"one two \" name=\"description\">\n    <meta content=\"v\" name=\"k\">\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"one two \" name=\"description\">\n    <meta content=\"v\" name=\"k\">\n",
+      "rst": ".. meta::\n   :description: one\n      two\n\n   :k: v\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0774",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"x\" name=\"name=\">\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"x\" name=\"name=\">\n",
+      "rst": ".. meta::\n   :name=: x\n\n.. meta::\n   :description lang=\"unterminated: x\n\n.. meta::\n   :description =x: y\n\n.. meta::\n   :a b=\"c\"d: e\n\n.. meta::\n   :a b=: e\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0775",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"v\" lang=\"EN\" name=\"Key\">\n    <meta content=\"foo\">\n    <meta a=\"1=2\" content=\"v\">\n    <meta content=\"v\" name=\"b\">\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"v\" lang=\"EN\" name=\"Key\">\n    <meta content=\"foo\">\n    <meta a=\"1=2\" content=\"v\">\n    <meta content=\"v\" name=\"b\">\n",
+      "rst": ".. meta::\n   :NAME=Key LANG=EN: v\n   :content=foo: bar\n   :a=1=2: v\n   :name=a name=b: v\n   :name='a b' x=\"q\": v\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0776",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"x\" name=\"a:b\">\n    <meta content=\"y\" name=\"cd\">\n    <meta content=\"a*bc\" name=\"k\">\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"x\" name=\"a:b\">\n    <meta content=\"y\" name=\"cd\">\n    <meta content=\"a*bc\" name=\"k\">\n",
+      "rst": ".. meta::\n   :a\\:b: x\n   :c\\ d: y\n   :k: a\\*b\\ c\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0777",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"c\" name=\"b\">\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"c\" name=\"b\">\n",
+      "rst": ".. meta::\n   :empty:\n\n   :b: c\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0778",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"nested\" name=\"keywords\">\n    <section ids=\"title\" names=\"title\">\n        <title>\n            Title\n        <section ids=\"sub\" names=\"sub\">\n            <title>\n                Sub\n            <note>\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"nested\" name=\"keywords\">\n    <section ids=\"title\" names=\"title\">\n        <title>\n            Title\n        <section ids=\"sub\" names=\"sub\">\n            <title>\n                Sub\n            <note>\n",
+      "rst": "Title\n=====\n\nSub\n---\n\n.. note::\n\n   .. meta::\n      :keywords: nested\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0779",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"v\" name=\"k\">\n    <table>\n        <tgroup cols=\"1\">\n            <colspec colwidth=\"14\">\n            <tbody>\n                <row>\n                    <entry>\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"v\" name=\"k\">\n    <table>\n        <tgroup cols=\"1\">\n            <colspec colwidth=\"14\">\n            <tbody>\n                <row>\n                    <entry>\n",
+      "rst": "+--------------+\n| .. meta::    |\n|    :k: v     |\n+--------------+\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0780",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"v\" name=\"k\">\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"v\" name=\"k\">\n",
+      "rst": ".. |s| meta::\n   :k: v\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0781",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"v\" name=\"k\">\n    <decoration>\n        <header>\n            <paragraph>\n                A\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"v\" name=\"k\">\n    <decoration>\n        <header>\n            <paragraph>\n                A\n",
+      "rst": ".. header::\n\n   A\n\n   .. meta::\n      :k: v\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0782",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"k\" name=\"keywords\">\n    <decoration>\n        <footer>\n            <paragraph>\n                Deep footer\n    <section ids=\"title\" names=\"title\">\n        <title>\n            Title\n        <paragraph>\n            Body.\n        <section ids=\"sub\" names=\"sub\">\n            <title>\n                Sub\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"k\" name=\"keywords\">\n    <decoration>\n        <footer>\n            <paragraph>\n                Deep footer\n    <section ids=\"title\" names=\"title\">\n        <title>\n            Title\n        <paragraph>\n            Body.\n        <section ids=\"sub\" names=\"sub\">\n            <title>\n                Sub\n",
+      "rst": "Title\n=====\n\nBody.\n\nSub\n---\n\n.. footer:: Deep footer\n\n.. meta::\n   :keywords: k\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0783",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <decoration>\n        <header>\n            <paragraph>\n                Top \n                <emphasis>\n                    header\n                 text\n            <paragraph>\n                Second header para\n        <footer>\n            <paragraph>\n                Bottom footer \n                today-ish\n    <substitution_definition names=\"date\">\n        today-ish\n    <section ids=\"title\" names=\"title\">\n        <title>\n            Title\n        <paragraph>\n            Body.\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <decoration>\n        <header>\n            <paragraph>\n                Top \n                <emphasis>\n                    header\n                 text\n            <paragraph>\n                Second header para\n        <footer>\n            <paragraph>\n                Bottom footer \n                today-ish\n    <substitution_definition names=\"date\">\n        today-ish\n    <section ids=\"title\" names=\"title\">\n        <title>\n            Title\n        <paragraph>\n            Body.\n",
+      "rst": ".. header:: Top *header* text\n\n.. footer:: Bottom footer |date|\n\n.. |date| replace:: today-ish\n\nTitle\n=====\n\nBody.\n\n.. header:: Second header para\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0784",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <decoration>\n        <header>\n            <paragraph>\n                A\n            <paragraph>\n                B\n            <paragraph>\n                C\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <decoration>\n        <header>\n            <paragraph>\n                A\n            <paragraph>\n                B\n            <paragraph>\n                C\n",
+      "rst": ".. header::\n\n   A\n\n   .. header:: B\n\n   C\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0785",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <decoration>\n        <header>\n            <paragraph>\n                x\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <decoration>\n        <header>\n            <paragraph>\n                x\n",
+      "rst": ".. |s| header:: x\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0786",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <decoration>\n        <header>\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <decoration>\n        <header>\n",
+      "rst": ".. header::\n\n   .. contents::\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0787",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <topic>\n        <title>\n            T\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <topic>\n        <title>\n            T\n",
+      "rst": ".. topic:: T\n\n   .. contents::\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0788",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <figure ids=\"id1\">\n        <image candidates=\"{'*': 'a.png'}\" uri=\"a.png\">\n        <caption>\n            Caption.\n        <legend>\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <figure ids=\"id1\">\n        <image candidates=\"{'*': 'a.png'}\" uri=\"a.png\">\n        <caption>\n            Caption.\n        <legend>\n",
+      "rst": ".. figure:: a.png\n\n   Caption.\n\n   .. contents::\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0789",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <figure ids=\"id1\">\n        <image candidates=\"{'*': 'a.png'}\" uri=\"a.png\">\n        <caption>\n            Caption.\n        <legend>\n            <topic>\n                <title>\n                    T\n                <paragraph>\n                    Body.\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <figure ids=\"id1\">\n        <image candidates=\"{'*': 'a.png'}\" uri=\"a.png\">\n        <caption>\n            Caption.\n        <legend>\n            <topic>\n                <title>\n                    T\n                <paragraph>\n                    Body.\n",
+      "rst": ".. figure:: a.png\n\n   Caption.\n\n   .. topic:: T\n\n      Body.\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0790",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <figure ids=\"id1\">\n        <image candidates=\"{'*': 'a.png'}\" uri=\"a.png\">\n        <caption>\n            Caption.\n        <legend>\n            <sidebar>\n                <title>\n                    S\n                <paragraph>\n                    Body.\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <figure ids=\"id1\">\n        <image candidates=\"{'*': 'a.png'}\" uri=\"a.png\">\n        <caption>\n            Caption.\n        <legend>\n            <sidebar>\n                <title>\n                    S\n                <paragraph>\n                    Body.\n",
+      "rst": ".. figure:: a.png\n\n   Caption.\n\n   .. sidebar:: S\n\n      Body.\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0791",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "rst": ".. contents:: On this page\n   :local:\n   :class: this-page Fancy\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0792",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "rst": ".. contents::\n   :local:\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0793",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "rst": ".. contents::\n\n.. contents::\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0794",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <target refid=\"contents\">\n    <paragraph ids=\"contents\" names=\"contents\">\n        Para.\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <target refid=\"contents\">\n    <paragraph ids=\"contents\" names=\"contents\">\n        Para.\n",
+      "rst": ".. _contents:\n\nPara.\n\n.. contents::\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0795",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "rst": ".. sectnum::\n   :start: 1.5\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0796",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "rst": ".. sectnum::\n   :depth: -2\n   :start: -1\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0797",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" title=\"one\n:x: y\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" title=\"one\n:x: y\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "rst": ".. title:: one\n   :x: y\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0798",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" title=\"second\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <paragraph>\n            b\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" title=\"second\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <paragraph>\n            b\n",
+      "rst": ".. title:: first\n.. title:: second\n\nT\n=\n\nb\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0799",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" title=\"x\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" title=\"x\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "rst": ".. |s| title:: x\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0800",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "rst": ".. restructuredtext-test-directive::\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0801",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "rst": ".. |x| sectnum::\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0802",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "rst": ".. |x| target-notes::\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0803",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "rst": ".. |x| contents::\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0804",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "rst": ".. |x| restructuredtext-test-directive:: a\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0805",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"v\" name=\"k\">\n    <table>\n        <tgroup cols=\"2\">\n            <colspec colwidth=\"50\">\n            <colspec colwidth=\"50\">\n            <tbody>\n                <row>\n                    <entry>\n                    <entry>\n                        <paragraph>\n                            b\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"v\" name=\"k\">\n    <table>\n        <tgroup cols=\"2\">\n            <colspec colwidth=\"50\">\n            <colspec colwidth=\"50\">\n            <tbody>\n                <row>\n                    <entry>\n                    <entry>\n                        <paragraph>\n                            b\n",
+      "rst": ".. csv-table::\n\n   \".. meta::\n      :k: v\", b\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0806",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <decoration>\n        <header>\n            <paragraph>\n                H\n    <table>\n        <tgroup cols=\"2\">\n            <colspec colwidth=\"50\">\n            <colspec colwidth=\"50\">\n            <tbody>\n                <row>\n                    <entry>\n                    <entry>\n                        <paragraph>\n                            b\n    <paragraph>\n        Para.\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <decoration>\n        <header>\n            <paragraph>\n                H\n    <table>\n        <tgroup cols=\"2\">\n            <colspec colwidth=\"50\">\n            <colspec colwidth=\"50\">\n            <tbody>\n                <row>\n                    <entry>\n                    <entry>\n                        <paragraph>\n                            b\n    <paragraph>\n        Para.\n",
+      "rst": ".. csv-table::\n\n   \".. header:: H\", b\n\nPara.\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0807",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "rst": ".. Contents::\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0808",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <paragraph>\n        Types of \n        <emphasis>\n            b\n        —but, \n        <strong>\n            b\n        –x, \n        <literal>\n            b\n        … and \n        <emphasis>\n            b\n        ―y.\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <paragraph>\n        Types of \n        <emphasis>\n            b\n        —but, \n        <strong>\n            b\n        –x, \n        <literal>\n            b\n        … and \n        <emphasis>\n            b\n        ―y.\n",
+      "rst": "Types of *b*—but, **b**–x, ``b``… and *b*―y.\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0809",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <paragraph>\n        x —\n        <emphasis>\n            b\n         y, x—\n        <emphasis>\n            b\n        —y and x…\n        <literal>\n            b\n        …y.\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <paragraph>\n        x —\n        <emphasis>\n            b\n         y, x—\n        <emphasis>\n            b\n        —y and x…\n        <literal>\n            b\n        …y.\n",
+      "rst": "x —*b* y, x—*b*—y and x…``b``…y.\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0810",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <rubric>\n        R\n    <meta content=\"v\" name=\"k\">\n    <bullet_list bullet=\"*\">\n        <list_item>\n            <paragraph>\n                item\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <rubric>\n        R\n    <meta content=\"v\" name=\"k\">\n    <bullet_list bullet=\"*\">\n        <list_item>\n            <paragraph>\n                item\n",
+      "rst": ".. rubric:: R\n\n* item\n\n  .. meta::\n     :k: v\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0811",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"1\" name=\"a\">\n    <meta content=\"2\" name=\"b\">\n    <bullet_list bullet=\"*\">\n        <list_item>\n            <paragraph>\n                item\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"1\" name=\"a\">\n    <meta content=\"2\" name=\"b\">\n    <bullet_list bullet=\"*\">\n        <list_item>\n            <paragraph>\n                item\n",
+      "rst": ".. meta::\n   :a: 1\n\n* item\n\n  .. meta::\n     :b: 2\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0812",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"1\" name=\"a\">\n    <meta content=\"2\" name=\"b\">\n    <bullet_list bullet=\"*\">\n        <list_item>\n            <paragraph>\n                one\n        <list_item>\n            <paragraph>\n                two\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"1\" name=\"a\">\n    <meta content=\"2\" name=\"b\">\n    <bullet_list bullet=\"*\">\n        <list_item>\n            <paragraph>\n                one\n        <list_item>\n            <paragraph>\n                two\n",
+      "rst": ".. meta::\n   :a: 1\n\n* one\n* two\n\n  .. meta::\n     :b: 2\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0813",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"1\" name=\"a\">\n    <meta content=\"2\" name=\"b\">\n    <enumerated_list enumtype=\"arabic\" prefix=\"\" suffix=\".\">\n        <list_item>\n            <paragraph>\n                item\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"1\" name=\"a\">\n    <meta content=\"2\" name=\"b\">\n    <enumerated_list enumtype=\"arabic\" prefix=\"\" suffix=\".\">\n        <list_item>\n            <paragraph>\n                item\n",
+      "rst": ".. meta::\n   :a: 1\n\n1. item\n\n   .. meta::\n      :b: 2\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0814",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"1\" name=\"a\">\n    <meta content=\"2\" name=\"b\">\n    <enumerated_list enumtype=\"arabic\" prefix=\"\" start=\"3\" suffix=\".\">\n        <list_item>\n            <paragraph>\n                item\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"1\" name=\"a\">\n    <meta content=\"2\" name=\"b\">\n    <enumerated_list enumtype=\"arabic\" prefix=\"\" start=\"3\" suffix=\".\">\n        <list_item>\n            <paragraph>\n                item\n",
+      "rst": ".. meta::\n   :a: 1\n\n3. item\n\n   .. meta::\n      :b: 2\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0815",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"1\" name=\"a\">\n    <meta content=\"2\" name=\"b\">\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"1\" name=\"a\">\n    <meta content=\"2\" name=\"b\">\n",
+      "rst": ".. meta::\n   :a: 1\n\n:f: x\n\n    .. meta::\n       :b: 2\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0816",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"2\" name=\"b\">\n    <meta content=\"1\" name=\"a\">\n    <definition_list>\n        <definition_list_item>\n            <term>\n                term1\n            <definition>\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"2\" name=\"b\">\n    <meta content=\"1\" name=\"a\">\n    <definition_list>\n        <definition_list_item>\n            <term>\n                term1\n            <definition>\n",
+      "rst": ".. meta::\n   :a: 1\n\nterm1\n   .. meta::\n      :b: 2\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0817",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"1\" name=\"a\">\n    <meta content=\"2\" name=\"b\">\n    <definition_list>\n        <definition_list_item>\n            <term>\n                term1\n            <definition>\n                <paragraph>\n                    def1\n        <definition_list_item>\n            <term>\n                term2\n            <definition>\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"1\" name=\"a\">\n    <meta content=\"2\" name=\"b\">\n    <definition_list>\n        <definition_list_item>\n            <term>\n                term1\n            <definition>\n                <paragraph>\n                    def1\n        <definition_list_item>\n            <term>\n                term2\n            <definition>\n",
+      "rst": ".. meta::\n   :a: 1\n\nterm1\n   def1\n\nterm2\n   .. meta::\n      :b: 2\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0818",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"2\" name=\"b\">\n    <meta content=\"1\" name=\"a\">\n    <option_list>\n        <option_list_item>\n            <option_group>\n                <option>\n                    <option_string>\n                        -x\n            <description>\n                <paragraph>\n                    opt\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"2\" name=\"b\">\n    <meta content=\"1\" name=\"a\">\n    <option_list>\n        <option_list_item>\n            <option_group>\n                <option>\n                    <option_string>\n                        -x\n            <description>\n                <paragraph>\n                    opt\n",
+      "rst": ".. meta::\n   :a: 1\n\n-x  opt\n\n    .. meta::\n       :b: 2\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0819",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"1\" name=\"a\">\n    <meta content=\"2\" name=\"b\">\n    <option_list>\n        <option_list_item>\n            <option_group>\n                <option>\n                    <option_string>\n                        -x\n            <description>\n                <paragraph>\n                    opt\n        <option_list_item>\n            <option_group>\n                <option>\n                    <option_string>\n                        -y\n            <description>\n                <paragraph>\n                    opt2\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"1\" name=\"a\">\n    <meta content=\"2\" name=\"b\">\n    <option_list>\n        <option_list_item>\n            <option_group>\n                <option>\n                    <option_string>\n                        -x\n            <description>\n                <paragraph>\n                    opt\n        <option_list_item>\n            <option_group>\n                <option>\n                    <option_string>\n                        -y\n            <description>\n                <paragraph>\n                    opt2\n",
+      "rst": ".. meta::\n   :a: 1\n\n-x  opt\n-y  opt2\n\n    .. meta::\n       :b: 2\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0820",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"1\" name=\"a\">\n    <meta content=\"2\" name=\"b\">\n    <bullet_list bullet=\"*\">\n        <list_item>\n            <paragraph>\n                outer\n            <bullet_list bullet=\"*\">\n                <list_item>\n                    <paragraph>\n                        inner\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"1\" name=\"a\">\n    <meta content=\"2\" name=\"b\">\n    <bullet_list bullet=\"*\">\n        <list_item>\n            <paragraph>\n                outer\n            <bullet_list bullet=\"*\">\n                <list_item>\n                    <paragraph>\n                        inner\n",
+      "rst": ".. meta::\n   :a: 1\n\n* outer\n\n  * inner\n\n    .. meta::\n       :b: 2\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0821",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"1\" name=\"a\">\n    <meta content=\"2\" name=\"b\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <bullet_list bullet=\"*\">\n            <list_item>\n                <paragraph>\n                    item\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"1\" name=\"a\">\n    <meta content=\"2\" name=\"b\">\n    <section ids=\"t\" names=\"t\">\n        <title>\n            T\n        <bullet_list bullet=\"*\">\n            <list_item>\n                <paragraph>\n                    item\n",
+      "rst": "T\n=\n\n.. meta::\n   :a: 1\n\n* item\n\n  .. meta::\n     :b: 2\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0822",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"1\" name=\"a\">\n    <meta content=\"2\" name=\"b\">\n    <comment xml:space=\"preserve\">\n    <block_quote>\n        <paragraph>\n            quoted\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <meta content=\"1\" name=\"a\">\n    <meta content=\"2\" name=\"b\">\n    <comment xml:space=\"preserve\">\n    <block_quote>\n        <paragraph>\n            quoted\n",
+      "rst": ".. meta::\n   :a: 1\n\n..\n\n   quoted\n\n   .. meta::\n      :b: 2\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0823",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <rubric>\n        R\n    <decoration>\n        <header>\n            <paragraph>\n                H\n    <bullet_list bullet=\"*\">\n        <list_item>\n            <paragraph>\n                item\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <rubric>\n        R\n    <decoration>\n        <header>\n            <paragraph>\n                H\n    <bullet_list bullet=\"*\">\n        <list_item>\n            <paragraph>\n                item\n",
+      "rst": ".. rubric:: R\n\n* item\n\n  .. header:: H\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0824",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "rst": ".. |x| replace::\n\n   .. topic:: T\n\n      Body.\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0825",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "rst": ".. |x| replace::\n\n   .. sidebar:: S\n\n      Body.\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0826",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "rst": ".. |x| replace::\n\n   .. contents::\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0827",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+      "rst": ".. |x| replace::\n\n   .. sidebar:: S\n\n      .. sidebar:: S2\n\n         Body.\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0828",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <target dupnames=\"tn\" refid=\"id1\">\n    <paragraph ids=\"id1\">\n        Para.\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <target dupnames=\"tn\" refid=\"id1\">\n    <paragraph ids=\"id1\">\n        Para.\n",
+      "rst": ".. |x| replace::\n\n   .. topic:: T\n      :name: tn\n\n      Body.\n\n.. _tn:\n\nPara.\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0829",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <topic classes=\"contents\" ids=\"id1\">\n        <title>\n            Contents\n        <bullet_list>\n            <list_item>\n                <paragraph>\n                    <reference ids=\"id4\" refid=\"id2\">\n                        Contents\n    <section dupnames=\"contents\" ids=\"id2\">\n        <title refid=\"id4\">\n            Contents\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <topic classes=\"contents\" ids=\"id1\">\n        <title>\n            Contents\n        <bullet_list>\n            <list_item>\n                <paragraph>\n                    <reference ids=\"id4\" refid=\"id2\">\n                        Contents\n    <section dupnames=\"contents\" ids=\"id2\">\n        <title refid=\"id4\">\n            Contents\n",
+      "rst": ".. |x| replace::\n\n   .. contents::\n\n.. contents::\n\nContents\n========\n"
+    },
+    {
+      "conf": "project = 'html-oracle'\nextensions = []\nmaster_doc = 'index'\nexclude_patterns = ['_build']\nsmartquotes = False\nkeep_warnings = False\n",
+      "name": "docutils-0830",
+      "post_read": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section dupnames=\"sec\" ids=\"id1\">\n        <title refid=\"id3\">\n            Sec\n        <target refid=\"id2\">\n        <paragraph ids=\"id2\" names=\"sec\">\n            Para.\n",
+      "resolved": "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <section dupnames=\"sec\" ids=\"id1\">\n        <title refid=\"id3\">\n            Sec\n        <target refid=\"id2\">\n        <paragraph ids=\"id2\" names=\"sec\">\n            Para.\n",
+      "rst": ".. |x| replace::\n\n   .. contents:: Sec\n\nSec\n===\n\n.. _sec:\n\nPara.\n"
     }
   ],
   "docutils_version": "0.22.4",

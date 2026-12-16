@@ -1,0 +1,5 @@
+<SRCDIR>/index.rst:1: WARNING: undefined label: 'nolabel' [ref.ref]
+<SRCDIR>/index.rst:1: WARNING: unknown document: 'nodoc' [ref.doc]
+<SRCDIR>/index.rst:1: WARNING: undefined label: 'nolabel' [ref.ref]
+<SRCDIR>/index.rst:1: WARNING: term not in glossary: '"term" -- t' [ref.term]
+<SRCDIR>/index.rst:1: WARNING: undefined label: 'nolabel' [ref.ref]
