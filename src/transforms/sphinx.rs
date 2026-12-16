@@ -2464,6 +2464,31 @@ mod tests {
         }
     }
 
+    /// Sphinx's check is `isinstance(node, nodes.paragraph)`, and `compact_paragraph` is a
+    /// `paragraph` subclass; no parse output reaches it at this priority, so the tree is hand-built.
+    #[test]
+    fn a_list_item_holding_a_compact_paragraph_of_one_reference_is_refs_only() {
+        let mut tree = TxTree::from_parse(
+            Doctree {
+                root: Node::elem(kinds::BULLET_LIST, Span::ZERO),
+                sources: Vec::new(),
+            },
+            &mut DocumentState::default(),
+        );
+        let list = tree.root();
+        let item = tree.new_node(kinds::LIST_ITEM);
+        let compact = tree.new_node(kinds::COMPACT_PARAGRAPH);
+        let xref = tree.new_node(kinds::PENDING_XREF);
+        tree.append(list, item);
+        tree.append(item, compact);
+        tree.append(compact, xref);
+        assert!(is_refonly_list(&tree, list));
+
+        let text = tree.new_text(" and more");
+        tree.append(compact, text);
+        assert!(!is_refonly_list(&tree, list));
+    }
+
     /// Under `html_compact_lists = False`, an item of a refs-only list
     /// whose first child has no children (a `target`, an `index`, an empty
     /// comment) crashes Sphinx 9.1.0: `para[0]` raises `IndexError: list
