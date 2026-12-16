@@ -7961,7 +7961,8 @@ impl BlockParser {
         // resolved against the environment's document set the way
         // `TocTree.parse_content` does — including its warnings, which ride
         // the record to the builder; a parse with no environment
-        // (`found_docs: None`) resolves nothing and leaves both empty.
+        // (`found_docs: None`) records only the entries Sphinx records
+        // without the document set, `self` and URLs, and no includefile.
         let mut resolved = match &self.found_docs {
             Some(found) => {
                 let source_suffixes: Vec<&str> =
@@ -7978,7 +7979,10 @@ impl BlockParser {
                     exclude_patterns: &self.exclude_patterns,
                 })
             }
-            None => crate::env::toctree::ResolvedEntries::default(),
+            None => crate::env::toctree::entries_without_document_set(
+                &raw_entries,
+                opt_get(&input.options, "reversed").is_some(),
+            ),
         };
         // `parse_content` logs them as it resolves, so they take their
         // record seqs here, in order.
@@ -17596,6 +17600,54 @@ mod tests {
         )
         .root
         .pformat()
+    }
+
+    /// A read with no document set still records the entries Sphinx
+    /// records without consulting it, `self` and a URL
+    /// (`sphinx/directives/other.py:145-147`), in `:reversed:` order too;
+    /// an entry naming a document is left out, as Sphinx leaves out one it
+    /// cannot find. The first input is `sx_writer.permalinks_off`'s
+    /// toctree (its fixture tree holds `entries="(None,\ 'self')"`); the
+    /// others are measured by
+    /// `.superpowers/sdd/2026-12-14-m2-wave5b-html-writer/scratch/t1c/toctree_self.py`
+    /// (output `toctree_self.out` beside it), the read fixture's harness
+    /// under Sphinx 9.1.0.
+    #[test]
+    fn a_toctree_self_entry_without_a_document_set_reads_as_sphinx_reads_it() {
+        let toctree = |src: &str| {
+            let tree = pf_sphinx(src);
+            let line = tree
+                .lines()
+                .find(|line| line.contains("<toctree "))
+                .unwrap();
+            let attr = |name: &str| {
+                let start = line.find(&format!(" {name}=\"")).unwrap() + name.len() + 3;
+                line[start..][..line[start..].find('"').unwrap()].to_string()
+            };
+            (attr("entries"), attr("includefiles"))
+        };
+        assert_eq!(
+            toctree(".. toctree::\n   :caption: A toctree caption\n\n   self\n"),
+            (r"(None,\ 'self')".to_string(), String::new())
+        );
+        assert_eq!(
+            toctree(
+                ".. toctree::\n\n   Home <self>\n   Example <https://example.org>\n   \
+                 missing\n   self\n"
+            ),
+            (
+                r"('Home',\ 'self') ('Example',\ 'https://example.org') (None,\ 'self')"
+                    .to_string(),
+                String::new()
+            )
+        );
+        assert_eq!(
+            toctree(".. toctree::\n   :reversed:\n\n   self\n   https://example.org\n"),
+            (
+                r"(None,\ 'https://example.org') (None,\ 'self')".to_string(),
+                String::new()
+            )
+        );
     }
 
     /// docutils registers a figure's `:name:` on the *image*

@@ -60,7 +60,6 @@ pub fn snippet_conf_values(
 #[rustfmt::skip]
 pub const KNOWN_SNIPPET_READ_GAPS: &[(&str, &str)] = &[
     ("sx_writer.compact_lists_off_refonly", "RefOnlyBulletListTransform inert: 5b-T1d"),
-    ("sx_writer.permalinks_off", "toctree self entry dropped without a document set: 5b-T1c"),
 ];
 
 /// The parse options of a snippet case whose `conf` is `conf`, or the

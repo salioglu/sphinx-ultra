@@ -40,9 +40,10 @@ pub struct ParseOptions {
     ///
     /// `None` means "parsed without an environment" — a standalone parse
     /// (the differential harnesses, `parse_rst` callers) where no document
-    /// exists, so every toctree entry resolves to nothing and `entries`/
-    /// `includefiles` stay empty. Shared by `Arc` because the build clones
-    /// these options once per source file.
+    /// exists, so a toctree entry naming a document resolves to nothing:
+    /// `entries` holds only the `self` and URL entries, which Sphinx records
+    /// without consulting the set, and `includefiles` stays empty. Shared by
+    /// `Arc` because the build clones these options once per source file.
     pub found_docs: Option<std::sync::Arc<std::collections::BTreeSet<String>>>,
     /// `exclude_patterns`, which `TocTree.parse_content` consults to tell an
     /// *excluded* toctree target from a *nonexisting* one. Empty for a parse
