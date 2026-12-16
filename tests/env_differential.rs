@@ -2465,6 +2465,8 @@ fn an_invalid_index_entry_drops_its_whole_node_like_sphinx() {
             output_dir.clone(),
         )
         .unwrap();
+        // The expectations were probed with Sphinx's dummy builder (C34).
+        builder.set_builder_kind(BuilderKind::Dummy);
         builder.enable_incremental();
         let stats = runtime.block_on(builder.build()).unwrap();
         let root = source_dir.to_string_lossy().into_owned();
@@ -2671,6 +2673,8 @@ fn resolved_build(
     configure(&source_dir, &mut config);
     let mut builder =
         SphinxBuilder::new(config, source_dir.clone(), tmp.path().join("out")).unwrap();
+    // The expectations were probed with Sphinx's dummy builder (C34).
+    builder.set_builder_kind(BuilderKind::Dummy);
     let stats = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -2687,6 +2691,113 @@ fn resolved_build(
         .map(|(docname, pformat)| (docname.clone(), pformat.as_str().unwrap().to_string()))
         .collect();
     (resolved, warnings)
+}
+
+/// Build one project (no incremental) as [`resolved_build`] does, under
+/// the builder kind `kind`, and return its normalized environment snapshot.
+fn snapshot_under(kind: BuilderKind, files: &[(&str, &str)]) -> serde_json::Value {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let source_dir = tmp.path().join("source");
+    std::fs::create_dir_all(&source_dir).unwrap();
+    for (docname, body) in files {
+        write(&source_dir, docname, body);
+    }
+    let source_dir = sphinx_ultra::utils::canonicalize_simplified(&source_dir).unwrap();
+    let mut builder = SphinxBuilder::new(
+        BuildConfig::default(),
+        source_dir.clone(),
+        tmp.path().join("out"),
+    )
+    .unwrap();
+    builder.set_builder_kind(kind);
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(builder.build())
+        .unwrap();
+    let root = source_dir.to_string_lossy().into_owned();
+    normalize_snapshot(&builder.snapshot_env(), &root)
+}
+
+/// The resolve pass and the general index take their URIs from the builder
+/// kind: Sphinx's `get_relative_uri` under `-b html`, `''` under `-b dummy`.
+#[test]
+fn the_resolve_pass_writes_the_builder_kinds_uris() {
+    let files = [
+        ("index", "Index\n=====\n\n.. toctree::\n\n   other\n   sub/deep\n\nSee :ref:`target` and :doc:`other`.\n\n.. index:: single: Alpha\n"),
+        ("other", ".. _target:\n\nOther\n=====\n\nBack to :doc:`index`.\n\n.. index:: single: Beta\n"),
+        ("sub/deep", "Deep\n====\n\nUp to :ref:`target`.\n\n.. index:: single: Gamma\n"),
+    ];
+    let expected: [(BuilderKind, &str, &[&str]); 6] = [
+        (
+            BuilderKind::Html,
+            "index",
+            &[
+                "<reference anchorname=\"\" internal=\"1\" refuri=\"other.html\">",
+                "<reference anchorname=\"\" internal=\"1\" refuri=\"sub/deep.html\">",
+                "<reference internal=\"1\" refuri=\"other.html#target\">",
+                "<reference internal=\"1\" refuri=\"other.html\">",
+            ],
+        ),
+        (
+            BuilderKind::Html,
+            "other",
+            &["<reference internal=\"1\" refuri=\"index.html\">"],
+        ),
+        (
+            BuilderKind::Html,
+            "sub/deep",
+            &["<reference internal=\"1\" refuri=\"../other.html#target\">"],
+        ),
+        (
+            BuilderKind::Dummy,
+            "index",
+            &[
+                "<reference anchorname=\"\" internal=\"1\" refuri=\"\">",
+                "<reference anchorname=\"\" internal=\"1\" refuri=\"\">",
+                "<reference internal=\"1\" refuri=\"#target\">",
+                "<reference internal=\"1\" refuri=\"\">",
+            ],
+        ),
+        (
+            BuilderKind::Dummy,
+            "other",
+            &["<reference internal=\"1\" refuri=\"\">"],
+        ),
+        (
+            BuilderKind::Dummy,
+            "sub/deep",
+            &["<reference internal=\"1\" refuri=\"#target\">"],
+        ),
+    ];
+    for kind in [BuilderKind::Html, BuilderKind::Dummy] {
+        let snapshot = snapshot_under(kind, &files);
+        for (_, docname, lines) in expected.iter().filter(|(of, _, _)| *of == kind) {
+            let pformat = snapshot["resolved_pformat"][*docname].as_str().unwrap();
+            let references: Vec<&str> = pformat
+                .lines()
+                .map(str::trim)
+                .filter(|line| line.starts_with("<reference "))
+                .collect();
+            assert_eq!(references, *lines, "{kind:?} {docname}:\n{pformat}");
+        }
+        let targets: Vec<&str> = snapshot["genindex"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|group| group["entries"][0]["targets"][0][1].as_str().unwrap())
+            .collect();
+        let genindex: [&str; 3] = match kind {
+            BuilderKind::Html => [
+                "index.html#index-0",
+                "other.html#index-0",
+                "sub/deep.html#index-0",
+            ],
+            BuilderKind::Dummy => ["#index-0"; 3],
+        };
+        assert_eq!(targets, genindex, "{kind:?} genindex");
+    }
 }
 
 fn py_build(files: &[(&str, &str)]) -> (BTreeMap<String, String>, Vec<String>) {

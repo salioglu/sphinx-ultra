@@ -251,6 +251,89 @@ impl Transform for TranslationProgressTotaliser {
     }
 }
 
+/// 100-033 `RefOnlyBulletListTransform`
+/// (`SP/sphinx/transforms/compact_bullet_list.py:21-84`), live only when
+/// `html_compact_lists` is false ([`ReadSettings::html_compact_lists`],
+/// `:64-65`): every bullet list, in document order, each of whose items
+/// holds, Invisible nodes aside, exactly one paragraph whose one child is a
+/// `pending_xref` (`RefOnlyListChecker`, `:21-51`), has each item's first
+/// child, Invisible or not, replaced by a new `compact_paragraph` holding
+/// that child's first child (`:79-84`). The new node takes no attribute of
+/// the one it replaces (`Element.replace`, unlike `replace_self`).
+///
+/// An item whose first child has no children (a `target`, an `index`, an
+/// empty comment) crashes Sphinx 9.1.0: `para[0]` raises `IndexError: list
+/// index out of range`, so the read stops there, at the item (decision 13).
+///
+/// The loop's `findall` is lazy in Sphinx and a snapshot here
+/// ([`TxTree::findall`]): the same lists, since a list the loop changes
+/// holds no other bullet list.
+///
+/// [`ReadSettings::html_compact_lists`]: crate::read::ReadSettings::html_compact_lists
+pub struct RefOnlyBulletListTransform;
+
+impl Transform for RefOnlyBulletListTransform {
+    fn apply(&self, cx: &mut TransformCx<'_>) {
+        if cx.settings.html_compact_lists {
+            return;
+        }
+        let root = cx.tree.root();
+        let lists = cx
+            .tree
+            .findall(root, |node| node.kind == kinds::BULLET_LIST);
+        for list in lists {
+            if !is_refonly_list(cx.tree, list) {
+                continue;
+            }
+            let items = cx.tree.node(list).children.clone();
+            for item in items {
+                let para = cx.tree.node(item).children[0];
+                let Some(&reference) = cx.tree.node(para).children.first() else {
+                    cx.crash(
+                        SphinxCrash::python(
+                            "IndexError",
+                            "list index out of range".to_string(),
+                            LogLocation::None,
+                        ),
+                        item,
+                    );
+                    return;
+                };
+                let compact = cx.tree.new_node(kinds::COMPACT_PARAGRAPH);
+                cx.tree.append(compact, reference);
+                cx.tree.node_mut(item).children[0] = compact;
+                cx.tree.node_mut(compact).parent = Some(item);
+            }
+        }
+    }
+}
+
+/// `RefOnlyListChecker` walked over the bullet list `list`
+/// (`SP/sphinx/transforms/compact_bullet_list.py:21-51`): every child is
+/// a `list_item` (any other node is `default_visit`'s `NodeFound`) whose
+/// children other than Invisible nodes are one `paragraph` holding one
+/// child, a `pending_xref`. The walk skips each item's children, so the
+/// items are all it reaches.
+fn is_refonly_list(tree: &TxTree, list: TxId) -> bool {
+    tree.node(list).children.iter().all(|&item| {
+        let item = tree.node(item);
+        if item.kind != kinds::LIST_ITEM {
+            return false;
+        }
+        let mut visible = item
+            .children
+            .iter()
+            .map(|&child| tree.node(child))
+            .filter(|child| !super::references::is_invisible(child.kind));
+        let (Some(para), None) = (visible.next(), visible.next()) else {
+            return false;
+        };
+        // `compact_paragraph` is a `paragraph` subclass (`SP/sphinx/addnodes.py`).
+        matches!(para.kind, kinds::PARAGRAPH | kinds::COMPACT_PARAGRAPH)
+            && matches!(para.children.as_slice(), [only] if tree.node(*only).kind == kinds::PENDING_XREF)
+    })
+}
+
 /// 210-022 `HandleCodeBlocks` (`SP/sphinx/transforms/__init__.py:178-197`):
 /// replaces every block quote whose children are all doctest blocks by
 /// those blocks (`node.replace_self(node.children)`), so that a doctest
@@ -2018,5 +2101,444 @@ mod tests {
             ),
             "{pformat}"
         );
+    }
+
+    /// `RefOnlyBulletListTransform` (100-033) under `html_compact_lists =
+    /// False`: a bullet list each of whose items holds, besides Invisible
+    /// nodes, one paragraph of one `pending_xref` has each item's first
+    /// child replaced by a `compact_paragraph` of that child's first child;
+    /// every other list, and every list under the default, is unchanged.
+    //
+    // oracle: `S5b/plan5b1/probes/oracle/refonly_edges.py` (its `SHAPES`
+    //   less `target_first` and `index_first`, which crash) and
+    //   `refonly_edges2.py` (`substitution_def_first`, and `all_refs` under
+    //   `html_compact_lists = True`), Sphinx 9.1.0's post-read pformat from
+    //   the list on, as `refonly_edges.out` and `refonly_edges2.out` print
+    //   it. `download_role` is compared on node kinds only: its `filename`
+    //   holds a hash of the probe's source directory.
+    #[test]
+    fn refonly_bullet_lists_get_compact_paragraphs() {
+        /// The pformat lines from the first list (or the note holding it)
+        /// on, as the probes print them.
+        fn from_the_list(pformat: &str) -> Vec<&str> {
+            let lines: Vec<&str> = pformat.lines().collect();
+            let start = lines
+                .iter()
+                .position(|line| {
+                    ["<bullet_list", "<enumerated_list", "<note"]
+                        .iter()
+                        .any(|tag| line.contains(tag))
+                })
+                .expect("a list");
+            lines[start..].to_vec()
+        }
+        /// `line` with its attributes dropped: the indentation and the
+        /// node kind of an element's line, a Text line as it is.
+        fn kind_only(line: &str) -> String {
+            let body = line.trim_start();
+            match body.strip_prefix('<') {
+                Some(tag) => {
+                    let indent = &line[..line.len() - body.len()];
+                    let kind = tag.split([' ', '>']).next().unwrap_or_default();
+                    format!("{indent}<{kind}>")
+                }
+                None => line.to_string(),
+            }
+        }
+        let rows: &[(&str, &str, bool, &[&str])] = &[
+            (
+                "all_refs",
+                "* :ref:`genindex`\n* :ref:`search`\n* :doc:`index`\n",
+                false,
+                &[
+                    "        <bullet_list bullet=\"*\">",
+                    "            <list_item>",
+                    "                <compact_paragraph>",
+                    "                    <pending_xref refdoc=\"index\" refdomain=\"std\" refexplicit=\"0\" reftarget=\"genindex\" reftype=\"ref\" refwarn=\"1\">",
+                    "                        <inline classes=\"xref std std-ref\">",
+                    "                            genindex",
+                    "            <list_item>",
+                    "                <compact_paragraph>",
+                    "                    <pending_xref refdoc=\"index\" refdomain=\"std\" refexplicit=\"0\" reftarget=\"search\" reftype=\"ref\" refwarn=\"1\">",
+                    "                        <inline classes=\"xref std std-ref\">",
+                    "                            search",
+                    "            <list_item>",
+                    "                <compact_paragraph>",
+                    "                    <pending_xref refdoc=\"index\" refdomain=\"std\" refexplicit=\"0\" reftarget=\"index\" reftype=\"doc\" refwarn=\"1\">",
+                    "                        <inline classes=\"xref std std-doc\">",
+                    "                            index",
+                ],
+            ),
+            (
+                "mixed",
+                "* :ref:`genindex`\n* plain\n",
+                false,
+                &[
+                    "        <bullet_list bullet=\"*\">",
+                    "            <list_item>",
+                    "                <paragraph>",
+                    "                    <pending_xref refdoc=\"index\" refdomain=\"std\" refexplicit=\"0\" reftarget=\"genindex\" reftype=\"ref\" refwarn=\"1\">",
+                    "                        <inline classes=\"xref std std-ref\">",
+                    "                            genindex",
+                    "            <list_item>",
+                    "                <paragraph>",
+                    "                    plain",
+                ],
+            ),
+            (
+                "ref_plus_text",
+                "* :ref:`genindex` and text\n* :ref:`search`\n",
+                false,
+                &[
+                    "        <bullet_list bullet=\"*\">",
+                    "            <list_item>",
+                    "                <paragraph>",
+                    "                    <pending_xref refdoc=\"index\" refdomain=\"std\" refexplicit=\"0\" reftarget=\"genindex\" reftype=\"ref\" refwarn=\"1\">",
+                    "                        <inline classes=\"xref std std-ref\">",
+                    "                            genindex",
+                    "                     and text",
+                    "            <list_item>",
+                    "                <paragraph>",
+                    "                    <pending_xref refdoc=\"index\" refdomain=\"std\" refexplicit=\"0\" reftarget=\"search\" reftype=\"ref\" refwarn=\"1\">",
+                    "                        <inline classes=\"xref std std-ref\">",
+                    "                            search",
+                ],
+            ),
+            (
+                "nested",
+                "* :ref:`genindex`\n\n  * :ref:`search`\n",
+                false,
+                &[
+                    "        <bullet_list bullet=\"*\">",
+                    "            <list_item>",
+                    "                <paragraph>",
+                    "                    <pending_xref refdoc=\"index\" refdomain=\"std\" refexplicit=\"0\" reftarget=\"genindex\" reftype=\"ref\" refwarn=\"1\">",
+                    "                        <inline classes=\"xref std std-ref\">",
+                    "                            genindex",
+                    "                <bullet_list bullet=\"*\">",
+                    "                    <list_item>",
+                    "                        <compact_paragraph>",
+                    "                            <pending_xref refdoc=\"index\" refdomain=\"std\" refexplicit=\"0\" reftarget=\"search\" reftype=\"ref\" refwarn=\"1\">",
+                    "                                <inline classes=\"xref std std-ref\">",
+                    "                                    search",
+                ],
+            ),
+            (
+                "nested_only_inner",
+                "* outer\n\n  * :ref:`search`\n  * :doc:`index`\n",
+                false,
+                &[
+                    "        <bullet_list bullet=\"*\">",
+                    "            <list_item>",
+                    "                <paragraph>",
+                    "                    outer",
+                    "                <bullet_list bullet=\"*\">",
+                    "                    <list_item>",
+                    "                        <compact_paragraph>",
+                    "                            <pending_xref refdoc=\"index\" refdomain=\"std\" refexplicit=\"0\" reftarget=\"search\" reftype=\"ref\" refwarn=\"1\">",
+                    "                                <inline classes=\"xref std std-ref\">",
+                    "                                    search",
+                    "                    <list_item>",
+                    "                        <compact_paragraph>",
+                    "                            <pending_xref refdoc=\"index\" refdomain=\"std\" refexplicit=\"0\" reftarget=\"index\" reftype=\"doc\" refwarn=\"1\">",
+                    "                                <inline classes=\"xref std std-doc\">",
+                    "                                    index",
+                ],
+            ),
+            (
+                "two_lists",
+                "* :ref:`genindex`\n\nText.\n\n- :doc:`index`\n",
+                false,
+                &[
+                    "        <bullet_list bullet=\"*\">",
+                    "            <list_item>",
+                    "                <compact_paragraph>",
+                    "                    <pending_xref refdoc=\"index\" refdomain=\"std\" refexplicit=\"0\" reftarget=\"genindex\" reftype=\"ref\" refwarn=\"1\">",
+                    "                        <inline classes=\"xref std std-ref\">",
+                    "                            genindex",
+                    "        <paragraph>",
+                    "            Text.",
+                    "        <bullet_list bullet=\"-\">",
+                    "            <list_item>",
+                    "                <compact_paragraph>",
+                    "                    <pending_xref refdoc=\"index\" refdomain=\"std\" refexplicit=\"0\" reftarget=\"index\" reftype=\"doc\" refwarn=\"1\">",
+                    "                        <inline classes=\"xref std std-doc\">",
+                    "                            index",
+                ],
+            ),
+            (
+                "enumerated",
+                "1. :ref:`genindex`\n2. :ref:`search`\n",
+                false,
+                &[
+                    "        <enumerated_list enumtype=\"arabic\" prefix=\"\" suffix=\".\">",
+                    "            <list_item>",
+                    "                <paragraph>",
+                    "                    <pending_xref refdoc=\"index\" refdomain=\"std\" refexplicit=\"0\" reftarget=\"genindex\" reftype=\"ref\" refwarn=\"1\">",
+                    "                        <inline classes=\"xref std std-ref\">",
+                    "                            genindex",
+                    "            <list_item>",
+                    "                <paragraph>",
+                    "                    <pending_xref refdoc=\"index\" refdomain=\"std\" refexplicit=\"0\" reftarget=\"search\" reftype=\"ref\" refwarn=\"1\">",
+                    "                        <inline classes=\"xref std std-ref\">",
+                    "                            search",
+                ],
+            ),
+            (
+                "external_ref",
+                "* `Python <https://python.org>`_\n* :ref:`search`\n",
+                false,
+                &[
+                    "        <bullet_list bullet=\"*\">",
+                    "            <list_item>",
+                    "                <paragraph>",
+                    "                    <reference name=\"Python\" refuri=\"https://python.org\">",
+                    "                        Python",
+                    "                    <target ids=\"python\" names=\"python\" refuri=\"https://python.org\">",
+                    "            <list_item>",
+                    "                <paragraph>",
+                    "                    <pending_xref refdoc=\"index\" refdomain=\"std\" refexplicit=\"0\" reftarget=\"search\" reftype=\"ref\" refwarn=\"1\">",
+                    "                        <inline classes=\"xref std std-ref\">",
+                    "                            search",
+                ],
+            ),
+            (
+                "any_role",
+                "* :any:`index`\n* :py:func:`f`\n",
+                false,
+                &[
+                    "        <bullet_list bullet=\"*\">",
+                    "            <list_item>",
+                    "                <compact_paragraph>",
+                    "                    <pending_xref refdoc=\"index\" refdomain=\"\" refexplicit=\"0\" reftarget=\"index\" reftype=\"any\" refwarn=\"1\">",
+                    "                        <literal classes=\"xref any\">",
+                    "                            index",
+                    "            <list_item>",
+                    "                <compact_paragraph>",
+                    "                    <pending_xref py:class=\"True\" py:module=\"True\" refdoc=\"index\" refdomain=\"py\" refexplicit=\"0\" reftarget=\"f\" reftype=\"func\" refwarn=\"0\">",
+                    "                        <literal classes=\"xref py py-func\">",
+                    "                            f()",
+                ],
+            ),
+            (
+                "comment_first",
+                "* .. a comment\n\n  :ref:`genindex`\n",
+                false,
+                &[
+                    "        <bullet_list bullet=\"*\">",
+                    "            <list_item>",
+                    "                <compact_paragraph>",
+                    "                    a comment",
+                    "                <paragraph>",
+                    "                    <pending_xref refdoc=\"index\" refdomain=\"std\" refexplicit=\"0\" reftarget=\"genindex\" reftype=\"ref\" refwarn=\"1\">",
+                    "                        <inline classes=\"xref std std-ref\">",
+                    "                            genindex",
+                ],
+            ),
+            (
+                "comment_last",
+                "* :ref:`genindex`\n\n  .. a comment\n",
+                false,
+                &[
+                    "        <bullet_list bullet=\"*\">",
+                    "            <list_item>",
+                    "                <compact_paragraph>",
+                    "                    <pending_xref refdoc=\"index\" refdomain=\"std\" refexplicit=\"0\" reftarget=\"genindex\" reftype=\"ref\" refwarn=\"1\">",
+                    "                        <inline classes=\"xref std std-ref\">",
+                    "                            genindex",
+                    "                <comment xml:space=\"preserve\">",
+                    "                    a comment",
+                ],
+            ),
+            (
+                "empty_item",
+                "* :ref:`genindex`\n*\n",
+                false,
+                &[
+                    "        <bullet_list bullet=\"*\">",
+                    "            <list_item>",
+                    "                <paragraph>",
+                    "                    <pending_xref refdoc=\"index\" refdomain=\"std\" refexplicit=\"0\" reftarget=\"genindex\" reftype=\"ref\" refwarn=\"1\">",
+                    "                        <inline classes=\"xref std std-ref\">",
+                    "                            genindex",
+                    "            <list_item>",
+                ],
+            ),
+            (
+                "download_role",
+                "* :download:`conf.py`\n",
+                false,
+                &[
+                    "        <bullet_list bullet=\"*\">",
+                    "            <list_item>",
+                    "                <paragraph>",
+                    "                    <download_reference filename=\"fb0d0d7ff27f33697ba3b787ec894677/conf.py\" refdoc=\"index\" refdomain=\"\" refexplicit=\"0\" reftarget=\"conf.py\" reftype=\"download\" refwarn=\"0\">",
+                    "                        <literal classes=\"xref download\">",
+                    "                            conf.py",
+                ],
+            ),
+            (
+                "in_note",
+                ".. note::\n\n   * :ref:`genindex`\n   * :ref:`search`\n",
+                false,
+                &[
+                    "        <note>",
+                    "            <bullet_list bullet=\"*\">",
+                    "                <list_item>",
+                    "                    <compact_paragraph>",
+                    "                        <pending_xref refdoc=\"index\" refdomain=\"std\" refexplicit=\"0\" reftarget=\"genindex\" reftype=\"ref\" refwarn=\"1\">",
+                    "                            <inline classes=\"xref std std-ref\">",
+                    "                                genindex",
+                    "                <list_item>",
+                    "                    <compact_paragraph>",
+                    "                        <pending_xref refdoc=\"index\" refdomain=\"std\" refexplicit=\"0\" reftarget=\"search\" reftype=\"ref\" refwarn=\"1\">",
+                    "                            <inline classes=\"xref std std-ref\">",
+                    "                                search",
+                ],
+            ),
+            (
+                "substitution_def_first",
+                "* .. |s| replace:: text\n\n  :ref:`genindex`\n",
+                false,
+                &[
+                    "        <bullet_list bullet=\"*\">",
+                    "            <list_item>",
+                    "                <compact_paragraph>",
+                    "                    text",
+                    "                <paragraph>",
+                    "                    <pending_xref refdoc=\"index\" refdomain=\"std\" refexplicit=\"0\" reftarget=\"genindex\" reftype=\"ref\" refwarn=\"1\">",
+                    "                        <inline classes=\"xref std std-ref\">",
+                    "                            genindex",
+                ],
+            ),
+            (
+                "all_refs",
+                "* :ref:`genindex`\n* :ref:`search`\n* :doc:`index`\n",
+                true,
+                &[
+                    "        <bullet_list bullet=\"*\">",
+                    "            <list_item>",
+                    "                <paragraph>",
+                    "                    <pending_xref refdoc=\"index\" refdomain=\"std\" refexplicit=\"0\" reftarget=\"genindex\" reftype=\"ref\" refwarn=\"1\">",
+                    "                        <inline classes=\"xref std std-ref\">",
+                    "                            genindex",
+                    "            <list_item>",
+                    "                <paragraph>",
+                    "                    <pending_xref refdoc=\"index\" refdomain=\"std\" refexplicit=\"0\" reftarget=\"search\" reftype=\"ref\" refwarn=\"1\">",
+                    "                        <inline classes=\"xref std std-ref\">",
+                    "                            search",
+                    "            <list_item>",
+                    "                <paragraph>",
+                    "                    <pending_xref refdoc=\"index\" refdomain=\"std\" refexplicit=\"0\" reftarget=\"index\" reftype=\"doc\" refwarn=\"1\">",
+                    "                        <inline classes=\"xref std std-doc\">",
+                    "                            index",
+                ],
+            ),
+        ];
+        assert_eq!(rows.len(), 16);
+        for &(name, text, compact, expected) in rows {
+            let settings = ReadSettings {
+                html_compact_lists: compact,
+                ..ReadSettings::sphinx_defaults()
+            };
+            let rst = format!("Title\n=====\n\n{text}");
+            let pformat = crate::read::read_standalone(&rst, &index_rst(), &settings)
+                .outcome
+                .doctree()
+                .root
+                .pformat();
+            let ours = from_the_list(&pformat);
+            if name == "download_role" {
+                assert!(!pformat.contains("compact_paragraph"), "{pformat}");
+                assert_eq!(
+                    ours.iter().map(|line| kind_only(line)).collect::<Vec<_>>(),
+                    expected
+                        .iter()
+                        .map(|line| kind_only(line))
+                        .collect::<Vec<_>>(),
+                    "{name}"
+                );
+            } else {
+                assert_eq!(ours, expected, "{name} (html_compact_lists = {compact})");
+            }
+        }
+    }
+
+    /// Sphinx's check is `isinstance(node, nodes.paragraph)`, and `compact_paragraph` is a
+    /// `paragraph` subclass; no parse output reaches it at this priority, so the tree is hand-built.
+    #[test]
+    fn a_list_item_holding_a_compact_paragraph_of_one_reference_is_refs_only() {
+        let mut tree = TxTree::from_parse(
+            Doctree {
+                root: Node::elem(kinds::BULLET_LIST, Span::ZERO),
+                sources: Vec::new(),
+            },
+            &mut DocumentState::default(),
+        );
+        let list = tree.root();
+        let item = tree.new_node(kinds::LIST_ITEM);
+        let compact = tree.new_node(kinds::COMPACT_PARAGRAPH);
+        let xref = tree.new_node(kinds::PENDING_XREF);
+        tree.append(list, item);
+        tree.append(item, compact);
+        tree.append(compact, xref);
+        assert!(is_refonly_list(&tree, list));
+
+        let text = tree.new_text(" and more");
+        tree.append(compact, text);
+        assert!(!is_refonly_list(&tree, list));
+    }
+
+    /// Under `html_compact_lists = False`, an item of a refs-only list
+    /// whose first child has no children (a `target`, an `index`, an empty
+    /// comment) crashes Sphinx 9.1.0: `para[0]` raises `IndexError: list
+    /// index out of range` (`compact_bullet_list.py:81`), and the read
+    /// stops there, at the item's line (docutils gives a `list_item` its
+    /// bullet's line). Under the default the transform returns first.
+    //
+    // oracle: `S5b/plan5b1/probes/oracle/refonly_edges.py` (`target_first`,
+    //   `index_first`: exit 2, `IndexError: list index out of range`) and
+    //   `refonly_edges2.py` (`empty_comment_first`, `second_item_crashes`:
+    //   the same; exit 0 under `html_compact_lists = True`; the item lines
+    //   of its last section), as `refonly_edges.out` and
+    //   `refonly_edges2.out` print them.
+    #[test]
+    fn a_refonly_item_whose_first_child_is_empty_crashes() {
+        let crash = |text: &str, compact: bool| {
+            let rst = format!("Title\n=====\n\n{text}");
+            let parsed = crate::rst::parse_rst_full(&rst, &index_rst());
+            let settings = ReadSettings {
+                html_compact_lists: compact,
+                ..ReadSettings::sphinx_defaults()
+            };
+            let read = read_transforms_with(
+                parsed,
+                &settings,
+                "index",
+                Path::new("<SRCDIR>"),
+                &TransformId::transform,
+            );
+            read.state()
+                .crash
+                .as_ref()
+                .map(|crash| (crash.to_string(), crash.rendered_location.clone()))
+        };
+        let rows = [
+            ("* .. _tgt:\n\n  :ref:`genindex`\n", 4),
+            ("* .. index:: single: x\n\n  :ref:`genindex`\n", 4),
+            ("* ..\n\n  :ref:`genindex`\n", 4),
+            ("* :ref:`search`\n* .. _tgt:\n\n  :ref:`genindex`\n", 5),
+        ];
+        for (text, line) in rows {
+            assert_eq!(
+                crash(text, false),
+                Some((
+                    "IndexError: list index out of range".to_string(),
+                    Some(format!("<SRCDIR>/index.rst:{line}"))
+                )),
+                "{text:?}"
+            );
+            assert_eq!(crash(text, true), None, "{text:?}");
+        }
     }
 }

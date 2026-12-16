@@ -1,0 +1,15 @@
+<SRCDIR>/index.rst:4: ERROR: Error in "target-notes" directive:
+no content permitted.
+
+.. target-notes:: arg [docutils]
+<SRCDIR>/index.rst:6: ERROR: Error in "target-notes" directive:
+unknown option: "name".
+
+.. target-notes::
+   :name: x [docutils]
+<SRCDIR>/index.rst:9: ERROR: Error in "target-notes" directive:
+no content permitted.
+
+.. target-notes::
+
+   content [docutils]

@@ -23,6 +23,7 @@ use crate::env::toctree::ConsistencyLevel;
 use crate::env::BuildEnvironment;
 use crate::error::{BuildErrorReport, BuildWarning, ErrorType, WarningType};
 use crate::extensions::{ExtensionLoader, SphinxApp};
+use crate::html::uri::UriPolicy;
 use crate::intersphinx::{self, HttpConfig, Intersphinx, LoadRequest, UreqFetcher};
 use crate::inventory::InventoryFile;
 use crate::matching;
@@ -137,10 +138,10 @@ fn path_stabilize(path: &Path) -> String {
         .collect()
 }
 
-/// The Sphinx builder a build's resolve pass stands for. In wave 5a it
-/// only picks the tags `.. only::` is evaluated against ([`Self::tags`],
-/// decision 12): every resolve pass gives the dummy builder's `''` URIs,
-/// until 5b adds `DirHtml` and the URI policy.
+/// The Sphinx builder a build's resolve pass stands for. It picks the
+/// tags `.. only::` is evaluated against ([`Self::tags`], decision 12) and
+/// the URIs the resolve pass writes: `<quoted docname>.html` for `Html`,
+/// `''` for `Dummy`. `DirHtml` is wave 5c's.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum BuilderKind {
     /// `-b html`, `StandaloneHTMLBuilder`: the CLI's builder.
@@ -1267,9 +1268,6 @@ impl SphinxBuilder {
 
         // Generate cross-references and indices
         self.generate_indices(&processed_docs).await?;
-
-        // Copy static assets
-        self.copy_static_assets().await?;
 
         // Generate sitemap and search index
         self.generate_search_index().await?;
@@ -2414,11 +2412,11 @@ impl SphinxBuilder {
     /// (see `tools/gen_env_fixture.py`), which is why this runs last and
     /// unconditionally rather than from the writer.
     fn genindex_phase(&self, env: &BuildEnvironment, sources: &HashMap<&str, &Path>) {
-        // The oracle's dummy builder answers `get_relative_uri('genindex',
-        // docname)` with `''` for every document, making each target a bare
-        // `#<target_id>` — the same honest answer [`Self::xref_phase`] gives
-        // until the HTML writer supplies its own uri scheme.
-        let rel_uri = |_docname: &str| Some(String::new());
+        // `get_relative_uri('genindex', docname)` follows the builder kind:
+        // `<docname>.html` relative to `genindex.html` under `Html`, and
+        // `''` under `Dummy`, which makes each target a bare `#<target_id>`.
+        let uris = UriPolicy::new(self.builder_kind);
+        let rel_uri = |docname: &str| Some(uris.relative_uri("genindex", docname));
         let mut messages = Vec::new();
         let groups = env_genindex::create_index(env, &rel_uri, &mut messages);
         // Sphinx assembles the index while finishing the build
@@ -2480,11 +2478,10 @@ impl SphinxBuilder {
                 None => self.load_doctree(docname).map(Cow::Owned),
             }
         };
-        // The oracle builds with sphinx's dummy builder, whose
-        // `get_target_uri` is `''`; nothing consumes a resolved doctree's
-        // URIs yet (the write phase renders from `Document.html`), so this
-        // is the one honest answer until the HTML writer supplies its own.
-        let relative_uri = |_from: &str, _to: &str| String::new();
+        // `get_relative_uri(from, to)` follows the builder kind: Sphinx's
+        // html URIs under `Html`, the dummy builder's `''` under `Dummy`.
+        let uris = UriPolicy::new(self.builder_kind);
+        let relative_uri = |from: &str, to: &str| uris.relative_uri(from, to);
         let resolver = env_resolve::Resolver {
             env,
             numfig: self.config.numfig,
@@ -2814,105 +2811,21 @@ impl SphinxBuilder {
     async fn generate_indices(&self, _documents: &[Document]) -> Result<()> {
         info!("Generating indices and cross-references");
 
-        // The same `get_objects()` rows the search index lists, through the
-        // same writer the direct `HTMLBuilder` uses.
+        // The same `get_objects()` rows the search index lists, written by
+        // `InventoryFile::dump`.
         let domains = env::objects::domain_objects(&self.env);
         InventoryFile::dump(
             self.output_dir.join("objects.inv"),
             &self.config.project,
             self.config.version.as_deref().unwrap_or(""),
             &domains,
-            // `StandaloneHTMLBuilder.get_target_uri`: `quote(docname) + link_suffix`.
-            |docname| format!("{}.html", utils::quote_url_path(docname)),
+            // `get_target_uri(docname)` under the builder kind.
+            {
+                let uris = UriPolicy::new(self.builder_kind);
+                move |docname: &str| uris.target_uri(docname)
+            },
         )
         .await
-    }
-
-    async fn copy_static_assets(&self) -> Result<()> {
-        info!("Copying static assets");
-
-        // Create _static directory
-        let static_output_dir = self.output_dir.join("_static");
-        tokio::fs::create_dir_all(&static_output_dir).await?;
-
-        // Copy built-in static assets - use relative path from binary location
-        let exe_dir = std::env::current_exe()?
-            .parent()
-            .ok_or_else(|| anyhow::anyhow!("Could not determine executable directory"))?
-            .to_path_buf();
-
-        // Try multiple possible locations for static assets
-        let possible_static_dirs = [
-            exe_dir.join("../static"),                      // Release build
-            exe_dir.join("../../static"),                   // Debug build
-            exe_dir.join("../../../static"),                // Deep build
-            Path::new("rust-builder/static").to_path_buf(), // Local development
-        ];
-
-        let mut static_assets_copied = false;
-        for builtin_static_dir in &possible_static_dirs {
-            if builtin_static_dir.exists() {
-                debug!("Found static assets at: {:?}", builtin_static_dir);
-                for entry in std::fs::read_dir(builtin_static_dir)? {
-                    let entry = entry?;
-                    let file_path = entry.path();
-                    if file_path.is_file() {
-                        let file_name = file_path.file_name().unwrap();
-                        let dest_path = static_output_dir.join(file_name);
-                        tokio::fs::copy(&file_path, &dest_path).await?;
-                        debug!("Copied static asset: {:?}", file_name);
-                    }
-                }
-                static_assets_copied = true;
-                break;
-            }
-        }
-
-        if !static_assets_copied {
-            debug!("No built-in static assets found, creating basic ones");
-            // Create minimal CSS files if not found
-            self.create_default_static_assets(&static_output_dir)
-                .await?;
-        }
-
-        // Copy project-specific static assets
-        let static_dirs = [
-            self.source_dir.join("_static"),
-            self.source_dir.join("_templates"),
-        ];
-
-        for static_dir in &static_dirs {
-            if static_dir.exists() {
-                let dest = self.output_dir.join(static_dir.file_name().unwrap());
-                utils::copy_dir_recursive(static_dir, &dest).await?;
-                debug!("Copied static directory: {:?}", static_dir);
-            }
-        }
-
-        Ok(())
-    }
-
-    async fn create_default_static_assets(&self, static_dir: &Path) -> Result<()> {
-        // Create basic pygments.css
-        let pygments_css = include_str!("../static/pygments.css");
-        tokio::fs::write(static_dir.join("pygments.css"), pygments_css).await?;
-
-        // Create basic theme.css
-        let theme_css = include_str!("../static/theme.css");
-        tokio::fs::write(static_dir.join("theme.css"), theme_css).await?;
-
-        // Create basic JavaScript files
-        let jquery_js = include_str!("../static/jquery.js");
-        tokio::fs::write(static_dir.join("jquery.js"), jquery_js).await?;
-
-        let doctools_js = include_str!("../static/doctools.js");
-        tokio::fs::write(static_dir.join("doctools.js"), doctools_js).await?;
-
-        let sphinx_highlight_js = include_str!("../static/sphinx_highlight.js");
-        tokio::fs::write(static_dir.join("sphinx_highlight.js"), sphinx_highlight_js).await?;
-
-        debug!("Created default static assets");
-        Ok(())
     }
 
     /// `doc2path(docname)` for a docname the project has no file for:

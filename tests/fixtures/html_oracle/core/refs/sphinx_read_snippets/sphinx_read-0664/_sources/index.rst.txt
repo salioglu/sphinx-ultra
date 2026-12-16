@@ -1,0 +1,5 @@
+.. tabularcolumns:: |l|L|
+
++---+
+| a |
++---+

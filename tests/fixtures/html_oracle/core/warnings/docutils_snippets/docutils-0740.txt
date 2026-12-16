@@ -1,0 +1,6 @@
+<SRCDIR>/index.rst:1: ERROR: Error in "contents" directive:
+invalid option value: (option: "backlinks"; value: 'bogus')
+"bogus" unknown; choose from "top", "entry", or "none".
+
+.. contents::
+   :backlinks: bogus [docutils]

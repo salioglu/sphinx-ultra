@@ -1447,6 +1447,10 @@ PROFILE_VERSIONS = {
     "local_needs": ("9.1.0", "0.21.2"),
 }
 
+# Every reference build runs with this value exported, so the copyright year,
+# |today| and last_updated never depend on the day the oracle was generated.
+SOURCE_DATE_EPOCH = "1700000000"
+
 
 def profile_record(repo_root: Path, profile: str) -> ProfileRecord:
     if profile not in PROFILE_VERSIONS:
@@ -1471,6 +1475,7 @@ def profile_record(repo_root: Path, profile: str) -> ProfileRecord:
             "search.split=<SRCDIR>",
             "buildinfo.site_packages=<SITE_PACKAGES>",
             "schema_violations.json.timings=0",
+            f"source_date_epoch={SOURCE_DATE_EPOCH}",
         ]
         + (["needs_reproducible_json=1"] if profile == "local_needs" else []),
     }
@@ -1543,6 +1548,7 @@ def _run_reference_case(
         materialize_case(case, source_root)
         environment = os.environ.copy()
         environment["PYTHONNOUSERSITE"] = "1"
+        environment["SOURCE_DATE_EPOCH"] = SOURCE_DATE_EPOCH
 
         def run_builder(builder: str, name: str) -> dict[str, Any]:
             output_root = case_root / name / "output"

@@ -1,0 +1,2 @@
+.. std:productionlist::
+   a: b

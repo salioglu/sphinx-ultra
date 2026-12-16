@@ -44,7 +44,7 @@ use crate::utils::{py_isspace, py_repr_str};
 /// `isinstance(node, nodes.Invisible)`: docutils' `comment`,
 /// `substitution_definition`, `target` and `pending`, and Sphinx's `index`
 /// (`SP/sphinx/addnodes.py:428`).
-fn is_invisible(kind: &str) -> bool {
+pub(super) fn is_invisible(kind: &str) -> bool {
     matches!(
         kind,
         kinds::COMMENT | "substitution_definition" | kinds::TARGET | "pending" | "index"

@@ -1,0 +1,6 @@
+<SRCDIR>/index.rst:4: ERROR: Error with CSV data in "csv-table" directive:
+',' expected after '"'
+
+.. csv-table:: Tbl
+
+   "a"b, c [docutils]

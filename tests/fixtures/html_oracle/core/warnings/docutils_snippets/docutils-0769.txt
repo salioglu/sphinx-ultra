@@ -1,0 +1,11 @@
+<SRCDIR>/index.rst:4: ERROR: "role" directive requires arguments on the first line. [docutils]
+<SRCDIR>/index.rst:6: ERROR: "role" directive arguments not valid role names: "bad name". [docutils]
+<SRCDIR>/index.rst:8: ERROR: Unknown interpreted text role "nonexistent".
+
+.. role:: x(nonexistent) [docutils]
+<SRCDIR>/index.rst:12: ERROR: Unknown interpreted text role "nonexistent".
+
+.. default-role:: nonexistent [docutils]
+<SRCDIR>/index.rst:14: ERROR: No format (Writer name) is associated with this role: "y".
+The "raw" role cannot be used directly.
+Instead, use the "role" directive to create a new role with an associated format. [docutils]

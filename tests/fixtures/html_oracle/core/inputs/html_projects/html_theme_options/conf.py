@@ -1,0 +1,38 @@
+project = 'Theme Options'
+copyright = ('2019, First Author', '2020-2021, Second Author')
+html_static_path = ['_static']
+html_theme_options = {
+    'description': 'A <b>short</b> blurb.',
+    'logo': 'logo.png',
+    'logo_name': 'true',
+    'touch_icon': 'touch.png',
+    'canonical_url': 'https://docs.example.org/options/',
+    'github_user': 'example',
+    'github_repo': 'options',
+    'github_button': True,
+    'github_type': 'star',
+    'github_count': 'false',
+    'github_banner': 'true',
+    'travis_button': 'true',
+    'codecov_button': 'example/other',
+    'badge_branch': 'main',
+    'extra_nav_links': {
+        'Zulu home': 'https://example.org/zulu',
+        'Alpha notes': 'https://example.org/alpha?x=1&y=2',
+    },
+    'show_relbars': True,
+    'show_related': 'true',
+    'fixed_sidebar': 'true',
+    'analytics_id': 'UA-0000000-0',
+    'donate_url': 'https://example.org/donate',
+    'opencollective': 'example',
+    'tidelift_url': 'https://example.org/tidelift',
+    'show_powered_by': 'false',
+    'sidebar_collapse': False,
+    'sidebar_includehidden': False,
+    'page_width': '1000px',
+    'sidebar_width': '260px',
+    'code_highlight_bg': '#ffd',
+    'font_size': 16,
+    'no_such_option': 'x',
+}

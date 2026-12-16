@@ -1,0 +1,2 @@
+<rst_prologue>:1: ERROR: Content block expected for the "note" directive; none found. [docutils]
+<rst_prologue>:2: WARNING: Explicit markup ends without a blank line; unexpected unindent. [docutils]

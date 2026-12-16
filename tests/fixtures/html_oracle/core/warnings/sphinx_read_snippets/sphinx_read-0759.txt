@@ -1,0 +1,28 @@
+<SRCDIR>/index.rst:3: WARNING: Unparseable C++ cross-reference: '@1x::@_y z@@q @'
+Error in cross-reference.
+If shorthand ref:
+  Invalid C++ declaration: Expected end of definition. [error at 9]
+    @1x::@_y z@@q @
+    ---------^
+If full function ref:
+  Error when parsing function declaration.
+  If the function has no return type:
+    Error in declarator or parameters-and-qualifiers
+    Invalid C++ declaration: Expecting "(" in parameters-and-qualifiers. [error at 9]
+      @1x::@_y z@@q @
+      ---------^
+  If the function has a return type:
+    Error in declarator or parameters-and-qualifiers
+    If pointer to member declarator:
+      Invalid C++ declaration: Expected '::' in pointer to member (function). [error at 10]
+        @1x::@_y z@@q @
+        ----------^
+    If declarator-id:
+      Invalid C++ declaration: Expecting "(" in parameters-and-qualifiers. [error at 10]
+        @1x::@_y z@@q @
+        ----------^
+
+<SRCDIR>/index.rst:7: WARNING: Unparseable C cross-reference: '@aé @b-c'
+Invalid C declaration: Expected identifier in nested name. [error at 0]
+  @aé @b-c
+  ^

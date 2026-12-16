@@ -1,0 +1,1 @@
+WARNING: page notes/extra matches two patterns in html_sidebars: '**' and 'notes/*'

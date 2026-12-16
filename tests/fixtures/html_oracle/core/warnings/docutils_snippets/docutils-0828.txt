@@ -1,0 +1,10 @@
+<SRCDIR>/index.rst:1: ERROR: Error in "replace" directive: may contain a single paragraph only. [docutils]
+<SRCDIR>/index.rst:1: WARNING: Substitution definition "x" empty or invalid.
+
+.. |x| replace::
+
+   .. topic:: T
+      :name: tn
+
+      Body. [docutils]
+<SRCDIR>/index.rst:8: WARNING: Duplicate explicit target name: "tn". [docutils]

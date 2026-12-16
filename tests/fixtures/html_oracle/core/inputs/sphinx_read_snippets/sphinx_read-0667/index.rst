@@ -1,0 +1,1 @@
+.. centered:: Centered *text* here

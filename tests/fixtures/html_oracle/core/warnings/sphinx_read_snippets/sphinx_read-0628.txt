@@ -1,0 +1,1 @@
+<SRCDIR>/index.rst:6: ERROR: The "contents" directive may not be used within topics or body elements. [docutils]

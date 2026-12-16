@@ -1,0 +1,3 @@
+<SRCDIR>/index.rst:6: ERROR: Error parsing meta tag attribute "b'": missing "=".
+
+:name='a b' x="q": v [docutils]

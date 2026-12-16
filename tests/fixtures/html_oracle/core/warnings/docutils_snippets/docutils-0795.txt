@@ -1,0 +1,6 @@
+<SRCDIR>/index.rst:1: ERROR: Error in "sectnum" directive:
+invalid option value: (option: "start"; value: '1.5')
+invalid literal for int() with base 10: '1.5'.
+
+.. sectnum::
+   :start: 1.5 [docutils]

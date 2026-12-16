@@ -1,0 +1,2 @@
+<SRCDIR>/index.rst:1: ERROR: Interpreted text role "I" not implemented. [docutils]
+<SRCDIR>/index.rst:3: ERROR: Interpreted text role "i" not implemented. [docutils]

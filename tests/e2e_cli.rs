@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use flate2::read::ZlibDecoder;
-use sphinx_ultra::{BuildConfig, HTMLBuilder, InventoryFile, SearchIndex};
+use sphinx_ultra::InventoryFile;
 
 fn bin() -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_sphinx-ultra"));
@@ -403,45 +403,31 @@ fn written_inventories_load_for_all_html_fixtures() {
     }
 }
 
+/// The M1 stack is gone: no placeholder theme file, no copy of a project's
+/// `_templates`, and no copy of `_static` when `html_static_path` is unset.
 #[test]
-fn direct_html_builder_writes_search_and_inventory_artifacts() {
-    let root = tempfile::tempdir().unwrap();
-    let mut builder = HTMLBuilder::new(
-        BuildConfig::default(),
-        root.path().join("src"),
-        root.path().join("out"),
-    )
-    .unwrap();
-    let mut index = SearchIndex::new("en".to_string());
-    index
-        .add_document(
-            "index".to_string(),
-            "index.rst".to_string(),
-            "Welcome".to_string(),
-            "Body",
-        )
-        .unwrap();
-    index
-        .add_object(
-            "Thing".to_string(),
-            "index",
-            Some("thing".to_string()),
-            "py:function",
-            Some("Thing".to_string()),
-        )
-        .unwrap();
-
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    runtime.block_on(builder.init()).unwrap();
-    runtime.block_on(builder.dump_search_index(&index)).unwrap();
-    runtime
-        .block_on(builder.dump_object_inventory(&index))
-        .unwrap();
-    let value = search_value(&root.path().join("out"));
-    assert_eq!(value["objtypes"]["0"], "py:function");
-    let bytes = std::fs::read(root.path().join("out").join("objects.inv")).unwrap();
-    let inventory = InventoryFile::loads(&bytes, "").unwrap();
-    assert!(inventory.contains("py:function", "Thing"));
+fn a_build_writes_no_m1_static_file_and_no_templates_copy() {
+    let src = temp_source(
+        "t3-no-m1-static",
+        &[
+            ("conf.py", "project = 'p'\n"),
+            ("index.rst", "Title\n=====\n\nText.\n"),
+            ("_templates/layout.html", "{% extends \"!layout.html\" %}\n"),
+            ("_static/app.css", "body { margin: 0 }\n"),
+        ],
+    );
+    let out = out_dir("t3-no-m1-static");
+    let (result, written) = warning_stream(&src, &out, &[]);
+    assert!(result.status.success(), "stderr: {}", stderr_of(&result));
+    assert_eq!(written, "");
+    assert!(out.join("index.html").is_file());
+    assert!(
+        !out.join("_templates").exists(),
+        "Sphinx copies no template directory"
+    );
+    for name in ["jquery.js", "theme.css", "app.css"] {
+        assert!(!out.join("_static").join(name).exists(), "_static/{name}");
+    }
 }
 
 #[test]
@@ -6742,6 +6728,46 @@ WARNING: logo file 'missing.png' does not exist
             "-j {jobs}"
         );
     }
+}
+
+/// Decision 13, C8 row 21: under `html_compact_lists = False`, a bullet
+/// list of single references whose item opens with a node that has no
+/// children (here a `target`) crashes Sphinx 9.1.0 in
+/// `RefOnlyBulletListTransform` (100-033): `para[0]` raises `IndexError:
+/// list index out of range` (`SP/sphinx/transforms/compact_bullet_list.py:81`).
+/// The report comes at row 100-033 of the document's read, after the
+/// parse's records (none here) and before any later transform's, at the
+/// item's line. Under the default the transform returns at once and the
+/// same project builds cleanly. Probed on Sphinx 9.1.0 (exit 2, nothing
+/// printed before the crash; exit 0 and an empty stream without the line):
+/// `S5b/t1d/e2e_crash.out`, `S5b/t1d/e2e_default.out`.
+#[test]
+fn a_refonly_list_item_that_opens_with_an_empty_node_crashes_as_sphinx_does() {
+    let index = (
+        "index.rst",
+        "Title\n=====\n\n* .. _tgt:\n\n  :ref:`genindex`\n",
+    );
+    assert_eq!(
+        crash_stream(
+            "5b-t1d-refonly-empty-first-child",
+            &[
+                ("conf.py", "project = 'Temp'\nhtml_compact_lists = False\n"),
+                index,
+            ],
+            &[],
+            &[],
+        ),
+        crash_report(
+            None,
+            "IndexError: list index out of range",
+            Some("<SRCDIR>/index.rst:4")
+        )
+    );
+    let test = "5b-t1d-refonly-empty-first-child-default";
+    let src = temp_source(test, &[("conf.py", "project = 'Temp'\n"), index]);
+    let (result, written) = warning_stream(&src, &out_dir(test), &[]);
+    assert!(result.status.success(), "stderr: {}", stderr_of(&result));
+    assert_eq!(written, "");
 }
 
 /// The project of [`a_crash_prints_the_parse_time_duplicates_before_it`]:

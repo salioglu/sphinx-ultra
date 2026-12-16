@@ -1,0 +1,8 @@
+.. header::
+
+.. footer::
+
+Title
+=====
+
+Body.

@@ -1,0 +1,1 @@
+<SRCDIR>/index.rst:5: WARNING: 'a' reference target not found: y [ref.a]

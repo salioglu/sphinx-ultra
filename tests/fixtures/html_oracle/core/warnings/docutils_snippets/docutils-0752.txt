@@ -1,0 +1,13 @@
+<SRCDIR>/index.rst:4: ERROR: Content block expected for the "meta" directive; none found. [docutils]
+<SRCDIR>/index.rst:5: ERROR: Error parsing meta tag attribute "bad": missing "=".
+
+:description bad: x [docutils]
+<SRCDIR>/index.rst:12: ERROR: Invalid meta directive.
+
+.. meta::
+   not a field [docutils]
+<SRCDIR>/index.rst:15: ERROR: Invalid meta directive.
+
+.. meta::
+   :ok: fine
+   trailing paragraph [docutils]

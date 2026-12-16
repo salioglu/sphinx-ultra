@@ -1,0 +1,10 @@
+<SRCDIR>/index.rst:1: ERROR: Error in "productionlist" directive:
+1 argument(s) required, 0 supplied.
+
+.. productionlist:: [docutils]
+<SRCDIR>/index.rst:3: ERROR: Error in "productionlist" directive:
+no content permitted.
+
+.. productionlist:: a: b
+
+   content [docutils]

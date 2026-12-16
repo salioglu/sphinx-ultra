@@ -1,0 +1,5 @@
+WARNING: unknown role name: foo:ref
+WARNING: unknown role name: foo:doc
+<SRCDIR>/index.rst:1: WARNING: undefined label: 'lbl' [ref.ref]
+<SRCDIR>/index.rst:1: WARNING: undefined label: 'lbl' [ref.ref]
+<SRCDIR>/index.rst:1: WARNING: unknown option: '-x' [ref.option]

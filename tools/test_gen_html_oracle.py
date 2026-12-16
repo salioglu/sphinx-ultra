@@ -271,13 +271,35 @@ def test_discovers_the_complete_core_corpus():
     for case in cases:
         counts[case.source_set] = counts.get(case.source_set, 0) + 1
     assert counts == {
-        "docutils_snippets": 735,
-        "environment_projects": 29,
-        "html_projects": 7,
+        "docutils_snippets": 830,
+        "environment_projects": 50,
+        "html_projects": 16,
         "inventory_projects": 4,
-        "sphinx_read_snippets": 489,
+        "sphinx_read_snippets": 791,
     }
     assert all(case.files for case in cases)
+
+
+def test_profile_records_list_the_source_date_epoch_shim():
+    for profile in ("core", "local_needs"):
+        assert "source_date_epoch=1700000000" in profile_record(REPO_ROOT, profile)["determinism_shims"]
+
+
+def test_reference_builds_run_under_source_date_epoch(tmp_path):
+    config = tmp_path / "cases.toml"
+    config.write_text(
+        '[[source_sets]]\nname = "html_projects"\nprofile = "core"\nkind = "html_projects"\n'
+        'source = "tests/fixtures"\nprojects = ["html_last_updated"]\ncount = 1\n',
+        encoding="utf-8",
+    )
+    document = generate_profile(REPO_ROOT, config, tmp_path / "oracle", profile="core", jobs=1)
+    case = document["cases"][0]
+    assert case["status"] == "built"
+    page = next(f for f in case["files"] if f["logical_path"] == "index.html")
+    text = (tmp_path / "oracle" / "core" / page["storage_path"]).read_text(encoding="utf-8")
+    for expected in ("Built on 14 November 2023.", "Copyright 2001-2023, The Authors.",
+                     "Last updated on 2023-11-14 22:13."):
+        assert expected in text
 
 
 def test_snippet_projects_disable_rendered_system_messages():

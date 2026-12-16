@@ -1,0 +1,9 @@
+project = 'html-oracle'
+extensions = []
+master_doc = 'index'
+exclude_patterns = ['_build']
+smartquotes = False
+keep_warnings = False
+copyright = '2019, Basic <Author>'
+html_show_sourcelink = False
+html_theme = 'basic'

@@ -1,0 +1,2 @@
+WARNING: logo file 'missing-logo.png' does not exist
+WARNING: favicon file 'missing-favicon.ico' does not exist

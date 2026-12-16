@@ -1,0 +1,2 @@
+<SRCDIR>/index.rst:4: WARNING: Inline emphasis start-string without end-string. [docutils]
+<SRCDIR>/index.rst:5: WARNING: Enumerated list ends without a blank line; unexpected unindent. [docutils]

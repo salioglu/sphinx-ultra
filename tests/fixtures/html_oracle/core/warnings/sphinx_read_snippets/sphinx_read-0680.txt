@@ -1,0 +1,1 @@
+<SRCDIR>/index.rst:1: WARNING: duplicate token description of a, other instance in index

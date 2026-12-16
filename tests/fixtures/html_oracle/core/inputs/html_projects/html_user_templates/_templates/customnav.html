@@ -1,0 +1,10 @@
+<h3>{{ _('Custom navigation') }}</h3>
+<p class="custom">{{ ctx_string|e }} / {{ ctx_number + 1 }}</p>
+{{ toctree(maxdepth=1, collapse=False, titles_only=True) }}
+<ul>
+  <li><a href="{{ pathto('guide') }}">guide</a></li>
+  <li><a href="{{ pathto('_static/custom.css', 1) }}">css</a></li>
+  {%- if hasdoc('notes/extra') %}
+  <li><a href="{{ pathto('notes/extra') }}">extra</a></li>
+  {%- endif %}
+</ul>

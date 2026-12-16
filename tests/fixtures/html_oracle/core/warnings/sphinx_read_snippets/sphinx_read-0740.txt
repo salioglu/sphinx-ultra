@@ -1,0 +1,7 @@
+<SRCDIR>/index.rst:4: ERROR: Error with CSV data in "csv-table" directive:
+' ' expected after '"'
+
+.. csv-table::
+   :delim: space
+
+   "a"b c [docutils]

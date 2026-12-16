@@ -6,22 +6,22 @@ name = "docutils_snippets"
 profile = "core"
 kind = "docutils_snippets"
 source = "tests/fixtures/doctree_differential.json"
-count = 735
+count = 830
 
 [[source_sets]]
 name = "sphinx_read_snippets"
 profile = "core"
 kind = "sphinx_read_snippets"
 source = "tests/fixtures/sphinx_doctree_differential.json"
-count = 489
+count = 791
 
 [[source_sets]]
 name = "environment_projects"
 profile = "core"
 kind = "environment_projects"
 source = "tests/fixtures/env_differential.json"
-project_count = 29
-document_floor = 84
+project_count = 50
+document_floor = 138
 
 [[source_sets]]
 name = "html_projects"
@@ -36,8 +36,17 @@ projects = [
   "literalinclude",
   "toctree_forms",
   "toctree_glob",
+  "smartquotes_default",
+  "html_chrome_config",
+  "html_theme_options",
+  "html_static_files",
+  "html_user_templates",
+  "html_theme_basic",
+  "html_images",
+  "html_last_updated",
+  "html_toctree_warnings",
 ]
-count = 7
+count = 16
 
 [[source_sets]]
 name = "inventory_projects"

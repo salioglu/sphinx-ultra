@@ -1,0 +1,4 @@
+<SRCDIR>/index.rst:1: ERROR: Error in "version-added" directive:
+1 argument(s) required, 0 supplied.
+
+.. version-added:: [docutils]

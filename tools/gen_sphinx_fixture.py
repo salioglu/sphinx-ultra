@@ -346,7 +346,232 @@ SUPPORTED_KINDS = {
     "tabular_col_spec",
     "productionlist",
     "production",
+    # wave 5b T1a: RefOnlyBulletListTransform (html_compact_lists = False)
+    "compact_paragraph",
 }
+
+# The sx_writer family's long inputs (wave 5b T1a: the HTML writer's
+# coverage snippets), used by its tuples at the end of CASES.
+SX_WRITER_C_STATES = r'''.. code-block:: c
+
+   #include <stdio.h>
+   #include "local.h" /* trailing comment */
+   # include <stdint.h> // spaced directive
+   #define MAX(a, b) ((a) > (b) ? (a) : (b))
+   #define LONG_MACRO(x) \
+       do { (x)++; } while (0)
+   #define RATIO 3 / 4 /* inline */ + 1
+   #define ONE 1 // one
+   #if 0
+   dead code
+   #if NESTED
+   still dead
+   #endif
+   #else
+   int alive;
+   #endif
+     #if 0
+   indented dead code
+   #endif
+     #pragma once
+
+   /* A multi-line
+      comment. */
+   struct point { int x; double y; };
+   union [[maybe_unused]] number { int i; float f; };
+   struct { int anonymous; } instance;
+   enum color { RED, GREEN = 2 };
+   typedef unsigned long size_type;
+   static const char *names[] = { "a\tb", "c\\d", "\x41\101\u00e9 é", L"wide", u8"utf" };
+   extern int printf(const char *fmt, ...);
+   [[nodiscard]] int checked(void);
+   [[deprecated("use g()"), gnu::unused]] void old(void);
+   [[gnu::aligned((8))]] int aligned;
+   __int64 big; __m128 vec; __declspec(dllexport) int exported;
+   _Noreturn void stop(void);
+   _Bool flag; _Complex double z;
+
+   static inline int
+   helper(int value /* in */, char **out)
+   {
+       return value;
+   }
+
+   int main(int argc, char **argv)
+   {
+       // a line comment
+       size_t n = sizeof(struct point);
+       uint8_t byte = 0xFFu;
+       atomic_int counter; pid_t pid;
+       int oct = 0755, bin = 0b1010, dec = 1'000'000, neg = -42L;
+       float f1 = 1.5f, f2 = 1e-3, f3 = .5, f4 = 0x1.8p3, f5 = 2.f;
+       char c = 'a', nl = '\n', hex = '\x7f', wide = L'w';
+       bool ok = true;
+       void *p = NULL;
+       char *s = "line one \
+   line two";
+       switch (argc) {
+       case 1:
+           break;
+       case RED:
+       case MAX(1, 2):
+           goto done;
+       default:
+           return -1;
+       }
+       for (int i = 0; i < argc; ++i) {
+           if (argv[i] != NULL && *argv[i]) {
+               printf("%s: %d\n", argv[i], i);
+           } else {
+               continue;
+           }
+       }
+   done:
+       return ok ? 0 : ~n;
+   }
+
+A block that leaves a string and a comment open:
+
+.. code-block:: c
+
+   int odd = (struct >) 0;
+   char *stray = "a \q b";
+   char *broken = "no closing quote
+   int after = 1; \
+   int joined;
+   /* open until the end
+      of the block
+'''
+
+SX_WRITER_C_LEX_ERROR = r'''.. code-block:: c
+
+   int price = 3 @ 4;
+
+.. code-block:: c
+   :force:
+
+   int forced = 3 @ 4;
+'''
+
+SX_WRITER_PYCON_PYTB = r'''.. code-block:: pycon
+
+   >>> values = [1, 2,
+   ...           3]
+   >>> print(values)
+   [1, 2, 3]
+   >>> 1 / 0
+   Traceback (most recent call last):
+     File "<stdin>", line 1, in <module>
+   ZeroDivisionError: division by zero
+   >>> raise KeyboardInterrupt
+   KeyboardInterrupt
+   >>> while True: pass
+   ...
+   Traceback (most recent call last):
+     File "<stdin>", line 1, in <module>
+   KeyboardInterrupt
+   >>> def f():
+   ...     return "text"
+   ...
+   >>> f(
+     File "<stdin>", line 1
+       f(
+        ^
+   SyntaxError: '(' was never closed
+   >>>
+
+.. code-block:: pytb
+
+   Traceback (most recent call last):
+     File "example.py", line 3, in <module>
+       main()
+       ~~~~^^
+     File "example.py", line 2, in main
+       raise ValueError("bad value")
+   ValueError: bad value
+
+   The above exception was the direct cause of the following exception:
+
+   Traceback (most recent call last):
+     File "example.py", line 5, in <module>
+       handle()
+       ...
+   RuntimeError
+
+   During handling of the above exception, another exception occurred:
+
+   Traceback (most recent call last):
+     File "example.py", line 7
+       x = (
+           ^
+   SyntaxError: '(' was never closed
+   Other output between tracebacks.
+     File "headerless.py", line 1
+       call(
+   SyntaxError: no header line
+
+   Traceback (most recent call last):
+     ...
+   ValueError: elided frames
+
+A block in the default language that starts with a prompt:
+
+.. code-block::
+
+   >>> 1 + 1
+   2
+'''
+
+SX_WRITER_CODE_BLOCKS = r'''.. code-block:: python
+   :linenos:
+
+   def one():
+       return 1
+
+.. code-block:: python
+   :lineno-start: 98
+
+   a = 98
+   b = 99
+   c = 100
+
+.. code-block:: python
+   :linenos:
+   :lineno-start: 8
+   :emphasize-lines: 1, 3-4
+
+   first = 1
+   second = 2
+   third = 3
+   fourth = 4
+
+.. code-block:: python
+   :caption: A *captioned* block
+   :name: the-block
+   :class: extra
+   :dedent: 2
+
+     indented = True
+
+.. code-block:: text
+   :emphasize-lines: 2
+
+   plain one
+   plain two
+
+.. highlight:: python
+   :linenothreshold: 2
+
+A literal block over the threshold::
+
+   x = 1
+   y = 2
+   z = 3
+
+and one under it::
+
+   x = 1
+'''
 
 CASES = [
     # ===== sx_plain =====
@@ -1476,6 +1701,128 @@ Term : "classifier" : 'c2'
     ('sx_directives', 'figure_rst_class_only', 'Doc\n===\n\n.. figure:: x.png\n\n   .. rst-class:: cap\n'),
     ('sx_directives', 'figure_rst_class_label', 'Doc\n===\n\n.. _f2:\n\n.. figure:: x.png\n\n   .. rst-class:: cap\n\n   Second caption.\n\nSee :ref:`f2`.\n'),
     ('sx_directives', 'figure_target_caption', 'Doc\n===\n\n.. figure:: x.png\n\n   .. _t1:\n\n   The caption.\n'),
+    # ===== sx_writer =====
+    ('sx_writer', 'admonition_collapsible',
+     '.. note::\n   :collapsible:\n\n   Open by default.\n\n'
+     '.. warning::\n   :collapsible: closed\n\n   Closed.\n\n'
+     '.. admonition:: Custom *title*\n   :collapsible: open\n   :class: extra\n\n   Body.\n\n'
+     '.. seealso::\n   :collapsible:\n\n   A see-also.\n\n'
+     '.. tip::\n\n   Not collapsible.\n'),
+    ('sx_writer', 'headings_deep',
+     'One\n===\n\nTwo\n---\n\nThree\n~~~~~\n\nFour\n^^^^\n\nFive\n"""""\n\nSix\n\'\'\'\'\'\n\n'
+     'Seven\n+++++\n\nEight\n:::::\n\nText.\n\nSecond two\n----------\n\nText.\n'),
+    ('sx_writer', 'py_multiline_signature_optional',
+     '.. py:function:: first(alpha, beta[, gamma])\n\n'
+     '.. py:function:: second(alpha[, beta[, gamma]]) -> int\n\n'
+     '.. py:function:: third(alpha, beta, /, gamma, *, delta=None)\n\n'
+     '.. py:function:: fourth([alpha, beta])\n\n'
+     '.. py:function:: fifth(alpha, beta[, gamma])\n   :single-line-parameter-list:\n\n'
+     '.. py:function:: f(a)\n',
+     {'maximum_signature_line_length': 20}),
+    ('sx_writer', 'py_multiline_signature_no_trailing_comma',
+     '.. py:function:: first(alpha, beta[, gamma])\n\n'
+     '.. py:function:: second(alpha[, beta[, gamma]]) -> int\n\n'
+     '.. py:class:: Third(alpha, beta, gamma=None)\n\n'
+     '   .. py:method:: method(alpha, beta, gamma)\n',
+     {'maximum_signature_line_length': 20, 'python_trailing_comma_in_multi_line_signatures': False}),
+    ('sx_writer', 'permalinks_off',
+     'Title\n=====\n\nSection\n-------\n\n'
+     '.. py:function:: f(x)\n\n   Text.\n\n'
+     '.. table:: A table caption\n\n   ===  ===\n   a    b\n   ===  ===\n   1    2\n   ===  ===\n\n'
+     '.. code-block:: python\n   :caption: A code caption\n\n   x = 1\n\n'
+     '.. glossary::\n\n   term\n      Definition.\n\n'
+     '.. option:: --flag\n\n   An option.\n\n'
+     '.. toctree::\n   :caption: A toctree caption\n\n   self\n',
+     {'html_permalinks': False}),
+    ('sx_writer', 'compact_lists_off',
+     '- one\n- two\n\n1. first\n2. second\n\n- outer\n\n  - inner a\n  - inner b\n\n'
+     '- paragraph one\n\n  paragraph two\n\n:field: value\n:other: more\n',
+     {'html_compact_lists': False}),
+    ('sx_writer', 'code_block_options', SX_WRITER_CODE_BLOCKS),
+    ('sx_writer', 'code_linenos_table', SX_WRITER_CODE_BLOCKS, {'html_codeblock_linenos_style': 'table'}),
+    ('sx_writer', 'code_c_states', SX_WRITER_C_STATES),
+    ('sx_writer', 'code_c_lex_error', SX_WRITER_C_LEX_ERROR),
+    ('sx_writer', 'code_pycon_pytb', SX_WRITER_PYCON_PYTB),
+    ('sx_writer', 'highlight_options_per_language',
+     '.. code-block:: c\n\n   size_t n; uint8_t b; atomic_int a; pid_t p;\n\n'
+     '.. code-block:: python\n\n      deep = 1\n   shallow = 2\n\n'
+     '.. code-block:: pycon\n\n   >>> x = 1\n   1\n\n'
+     '.. code-block:: text\n\n      deep text\n   shallow text\n\n'
+     'Para::\n\n      deep = 1\n   shallow = 2\n',
+     {'highlight_options': {
+         'c': {'stdlibhighlighting': False, 'c99highlighting': False,
+               'c11highlighting': False, 'platformhighlighting': False},
+         'python': {'stripall': True},
+         'pycon': {'python3': True, 'stripnl': False},
+         'text': {'ensurenl': False},
+         'default': {'tabsize': 4},
+     }}),
+    ('sx_writer', 'highlight_options_flat',
+     'Para::\n\n      deep = 1\n   shallow = 2\n\n'
+     '.. code-block:: python\n\n      deep = 1\n   shallow = 2\n',
+     {'highlight_options': {'stripall': True}}),
+    ('sx_writer', 'pygments_style_sphinx',
+     '.. code-block:: python\n\n   def f(x):\n       return "s" + str(x)  # comment\n',
+     {'pygments_style': 'sphinx'}),
+    ('sx_writer', 'pygments_style_none',
+     '.. code-block:: python\n\n   def f(x):\n       return "s" + str(x)  # comment\n',
+     {'pygments_style': 'none'}),
+    ('sx_writer', 'footer_bare', 'Title\n=====\n\nText.\n',
+     {'html_show_copyright': False, 'html_show_sphinx': False}),
+    ('sx_writer', 'html_title_empty', 'Title\n=====\n\nText.\n', {'html_title': ''}),
+    ('sx_writer', 'sidebars_empty', 'Title\n=====\n\nText.\n', {'html_sidebars': {'**': []}}),
+    ('sx_writer', 'theme_options_alt', 'Title\n=====\n\nText.\n',
+     {'html_baseurl': 'https://docs.example.org/alt',
+      'html_theme_options': {
+          'logo': 'brand.svg',
+          'logo_name': 'Brand <Name>',
+          'github_user': 'example',
+          'github_repo': 'alt',
+          'github_button': 'false',
+          'github_banner': 'ribbon.png',
+          'travis_button': 'example/ci',
+          'codecov_button': 'true',
+          'show_relbar_top': 'true',
+          'canonical_url': 'https://old.example.org/',
+          'tidelift_url': 'https://example.org/tidelift',
+          'nosidebar': 'false',
+      }}),
+    ('sx_writer', 'theme_logo_without_name', 'Title\n=====\n\nText.\n',
+     {'html_theme_options': {'logo': 'mark.png', 'show_powered_by': 0}}),
+    ('sx_writer', 'logo_favicon_missing', 'Title\n=====\n\nText.\n',
+     {'html_logo': 'missing-logo.png', 'html_favicon': 'missing-favicon.ico'}),
+    ('sx_writer', 'logo_favicon_urls', 'Title\n=====\n\nText.\n',
+     {'html_logo': 'https://example.org/logo.png', 'html_favicon': 'https://example.org/favicon.ico'}),
+    ('sx_writer', 'theme_options_colors', 'Title\n=====\n\nText.\n',
+     {'html_theme_options': {
+         'show_relbar_bottom': True,
+         'body_bg': '#fefefe', 'sidebar_header': '#101010', 'sidebar_link': '#202020',
+         'anchor_hover_fg': '#303030', 'footnote_border': '#404040', 'pre_bg': '#f8f8f8',
+         'head_font_family': 'Helvetica, sans-serif', 'admonition_xref_bg': '#505050',
+         'admonition_bg': '#606060', 'note_bg': '#707070', 'seealso_bg': '#808080',
+         'danger_bg': '#901010', 'danger_border': '#902020', 'danger_shadow': '#903030',
+         'error_bg': '#a01010', 'error_border': '#a02020', 'error_shadow': '#a03030',
+         'caution_bg': '#b01010', 'caution_border': '#b02020',
+         'attention_bg': '#c01010', 'attention_border': '#c02020',
+         'warn_bg': '#d01010', 'warn_border': '#d02020',
+         'important_bg': '#e0e010', 'tip_bg': '#e0e020', 'hint_bg': '#e0e030',
+         'shadow': '#111111', 'topic_bg': '#222222', 'narrow_sidebar_link': '#333333',
+         'sidebar_hr': '#444444', 'relbar_border': '#555555',
+     }}),
+    ('sx_writer', 'basic_theme_page', 'Title\n=====\n\nSection\n-------\n\nText.\n',
+     {'html_theme': 'basic', 'copyright': '2019, Basic <Author>', 'html_show_sourcelink': False}),
+    ('sx_writer', 'basic_theme_nosidebar', 'Title\n=====\n\nText.\n',
+     {'html_theme': 'basic', 'html_theme_options': {'nosidebar': True}}),
+    ('sx_writer', 'compact_lists_off_refonly',
+     'Title\n=====\n\n'
+     '* :ref:`genindex`\n* :ref:`search`\n* :doc:`index`\n\n'
+     'A mixed list keeps its paragraphs.\n\n'
+     '* :ref:`genindex`\n* plain text\n\n'
+     'Each bullet list is checked on its own.\n\n'
+     '* outer item\n\n  * :ref:`search`\n  * :doc:`index`\n\n'
+     'An enumerated list is not a bullet list.\n\n'
+     '1. :ref:`genindex`\n2. :doc:`index`\n',
+     {'html_compact_lists': False}),
 ]
 
 
@@ -1715,6 +2062,7 @@ def generate_sphinx_snippets() -> int:
         "sx_sphinx_roles": 28,
         "sx_config": 60,
         "sx_parts": 50,
+        "sx_writer": 22,
     }
     counts: dict = {}
     for case in CASES:
@@ -1861,7 +2209,7 @@ HTML_ORACLE_ROOT = REPO_ROOT / "tests" / "fixtures" / "html_oracle" / "core"
 HTML_ORACLE_SOURCE_SET = "docutils_snippets"
 # The ledger's built docutils snippets; its one other docutils snippet,
 # docutils-0500, is a `reference-crash` (Sphinx 9.1.0 crashes reading it).
-HTML_ORACLE_DOCUTILS_CASES = 734
+HTML_ORACLE_DOCUTILS_CASES = 829
 SRCDIR_TOKEN = "<SRCDIR>"
 
 
