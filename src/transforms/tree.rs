@@ -23,6 +23,7 @@ use crate::doctree::{
     Span, Uid,
 };
 use crate::transforms::state::{DocumentState, OrderedMulti, SourceRef};
+use crate::utils::py_repr_str;
 
 /// A node's place in the arena of the [`TxTree`] that made it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -82,7 +83,7 @@ impl TxNode {
     pub fn get(&self, key: &'static str) -> Option<&AttrValue> {
         self.attrs
             .extra
-            .binary_search_by(|(known, _)| known.cmp(&key))
+            .binary_search_by(|(known, _)| known.as_ref().cmp(key))
             .ok()
             .map(|at| &self.attrs.extra[at].1)
     }
@@ -93,10 +94,10 @@ impl TxNode {
         match self
             .attrs
             .extra
-            .binary_search_by(|(known, _)| known.cmp(&key))
+            .binary_search_by(|(known, _)| known.as_ref().cmp(key))
         {
             Ok(at) => self.attrs.extra[at].1 = value,
-            Err(at) => self.attrs.extra.insert(at, (key, value)),
+            Err(at) => self.attrs.extra.insert(at, (key.into(), value)),
         }
     }
 
@@ -106,7 +107,7 @@ impl TxNode {
         let at = self
             .attrs
             .extra
-            .binary_search_by(|(known, _)| known.cmp(&key))
+            .binary_search_by(|(known, _)| known.as_ref().cmp(key))
             .ok()?;
         Some(self.attrs.extra.remove(at).1)
     }
@@ -626,6 +627,13 @@ impl TxTree {
         })
     }
 
+    /// `nodes.Text(text)`, in no parent.
+    pub fn new_text(&mut self, text: &str) -> TxId {
+        let node = self.new_node(kinds::TEXT);
+        self.node_mut(node).text = Some(text.to_string());
+        node
+    }
+
     /// The owned subtree `node`, placed in the arena in no parent, as a
     /// node a transform builds whole is (a reporter's `system_message`).
     /// Its nodes have no identity and register no id.
@@ -696,25 +704,36 @@ impl TxTree {
     }
 
     /// Python's `node.deepcopy()`: a copy of the subtree at `id`, in no
-    /// parent. Each node keeps its kind, span, text and attributes, its
-    /// ids verbatim (no id is allocated), and its side-car's `rawsource`,
-    /// Text data and pending transform; `Element.copy` takes `source` and
-    /// `line` along, so a copied node's location override is the
-    /// original's. Only a node that had an identity gets one, minted from
-    /// `state` in pre-order, which [`Self::by_uid`] resolves to the copy.
-    /// Neither a registry nor the ids map learns of the copies; a
-    /// transform that needs them noted notes them (Substitutions'
-    /// `note_refname`).
+    /// parent, made of a [`Self::copy`] of each of its nodes in pre-order,
+    /// so the identities of the copies are minted in pre-order. Neither a
+    /// registry nor the ids map learns of the copies; a transform that
+    /// needs them noted notes them (Substitutions' `note_refname`).
     pub fn deepcopy(&mut self, id: TxId, state: &mut DocumentState) -> TxId {
+        let copy = self.copy(id, state);
+        for child in self.node(id).children.clone() {
+            let child = self.deepcopy(child, state);
+            self.append(copy, child);
+        }
+        copy
+    }
+
+    /// Python's `node.copy()`: the node at `id` alone, without its
+    /// children, in no parent. It keeps its kind, span, text and
+    /// attributes, its ids verbatim (no id is allocated), and its
+    /// side-car's `rawsource`, Text data and pending transform; `copy`
+    /// takes `source` and `line` along, so the copy's location override is
+    /// the original's. Only a node that had an identity gets one, minted
+    /// from `state`, which [`Self::by_uid`] resolves to the copy. Neither a
+    /// registry nor the ids map learns of it.
+    pub fn copy(&mut self, id: TxId, state: &mut DocumentState) -> TxId {
         let original = self.node(id);
         let identity = original.uid();
-        let children = original.children.clone();
         let copy = TxNode {
             kind: original.kind,
             span: original.span,
             text: original.text.clone(),
             attrs: original.attrs.clone(),
-            children: Vec::with_capacity(children.len()),
+            children: Vec::new(),
             parent: None,
             ext: original.ext.as_deref().map(|ext| {
                 Box::new(NodeExt {
@@ -730,10 +749,6 @@ impl TxTree {
             if let Some(&loc) = state.loc_overrides.get(&original) {
                 state.loc_overrides.insert(uid, loc);
             }
-        }
-        for child in children {
-            let child = self.deepcopy(child, state);
-            self.append(copy, child);
         }
         copy
     }
@@ -804,6 +819,52 @@ fn take_subtree(nodes: &mut [Option<TxNode>], id: TxId) -> Option<Node> {
         children,
         ext,
     })
+}
+
+/// docutils' `repr()` of the element at `node` (`Element.__repr__`,
+/// `SP/docutils/nodes.py:630-641`): its tag, its names when it has any,
+/// and its children's short reprs ([`short_repr`]), cut to 56 characters
+/// and ` ...` once they pass 60.
+pub(crate) fn element_repr(tree: &TxTree, node: TxId) -> String {
+    let element = tree.node(node);
+    let mut data = String::new();
+    for &child in &element.children {
+        data.push_str(&short_repr(tree, child));
+        if data.chars().count() > 60 {
+            data = data.chars().take(56).collect::<String>() + " ...";
+            break;
+        }
+    }
+    match element.attrs.names.as_slice() {
+        [] => format!("<{}: {data}>", element.kind),
+        names => format!("<{} \"{}\": {data}>", element.kind, names.join("; ")),
+    }
+}
+
+/// docutils' `shortrepr()` of the node at `node` (`nodes.py:431-435`,
+/// `:643-647`): an element's tag and its names, or `<#text: …>` with the
+/// `repr()` of a Text's data (`str(Text)`, null-escaped), cut to 14
+/// characters and ` ...` when it passes 18.
+fn short_repr(tree: &TxTree, node: TxId) -> String {
+    let node = tree.node(node);
+    if node.kind == kinds::TEXT {
+        let data = node
+            .ext
+            .as_deref()
+            .and_then(|ext| ext.raw.as_deref())
+            .or(node.text.as_deref())
+            .unwrap_or_default();
+        let data = if data.chars().count() > 18 {
+            data.chars().take(14).collect::<String>() + " ..."
+        } else {
+            data.to_string()
+        };
+        return format!("<#text: {}>", py_repr_str(&data));
+    }
+    match node.attrs.names.as_slice() {
+        [] => format!("<{}...>", node.kind),
+        names => format!("<{} \"{}\"...>", node.kind, names.join("; ")),
+    }
 }
 
 #[cfg(test)]
@@ -896,13 +957,16 @@ mod tests {
             parses[corpus as usize] += 1;
         });
         assert!(
-            parses[0] >= 2 * 735 && parses[1] >= 493 && parses[2] >= 89 && parses[3] >= 99,
+            parses[0] >= 2 * 830 && parses[1] >= 761 && parses[2] >= 138 && parses[3] >= 100,
             "too few parses: {parses:?}"
         );
-        // The docutils corpus's rejected substitution definition (both
-        // modes) and the read-state corpus's rejected substitution
+        // The docutils corpus's rejected substitution definitions (four per
+        // mode) and the read-state corpus's rejected substitution
         // definitions and tables.
-        assert!(detached_roots >= 2 + 5, "{detached_roots} detached roots");
+        assert!(
+            detached_roots >= 2 * 4 + 5,
+            "{detached_roots} detached roots"
+        );
     }
 
     /// Whether `node`'s parent links lead to the root.
@@ -1110,10 +1174,10 @@ mod tests {
     /// `problematic(rawsource, rawsource, refid=msgid)`.
     fn problematic(tree: &mut TxTree, rawsource: &str, refid: &str) -> TxId {
         let prb = tree.new_node(kinds::PROBLEMATIC);
-        tree.node_mut(prb)
-            .attrs
-            .extra
-            .push(("refid", crate::doctree::AttrValue::Str(refid.to_string())));
+        tree.node_mut(prb).attrs.extra.push((
+            "refid".into(),
+            crate::doctree::AttrValue::Str(refid.to_string()),
+        ));
         tree.node_mut(prb).ext = Some(Box::new(NodeExt {
             rawsource: Some(rawsource.into()),
             ..NodeExt::default()
@@ -1458,5 +1522,40 @@ mod tests {
             tree.replace_self(two, replacements.to_vec());
         };
         assert_eq!(at_two(&replace), ["One.", "Two.", "Y.", "Three.", "Four."]);
+    }
+
+    /// `assign_uid` returns the identity a node already has, minting
+    /// nothing, and gives a node without one the document's next identity,
+    /// through which the node is then found.
+    #[test]
+    fn assign_uid_keeps_an_identity_and_mints_the_next_one() {
+        let ParseOutput {
+            doctree, mut state, ..
+        } = read_parse("Text [#]_.\n\n.. [#] Note.\n");
+        let mut tree = TxTree::from_parse(doctree, &mut state);
+        let root = tree.root();
+        let registered = tree.findall(root, |node| node.kind == kinds::FOOTNOTE_REFERENCE)[0];
+        let paragraph = tree.findall(root, |node| node.kind == kinds::PARAGRAPH)[0];
+        let Some(existing) = tree.node(registered).uid() else {
+            panic!("a registered footnote reference has an identity");
+        };
+        let unidentified = tree.node(paragraph).uid().is_none();
+        assert!(unidentified, "a paragraph has no identity of its own");
+        let minted = state.next_uid;
+
+        let kept = tree.assign_uid(registered, &mut state) == existing;
+        assert!(kept, "an existing identity comes back unchanged");
+        let none_minted = state.next_uid == minted;
+        assert!(none_minted, "nothing is minted for it");
+
+        let fresh = tree.assign_uid(paragraph, &mut state);
+        let next = fresh == uid(minted + 1);
+        assert!(next, "a fresh identity is the next one minted");
+        let found = tree.by_uid(fresh) == Some(paragraph);
+        assert!(found, "the node is found through its fresh identity");
+        let again = tree.assign_uid(paragraph, &mut state) == fresh;
+        assert!(again, "a second call returns the identity it minted");
+        let one_minted = state.next_uid == minted + 1;
+        assert!(one_minted, "one identity is minted in all");
     }
 }

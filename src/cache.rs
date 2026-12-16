@@ -13,6 +13,66 @@ use std::time::{Duration, UNIX_EPOCH};
 use crate::document::Document;
 use crate::error::BuildError;
 
+/// What a configuration change ([`BuildCache::commit_configuration`]) and a fresh
+/// environment ([`BuildCache::clear`]) leave of the cache directory:
+/// intersphinx's inventory cache ([`crate::intersphinx::CACHE_DIR_NAME`]).
+/// Sphinx keeps it in its doctree directory (`app.doctreedir /
+/// '__intersphinx_cache__'`, `SP/sphinx/ext/intersphinx/_load.py:186-190`),
+/// which neither a configuration change nor a fresh environment deletes,
+/// and reads a project's file there whenever its own memory holds no
+/// inventory for the project's target URI and the file is not older than
+/// `intersphinx_cache_limit` (`_load.py:264-280`).
+const KEPT_ACROSS_CLEARS: [&str; 1] = [crate::intersphinx::CACHE_DIR_NAME];
+
+/// Whether `name` is an entry the cache writes in its directory, which it
+/// may delete: the doctrees (`doctrees/`, `SphinxBuilder::doctree_path`),
+/// the environment (`env.bin`, [`crate::env::ENV_FILENAME`]), the
+/// configuration's claim (`.config-fingerprint`) and a document's entry
+/// (`<blake3 hex>.json`, [`BuildCache::get_cache_file_path`]). With `-d` the
+/// directory is the user's, where Sphinx only ever adds files: every
+/// other entry stays.
+fn is_cache_entry(name: &std::ffi::OsStr) -> bool {
+    let Some(name) = name.to_str() else {
+        return false;
+    };
+    if matches!(
+        name,
+        "doctrees" | crate::env::ENV_FILENAME | ".config-fingerprint"
+    ) {
+        return true;
+    }
+    name.strip_suffix(".json").is_some_and(|hash| {
+        hash.len() == 64
+            && hash
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    })
+}
+
+/// Empty `dir` of the entries the cache writes ([`is_cache_entry`]), all
+/// but [`KEPT_ACROSS_CLEARS`], creating it when it is missing.
+fn empty_keeping_inventories(dir: &Path) -> Result<()> {
+    if dir.is_dir() {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            if KEPT_ACROSS_CLEARS
+                .iter()
+                .any(|kept| entry.file_name() == *kept)
+                || !is_cache_entry(&entry.file_name())
+            {
+                continue;
+            }
+            if entry.file_type()?.is_dir() {
+                std::fs::remove_dir_all(entry.path())?;
+            } else {
+                std::fs::remove_file(entry.path())?;
+            }
+        }
+    }
+    std::fs::create_dir_all(dir)?;
+    Ok(())
+}
+
 pub struct BuildCache {
     cache_dir: PathBuf,
     config_fingerprint: String,
@@ -21,8 +81,15 @@ pub struct BuildCache {
     file_hashes: Arc<RwLock<HashMap<PathBuf, String>>>,
     hit_count: Arc<RwLock<usize>>,
     miss_count: Arc<RwLock<usize>>,
+    /// How many documents [`Self::store_document`] has stored, each one
+    /// written to its cache file.
+    store_count: Arc<RwLock<usize>>,
     max_size_mb: usize,
     expiration_duration: Duration,
+    /// Whether a configuration change ([`Self::new`]) left the directory
+    /// to be emptied and claimed once the build gets past Sphinx's
+    /// application set-up ([`Self::commit_configuration`]).
+    wipe_pending: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -44,17 +111,17 @@ impl BuildCache {
         std::fs::create_dir_all(&cache_dir)?;
 
         // Cached documents were produced under a specific configuration; if
-        // the configuration changed, everything in the cache is stale.
+        // the configuration changed, everything in the cache is stale, but
+        // the inventories intersphinx fetched ([`KEPT_ACROSS_CLEARS`]). The
+        // stale files are not loaded, and stay on disk, with the old claim,
+        // until the build gets past Sphinx's application set-up
+        // ([`Self::commit_configuration`]): a build that fails before
+        // leaves them, as Sphinx leaves its pickle and doctrees.
         let fingerprint_file = cache_dir.join(".config-fingerprint");
         let stored = std::fs::read_to_string(&fingerprint_file).unwrap_or_default();
         let config_changed = stored.trim() != config_fingerprint;
-        if config_changed {
-            if !stored.is_empty() {
-                debug!("Configuration changed; discarding cache");
-            }
-            std::fs::remove_dir_all(&cache_dir)?;
-            std::fs::create_dir_all(&cache_dir)?;
-            std::fs::write(&fingerprint_file, config_fingerprint)?;
+        if config_changed && !stored.is_empty() {
+            debug!("Configuration changed; discarding cache");
         }
 
         let cache = Self {
@@ -65,28 +132,38 @@ impl BuildCache {
             file_hashes: Arc::new(RwLock::new(HashMap::new())),
             hit_count: Arc::new(RwLock::new(0)),
             miss_count: Arc::new(RwLock::new(0)),
+            store_count: Arc::new(RwLock::new(0)),
             max_size_mb,
             expiration_duration: Duration::from_secs(expiration_hours * 60 * 60),
+            wipe_pending: config_changed,
         };
 
         // Load existing cache from disk
-        cache.load_from_disk()?;
+        if !config_changed {
+            cache.load_from_disk()?;
+        }
 
         Ok(cache)
     }
 
-    /// The cache directory this cache was constructed with (post config-
-    /// fingerprint validation/wipe). Callers that persist their own files
-    /// alongside the document cache -- e.g. `BuildEnvironment::save`'s
-    /// `env.bin` -- ride the same directory and are therefore covered by
-    /// the same fingerprint-mismatch wipe.
+    /// The cache directory this cache was constructed with. Callers that
+    /// persist their own files alongside the document cache -- e.g.
+    /// `BuildEnvironment::save`'s `env.bin` -- ride the same directory and
+    /// are therefore covered by the same fingerprint-mismatch wipe, all but
+    /// intersphinx's inventory cache ([`KEPT_ACROSS_CLEARS`]). A changed
+    /// fingerprint does not empty it at construction: the build empties it
+    /// once past Sphinx's application set-up
+    /// ([`Self::commit_configuration`]).
     pub fn cache_dir(&self) -> &Path {
         &self.cache_dir
     }
 
     /// Whether this cache directory's stored fingerprint disagreed with the
-    /// configuration it was opened with — the whole directory was then
-    /// discarded, this build's documents, doctrees and `env.bin` included.
+    /// configuration it was opened with — none of its documents were
+    /// loaded, and the directory is emptied, documents, doctrees and
+    /// `env.bin` included, of all but the inventories intersphinx fetched
+    /// ([`KEPT_ACROSS_CLEARS`]), once the build gets past Sphinx's
+    /// application set-up ([`Self::commit_configuration`]).
     ///
     /// A first build counts too (there is no stored fingerprint to agree
     /// with), and in that case the effect matches Sphinx's `CONFIG_NEW`:
@@ -97,13 +174,28 @@ impl BuildCache {
     /// `CONFIG_CHANGED` (`environment/__init__.py:366-369`) fires only for
     /// config values whose rebuild class is `'env'` and never deletes
     /// doctrees, the environment or the intersphinx cache; this crate
-    /// compares one whole-configuration digest and wipes the directory. The
-    /// digest is therefore taken over a *filtered* configuration — see
-    /// `builder::EXCLUDED_FROM_FINGERPRINT` — so that operational flags
-    /// (`-W`, `-n`), which Sphinx cannot invalidate on, cannot invalidate
-    /// here either.
+    /// compares one whole-configuration digest and empties the directory
+    /// of all but the intersphinx cache. The digest is therefore taken over
+    /// a *filtered* configuration — see `builder::EXCLUDED_FROM_FINGERPRINT`
+    /// — so that operational flags (`-W`, `-n`), which Sphinx cannot
+    /// invalidate on, cannot invalidate here either.
     pub fn config_changed(&self) -> bool {
         self.config_changed
+    }
+
+    /// Claim the directory for the configuration whose fingerprint is
+    /// `config_fingerprint`, from now on: one the build changed as it ran
+    /// (Sphinx's `check_master_doc`), which the environment it saves
+    /// belongs to. The next build, opened with the configuration as written,
+    /// then finds it changed and reads every document again, as Sphinx does
+    /// when the configuration it pickled differs from `conf.py`'s.
+    pub fn restamp(&mut self, config_fingerprint: &str) -> Result<()> {
+        std::fs::write(
+            self.cache_dir.join(".config-fingerprint"),
+            config_fingerprint,
+        )?;
+        self.config_fingerprint = config_fingerprint.to_string();
+        Ok(())
     }
 
     pub fn get_document(&self, file_path: &Path) -> Result<Document> {
@@ -197,6 +289,7 @@ impl BuildCache {
 
         // Persist to disk asynchronously
         self.persist_to_disk(file_path, document)?;
+        *self.store_count.write() += 1;
 
         Ok(())
     }
@@ -221,7 +314,9 @@ impl BuildCache {
         debug!("Invalidated cache for {}", file_path.display());
     }
 
-    /// Empty the cache, in memory and on disk (`-E`, `--clean`).
+    /// Empty the cache, in memory and on disk (`-E`, `--clean`), of all but
+    /// the inventories intersphinx fetched ([`KEPT_ACROSS_CLEARS`]), which
+    /// Sphinx's fresh environment reads from its doctree directory too.
     ///
     /// The fingerprint file is written back immediately: it records which
     /// configuration the *directory* belongs to, and leaving it missing
@@ -234,11 +329,9 @@ impl BuildCache {
         self.file_hashes.write().clear();
         *self.hit_count.write() = 0;
         *self.miss_count.write() = 0;
+        *self.store_count.write() = 0;
 
-        if self.cache_dir.exists() {
-            std::fs::remove_dir_all(&self.cache_dir)?;
-        }
-        std::fs::create_dir_all(&self.cache_dir)?;
+        empty_keeping_inventories(&self.cache_dir)?;
         std::fs::write(
             self.cache_dir.join(".config-fingerprint"),
             &self.config_fingerprint,
@@ -248,6 +341,45 @@ impl BuildCache {
         Ok(())
     }
 
+    /// Empty the directory a configuration change made stale ([`Self::new`])
+    /// of all but the inventories intersphinx fetched
+    /// ([`KEPT_ACROSS_CLEARS`]), and claim it for this configuration, once
+    /// the build gets past Sphinx's application set-up. A build that fails
+    /// before (a fresh environment's discovery crash, the HTML builder's
+    /// `init()`, intersphinx at `builder-inited`) never calls it: Sphinx's
+    /// pickle and doctrees are untouched then, so its next build loads
+    /// them, and finds the configuration changed again or, with the
+    /// configuration put back, nothing to re-read.
+    pub fn commit_configuration(&mut self) -> Result<()> {
+        if std::mem::take(&mut self.wipe_pending) {
+            empty_keeping_inventories(&self.cache_dir)?;
+            std::fs::write(
+                self.cache_dir.join(".config-fingerprint"),
+                &self.config_fingerprint,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Remove the environment a build saved here (`env.bin`), after a
+    /// build that failed: Sphinx unlinks its `environment.pickle` on any
+    /// exception in `build()` (`SP/sphinx/application.py:445-451`), so the
+    /// next build starts from a fresh environment and reads every document
+    /// again. The documents and doctrees stay, as Sphinx's doctrees do;
+    /// a fresh environment does not trust them.
+    pub fn discard_environment(&self) {
+        let env_file = self.cache_dir.join(crate::env::ENV_FILENAME);
+        if env_file.is_file() {
+            if let Err(e) = std::fs::remove_file(&env_file) {
+                warn!(
+                    "Failed to remove the environment {}: {}",
+                    env_file.display(),
+                    e
+                );
+            }
+        }
+    }
+
     pub fn hit_count(&self) -> usize {
         *self.hit_count.read()
     }
@@ -255,6 +387,12 @@ impl BuildCache {
     #[allow(dead_code)]
     pub fn miss_count(&self) -> usize {
         *self.miss_count.read()
+    }
+
+    /// How many documents this cache has stored, and written to disk,
+    /// since it was opened or last cleared.
+    pub fn store_count(&self) -> usize {
+        *self.store_count.read()
     }
 
     #[allow(dead_code)]
@@ -500,7 +638,8 @@ mod tests {
         let cache_dir = tmp.path().join("cache");
 
         {
-            let cache = BuildCache::new(cache_dir.clone(), 500, 24, "fp-1").unwrap();
+            let mut cache = BuildCache::new(cache_dir.clone(), 500, 24, "fp-1").unwrap();
+            cache.commit_configuration().unwrap();
             cache
                 .store_document(&source, &make_document(&source))
                 .unwrap();
@@ -551,16 +690,180 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         let cache_dir = tmp.path().join("cache");
 
-        // A first build has nothing to agree with: everything is new.
-        assert!(BuildCache::new(cache_dir.clone(), 500, 24, "fp-1")
-            .unwrap()
-            .config_changed());
+        // A first build has nothing to agree with: everything is new. It
+        // claims the directory once past the set-up.
+        let mut cache = BuildCache::new(cache_dir.clone(), 500, 24, "fp-1").unwrap();
+        assert!(cache.config_changed());
+        cache.commit_configuration().unwrap();
         assert!(!BuildCache::new(cache_dir.clone(), 500, 24, "fp-1")
             .unwrap()
             .config_changed());
         assert!(BuildCache::new(cache_dir, 500, 24, "fp-2")
             .unwrap()
             .config_changed());
+    }
+
+    #[test]
+    fn a_restamped_directory_belongs_to_the_configuration_the_build_changed_to() {
+        let tmp = TempDir::new().unwrap();
+        let source = tmp.path().join("page.rst");
+        std::fs::write(&source, "Page\n----\n").unwrap();
+        let cache_dir = tmp.path().join("cache");
+
+        {
+            let mut cache = BuildCache::new(cache_dir.clone(), 500, 24, "as-written").unwrap();
+            cache.restamp("as-changed").unwrap();
+            cache
+                .store_document(&source, &make_document(&source))
+                .unwrap();
+        }
+        // The next build, opened with the configuration as written, starts
+        // over.
+        let mut cache = BuildCache::new(cache_dir.clone(), 500, 24, "as-written").unwrap();
+        assert!(cache.config_changed());
+        assert!(cache.get_document(&source).is_err());
+
+        // A clear after a restamp keeps the changed configuration's claim.
+        cache.restamp("as-changed").unwrap();
+        cache.clear().unwrap();
+        assert!(!BuildCache::new(cache_dir, 500, 24, "as-changed")
+            .unwrap()
+            .config_changed());
+    }
+
+    /// The entries the cache writes, and nothing else, are its to delete.
+    #[test]
+    fn only_the_cache_s_own_entries_are_deleted() {
+        let hash = "0123456789abcdef".repeat(4);
+        for name in [
+            "doctrees",
+            "env.bin",
+            ".config-fingerprint",
+            format!("{hash}.json").as_str(),
+        ] {
+            assert!(is_cache_entry(std::ffi::OsStr::new(name)), "{name}");
+        }
+        for name in [
+            "notes.txt",
+            "keepme",
+            crate::intersphinx::CACHE_DIR_NAME,
+            "environment.pickle",
+            format!("{}.json", hash.to_uppercase()).as_str(),
+            format!("{}.json", &hash[1..]).as_str(),
+            "x.json",
+        ] {
+            assert!(!is_cache_entry(std::ffi::OsStr::new(name)), "{name}");
+        }
+    }
+
+    /// Sphinx keeps the inventories intersphinx fetched in its doctree
+    /// directory, which neither a configuration change nor a fresh
+    /// environment deletes: a configuration change and a clear (`-E`)
+    /// empty the cache directory of the entries the cache wrote, documents
+    /// and doctrees, and keep `__intersphinx_cache__` with its files and
+    /// their mtimes, which the next build reads before it would fetch.
+    #[test]
+    fn the_inventory_cache_survives_a_configuration_change_and_a_fresh_environment() {
+        let tmp = TempDir::new().unwrap();
+        let source = tmp.path().join("page.rst");
+        std::fs::write(&source, "Page\n----\n").unwrap();
+        let cache_dir = tmp.path().join("cache");
+        let inventories = cache_dir.join(crate::intersphinx::CACHE_DIR_NAME);
+        let inventory = inventories.join("x_objects.inv");
+        let doctree = cache_dir.join("doctrees").join("page.doctree");
+
+        let fill = || {
+            std::fs::create_dir_all(&inventories).unwrap();
+            std::fs::write(&inventory, b"# Sphinx inventory version 2\n").unwrap();
+            std::fs::create_dir_all(doctree.parent().unwrap()).unwrap();
+            std::fs::write(&doctree, b"doctree").unwrap();
+        };
+        let mtime = |path: &Path| std::fs::metadata(path).unwrap().modified().unwrap();
+
+        let cache = BuildCache::new(cache_dir.clone(), 500, 24, "before").unwrap();
+        fill();
+        cache
+            .store_document(&source, &make_document(&source))
+            .unwrap();
+        let fetched_at = mtime(&inventory);
+        drop(cache);
+
+        let mut cache = BuildCache::new(cache_dir.clone(), 500, 24, "after").unwrap();
+        assert!(cache.config_changed());
+        cache.commit_configuration().unwrap();
+        assert!(cache.get_document(&source).is_err(), "documents go");
+        assert!(!doctree.exists(), "doctrees go");
+        assert_eq!(
+            std::fs::read(&inventory).unwrap(),
+            b"# Sphinx inventory version 2\n"
+        );
+        assert_eq!(mtime(&inventory), fetched_at, "the expiry basis stays");
+
+        fill();
+        cache
+            .store_document(&source, &make_document(&source))
+            .unwrap();
+        cache.clear().unwrap();
+        assert!(cache.get_document(&source).is_err());
+        assert!(!doctree.exists());
+        assert!(inventory.is_file(), "a fresh environment keeps it too");
+        assert!(!BuildCache::new(cache_dir, 500, 24, "after")
+            .unwrap()
+            .config_changed());
+    }
+
+    /// A configuration change empties the directory only once the build
+    /// gets past Sphinx's application set-up: a build that fails before
+    /// leaves the documents, the doctrees, the environment and the claim
+    /// where they were, so the next build with the old configuration finds
+    /// every document current. A failed build's environment goes.
+    #[test]
+    fn a_configuration_change_empties_the_directory_past_the_set_up() {
+        let tmp = TempDir::new().unwrap();
+        let source = tmp.path().join("page.rst");
+        std::fs::write(&source, "Page\n----\n").unwrap();
+        let cache_dir = tmp.path().join("cache");
+        let env_file = cache_dir.join(crate::env::ENV_FILENAME);
+        let doctree = cache_dir.join("doctrees").join("page.doctree");
+        {
+            let mut cache = BuildCache::new(cache_dir.clone(), 500, 24, "before").unwrap();
+            cache.commit_configuration().unwrap();
+            cache
+                .store_document(&source, &make_document(&source))
+                .unwrap();
+            std::fs::write(&env_file, b"saved").unwrap();
+            std::fs::create_dir_all(doctree.parent().unwrap()).unwrap();
+            std::fs::write(&doctree, b"doctree").unwrap();
+        }
+
+        // A build that fails while it sets up.
+        {
+            let cache = BuildCache::new(cache_dir.clone(), 500, 24, "after").unwrap();
+            assert!(cache.config_changed());
+            assert!(
+                cache.get_document(&source).is_err(),
+                "a stale document is not loaded"
+            );
+        }
+        assert_eq!(std::fs::read(&env_file).unwrap(), b"saved");
+        assert!(doctree.is_file());
+        let cache = BuildCache::new(cache_dir.clone(), 500, 24, "before").unwrap();
+        assert!(!cache.config_changed(), "the claim is the old one still");
+        assert!(cache.get_document(&source).is_ok(), "the documents stay");
+        drop(cache);
+
+        // A build that gets past it.
+        let mut cache = BuildCache::new(cache_dir.clone(), 500, 24, "after").unwrap();
+        cache.commit_configuration().unwrap();
+        assert!(!env_file.exists());
+        assert!(!doctree.exists());
+        assert!(!BuildCache::new(cache_dir.clone(), 500, 24, "after")
+            .unwrap()
+            .config_changed());
+
+        std::fs::write(&env_file, b"saved").unwrap();
+        cache.discard_environment();
+        assert!(!env_file.exists());
     }
 
     #[test]

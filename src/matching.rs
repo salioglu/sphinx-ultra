@@ -23,8 +23,29 @@ static PATTERN_CACHE: std::sync::LazyLock<Mutex<HashMap<String, Regex>>> =
 /// - [!seq] matches any character not in seq (never a directory separator)
 ///
 /// Based on Python's fnmatch.translate but with modifications for path handling.
+/// A character class means what Python's `re` reads in Sphinx's
+/// translation ([`PythonClass`]); one `re` rejects
+/// ([`python_pattern_error`]) keeps Sphinx's text.
 pub fn translate_pattern(pattern: &str) -> String {
+    translate(pattern).0
+}
+
+/// The `re.error` message Python raises compiling Sphinx's translation of
+/// `pattern` (`compile_matchers`, `SP/sphinx/util/matching.py:63-66`), if
+/// it raises one: a character class with a range whose ends are out of
+/// order, `bad character range z-a at position 1`, the position counted
+/// in the translated expression. Nothing else in a translation can fail.
+pub fn python_pattern_error(pattern: &str) -> Option<String> {
+    translate(pattern).1
+}
+
+/// [`translate_pattern`] and [`python_pattern_error`] in one pass, which
+/// counts the length of Sphinx's Python expression as it goes.
+fn translate(pattern: &str) -> (String, Option<String>) {
     let mut regex_pattern = String::new();
+    // The length, in characters, of Sphinx's expression so far.
+    let mut python_len = 0;
+    let mut error = None;
     let mut i = 0;
     let chars: Vec<char> = pattern.chars().collect();
     let n = chars.len();
@@ -39,16 +60,19 @@ pub fn translate_pattern(pattern: &str) -> String {
                     // ordinary literal, so 'foo/**/bar' requires at least one
                     // intermediate path component.
                     regex_pattern.push_str(".*");
+                    python_len += 2;
                     i += 2;
                 } else {
                     // Single * - matches everything except directory separator
                     regex_pattern.push_str("[^/]*");
+                    python_len += 5;
                     i += 1;
                 }
             }
             '?' => {
                 // ? matches any single character except directory separator
                 regex_pattern.push_str("[^/]");
+                python_len += 4;
                 i += 1;
             }
             '[' => {
@@ -68,6 +92,7 @@ pub fn translate_pattern(pattern: &str) -> String {
                 if j >= n {
                     // No closing ], treat [ as literal
                     regex_pattern.push_str("\\[");
+                    python_len += 2;
                     i += 1;
                 } else {
                     // Valid character class.
@@ -84,9 +109,19 @@ pub fn translate_pattern(pattern: &str) -> String {
                         stuff.insert(0, '\\');
                     }
 
-                    regex_pattern.push('[');
-                    regex_pattern.push_str(&stuff);
-                    regex_pattern.push(']');
+                    match PythonClass::parse(&stuff) {
+                        Ok(class) => regex_pattern.push_str(&class.to_regex()),
+                        Err((message, offset)) => {
+                            regex_pattern.push('[');
+                            regex_pattern.push_str(&stuff);
+                            regex_pattern.push(']');
+                            error.get_or_insert(format!(
+                                "{message} at position {}",
+                                python_len + 1 + offset
+                            ));
+                        }
+                    }
+                    python_len += stuff.chars().count() + 2;
                     i = j + 1;
                 }
             }
@@ -101,13 +136,128 @@ pub fn translate_pattern(pattern: &str) -> String {
                         regex_pattern.push(c);
                     }
                 }
+                // `re.escape` escapes `()[]{}?*+-|^$\.&~#`, whitespace
+                // included.
+                python_len += if "()[]{}?*+-|^$\\.&~# \t\n\r\x0b\x0c".contains(c) {
+                    2
+                } else {
+                    1
+                };
                 i += 1;
             }
         }
     }
 
     // Anchor the pattern to match the entire string
-    format!("^{}$", regex_pattern)
+    (format!("^{}$", regex_pattern), error)
+}
+
+/// One member of a [`PythonClass`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClassItem {
+    Char(char),
+    Range(char, char),
+}
+
+/// A character class of Sphinx's translation as Python's `re` reads it
+/// (`re._parser._parse`, its `[` branch), from the class's text between
+/// the `[` and the `]` Sphinx's translation closes it with: `^` first
+/// negates; a `]` is a member while the class has none, and closes the
+/// class once it has one (only after `[!`, which Sphinx turns into `^/`);
+/// an escape (`\\`, the `\^` Sphinx writes for a leading `^`) is its
+/// character; `a-b` is a range, and a `-` before the closing `]` a member;
+/// `[`, `&&`, `~~`, `||` and `--` are members (Python only warns).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PythonClass {
+    negate: bool,
+    items: Vec<ClassItem>,
+    /// Text after a `]` that closed the class early, and the `]` Sphinx
+    /// closed it with. Python reads it as an expression; it is matched as
+    /// literal text, which it is unless it holds a regular-expression
+    /// operator.
+    rest: String,
+}
+
+impl PythonClass {
+    /// Parses `stuff`, or fails with Python's `re.error` message and the
+    /// offset in `stuff` of the item it names.
+    fn parse(stuff: &str) -> Result<Self, (String, usize)> {
+        let chars: Vec<char> = stuff.chars().collect();
+        let negate = chars.first() == Some(&'^');
+        let mut i = usize::from(negate);
+        let mut items = Vec::new();
+        // One member at `i`: its character and its source text.
+        let member = |i: usize| -> (char, String) {
+            match chars[i] {
+                '\\' if i + 1 < chars.len() => (chars[i + 1], chars[i..i + 2].iter().collect()),
+                c => (c, c.to_string()),
+            }
+        };
+        while i < chars.len() {
+            if chars[i] == ']' && !items.is_empty() {
+                let rest: String = chars[i + 1..].iter().collect();
+                return Ok(PythonClass {
+                    negate,
+                    items,
+                    rest: format!("{rest}]"),
+                });
+            }
+            let start = i;
+            let (lo, this) = member(i);
+            i += this.chars().count();
+            if chars.get(i) != Some(&'-') {
+                items.push(ClassItem::Char(lo));
+                continue;
+            }
+            i += 1;
+            if i >= chars.len() {
+                // `-` before the closing `]`.
+                items.push(ClassItem::Char(lo));
+                items.push(ClassItem::Char('-'));
+                break;
+            }
+            let (hi, that) = member(i);
+            if hi < lo {
+                return Err((format!("bad character range {this}-{that}"), start));
+            }
+            i += that.chars().count();
+            items.push(ClassItem::Range(lo, hi));
+        }
+        Ok(PythonClass {
+            negate,
+            items,
+            rest: String::new(),
+        })
+    }
+
+    /// The class as a `regex` expression: every member that is
+    /// punctuation `regex` reads in a class is escaped.
+    fn to_regex(&self) -> String {
+        let member = |c: char| {
+            if "\\[]^-&~".contains(c) {
+                format!("\\{c}")
+            } else {
+                c.to_string()
+            }
+        };
+        let mut regex = String::from("[");
+        if self.negate {
+            regex.push('^');
+        }
+        for item in &self.items {
+            match *item {
+                ClassItem::Char(c) => regex.push_str(&member(c)),
+                ClassItem::Range(lo, hi) => {
+                    regex.push_str(&member(lo));
+                    regex.push('-');
+                    regex.push_str(&member(hi));
+                }
+            }
+        }
+        regex.push(']');
+        regex.push_str(&regex::escape(&self.rest));
+        regex
+    }
 }
 
 /// Compiles a pattern into a regex, using cache for performance.
@@ -147,28 +297,33 @@ pub fn normalize_path(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
+/// [`normalize_path`] in Unicode's NFC form, as Sphinx's
+/// `get_matching_files` matches every relative path (`_unicode_nfc`,
+/// `SP/sphinx/util/matching.py:144`, `:162`): a file name the file system
+/// stores decomposed matches the pattern written composed.
+fn nfc_path(path: &Path) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    normalize_path(path).nfc().collect()
+}
+
 /// Gets matching files from a directory using include and exclude patterns.
 ///
 /// This function implements the same logic as Sphinx's get_matching_files:
-/// - Only files matching some pattern in include_patterns are included
+/// - Only files matching some pattern in include_patterns are included, so
+///   an empty include_patterns matches no file (Sphinx's default argument,
+///   `("**",)`, is the caller's to pass)
 /// - Exclusions from exclude_patterns take priority over inclusions
-/// - The default include pattern is "**" (all files)
-/// - The default exclude pattern is empty (exclude nothing)
+/// - An empty exclude_patterns excludes nothing
 pub fn get_matching_files<P: AsRef<Path>>(
     dirname: P,
     include_patterns: &[String],
     exclude_patterns: &[String],
 ) -> Result<Vec<PathBuf>, Box<dyn std::error::Error>> {
     let dirname = crate::utils::canonicalize_simplified(dirname.as_ref())?;
-    let include_patterns = if include_patterns.is_empty() {
-        vec!["**".to_string()]
-    } else {
-        include_patterns.to_vec()
-    };
 
     // Compile all patterns
     let mut include_regexes = Vec::new();
-    for pattern in &include_patterns {
+    for pattern in include_patterns {
         include_regexes.push(compile_pattern(pattern)?);
     }
 
@@ -191,17 +346,30 @@ pub fn get_matching_files<P: AsRef<Path>>(
             return Ok(());
         }
 
-        for entry in std::fs::read_dir(dir)? {
-            let entry = entry?;
+        // `os.walk` skips, silently, a directory it cannot list, and one
+        // whose listing fails partway (its `onerror` is `None`).
+        let Ok(entries) =
+            std::fs::read_dir(dir).and_then(|entries| entries.collect::<Result<Vec<_>, _>>())
+        else {
+            return Ok(());
+        };
+        for entry in entries {
             let path = entry.path();
+            // `DirEntry.is_dir()`: the entry's own type, a symbolic link
+            // followed (`followlinks=True`), `False` when it cannot tell.
+            let is_dir = match entry.file_type() {
+                Ok(file_type) if file_type.is_symlink() => path.is_dir(),
+                Ok(file_type) => file_type.is_dir(),
+                Err(_) => false,
+            };
 
-            if path.is_dir() {
+            if is_dir {
                 // Prune excluded directories like Sphinx's get_matching_files,
                 // which filters os.walk dirs by matching the bare relative path
                 // against the exclude matchers (a trailing-slash pattern like
                 // "_build/" is inert in Sphinx and must stay inert here).
                 let relative_path = path.strip_prefix(base_dir)?;
-                let normalized_path = normalize_path(relative_path);
+                let normalized_path = nfc_path(relative_path);
 
                 let excluded = exclude_regexes
                     .iter()
@@ -216,10 +384,14 @@ pub fn get_matching_files<P: AsRef<Path>>(
                         matched_files,
                     )?;
                 }
-            } else if path.is_file() {
+            } else {
+                // `os.walk` yields every entry that is no directory as a
+                // file: one it cannot stat (in a directory it cannot
+                // search) and a broken symbolic link too, which discovery
+                // then finds unreadable.
                 // Get relative path from base directory
                 let relative_path = path.strip_prefix(base_dir)?;
-                let normalized_path = normalize_path(relative_path);
+                let normalized_path = nfc_path(relative_path);
 
                 // Check if file matches any include pattern
                 let included = include_regexes
@@ -276,6 +448,58 @@ mod tests {
         assert_eq!(translate_pattern("[!abc].rst"), "^[^/abc]\\.rst$");
         assert_eq!(translate_pattern("[^abc].rst"), "^[\\^abc]\\.rst$");
         assert_eq!(translate_pattern("[\\d]x"), "^[\\\\d]x$");
+    }
+
+    /// A class's members mean what Python's `re` reads in Sphinx's
+    /// translation: `regex`'s nested classes and set operations are
+    /// escaped away, a `]` in first place is a member, `[!]` closes at
+    /// once and leaves the rest literal.
+    //
+    // oracle: Sphinx 9.1.0, S/t19b6/specs/cls_*.json (S/t19b6/out/base/).
+    #[test]
+    fn a_class_means_what_python_reads() {
+        for (pattern, regex) in [
+            ("[[]x", "^[\\[]x$"),
+            ("[a&&b]x", "^[a\\&\\&b]x$"),
+            ("[a~~b]x", "^[a\\~\\~b]x$"),
+            ("[]a]x", "^[\\]a]x$"),
+            ("[a-]x", "^[a\\-]x$"),
+            ("[a-c]x", "^[a-c]x$"),
+            ("[!-a]x", "^[^/-a]x$"),
+            ("[!]x]x", "^[^/]x\\]x$"),
+            ("[\\\\]x", "^[\\\\\\\\]x$"),
+        ] {
+            assert_eq!(translate_pattern(pattern), regex, "{pattern}");
+            assert!(compile_pattern(pattern).is_ok(), "{pattern}");
+            assert_eq!(python_pattern_error(pattern), None, "{pattern}");
+        }
+        assert!(pattern_match("[x", "[[]x").unwrap());
+        assert!(pattern_match("&x", "[a&&b]x").unwrap());
+        assert!(!pattern_match("ax]", "[!]x]x").unwrap());
+        assert!(pattern_match("ax]x", "[!]x]x").unwrap());
+    }
+
+    /// The `re.error` Python raises for a class range out of order, its
+    /// position counted in Sphinx's translation.
+    //
+    // oracle: Sphinx 9.1.0, S/t19b6/specs/{excl_badrange,excl_dash,star_bad,
+    //   esc_bad,cls_caret_range}.json (S/t19b6/out/base/).
+    #[test]
+    fn python_rejects_a_range_out_of_order() {
+        for (pattern, error) in [
+            ("[z-a]", "bad character range z-a at position 1"),
+            ("[a--b]x", "bad character range a-- at position 1"),
+            ("*[z-a]", "bad character range z-a at position 6"),
+            ("a.b[z-a]", "bad character range z-a at position 5"),
+            ("[^-!]x", "bad character range \\^-! at position 1"),
+            ("[ok][z-a]", "bad character range z-a at position 5"),
+        ] {
+            assert_eq!(
+                python_pattern_error(pattern).as_deref(),
+                Some(error),
+                "{pattern}"
+            );
+        }
     }
 
     #[test]
@@ -441,5 +665,44 @@ mod tests {
         )
         .unwrap();
         assert!(files.is_empty());
+    }
+
+    #[test]
+    fn a_decomposed_file_name_matches_the_composed_pattern() {
+        // Sphinx matches the NFC form of each relative path (`_unicode_nfc`):
+        // a pattern written composed excludes or includes a file whose name
+        // the file system stores decomposed, which is returned by that name.
+        let temp_dir = TempDir::new().unwrap();
+        let decomposed = "cafe\u{301}.rst";
+        fs::write(temp_dir.path().join(decomposed), "content").unwrap();
+        fs::write(temp_dir.path().join("index.rst"), "content").unwrap();
+        let names = |include: &str, exclude: &[&str]| -> Vec<String> {
+            let exclude: Vec<String> = exclude.iter().map(|p| p.to_string()).collect();
+            get_matching_files(temp_dir.path(), &[include.to_string()], &exclude)
+                .unwrap()
+                .iter()
+                .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+                .collect()
+        };
+        assert_eq!(names("**", &["caf\u{e9}.rst"]), ["index.rst"]);
+        assert_eq!(names("caf\u{e9}.rst", &[]), [decomposed]);
+    }
+
+    /// Sphinx keeps a file only when some include pattern matches it
+    /// (`SP/sphinx/util/matching.py:115-160`), so `include_patterns = []`
+    /// keeps none.
+    #[test]
+    fn an_empty_include_list_matches_no_file() {
+        let temp_dir = TempDir::new().unwrap();
+        fs::write(temp_dir.path().join("index.rst"), "content").unwrap();
+        assert!(get_matching_files(temp_dir.path(), &[], &[])
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            get_matching_files(temp_dir.path(), &["**".to_string()], &[])
+                .unwrap()
+                .len(),
+            1
+        );
     }
 }

@@ -25,6 +25,8 @@ pub mod pending;
 pub mod pformat;
 
 pub(crate) use intern::intern;
+#[cfg(test)]
+pub(crate) use intern::MAX_INTERNED;
 
 use std::borrow::Cow;
 use std::num::NonZeroU32;
@@ -92,12 +94,16 @@ pub struct Attrs {
     pub dupnames: Vec<String>,
     pub classes: Vec<String>,
     pub backrefs: Vec<String>,
-    /// Kept sorted by key; use [`Node::set`] to maintain the invariant.
+    /// Kept sorted by key; use [`Node::set`] or [`Node::set_attr`] to
+    /// maintain the invariant. A key is borrowed when it is one of this
+    /// crate's own literals and owned when it is not: a `meta` node's
+    /// attribute names are the user's, and a decoded key is owned too
+    /// (`intern.rs`).
     #[serde(
         serialize_with = "intern::serialize_extra",
         deserialize_with = "intern::deserialize_extra"
     )]
-    pub extra: Vec<(&'static str, AttrValue)>,
+    pub extra: Vec<(Cow<'static, str>, AttrValue)>,
 }
 
 /// A node's identity within one document's read stage — what Python
@@ -349,7 +355,18 @@ impl Node {
     /// Set a scalar attribute, keeping `attrs.extra` sorted by key and
     /// overwriting any existing value for the same key.
     pub fn set(&mut self, key: &'static str, value: AttrValue) {
-        match self.attrs.extra.binary_search_by(|(k, _)| k.cmp(&key)) {
+        self.set_attr(Cow::Borrowed(key), value);
+    }
+
+    /// [`Node::set`] for a key that need not be one of this crate's own
+    /// literals: a `meta` node's attribute names, which the user chooses
+    /// (`MetaBody.parsemeta`'s `node[attname.lower()] = val`).
+    pub fn set_attr(&mut self, key: Cow<'static, str>, value: AttrValue) {
+        match self
+            .attrs
+            .extra
+            .binary_search_by(|(k, _)| k.as_ref().cmp(key.as_ref()))
+        {
             Ok(i) => self.attrs.extra[i].1 = value,
             Err(i) => self.attrs.extra.insert(i, (key, value)),
         }
@@ -358,7 +375,7 @@ impl Node {
     pub fn get(&self, key: &'static str) -> Option<&AttrValue> {
         self.attrs
             .extra
-            .binary_search_by(|(k, _)| k.cmp(&key))
+            .binary_search_by(|(k, _)| k.as_ref().cmp(key))
             .ok()
             .map(|i| &self.attrs.extra[i].1)
     }
@@ -728,6 +745,35 @@ mod tests {
         assert_eq!(restored.root.kind, kinds::DOCUMENT);
     }
 
+    /// A cached doctree whose attribute map claims a huge length decodes
+    /// to an error, not an allocation that aborts the process.
+    #[test]
+    fn a_corrupted_extra_map_length_decodes_to_an_error() {
+        let mut root = Node::elem(kinds::DOCUMENT, Span::ZERO);
+        let mut target = Node::elem(kinds::TARGET, Span::ZERO);
+        target.set("refuri", AttrValue::Str("zqzqzq".into()));
+        root.children.push(target);
+        let doctree = Doctree {
+            root,
+            sources: default_sources(),
+        };
+        let bytes = to_bincode(&doctree);
+        assert!(from_bincode(&bytes).is_ok());
+        // `[map length 1][key length 6]refuri[value]`: the map's varint
+        // length stands two bytes before the key.
+        let key = bytes
+            .windows(6)
+            .position(|window| window == b"refuri")
+            .expect("the key is in the encoding");
+        assert_eq!(&bytes[key - 2..key], &[1, 6]);
+        let mut corrupted = bytes[..key - 2].to_vec();
+        // A u64 varint: 253, then eight little-endian bytes.
+        corrupted.push(253);
+        corrupted.extend_from_slice(&(u64::MAX / 2).to_le_bytes());
+        corrupted.extend_from_slice(&bytes[key - 1..]);
+        assert!(from_bincode(&corrupted).is_err());
+    }
+
     #[test]
     fn elem_constructs_with_kind_and_span() {
         let n = Node::elem(
@@ -1065,6 +1111,60 @@ Escaped letter "\a" and \`backtick\` done.
         assert_eq!(escaped.text_data(), "a\u{0}*b\u{0} c");
     }
 
+    /// A plain-text run that holds only an escaped space or an escaped line
+    /// end, between two inline elements, unescapes to nothing, but docutils
+    /// keeps its Text, `'\x00 '` or `'\x00\n'` (`implicit_inline`,
+    /// `SP/docutils/parsers/rst/states.py:1160`): pformat prints nothing
+    /// for it, and SmartQuotes reads it as whitespace before the next quote.
+    //
+    // oracle (Sphinx 9.1.0, the snippet harness of
+    //   tools/gen_sphinx_fixture.py, smartquotes off): `str()` of the
+    //   paragraph's Text nodes in order, and the pformat, as asserted.
+    #[test]
+    fn escaped_whitespace_runs_keep_their_text() {
+        let source = "*a*\\ *\"b\"* and **c**\\ ``d``\\ \"e\" and *f*\\\n*\"g\"*\n";
+        let data = [
+            "a",
+            "\u{0} ",
+            "\"b\"",
+            " and ",
+            "c",
+            "\u{0} ",
+            "d",
+            "\u{0} \"e\" and ",
+            "f",
+            "\u{0}\n",
+            "\"g\"",
+        ];
+        let pformat = concat!(
+            "<document source=\"<snippet>\">\n",
+            "    <paragraph>\n",
+            "        <emphasis>\n",
+            "            a\n",
+            "        <emphasis>\n",
+            "            \"b\"\n",
+            "         and \n",
+            "        <strong>\n",
+            "            c\n",
+            "        <literal>\n",
+            "            d\n",
+            "        \"e\" and \n",
+            "        <emphasis>\n",
+            "            f\n",
+            "        <emphasis>\n",
+            "            \"g\"\n",
+        );
+        for sphinx in [false, true] {
+            let tree = parse(source, sphinx);
+            let datas: Vec<String> = text_leaves(&tree.root)
+                .iter()
+                .map(|leaf| leaf.text_data().into_owned())
+                .collect();
+            assert_eq!(datas, data, "sphinx mode: {sphinx}");
+            assert_eq!(tree.root.pformat(), pformat, "sphinx mode: {sphinx}");
+        }
+    }
+
     /// Decision 10: `uid` and `raw` are read-stage metadata, so a side-car
     /// holding only them — or nothing — compares equal to no side-car,
     /// at any depth; `rawsource` and `pending` are tree data and count.
@@ -1103,11 +1203,11 @@ Escaped letter "\a" and \`backtick\` done.
         let bare = Node::elem("pending", Span::ZERO);
         let mut with_pending = bare.clone();
         with_pending.ext = Some(Box::new(NodeExt {
-            pending: Some(Box::new(pending::Pending {
-                transform: pending::PendingTransform::ClassAttribute,
-                order: 0,
-                details: Vec::new(),
-            })),
+            pending: Some(Box::new(pending::Pending::new(
+                pending::PendingTransform::ClassAttribute,
+                0,
+                Vec::new(),
+            ))),
             ..NodeExt::default()
         }));
         assert_ne!(with_pending, bare);

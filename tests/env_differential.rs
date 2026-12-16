@@ -31,10 +31,11 @@
 //! differently configured oracle.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use sphinx_ultra::builder::BuilderKind;
+use sphinx_ultra::config::SourceSuffix;
 use sphinx_ultra::diagnostics::Diagnostic;
 use sphinx_ultra::{BuildConfig, SphinxBuilder};
 
@@ -67,11 +68,11 @@ pub struct Project {
     /// docname -> rst source. Nested docnames (e.g. "sub/b") map to
     /// "sub/b.rst" when materialized.
     pub files: BTreeMap<String, String>,
-    /// relative path -> literal text of a non-document member (the `.py` /
-    /// `.inc` / `.png` files the include and literalinclude projects read),
-    /// written verbatim beside the sources. Never `.rst`/`.md`/`.txt`: this
-    /// crate's discovery is wider than Sphinx's default `source_suffix`, so
-    /// a `.txt` member would become a document on our side only.
+    /// relative path -> literal text of a member written verbatim beside
+    /// the sources: the `.py` / `.inc` / `.png` files the include and
+    /// literalinclude projects read, and the `.txt` / `.md` files the
+    /// `source_suffix_*` projects ship, which are documents on both sides
+    /// exactly when their name ends with a configured `source_suffix`.
     #[serde(default)]
     pub data_files: BTreeMap<String, String>,
     pub expect: Expect,
@@ -320,13 +321,16 @@ fn canon_scope8(text: &str) -> String {
 /// [`normalize_source_paths`] over a build's records, rendered with
 /// Sphinx's default `show_warning_types = True`, which no oracle project
 /// overrides, one entry per line of the stream, as the oracle records it: a
-/// multi-line record (a reporter message holding its block) spans several.
+/// multi-line record (a reporter message holding its block) spans several,
+/// and a blank line is dropped, as `tools/gen_env_fixture.py` drops it
+/// (`if line.strip()`).
 fn normalize_warnings(warnings: &[Diagnostic], root: &str) -> Vec<String> {
     warnings
         .iter()
         .flat_map(|warning| {
             normalize_source_paths(&warning.render(true), root)
                 .split('\n')
+                .filter(|line| !line.trim().is_empty())
                 .map(str::to_string)
                 .collect::<Vec<_>>()
         })
@@ -399,11 +403,8 @@ fn build_project(project: &Project) -> Built {
     let source_dir = sphinx_ultra::utils::canonicalize_simplified(&source_dir).unwrap();
 
     let config = config_of(project);
-    let mut builder = SphinxBuilder::new(config, source_dir.clone(), output_dir)
+    let mut builder = harness_builder(config, source_dir.clone(), output_dir)
         .unwrap_or_else(|e| panic!("project {}: builder setup failed: {e:#}", project.name));
-    // The oracle builds with Sphinx's dummy builder, whose tags `.. only::`
-    // reads in the resolve pass.
-    builder.set_builder_kind(BuilderKind::Dummy);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -419,6 +420,45 @@ fn build_project(project: &Project) -> Built {
     Built { env, warnings }
 }
 
+/// The builder a fixture project is built with: the oracle builds with
+/// Sphinx's dummy builder, whose tags `.. only::` reads in the resolve pass
+/// and which has no asset paths for discovery to leave out, and it walks
+/// what Sphinx walks, so the native subcommand's exclusions (`_build/`,
+/// hidden directories, `__pycache__`) are off, as in sphinx-build mode.
+fn harness_builder(
+    config: BuildConfig,
+    source_dir: PathBuf,
+    output_dir: PathBuf,
+) -> anyhow::Result<SphinxBuilder> {
+    let mut builder = SphinxBuilder::new(config, source_dir, output_dir)?;
+    builder.set_builder_kind(BuilderKind::Dummy);
+    builder.discover_as_sphinx();
+    Ok(builder)
+}
+
+/// The configuration every fixture project starts from, before its `conf`
+/// overrides ([`config_of`]).
+fn harness_config() -> BuildConfig {
+    // The oracle is Sphinx, which has no counterpart to M1's directive and
+    // role validators: sphinx-build mode turns them off, and so does every
+    // in-process oracle harness.
+    BuildConfig {
+        validate_directives: false,
+        // The generator's `conf.py` loads no extension
+        // (`tools/gen_env_fixture.py`), and the extension list steers the
+        // read: `:external:` is a role only with intersphinx loaded.
+        extensions: Vec::new(),
+        // Sphinx's defaults (`SP/sphinx/config.py:259`,
+        // `SP/sphinx/builders/html/__init__.py:1478`), which sphinx-build
+        // mode starts from when conf.py leaves them unset; the native
+        // subcommand's `['_templates']` and `['_static']` would leave a
+        // document under `_templates/` out of discovery.
+        templates_path: Vec::new(),
+        html_static_path: Vec::new(),
+        ..BuildConfig::default()
+    }
+}
+
 /// The project's `conf` overrides, applied to a default [`BuildConfig`] the
 /// way `sphinx-build -D key=value` applies them.
 ///
@@ -427,21 +467,23 @@ fn build_project(project: &Project) -> Built {
 /// fixture project that starts setting something the harness cannot apply
 /// fails loudly here.
 fn config_of(project: &Project) -> BuildConfig {
-    // The oracle is Sphinx, which has no counterpart to M1's directive and
-    // role validators: sphinx-build mode turns them off, and so does every
-    // in-process oracle harness.
-    let mut config = BuildConfig {
-        validate_directives: false,
-        // The generator's `conf.py` loads no extension
-        // (`tools/gen_env_fixture.py`), and the extension list steers the
-        // read: `:external:` is a role only with intersphinx loaded.
-        extensions: Vec::new(),
-        ..BuildConfig::default()
-    };
+    let mut config = harness_config();
     let conf = project.conf.as_object().expect("conf is an object");
     for (key, value) in conf {
         if KNOWN_INERT_CONF.contains(&key.as_str()) {
             assert_inert_conf_is_sound(&project.name, key, value);
+            continue;
+        }
+        // `source_suffix` is typed `Any`, so `-D` carries one suffix, the
+        // text as given, where the generator hands Sphinx the fixture's
+        // list or dict as the Python object it is (`confoverrides`): the
+        // typed field takes such a value through the normalization a
+        // `conf.py` value gets. A dict of several suffixes cannot come from
+        // the fixture, whose sorted keys lost the order Sphinx read
+        // (`SourceSuffix::from_fixture_conf`).
+        if key == "source_suffix" && (value.is_array() || value.is_object()) {
+            config.source_suffix = SourceSuffix::from_fixture_conf(value)
+                .unwrap_or_else(|e| panic!("project {}: source_suffix: {e}", project.name));
             continue;
         }
         // A dict-valued setting is applied key by key (`-D numfig_format.figure=...`),
@@ -639,34 +681,28 @@ fn assert_warning_gap_is_sound(project: &str, actual: &[String], expected: &[Str
 
 /// Fixture `conf` keys that provably steer no behavior this crate has
 /// implemented, which is what makes it sound to leave them off the
-/// [`config_of`] override pass.
-///
-/// `smartquotes`: no smart-quote transform exists.
+/// [`config_of`] override pass. None today: every key the fixture sets is
+/// applied as a `-D` override.
 ///
 /// A new fixture project introducing another such key must either have it
 /// added here (with the same kind of justification) or be expressible as a
 /// `-D` override.
-const KNOWN_INERT_CONF: &[&str] = &["smartquotes"];
+const KNOWN_INERT_CONF: &[&str] = &[];
 
 /// The side-condition that makes one [`KNOWN_INERT_CONF`] entry sound.
 ///
-/// Exhaustive on purpose. A future key added to [`KNOWN_INERT_CONF`] with
-/// no arm here fails the first project that sets it, with instructions —
-/// the mechanical forcing the table otherwise lacks, so "inert" cannot be
-/// claimed for a new key without either a side-condition or an explicit
-/// statement that every value is inert.
+/// Exhaustive on purpose. A key added to [`KNOWN_INERT_CONF`] with no
+/// side-condition here fails the first project that sets it, with
+/// instructions — the mechanical forcing the table otherwise lacks, so
+/// "inert" cannot be claimed for a new key without either a side-condition
+/// or an explicit statement that every value is inert.
 fn assert_inert_conf_is_sound(project: &str, key: &str, _value: &serde_json::Value) {
-    match key {
-        // Inert in EVERY sense: no smart-quote transform exists at all, so
-        // neither `True` nor `False` steers anything.
-        "smartquotes" => {}
-        other => panic!(
-            "project {project:?} sets {other:?}, which is listed in KNOWN_INERT_CONF \
-             but has no soundness arm in assert_inert_conf_is_sound. Add one: either \
-             an empty arm with a comment saying why EVERY value is inert, or an \
-             assertion narrowing it to the values that are."
-        ),
-    }
+    panic!(
+        "project {project:?} sets {key:?}, which is listed in KNOWN_INERT_CONF \
+         but has no soundness arm in assert_inert_conf_is_sound. Match on the key and \
+         add one: either an empty arm with a comment saying why EVERY value is inert, \
+         or an assertion narrowing it to the values that are."
+    )
 }
 
 fn report(divergences: &[String], keys: &str) {
@@ -833,6 +869,43 @@ fn scalar_override_spells_booleans_like_sphinx() {
     }
     assert!(config.numfig && config.keep_warnings && !config.nitpicky);
     assert!(config.apply_override("keep_warnings", "true").is_err());
+}
+
+/// A dict-valued `source_suffix` of several suffixes cannot come from the
+/// fixture: `tools/gen_env_fixture.py` writes it with sorted keys
+/// (`sort_keys=True`), which loses the order Sphinx read the dict in, and
+/// so its first suffix. `config_of` refuses it, naming the reason.
+#[test]
+#[should_panic(
+    expected = "project p: source_suffix: a dict of 2 suffixes cannot be read from an oracle \
+                fixture: its keys are sorted, which loses the order Sphinx read them in, and \
+                with it the first suffix"
+)]
+fn a_source_suffix_dict_of_several_suffixes_is_refused() {
+    let mut project = load_fixture().projects.swap_remove(0);
+    project.name = "p".to_string();
+    // A string, a list and a dict of one suffix are read as conf.py's are.
+    for (value, suffixes) in [
+        (serde_json::json!(".txt"), vec![".txt"]),
+        (serde_json::json!([".txt", ".rst"]), vec![".txt", ".rst"]),
+        (
+            serde_json::json!({ ".txt": "restructuredtext" }),
+            vec![".txt"],
+        ),
+    ] {
+        project.conf = serde_json::json!({ "source_suffix": value });
+        assert_eq!(
+            config_of(&project)
+                .source_suffix
+                .suffixes()
+                .collect::<Vec<_>>(),
+            suffixes
+        );
+    }
+    project.conf = serde_json::json!({
+        "source_suffix": { ".txt": "restructuredtext", ".rst": "restructuredtext" },
+    });
+    config_of(&project);
 }
 
 #[test]
@@ -1398,12 +1471,12 @@ fn resolved_doctrees_match_oracle() {
 /// each table names a fixture document (or project) exactly once — so the
 /// table lengths ARE the exemption counts. Update the six constants and
 /// the doc sites together.
-const DOCUMENTED_PROJECTS: usize = 31;
-const DOCUMENTED_DOCUMENTS: usize = 89;
+const DOCUMENTED_PROJECTS: usize = 50;
+const DOCUMENTED_DOCUMENTS: usize = 139;
 const DOCUMENTED_WHOLESALE_EXEMPT_DOCUMENTS: usize = 0;
-const DOCUMENTED_BYTE_EXACT_DOCUMENTS: usize = 89;
+const DOCUMENTED_BYTE_EXACT_DOCUMENTS: usize = 139;
 const DOCUMENTED_WARNING_EXEMPT_PROJECTS: usize = 0;
-const DOCUMENTED_BYTE_EXACT_WARNING_PROJECTS: usize = 31;
+const DOCUMENTED_BYTE_EXACT_WARNING_PROJECTS: usize = 50;
 
 #[test]
 fn exemption_arithmetic_matches_the_documented_numbers() {
@@ -3759,5 +3832,104 @@ fn source_encoding_is_threaded_from_the_build_configuration_into_the_parser() {
         stats.warning_details.is_empty(),
         "{:?}",
         stats.warning_details
+    );
+}
+
+/// The harness discovers the documents its oracle does. Sphinx's dummy
+/// builder has no asset paths (`Builder.get_asset_paths()` returns `[]`,
+/// `SP/sphinx/builders/__init__.py:209-211`; only the HTML builder's
+/// returns `html_extra_path + html_static_path`,
+/// `SP/sphinx/builders/html/__init__.py:406-407`), `templates_path`
+/// defaults to `[]` (`SP/sphinx/config.py:259`) and `html_static_path` to
+/// `[]`, and Sphinx walks `_build/`, hidden directories and `__pycache__`
+/// like any other. So with Sphinx's defaults every `.rst` below is a
+/// document, and with the three settings set only `templates_path` leaves
+/// one out. Sphinx 9.1.0 `-b dummy` prints these streams
+/// (`S/t19b7/specs/harness_default.json` -> `S/t19b7/harness_default.out`,
+/// `S/t19b7/specs/tmpl_dummy.json` -> `S/t19b7/tmpl_dummy.out`).
+#[test]
+fn the_harness_discovers_as_its_dummy_oracle_does() {
+    let bogus = |title: &str| format!("{title}\n{}\n\n.. bogus::\n", "=".repeat(title.len()));
+    let stream = |files: &[(&str, String)], config: BuildConfig| {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let source_dir = tmp.path().join("source");
+        for (path, text) in files {
+            let path = source_dir.join(path.split('/').collect::<PathBuf>());
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let source_dir = sphinx_ultra::utils::canonicalize_simplified(&source_dir).unwrap();
+        let mut builder = harness_builder(config, source_dir.clone(), tmp.path().join("build"))
+            .expect("builder setup");
+        let stats = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(builder.build())
+            .expect("build");
+        let root = format!("{}{}", source_dir.display(), std::path::MAIN_SEPARATOR);
+        stats
+            .warning_details
+            .iter()
+            .map(|warning| {
+                let line = warning.render(true).replace(&root, "<SRCDIR>/");
+                line.replace(std::path::MAIN_SEPARATOR, "/")
+            })
+            .collect::<Vec<String>>()
+    };
+    let unknown = |path: &str| {
+        format!(
+            "<SRCDIR>/{path}:4: ERROR: Unknown directive type \"bogus\".\n\n.. bogus:: [docutils]"
+        )
+    };
+    let not_included = |path: &str| {
+        format!(
+            "<SRCDIR>/{path}: WARNING: document isn't included in any toctree [toc.not_included]"
+        )
+    };
+    let expected = |paths: &[&str]| {
+        let mut lines: Vec<String> = paths.iter().map(|path| unknown(path)).collect();
+        lines.extend(paths.iter().map(|path| not_included(path)));
+        lines
+    };
+
+    let files = [
+        ("index.rst", "Index\n=====\n".to_string()),
+        ("_templates/t.rst", bogus("T")),
+        ("_static/s.rst", bogus("S")),
+        ("_extra/e.rst", bogus("E")),
+        ("_build/b.rst", bogus("B")),
+        (".hidden/h.rst", bogus("H")),
+        ("__pycache__/p.rst", bogus("P")),
+    ];
+    assert_eq!(
+        stream(&files, harness_config()),
+        expected(&[
+            ".hidden/h.rst",
+            "__pycache__/p.rst",
+            "_build/b.rst",
+            "_extra/e.rst",
+            "_static/s.rst",
+            "_templates/t.rst",
+        ]),
+        "Sphinx's defaults"
+    );
+
+    let set = BuildConfig {
+        templates_path: vec![PathBuf::from("_templates")],
+        html_static_path: vec![PathBuf::from("_static")],
+        html_extra_path: vec![PathBuf::from("_extra")],
+        ..harness_config()
+    };
+    let files = [
+        ("index.rst", "Index\n=====\n".to_string()),
+        ("_templates/t.rst", bogus("T")),
+        ("_static/s.rst", bogus("S")),
+        ("_extra/e.rst", "E\n=\n\n.. bogus::\n".to_string()),
+    ];
+    assert_eq!(
+        stream(&files, set),
+        expected(&["_extra/e.rst", "_static/s.rst"]),
+        "the three settings set"
     );
 }

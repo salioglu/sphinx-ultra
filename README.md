@@ -102,8 +102,11 @@ Supported: positional `SOURCEDIR OUTPUTDIR`, `-b html`, `-M html`/`-M clean`,
 `-c`, `-d`, `-D`, `-A`, `-t`, `-n`, `-q`, `-E`, `-a`, `-T`, `-j N|auto`, `-W`,
 `--keep-going`, `-w FILE`, repeatable `-v`. Other builders and make-mode
 targets exit 2 with an explicit message. Exit codes follow sphinx-build: 0 on
-success (docutils ERROR records included, as in Sphinx), 1 on `-W` with
-warnings or a source that cannot be read, 2 on usage and configuration errors.
+success (docutils ERROR records included, as in Sphinx; an unreadable document
+is skipped with Sphinx's warning), 1 on `-W` with warnings, 2 on usage and
+configuration errors and on every input that crashes Sphinx 9.1.0. One
+difference: a source file that is not valid UTF-8 exits 1, where Sphinx
+crashes with exit 2.
 Warnings go to stderr as `sphinx-build` prints them, and to the `-w` file.
 sphinx-build mode is incremental by default.
 
@@ -122,17 +125,17 @@ CLI is in [docs/getting-started.md](docs/getting-started.md).
 
 ## What works today
 
-Status on `main` after M2 wave 5a-1 (unreleased), established by tracing the
+Status after M2 wave 5a-2 (PR #89, unreleased), established by tracing the
 binary's call graph and running it. Every row marked *verified* has a committed
 differential fixture generated from the pinned upstream toolchain.
 
 | Subsystem | Status | Verified by |
 |---|---|---|
-| **RST parsing** — docutils block + inline grammar, the docutils body directives, Sphinx's directives and roles (`toctree`, `versionadded`, `code-block`, `only`, `math`, `index`, `glossary`, the `py:*` and std object directives, …) | ✅ Working | 735 docutils + 493 Sphinx read-phase cases, zero divergence; `contents`/`sectnum`/`meta`/`role` and `rst_prolog`/`rst_epilog` are not implemented yet |
-| **Read transforms** — docutils' and Sphinx's (targets, substitutions, footnotes and citations, auto-numbering, `docinfo`, glossary sorting, …) in Sphinx's order; the persisted doctree is Sphinx's post-read tree | ✅ Working (wave 5a-1) | the 493 Sphinx cases and the HTML oracle's 734 docutils snippets compared post-read and resolved, zero divergence; a 99-case read-state oracle (ids, registries, warnings), 4 rows open |
-| **Build environment** — persisted `BuildEnvironment`, toctree graph and relations, `numfig` numbering, toctree consistency warnings (missing or excluded entries, orphans, multiple parents, circular toctrees), body toctree resolution, Sphinx's outdated-document computation | ✅ Working | 31-project / 89-document environment oracle, every resolved doctree and warning stream byte-for-byte |
+| **RST parsing** — docutils block + inline grammar, the docutils body directives, Sphinx's directives and roles (`toctree`, `versionadded`, `code-block`, `only`, `math`, `index`, `glossary`, the `py:*` and std object directives, …) | ✅ Working | 830 docutils + 765 Sphinx read-phase cases, zero divergence; since wave 5a-2 also Sphinx's roles and custom roles, `rst_prolog`/`rst_epilog`, the structure directives (`contents`, `sectnum`, `meta`, `header`, `footer`, `target-notes`, `title`) and Sphinx's extra directives (`productionlist`, `tabularcolumns`, `centered`, `acks`, …) |
+| **Read transforms** — docutils' and Sphinx's (targets, substitutions, footnotes and citations, auto-numbering, `docinfo`, glossary sorting, smart quotes, section numbering, `contents`, target notes, …) in Sphinx's order; the persisted doctree is Sphinx's post-read tree | ✅ Working (wave 5a) | the 765 Sphinx cases, their 114-case smart-quotes variant and the HTML oracle's 734 docutils snippets compared post-read and resolved, zero divergence; a 100-case read-state oracle (ids, registries, warnings), no row open |
+| **Build environment** — persisted `BuildEnvironment`, toctree graph and relations, `numfig` numbering, toctree consistency warnings (missing or excluded entries, orphans, multiple parents, circular toctrees), body toctree resolution, Sphinx's outdated-document computation | ✅ Working | 50-project / 139-document environment oracle, every resolved doctree and warning stream byte-for-byte |
 | **std, citation and math domains + cross-references** — labels, glossary terms, `option`/`envvar`/`confval`, citations, equations, `:ref:`/`:numref:`/`:doc:`/`:term:`/`:any:`/`:eq:`, nitpicky mode, Sphinx's dangling-reference warnings | ✅ Working | environment oracle |
-| **Python domain** — all fourteen `py:*` directives with a real signature grammar (`ast.unparse` port, PEP 695), doc fields, `:py:*:` resolution, `py-modindex` data, the bare `.. function::` spellings `primary_domain` routes to `py` | ✅ Working | environment oracle, 122 py signature/config cases |
+| **Python domain** — all fourteen `py:*` directives with a real signature grammar (`ast.unparse` port, PEP 695), doc fields, `:py:*:` resolution, `py-modindex` data, the bare `.. function::` spellings `primary_domain` routes to `py` | ✅ Working | environment oracle, 125 py signature/config cases |
 | **`include` / `literalinclude`** — full option sets incl. `:pyobject:`, `:diff:`, `:dedent:`; included files tracked as rebuild dependencies; a missing or circular include reported as docutils reports it | ✅ Working | environment oracle |
 | **intersphinx** — `intersphinx_mapping` validation, local and HTTPS inventories with TLS options and an on-disk cache, `:external:` roles | ✅ Working | 12-file `objects.inv` oracle |
 | **`searchindex.js`, `objects.inv`, `.buildinfo`** — Sphinx 9.1 formats: a port of `IndexBuilder` with the Snowball English stemmer, the inventory writer, `stable_hash` config/tag hashes | ✅ Working (0.6.0) | 25k-word stemming fixture; artifacts compared against `sphinx-build` for every HTML fixture |
@@ -140,18 +143,27 @@ differential fixture generated from the pinned upstream toolchain.
 | **Warnings and exit codes** — Sphinx's texts and `[type.subtype]` categories, docutils' reporter records in Sphinx's record grammar and order, `suppress_warnings`, `show_warning_types`, `-W`, `-w`, `--keep-going` | ✅ Working (records since wave 5a-1) | environment oracle (full warning stream), the warning stream and exit class of all 1,261 runnable core HTML-oracle cases (3 image-scale cases open, owned by the writer), CLI suite |
 | **Directive and role validation** — 10 + 10 built-in validators | ⚠️ Native `build` only | off in sphinx-build mode, which prints docutils' and Sphinx's own diagnostics instead |
 | **General index** — `genindex` data at Sphinx parity | ⚠️ Partial | environment oracle; no `genindex.html` page yet |
-| **`conf.py`** — strings, numbers, booleans, nested lists/dicts/tuples, string concatenation; every unsupported construct warns with its line | ⚠️ Partial | CLI suite; dynamic values need the Python sidecar (M5) |
+| **`conf.py`** — read, not run: strings and numbers as CPython 3.12 reads them, booleans, nested lists/dicts/tuples, string concatenation, annotated and `;`-joined assignments; an unsupported construct is dropped with a notice naming its line, except for `rst_prolog`, `rst_epilog` and `source_suffix`, where it is a configuration error (exit 2; 1 in the native subcommand) that `-D` rescues in sphinx-build mode | ⚠️ Partial | CLI suite; dynamic values need the Python sidecar (M5) |
 | **HTML pages** | 🔴 Placeholder | each page is `<html><body>` + the escaped source; the 1,406-case HTML oracle is red by design until the writer lands |
 | **Themes, templates, `search.html`, `genindex.html`, static assets** | 🔴 Not yet | M2 wave 5b renders Sphinx's own `basic` and alabaster templates; the unwired M1 engine goes |
-| **Markdown / MyST** | 🔴 Not yet | `.md` files get a page but no parsed structure |
+| **Markdown / MyST** | 🔴 Not yet | a `.md` file is a document only if `source_suffix` names `.md`, and then the build stops with a configuration error naming it |
 | **Extensions, autodoc, sphinx-needs** | 🔴 Not yet | listing an extension has no effect; a constraint engine exists as a library |
 | **Other builders (`dirhtml`, `latex`, …), live-reload server** | 🔴 Not yet | roadmap M3 and M7 |
 
 Four gaps are worth knowing before you point `-W` at a real project:
 
-- **`rst_prolog` and `rst_epilog` are not applied yet** (M2 wave 5a-2). A
-  reference to a target or substitution defined there prints `Unknown target
-  name` or `Undefined substitution referenced`, where Sphinx resolves it.
+- **`rst_prolog`, `rst_epilog` and `source_suffix` must be literals.**
+  `conf.py` is read, not run, so a value it computes (an f-string, a call,
+  `.format()`, a change in `setup()`) stops the build with a configuration
+  error naming the key; `-D rst_epilog=...` (or the key concerned) builds the
+  project without editing `conf.py`, except when conf.py sets the key as an
+  attribute (`app.config.rst_epilog = ...` in `setup()`), as an item of an
+  object other than `globals()`, `vars()` or `locals()`, or with `setattr`,
+  where the message asks for an edit of `conf.py`. Seven of the nine measured
+  real-world projects that set a prolog or epilog stop here. Two other blind
+  spots of the reader: assignments in a top-level `if`/`try` block are all
+  read, the last one winning, and `+=`/`.append()`/`del` on other keys are
+  dropped with a notice.
 - **Extensions are not loaded**, so their directives and roles print
   docutils' `Unknown directive type` / `Unknown interpreted text role`
   errors.
@@ -161,6 +173,9 @@ Four gaps are worth knowing before you point `-W` at a real project:
   reference fails where Sphinx's passes (M2 wave 5c).
 - **References into the `c`, `cpp`, `js` and `rst` domains are counted, not
   resolved**, until those domains land (M5).
+
+Every known difference from Sphinx 9.1.0 is listed, by owner, in
+[docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md#known-divergences-from-sphinx-910-m2-wave-5a-2).
 
 ## How parity is verified
 
@@ -172,17 +187,20 @@ are committed; CI needs no Python.
 
 | Oracle | Cases | Compares |
 |---|---|---|
-| docutils doctree | 735 | pseudo-XML of the parse layer |
-| Sphinx read phase | 493 | pseudo-XML of the post-read doctree, after Sphinx's directives, roles and read transforms |
+| docutils doctree | 830 | pseudo-XML of the parse layer |
+| Sphinx read phase | 765 | pseudo-XML of the post-read doctree, after Sphinx's directives, roles and read transforms |
+| Sphinx read phase, smart quotes on | 114 | the same, with Sphinx's `SmartQuotes` transform |
 | docutils snippets under Sphinx | 734 | the post-read and the dummy-resolved doctree of the HTML oracle's docutils cases |
-| Read state | 99 | the ids `set_id` hands out, the node registries, the final parser position, the warning stream |
-| Build environment | 31 projects, 89 documents | `tocs`, relations, numbering, std and py registries, index entries, resolved doctrees, the full warning stream |
+| Read state | 100 | the ids `set_id` hands out, the node registries, the final parser position, the warning stream |
+| Smart-quotes units | 2,292 entries | docutils 0.22.4's `educate_quotes`/`educate_tokens`, quote sets per language, tag normalization |
+| Python formatting units | 4,879 entries | CPython 3.12.2's `str.format`, `format_map`, `%`, `int()`, `float()` and float `repr` |
+| Build environment | 50 projects, 139 documents | `tocs`, relations, numbering, std and py registries, index entries, resolved doctrees, the full warning stream |
 | Pattern matching | 881 | `sphinx.util.matching` verdicts for `include_patterns` / `exclude_patterns` |
 | `objects.inv` | 12 inventories | header bytes and decoded records, both directions |
 | English search terms | 25,000 words | Snowball stem and final indexed term |
 | **HTML output** | 1,264 core + 142 sphinx-needs projects | the whole output tree, `searchindex.js`, `objects.inv`, `needs.json`, warnings, exit class — *the pages are red by design until the HTML writer; run on demand*. The warning stream, exit class, `objects.inv` and `searchindex.js` of the 1,261 runnable core cases are gated on every test run |
 
-The test suite is 1,371 tests across 14 targets, all green on Linux, macOS and
+The test suite is 1,719 tests across 15 targets, all green on Linux, macOS and
 Windows. Regeneration commands and the exemption tables (every known gap is
 pinned so that fixing it fails a test until the entry is removed) are in
 [docs/testing.md](docs/testing.md).
@@ -237,7 +255,7 @@ are on [docs.rs](https://docs.rs/sphinx-ultra).
 | Milestone | Theme | Status |
 |---|---|---|
 | M1 | Honest, solid core: trustworthy CLI, exit codes, cache, patterns | ✅ shipped in 0.4.0 |
-| M2 | A real doctree: parser, environment, domains, `include`, search/inventory artifacts, the HTML writer | 🟡 waves 1–4.5 shipped (0.4.1–0.6.0); wave 5 in three stages: **5a read-side parity** (5a-1 on `main`), 5b the HTML writer and alabaster, 5c builders and the golden corpus |
+| M2 | A real doctree: parser, environment, domains, `include`, search/inventory artifacts, the HTML writer | 🟡 waves 1–4.5 shipped (0.4.1–0.6.0); wave 5 in three stages: **5a read-side parity** (5a-1 on `main`, 5a-2 in PR #89), 5b the HTML writer and alabaster, 5c builders and the golden corpus |
 | M3 | Themes and search: sphinx-rtd-theme, furo, pydata, book; `search.html` (alabaster moved into M2 wave 5b) | ⬜ |
 | M4 | Extensions wave 1, native: mathjax, copybutton, extlinks, autosectionlabel, todo, graphviz, mermaid, sphinx-design, napoleon, … | ⬜ |
 | M5 | Python bridge: dynamic `conf.py`, autodoc, autosummary, myst-parser | ⬜ |

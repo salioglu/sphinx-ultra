@@ -17,6 +17,9 @@ fn bin() -> Command {
     // Stderr assertions must not depend on the developer/CI environment;
     // the dedicated RUST_LOG test re-sets it explicitly via .env().
     cmd.env_remove("RUST_LOG");
+    // Nor may a build: a `SOURCE_DATE_EPOCH` Sphinx cannot read fails it
+    // (decision 13). The tests that date a build set it via .env().
+    cmd.env_remove("SOURCE_DATE_EPOCH");
     cmd
 }
 
@@ -874,11 +877,13 @@ fn touching_a_csv_or_raw_file_re_reads_the_page_that_reads_it() {
 /// [INC PROBE 6] matrix): a cold build records the include targets as
 /// dependencies, a warm build reads nothing, touching an included `.rst`
 /// re-reads the includer AND the included doc (it is discovered and read
-/// standalone too), and an included-only doc never earns the orphan
-/// warning. Divergence note: touching an included `.txt` re-reads the
-/// includer and the `.txt`'s own document — sphinx's default
-/// `source_suffix` does not read `.txt` standalone, this crate's wider
-/// discovery does.
+/// standalone too), touching an included `.txt`, which the default
+/// `source_suffix` makes no document, re-reads the includer alone, and an
+/// included-only doc never earns the orphan warning. Sphinx 9.1.0's
+/// `reading sources` lines on the same project read `a`, `index`, `part`
+/// cold, nothing warm, `a` and `part` after `part.rst` is touched, `a`
+/// alone after `snippet.txt` is, and nothing once settled (probe
+/// `scratchpad/t17c/p3_misc.py`, `touch`).
 #[test]
 fn touching_an_included_file_re_reads_the_documents_that_pull_it_in() {
     let src = out_dir("deps-include-src");
@@ -905,13 +910,12 @@ fn touching_an_included_file_re_reads_the_documents_that_pull_it_in() {
         stderr_of(&run1)
     );
 
-    // Warm no-op: all four discovered documents (snippet.txt included —
-    // this crate's discovery is wider than sphinx's) hit the cache, and
-    // the orphan check replayed from the persisted env stays quiet.
+    // Warm no-op: the three documents hit the cache, and the orphan check
+    // replayed from the persisted env stays quiet.
     let run2 = build(&src, &out, &["--incremental"]);
     let stderr2 = stderr_of(&run2);
     assert!(
-        stderr2.contains("Cache hits: 4"),
+        stderr2.contains("Cache hits: 3"),
         "an unchanged project reads nothing, stderr: {stderr2}"
     );
     assert!(
@@ -927,27 +931,27 @@ fn touching_an_included_file_re_reads_the_documents_that_pull_it_in() {
     std::fs::write(&part, &bytes).unwrap();
     let run3 = build(&src, &out, &["--incremental"]);
     assert!(
-        stderr_of(&run3).contains("Cache hits: 2"),
+        stderr_of(&run3).contains("Cache hits: 1"),
         "touch part.rst re-reads a + part, stderr: {}",
         stderr_of(&run3)
     );
 
-    // Touch the included .txt: outdates the includer; the .txt's own
-    // document is the divergence noted above.
+    // Touch the included .txt: outdates the includer, through
+    // env.dependencies, and nothing else — it is no document.
     let snippet = src.join("snippet.txt");
     let bytes = std::fs::read(&snippet).unwrap();
     std::fs::write(&snippet, &bytes).unwrap();
     let run4 = build(&src, &out, &["--incremental"]);
     assert!(
         stderr_of(&run4).contains("Cache hits: 2"),
-        "touch snippet.txt re-reads a + snippet, stderr: {}",
+        "touch snippet.txt re-reads a alone, stderr: {}",
         stderr_of(&run4)
     );
 
     // The re-reads settled every dependency.
     let run5 = build(&src, &out, &["--incremental"]);
     assert!(
-        stderr_of(&run5).contains("Cache hits: 4"),
+        stderr_of(&run5).contains("Cache hits: 3"),
         "stderr: {}",
         stderr_of(&run5)
     );
@@ -999,11 +1003,9 @@ fn config_change_invalidates_cache() {
     );
 }
 
-/// This crate's discovery is wider than Sphinx's — it admits `.md` and
-/// `.txt` where Sphinx's default `source_suffix` is `.rst` alone — and the
-/// orphan check is where that difference reaches the user: a `README.md`
-/// must not earn a `toc.not_included` warning Sphinx never emits. An
-/// orphaned `.rst` still does.
+/// Sphinx's default `source_suffix` is `.rst` alone, so a `README.md` or
+/// a `.txt` in the source tree is no document, and no orphan: it earns no
+/// `toc.not_included` warning. An orphaned `.rst` still does.
 #[test]
 fn a_non_rst_file_is_not_reported_as_an_orphan() {
     let src = out_dir("orphan-suffixes-src");
@@ -1037,56 +1039,1694 @@ fn a_non_rst_file_is_not_reported_as_an_orphan() {
     );
 }
 
-/// Two files mapping to one docname are not two documents: every piece of
-/// per-document state downstream of discovery is keyed by docname alone, so
-/// one of them has to go (`Project.discover`, `project.py:64-79`), and which
-/// one must not depend on directory walk order.
-///
-/// It must go **silently** here, though. Sphinx's default `source_suffix` is
-/// `.rst` alone, so it never discovers the `.md`/`.txt` sibling and builds
-/// this tree clean; warning about a collision Sphinx cannot see would fail
-/// `-W` on a build Sphinx passes. The report is reserved for a collision
-/// between two files Sphinx would both have read.
+/// Builds `src` in sphinx-build mode (`-q -w <file>`, then `extra`) into
+/// `name`'s output directory: the process's output, the text of the `-w`
+/// file, which these tests compare whole, and the output directory.
+fn sphinx_build_warnings(name: &str, src: &Path, extra: &[&str]) -> (Output, String, PathBuf) {
+    let out = out_dir(name);
+    let warnings = out_dir(&format!("{name}-log")).join("warnings.txt");
+    let mut args = vec![
+        src.to_str().unwrap(),
+        out.to_str().unwrap(),
+        "-q",
+        "-w",
+        warnings.to_str().unwrap(),
+    ];
+    args.extend_from_slice(extra);
+    let result = sphinx_build(&args);
+    let written = std::fs::read_to_string(&warnings).unwrap_or_default();
+    (result, written, out)
+}
+
+/// Discovery keeps a file only when its name ends with a `source_suffix`
+/// (`Project.discover`, `SP/sphinx/project.py:49-112`), `.rst` alone by
+/// default (`config.py:243`): neither the `.txt` an `include` reads nor a
+/// `README.md` is a document, so a toctree entry or a `:doc:` naming one
+/// names a document the project does not have. Sphinx 9.1.0 builds the
+/// same project with exactly these five records and writes no page for
+/// those files (P08, [RC §4.5]; probe `scratchpad/t17c/p3_misc.py`,
+/// `gate`). The native subcommand discovers the same way
+/// (`touching_an_included_file_re_reads_the_documents_that_pull_it_in`).
 #[test]
-fn two_files_for_one_docname_resolve_silently_and_deterministically() {
-    let src = out_dir("duplicate-docname-src");
-    std::fs::create_dir_all(&src).unwrap();
-    std::fs::write(src.join("conf.py"), "project = 'p'\n").unwrap();
-    std::fs::write(
-        src.join("index.rst"),
-        "Index\n=====\n\n.. toctree::\n\n   page\n",
-    )
-    .unwrap();
-    std::fs::write(src.join("page.rst"), "Page RST\n========\n\nrst body.\n").unwrap();
-    std::fs::write(src.join("page.md"), "Page MD\n=======\n\nmd body.\n").unwrap();
-    std::fs::write(src.join("page.txt"), "Page TXT\n========\n\ntxt body.\n").unwrap();
-
-    let out = out_dir("duplicate-docname-out");
-    let first = sphinx_build(&[src.to_str().unwrap(), out.to_str().unwrap(), "-W"]);
-    let stderr = stderr_of(&first);
-
-    assert!(
-        !stderr.contains("multiple files found for the document"),
-        "sphinx sees no collision here, so neither may we, stderr: {stderr}"
+fn source_suffix_gates_discovery() {
+    let src = temp_source(
+        "source-suffix-gate",
+        &[
+            (
+                "index.rst",
+                "Index\n=====\n\n.. toctree::\n\n   notes\n   readme\n   notes.txt\n\n\
+                 :doc:`notes` :doc:`readme`\n\n.. include:: snippet.txt\n",
+            ),
+            ("notes.txt", "Notes\n=====\n\nPlain *text* file.\n"),
+            ("readme.md", "# Readme\n\nSome *markdown*.\n"),
+            ("snippet.txt", "Included *snippet*.\n"),
+            ("README.md", "# Project\n"),
+        ],
     );
-    assert!(
-        first.status.success(),
-        "sphinx builds this clean, so -W must pass, stderr: {stderr}"
+    let (result, written, out) = sphinx_build_warnings("source-suffix-gate", &src, &[]);
+
+    assert!(result.status.success(), "stderr: {}", stderr_of(&result));
+    let index = sphinx_ultra::utils::canonicalize_simplified(&src)
+        .unwrap()
+        .join("index.rst");
+    let index = index.display();
+    assert_eq!(
+        written,
+        format!(
+            "{index}:4: WARNING: toctree contains reference to nonexisting document 'notes' \
+             [toc.not_readable]\n\
+             {index}:4: WARNING: toctree contains reference to nonexisting document 'readme' \
+             [toc.not_readable]\n\
+             {index}:4: WARNING: toctree contains reference to nonexisting document \
+             'notes.txt' [toc.not_readable]\n\
+             {index}:10: WARNING: unknown document: 'notes' [ref.doc]\n\
+             {index}:10: WARNING: unknown document: 'readme' [ref.doc]\n"
+        )
+    );
+    assert!(out.join("index.html").is_file());
+    for page in ["notes", "readme", "snippet", "README"] {
+        assert!(
+            !out.join(format!("{page}.html")).exists(),
+            "{page} is no document, so it has no page"
+        );
+    }
+}
+
+/// Discovery leaves out exactly what Sphinx's `env.find_files` does
+/// (`SP/sphinx/environment/__init__.py:485-495`): `exclude_patterns`,
+/// `templates_path`, `html_extra_path` and `html_static_path`, each entry
+/// an exclude pattern as written, matched against the srcdir-relative path
+/// (a directory it matches is not walked), then `Project.discover`'s
+/// `EXCLUDE_PATHS` (`**/_sources`, `.#*`, `**/.#*`, `*.lproj/**`,
+/// `SP/sphinx/project.py:20`). Nothing else: a `_build/`, a hidden
+/// directory, `__pycache__` and `.git` are walked like any other. So an
+/// autosummary template (Jinja text) under `templates_path`, an `.rst` under
+/// an asset path and a markdown file under `html_static_path` are no
+/// documents, while a top-level `_sources/` or a nested `en.lproj/`, which
+/// no pattern matches, holds documents. `-D` sets the three settings as
+/// lists. Sphinx 9.1.0 builds each project with an empty warning stream and
+/// these pages (`scratchpad/t17c-fix3/p1b_pins.py`). The native subcommand
+/// leaves out the same paths and its own: `_build/`, hidden directories,
+/// `__pycache__`.
+#[test]
+fn discovery_excludes_what_sphinx_excludes() {
+    let index = |entries: &[&str]| {
+        let mut text = "Index\n=====\n\n.. toctree::\n\n".to_string();
+        for entry in entries {
+            text.push_str(&format!("   {entry}\n"));
+        }
+        text
+    };
+    let page = |title: &str| format!("{title}\n{}\n\nText.\n", "=".repeat(title.len()));
+    let only_a = index(&["a"]);
+    let a = page("A");
+    // `<out>/<docname>.html`, built a component at a time.
+    let page_path = |out: &Path, docname: &str| {
+        let mut path = out.join(docname.split('/').collect::<PathBuf>());
+        let name = format!("{}.html", path.file_name().unwrap().to_string_lossy());
+        path.set_file_name(name);
+        path
+    };
+    let documents = |out: &Path, pages: &[&str], not: &[&str]| {
+        for page in pages {
+            let path = page_path(out, page);
+            assert!(path.is_file(), "{} is written", path.display());
+        }
+        for page in not {
+            assert!(!page_path(out, page).exists(), "{page} is no document");
+        }
+    };
+
+    let assets = [
+        (
+            "conf.py",
+            "project = 'p'\ntemplates_path = ['_templates']\nhtml_static_path = ['_static']\n\
+             html_extra_path = ['_extra']\n"
+                .to_string(),
+        ),
+        ("index.rst", only_a.clone()),
+        ("a.rst", a.clone()),
+        (
+            "_templates/autosummary/class.rst",
+            "{{ fullname | escape | underline}}\n\n.. currentmodule:: {{ module }}\n\n\
+             .. autoclass:: {{ objname }}\n   :members:\n"
+                .to_string(),
+        ),
+        ("_static/s.rst", page("S")),
+        ("_extra/e.rst", page("E")),
+    ];
+    let assets: Vec<(&str, &str)> = assets.iter().map(|(p, t)| (*p, t.as_str())).collect();
+    let src = temp_source("t17c-discovery-assets", &assets);
+    let out = out_dir("t17c-discovery-assets");
+    let (result, written) = warning_stream(&src, &out, &[]);
+    assert!(result.status.success(), "stderr: {}", stderr_of(&result));
+    assert_eq!(written, "");
+    assert_eq!(stderr_of(&result), "");
+    documents(
+        &out,
+        &["index", "a"],
+        &["_templates/autosummary/class", "_static/s", "_extra/e"],
+    );
+    // The native subcommand leaves them out too.
+    let native = out_dir("t17c-discovery-assets-native");
+    let result = build(&src, &native, &[]);
+    assert!(result.status.success(), "stderr: {}", stderr_of(&result));
+    documents(
+        &native,
+        &["index", "a"],
+        &["_templates/autosummary/class", "_static/s", "_extra/e"],
     );
 
-    // The winner is `.rst` — first in the discovery suffix order — and is
-    // stable across builds, warm or cold. The defect this pins was an
-    // output page that alternated between the two sources.
-    let page = out.join("page.html");
-    let cold = std::fs::read_to_string(&page).unwrap();
-    assert!(cold.contains("rst body"), "first suffix wins: {cold}");
-    for _ in 0..2 {
-        let again = sphinx_build(&[src.to_str().unwrap(), out.to_str().unwrap(), "-W"]);
-        assert!(again.status.success(), "stderr: {}", stderr_of(&again));
+    let overridden = [
+        ("index.rst", only_a.clone()),
+        ("a.rst", a.clone()),
+        ("_t/t.rst", page("T")),
+        ("_s/s.rst", page("S")),
+        ("_s2/s2.rst", page("S2")),
+        ("_e/e.rst", page("E")),
+    ];
+    let overridden: Vec<(&str, &str)> = overridden.iter().map(|(p, t)| (*p, t.as_str())).collect();
+    let src = temp_source("t17c-discovery-assets-d", &overridden);
+    let out = out_dir("t17c-discovery-assets-d");
+    let (result, written) = warning_stream(
+        &src,
+        &out,
+        &[
+            "-D",
+            "templates_path=_t",
+            "-D",
+            "html_static_path=_s,_s2",
+            "-D",
+            "html_extra_path=_e",
+        ],
+    );
+    assert!(result.status.success(), "stderr: {}", stderr_of(&result));
+    assert_eq!(written, "");
+    assert_eq!(stderr_of(&result), "");
+    documents(&out, &["index", "a"], &["_t/t", "_s/s", "_s2/s2", "_e/e"]);
+
+    // A markdown file under `html_static_path` is no document, so its file
+    // type stops nothing.
+    let markdown = [
+        (
+            "conf.py",
+            "project = 'p'\nhtml_static_path = ['_static']\n\
+             source_suffix = {'.rst': 'restructuredtext', '.md': 'markdown'}\n"
+                .to_string(),
+        ),
+        ("index.rst", only_a.clone()),
+        ("a.rst", a.clone()),
+        ("_static/readme.md", "# R\n".to_string()),
+    ];
+    let markdown: Vec<(&str, &str)> = markdown.iter().map(|(p, t)| (*p, t.as_str())).collect();
+    let src = temp_source("t17c-discovery-static-markdown", &markdown);
+    let out = out_dir("t17c-discovery-static-markdown");
+    let (result, written) = warning_stream(&src, &out, &[]);
+    assert!(result.status.success(), "stderr: {}", stderr_of(&result));
+    assert_eq!(written, "");
+    assert_eq!(stderr_of(&result), "");
+    documents(&out, &["index", "a"], &[]);
+
+    // Sphinx walks what this crate's native subcommand leaves out, and
+    // `EXCLUDE_PATHS` reaches only what its patterns match.
+    let walked = [
+        "_build/b",
+        ".hidden/h",
+        "__pycache__/p",
+        ".git/g",
+        "_sources/s",
+        "sub/en.lproj/m",
+    ];
+    let excluded = ["sub/_sources/t", "en.lproj/l", ".#b", "sub/.#c"];
+    let mut entries = vec!["a"];
+    entries.extend_from_slice(&walked);
+    let built_ins_index = index(&entries);
+    let mut built_ins = vec![
+        ("conf.py".to_string(), "project = 'p'\n".to_string()),
+        ("index.rst".to_string(), built_ins_index),
+        ("a.rst".to_string(), a.clone()),
+    ];
+    for docname in walked.iter().chain(&excluded) {
+        built_ins.push((format!("{docname}.rst"), page("Page")));
+    }
+    let built_ins: Vec<(&str, &str)> = built_ins
+        .iter()
+        .map(|(p, t)| (p.as_str(), t.as_str()))
+        .collect();
+    let src = temp_source("t17c-discovery-built-ins", &built_ins);
+    let out = out_dir("t17c-discovery-built-ins");
+    let (result, written) = warning_stream(&src, &out, &[]);
+    assert!(result.status.success(), "stderr: {}", stderr_of(&result));
+    assert_eq!(written, "");
+    assert_eq!(stderr_of(&result), "");
+    documents(&out, &walked, &excluded);
+    documents(&out, &["index", "a"], &[]);
+    // The native subcommand keeps its own exclusions on top of Sphinx's.
+    let native = out_dir("t17c-discovery-built-ins-native");
+    let result = build(&src, &native, &[]);
+    assert!(result.status.success(), "stderr: {}", stderr_of(&result));
+    documents(
+        &native,
+        &["index", "a", "_sources/s", "sub/en.lproj/m"],
+        &["_build/b", ".hidden/h", "__pycache__/p", ".git/g"],
+    );
+    documents(&native, &[], &excluded);
+}
+
+/// With `templates_path`, `html_static_path` and `html_extra_path` left
+/// unset, sphinx-build mode starts from Sphinx's defaults, all `[]`
+/// (`SP/sphinx/config.py:259`, `SP/sphinx/builders/html/__init__.py:1478`),
+/// not the native subcommand's `['_templates']` and `['_static']`: an
+/// `.rst` under `_templates/`, `_static/` or `_extra/` is a document.
+/// Sphinx 9.1.0 prints this stream (`S/t19b7/specs/tmpl_default.json` ->
+/// `S/t19b7/tmpl_default.out`).
+#[test]
+fn unset_template_and_asset_paths_leave_out_nothing() {
+    let bogus = "T\n=\n\n.. bogus::\n";
+    let files = [
+        ("conf.py", "project = 'p'\n"),
+        ("index.rst", "Index\n=====\n"),
+        ("_templates/t.rst", bogus),
+        ("_static/s.rst", bogus),
+        ("_extra/e.rst", "E\n=\n"),
+    ];
+    let src = temp_source("t19b7-unset-asset-paths", &files);
+    let out = out_dir("t19b7-unset-asset-paths");
+    let (result, written) = warning_stream(&src, &out, &[]);
+    assert!(result.status.success(), "stderr: {}", stderr_of(&result));
+    let sep = std::path::MAIN_SEPARATOR;
+    let unknown = |dir: &str, name: &str| {
+        format!(
+            "<SRCDIR>/{dir}{sep}{name}:4: ERROR: Unknown directive type \"bogus\".\n\n\
+             .. bogus:: [docutils]\n"
+        )
+    };
+    let not_included = |dir: &str, name: &str| {
+        format!(
+            "<SRCDIR>/{dir}{sep}{name}: WARNING: document isn't included in any toctree \
+             [toc.not_included]\n"
+        )
+    };
+    assert_eq!(
+        written,
+        [
+            unknown("_static", "s.rst"),
+            unknown("_templates", "t.rst"),
+            not_included("_extra", "e.rst"),
+            not_included("_static", "s.rst"),
+            not_included("_templates", "t.rst"),
+        ]
+        .concat()
+    );
+}
+
+/// On Unix a backslash is no separator: Sphinx's `path2doc` replaces only
+/// `os.path.sep` (`canon_path`, `SP/sphinx/util/osutil.py:35-43`), so
+/// `\x.rst` is the document `\x`, which sorts after `[x` and before `a`, a
+/// toctree entry `\x` names it, and its page is `\x.html`. Sphinx 9.1.0
+/// prints this stream (`S/t19b7/specs/backslash_e2e.json` ->
+/// `S/t19b7/backslash_e2e.base.out`).
+#[cfg(unix)]
+#[test]
+fn a_backslash_in_a_unix_file_name_stays_in_its_docname() {
+    let bogus = |title: &str| format!("{title}\n{}\n\n.. bogus::\n", "=".repeat(title.len()));
+    let (x, y, a) = (bogus("X"), bogus("Y"), bogus("A"));
+    let files = [
+        ("conf.py", "project = 'p'\n"),
+        ("index.rst", "Index\n=====\n\n.. toctree::\n\n   \\x\n"),
+        ("\\x.rst", x.as_str()),
+        ("[x.rst", y.as_str()),
+        ("a.rst", a.as_str()),
+    ];
+    let src = temp_source("t19b7-backslash", &files);
+    let out = out_dir("t19b7-backslash");
+    let (result, written) = warning_stream(&src, &out, &[]);
+    assert!(result.status.success(), "stderr: {}", stderr_of(&result));
+    let unknown = |name: &str| {
+        format!("<SRCDIR>/{name}:4: ERROR: Unknown directive type \"bogus\".\n\n.. bogus:: [docutils]\n")
+    };
+    let not_included = |name: &str| {
+        format!(
+            "<SRCDIR>/{name}: WARNING: document isn't included in any toctree [toc.not_included]\n"
+        )
+    };
+    assert_eq!(
+        written,
+        [
+            unknown("[x.rst"),
+            unknown("\\x.rst"),
+            unknown("a.rst"),
+            not_included("[x.rst"),
+            not_included("a.rst"),
+        ]
+        .concat()
+    );
+    // A file name, not a rooted path: on Unix `\` is no separator.
+    let page = out.join(["\\", "x.html"].concat());
+    assert!(page.is_file(), "the page of \\x");
+}
+
+/// A file name the file system stores decomposed (`cafe` and U+0301) is
+/// the document `café`: a composed toctree entry names it, and a composed
+/// `exclude_patterns` entry excludes it. Sphinx 9.1.0 builds both projects
+/// with an empty stream (scratch tfinal/fix1/item6/nfd_name.out,
+/// nfd_exclude.out). Run on macOS only, where the oracle ran: its file
+/// system keeps the decomposed name and opens it by the composed one too,
+/// while on Linux and Windows Sphinx opens the composed name and ignores
+/// the document as unreadable, which sphinx-ultra, opening the name the file
+/// system returned, does not emulate (a documented divergence).
+#[cfg(target_os = "macos")]
+#[test]
+fn a_decomposed_file_name_is_its_composed_docname() {
+    let decomposed = "cafe\u{301}.rst";
+    let rows: [(&str, &str, &str); 2] = [
+        (
+            "tfinal-nfd-name",
+            "project = 'p'\n",
+            "Index\n=====\n\n.. toctree::\n\n   caf\u{e9}\n",
+        ),
+        (
+            "tfinal-nfd-exclude",
+            "project = 'p'\nexclude_patterns = ['caf\u{e9}.rst']\n",
+            "Index\n=====\n\nText.\n",
+        ),
+    ];
+    for (test, conf, index) in rows {
+        let files = [
+            ("conf.py", conf),
+            ("index.rst", index),
+            (decomposed, "Cafe\n====\n\nText.\n"),
+        ];
+        let src = temp_source(test, &files);
+        let (result, written) = warning_stream(&src, &out_dir(test), &[]);
+        assert!(result.status.success(), "{test}: {}", stderr_of(&result));
+        assert_eq!(written, "", "{test}");
+    }
+}
+
+/// A logger warning's location goes through Sphinx's `doc2path`
+/// (`SphinxLogRecordTranslator`, `SP/sphinx/util/logging.py:500-525`;
+/// `Project.doc2path`, `SP/sphinx/project.py:114-128`): `location=docname`
+/// and `(docname, lineno)` name the file the document was discovered in,
+/// `.rst` or `.txt`, while a `(source, line)` tuple, which passes a source
+/// path where a docname goes, finds no document of that name and takes
+/// `source_suffix[0]` after it. Sphinx 9.1.0 prints exactly these records
+/// for both orders of the two suffixes (probe `scratchpad/t17c/p3_misc.py`,
+/// `loc_rst_first` and `loc_txt_first`).
+#[test]
+fn logger_locations_use_the_first_source_suffix() {
+    for (order, first) in [("'.rst', '.txt'", ".rst"), ("'.txt', '.rst'", ".txt")] {
+        let name = format!("first-source-suffix{first}");
+        let src = temp_source(
+            &name,
+            &[
+                (
+                    "conf.py",
+                    &format!(
+                        "project = 'p'\nsource_suffix = [{order}]\n\
+                         default_role = 'nonexistent'\n"
+                    ),
+                ),
+                (
+                    "index.rst",
+                    "Index\n=====\n\n.. toctree::\n\n   notes\n\n\
+                     .. code-block:: python\n   :emphasize-lines: 5\n\n   x = 1\n\n\
+                     .. hlist::\n\n   text\n",
+                ),
+                (
+                    "notes.txt",
+                    "Notes\n=====\n\n.. code-block:: python\n   :emphasize-lines: 7\n\n   \
+                     y = 2\n\n.. hlist::\n\n   more\n",
+                ),
+            ],
+        );
+        let (result, written, out) = sphinx_build_warnings(&name, &src, &[]);
+
+        assert!(result.status.success(), "stderr: {}", stderr_of(&result));
+        let source = sphinx_ultra::utils::canonicalize_simplified(&src).unwrap();
+        let path = |name: String| source.join(name).display().to_string();
         assert_eq!(
-            std::fs::read_to_string(&page).unwrap(),
-            cold,
-            "the rendered page must not alternate between the two sources"
+            written,
+            format!(
+                "{index}: WARNING: default role nonexistent not found\n\
+                 {index_tuple}:8: WARNING: line number spec is out of range(1-1): '5'\n\
+                 {index}:13: WARNING: .. hlist content is not a list\n\
+                 {notes}: WARNING: default role nonexistent not found\n\
+                 {notes_tuple}:4: WARNING: line number spec is out of range(1-1): '7'\n\
+                 {notes}:9: WARNING: .. hlist content is not a list\n",
+                index = path("index.rst".to_string()),
+                index_tuple = path(format!("index.rst{first}")),
+                notes = path("notes.txt".to_string()),
+                notes_tuple = path(format!("notes.txt{first}")),
+            ),
+            "source_suffix = [{order}]"
+        );
+        assert!(out.join("notes.html").is_file(), "notes.txt is a document");
+    }
+}
+
+/// `-D source_suffix=<text>` sets one suffix: the option is typed `Any`
+/// (`SP/sphinx/config.py:243`), so `convert_overrides` passes the text as
+/// given and `convert_source_suffix` makes it `{text: 'restructuredtext'}`
+/// (`:354-358`, `:636-667`). With `.txt` the `.txt` files are the
+/// documents, the `.rst` beside them is none, and a toctree entry is
+/// stripped of `.txt`. Sphinx 9.1.0 prints exactly this record and writes
+/// these pages (probe `scratchpad/t17c/p3_misc.py`, `D_txt_design`).
+#[test]
+fn a_source_suffix_override_names_the_suffix_documents_end_with() {
+    let src = temp_source(
+        "source-suffix-override-txt",
+        &[
+            (
+                "index.txt",
+                "Index\n=====\n\n.. toctree::\n\n   page.txt\n   other\n",
+            ),
+            ("page.txt", "Page\n====\n\ntxt page.\n"),
+            ("other.rst", "Other\n=====\n\nrst page.\n"),
+        ],
+    );
+    let (result, written, out) = sphinx_build_warnings(
+        "source-suffix-override-txt",
+        &src,
+        &["-D", "source_suffix=.txt"],
+    );
+
+    assert!(result.status.success(), "stderr: {}", stderr_of(&result));
+    let index = sphinx_ultra::utils::canonicalize_simplified(&src)
+        .unwrap()
+        .join("index.txt");
+    assert_eq!(
+        written,
+        format!(
+            "{}:4: WARNING: toctree contains reference to nonexisting document 'other' \
+             [toc.not_readable]\n",
+            index.display()
+        )
+    );
+    assert!(out.join("index.html").is_file() && out.join("page.html").is_file());
+    assert!(!out.join("other.html").exists(), "other.rst is no document");
+}
+
+/// Sphinx's read stops when the documents it read do not include the root
+/// document (`SP/sphinx/builders/__init__.py:527-568`): a `SphinxError`,
+/// after the read's records, exit 2. Its path is `doc2path(root_doc)`,
+/// `<srcdir>/<root_doc><source_suffix[0]>` for a document the project has
+/// no file for, and its message names the first reason that holds, each
+/// pattern matched against that path, absolute: a built-in exclude pattern,
+/// a conf.py exclude pattern (`**index.rst`; `index.rst`, which matches
+/// only the relative path, leads to the generic message), custom
+/// include patterns none of which matches (`[]`, which matches no file,
+/// included), otherwise the generic one, as for `-D source_suffix=.txt` on
+/// a project of `.rst` files. A `.#index.rst` root is a file discovery
+/// leaves out, by the built-in pattern `.#*`; a root under
+/// `html_static_path` is one too, which the message does not name. Sphinx
+/// raises the error on purpose, so the report ends with it
+/// ([`root_document_error`]). Probed on Sphinx 9.1.0
+/// (`scratchpad/t17c-fix1/p4_root.py`: `D_txt_records`, `exclude_starstar`,
+/// `exclude_relative`, `include_custom`, `builtin_dot_hash`,
+/// `builtin_dot_hash_file`; `scratchpad/t17c-fix3/p3_include_empty.py`:
+/// `include_empty`; `scratchpad/t17c-fix3/p1c_root_variants.py`:
+/// `root_under_static`). The native subcommand has no such rule; with
+/// `include_patterns = []` it finds no document either.
+#[test]
+fn a_read_that_did_not_find_the_root_document_exits_two() {
+    let index = ("index.rst", "Index\n=====\n\n.. toctree::\n\n   a\n");
+    let a = ("a.rst", "A\n=\n\nSee :nope:`x` here.\n");
+    let a_record = "<SRCDIR>/a.rst:4: ERROR: Unknown interpreted text role \"nope\". [docutils]\n";
+    let unable = |message: &str| root_document_error(message);
+    let generic = |path: &str| {
+        unable(&format!(
+            "({path}). The master document must be within the source directory or a \
+             subdirectory of it."
+        ))
+    };
+
+    let stream = crash_stream(
+        "t17c-root-d-txt",
+        &[
+            index,
+            a,
+            ("other.txt", "Other\n=====\n\nSee :nope:`y` here.\n"),
+        ],
+        &[],
+        &["-D", "source_suffix=.txt"],
+    );
+    assert_eq!(
+        stream,
+        format!(
+            "<SRCDIR>/other.txt:4: ERROR: Unknown interpreted text role \"nope\". [docutils]\n{}",
+            generic("<SRCDIR>/index.txt")
+        )
+    );
+
+    let stream = crash_stream(
+        "t17c-root-excluded",
+        &[
+            (
+                "conf.py",
+                "project = 'p'\nexclude_patterns = ['_build', '**index.rst']\n",
+            ),
+            index,
+            a,
+        ],
+        &[],
+        &[],
+    );
+    assert_eq!(
+        stream,
+        format!(
+            "{a_record}{}",
+            unable(
+                "(<SRCDIR>/index.rst) because it matches an exclude pattern specified in \
+                 conf.py, '**index.rst'. Please remove this pattern from conf.py."
+            )
+        )
+    );
+
+    let stream = crash_stream(
+        "t17c-root-excluded-relative",
+        &[
+            (
+                "conf.py",
+                "project = 'p'\nexclude_patterns = ['index.rst']\n",
+            ),
+            index,
+            a,
+        ],
+        &[],
+        &[],
+    );
+    assert_eq!(
+        stream,
+        format!("{a_record}{}", generic("<SRCDIR>/index.rst"))
+    );
+
+    let stream = crash_stream(
+        "t17c-root-not-included",
+        &[
+            ("conf.py", "project = 'p'\ninclude_patterns = ['a.rst']\n"),
+            index,
+            a,
+        ],
+        &[],
+        &[],
+    );
+    assert_eq!(
+        stream,
+        format!(
+            "{a_record}{}",
+            unable(
+                "(<SRCDIR>/index.rst) because it is not included in the custom \
+                 include_patterns = ['a.rst']. Ensure that a pattern in include_patterns \
+                 matches the master document."
+            )
+        )
+    );
+
+    let built_in = unable(
+        "(<SRCDIR>/.#index.rst) because it matches a built-in exclude pattern '**/.#*'. \
+         Please move your master document to a different location.",
+    );
+    let stream = crash_stream(
+        "t17c-root-built-in",
+        &[
+            ("conf.py", "project = 'p'\nroot_doc = '.#index'\n"),
+            index,
+            a,
+        ],
+        &[],
+        &[],
+    );
+    assert_eq!(stream, format!("{a_record}{built_in}"));
+    let stream = crash_stream(
+        "t17c-root-built-in-file",
+        &[
+            ("conf.py", "project = 'p'\nroot_doc = '.#index'\n"),
+            index,
+            a,
+            (".#index.rst", "X\n=\n"),
+        ],
+        &[],
+        &[],
+    );
+    assert_eq!(stream, format!("{a_record}{built_in}"));
+    // A root discovery leaves out because it lies under an asset path is
+    // named by neither variant: the check names only the built-in patterns
+    // and conf.py's `exclude_patterns`.
+    let stream = crash_stream(
+        "t17c-root-under-static",
+        &[
+            (
+                "conf.py",
+                "project = 'p'\nroot_doc = '_static/index'\nhtml_static_path = ['_static']\n",
+            ),
+            index,
+            a,
+            ("_static/index.rst", index.1),
+        ],
+        &[],
+        &[],
+    );
+    // `doc2path` spells the path with the platform's separators
+    // (`SP/sphinx/project.py:114-128`): `_static\index.rst` on Windows.
+    let under_static = format!("<SRCDIR>/_static{}index.rst", std::path::MAIN_SEPARATOR);
+    assert_eq!(stream, format!("{a_record}{}", generic(&under_static)));
+
+    let include_empty = [
+        ("conf.py", "project = 'p'\ninclude_patterns = []\n"),
+        index,
+        a,
+    ];
+    let stream = crash_stream("t17c-root-include-empty", &include_empty, &[], &[]);
+    assert_eq!(
+        stream,
+        unable(
+            "(<SRCDIR>/index.rst) because it is not included in the custom include_patterns \
+             = []. Ensure that a pattern in include_patterns matches the master document."
+        )
+    );
+    let src = temp_source("t17c-root-include-empty-native", &include_empty);
+    let out = out_dir("t17c-root-include-empty-native");
+    let result = build(&src, &out, &[]);
+    assert!(result.status.success(), "stderr: {}", stderr_of(&result));
+    assert!(!out.join("index.html").exists() && !out.join("a.html").exists());
+
+    // The native subcommand builds the documents it has, root or none.
+    let src = temp_source(
+        "t17c-root-excluded-native",
+        &[
+            (
+                "conf.py",
+                "project = 'p'\nexclude_patterns = ['_build', '**index.rst']\n",
+            ),
+            index,
+            a,
+        ],
+    );
+    let out = out_dir("t17c-root-excluded-native");
+    let result = build(&src, &out, &[]);
+    assert!(result.status.success(), "stderr: {}", stderr_of(&result));
+    assert!(out.join("a.html").is_file() && !out.join("index.html").exists());
+}
+
+/// Sphinx's `check_master_doc` (`SP/sphinx/config.py:861-883`), the
+/// `env-get-outdated` handler its read runs once discovery is done: when
+/// the root document is `index` (the default, or `index` set in conf.py or
+/// with `-D root_doc=index`), `index` is no document and `contents` is, it
+/// warns and makes `contents` the root. The root-document check then
+/// passes, the orphan check spares `contents`, and every page is written.
+/// The record prints after `builder-inited`'s (intersphinx's) and before
+/// the read's, on every build: Sphinx pickles the configuration it
+/// changed, so its next build finds `master_doc` changed and reads every
+/// document again (`[config changed ('master_doc')]`), which is why the
+/// warm builds print `contents`'s read record too. Nothing falls back when
+/// `index` is a document, when `contents` is none (excluded, or only a
+/// `sub/contents`), or when the root is another document. Probed on Sphinx
+/// 9.1.0 (`scratchpad/t17c-fix2/p1_contents.py`, `p2_records.py`).
+#[test]
+fn a_missing_index_falls_back_to_a_contents_root_document() {
+    const FALLBACK: &str = "WARNING: Sphinx now uses \"index\" as the master document by \
+                            default. To keep pre-2.0 behaviour, set \"master_doc = \
+                            'contents'\".\n";
+    let contents = (
+        "contents.rst",
+        "Contents\n========\n\n.. toctree::\n\n   a\n",
+    );
+    let a = ("a.rst", "A\n=\n\nText.\n");
+
+    let src = temp_source(
+        "t17c-contents-records",
+        &[
+            (
+                "conf.py",
+                "project = 'p'\nhtml_logo = 'missing.png'\n\
+                 extensions = ['sphinx.ext.intersphinx']\n\
+                 intersphinx_mapping = {'x': ('https://example.invalid/', 'bad.inv')}\n",
+            ),
+            (
+                "bad.inv",
+                "Not a Sphinx inventory header\nsome other content\n",
+            ),
+            (
+                "contents.rst",
+                "Contents\n========\n\n.. toctree::\n\n   a\n\nSee :nope:`x` here.\n",
+            ),
+            ("a.rst", "A\n=\n\nSee :ref:`nowhere`.\n"),
+            ("orphan.rst", "Orphan\n======\n\nNot in a toctree.\n"),
+        ],
+    );
+    let out = out_dir("t17c-contents-records");
+    let stream = format!(
+        "WARNING: logo file 'missing.png' does not exist\n\
+         WARNING: failed to reach any of the inventories with the following issues:\n\
+         unknown or unsupported inventory version: ValueError('invalid inventory header: Not \
+         a Sphinx inventory header')\n\
+         {FALLBACK}\
+         <SRCDIR>/contents.rst:8: ERROR: Unknown interpreted text role \"nope\". [docutils]\n\
+         <SRCDIR>/orphan.rst: WARNING: document isn't included in any toctree \
+         [toc.not_included]\n\
+         <SRCDIR>/a.rst:4: WARNING: undefined label: 'nowhere' [ref.ref]\n"
+    );
+    for build in ["cold", "warm", "warm again"] {
+        let (result, written) = warning_stream(&src, &out, &[]);
+        assert!(
+            result.status.success(),
+            "{build}: stderr: {}",
+            stderr_of(&result)
+        );
+        assert_eq!(written, stream, "{build}");
+    }
+    for page in ["a", "contents", "orphan"] {
+        assert!(out.join(format!("{page}.html")).is_file(), "{page}.html");
+    }
+    assert!(!out.join("index.html").exists());
+
+    // The root is `index` however it is set, and `index` is no document
+    // discovery found, an excluded `index.rst` included.
+    let index = ("index.rst", "Index\n=====\n");
+    for (test, conf, files, extra) in [
+        (
+            "t17c-contents-default",
+            "project = 'p'\n",
+            &[contents, a][..],
+            &[][..],
+        ),
+        (
+            "t17c-contents-root-doc",
+            "project = 'p'\nroot_doc = 'index'\n",
+            &[contents, a][..],
+            &[][..],
+        ),
+        (
+            "t17c-contents-master-doc",
+            "project = 'p'\nmaster_doc = 'index'\n",
+            &[contents, a][..],
+            &[][..],
+        ),
+        (
+            "t17c-contents-d-root-doc",
+            "project = 'p'\n",
+            &[contents, a][..],
+            &["-D", "root_doc=index"][..],
+        ),
+        (
+            "t17c-contents-index-excluded",
+            "project = 'p'\nexclude_patterns = ['index.rst']\n",
+            &[contents, a, index][..],
+            &[][..],
+        ),
+    ] {
+        let mut project = vec![("conf.py", conf)];
+        project.extend_from_slice(files);
+        let src = temp_source(test, &project);
+        let out = out_dir(test);
+        let (result, written) = warning_stream(&src, &out, extra);
+        assert!(
+            result.status.success(),
+            "{test}: stderr: {}",
+            stderr_of(&result)
+        );
+        assert_eq!(written, FALLBACK, "{test}");
+        assert!(
+            out.join("a.html").is_file() && out.join("contents.html").is_file(),
+            "{test}"
+        );
+    }
+
+    // The record counts toward `-W`.
+    let src = temp_source("t17c-contents-fail-on-warning", &[contents, a]);
+    let (result, written) =
+        warning_stream(&src, &out_dir("t17c-contents-fail-on-warning"), &["-W"]);
+    assert_eq!(
+        result.status.code(),
+        Some(1),
+        "stderr: {}",
+        stderr_of(&result)
+    );
+    assert_eq!(written, FALLBACK);
+
+    // With `index` a document nothing falls back: `contents` is an orphan.
+    let src = temp_source(
+        "t17c-contents-and-index",
+        &[
+            ("index.rst", "Index\n=====\n\n.. toctree::\n\n   a\n"),
+            contents,
+            a,
+        ],
+    );
+    let (result, written) = warning_stream(&src, &out_dir("t17c-contents-and-index"), &[]);
+    assert!(result.status.success(), "stderr: {}", stderr_of(&result));
+    assert_eq!(
+        written,
+        "<SRCDIR>/contents.rst: WARNING: document isn't included in any toctree \
+         [toc.not_included]\n"
+    );
+
+    // With `contents` no document, or another root, the root check stops
+    // the build.
+    let unable = |path: &str| {
+        root_document_error(&format!(
+            "({path}). The master document must be within the source directory or a \
+             subdirectory of it."
+        ))
+    };
+    for (test, conf, files, path) in [
+        (
+            "t17c-contents-other-root",
+            "project = 'p'\nroot_doc = 'other'\n",
+            &[contents, a][..],
+            "<SRCDIR>/other.rst",
+        ),
+        (
+            "t17c-contents-excluded",
+            "project = 'p'\nexclude_patterns = ['contents.rst']\n",
+            &[contents, a][..],
+            "<SRCDIR>/index.rst",
+        ),
+        (
+            "t17c-contents-in-sub",
+            "project = 'p'\n",
+            &[("sub/contents.rst", "Contents\n========\n"), a][..],
+            "<SRCDIR>/index.rst",
+        ),
+    ] {
+        let mut project = vec![("conf.py", conf)];
+        project.extend_from_slice(files);
+        assert_eq!(
+            crash_stream(test, &project, &[], &[]),
+            unable(path),
+            "{test}"
+        );
+    }
+
+    // A document this crate cannot read stops the build after the record:
+    // the configuration error of
+    // `a_source_suffix_this_crate_cannot_build_is_a_configuration_error`,
+    // where Sphinx reads `a` and `contents` first and stops at `readme`.
+    let src = temp_source(
+        "t17c-contents-markdown",
+        &[
+            (
+                "conf.py",
+                "project = 'p'\n\
+                 source_suffix = {'.rst': 'restructuredtext', '.md': 'markdown'}\n",
+            ),
+            contents,
+            a,
+            ("readme.md", "# Readme\n"),
+        ],
+    );
+    let (result, written) = warning_stream(&src, &out_dir("t17c-contents-markdown"), &[]);
+    assert_eq!(
+        result.status.code(),
+        Some(2),
+        "stderr: {}",
+        stderr_of(&result)
+    );
+    assert_eq!(
+        written,
+        format!(
+            "{FALLBACK}\nConfiguration error!\n\n    sphinx.errors.ConfigError: source_suffix \
+             maps '.md' to the file type markdown, and the document 'readme' \
+             (<SRCDIR>/readme.md) has that suffix: sphinx-ultra reads only reStructuredText \
+             documents; set -D source_suffix=<suffix> to build the documents of one suffix \
+             without editing conf.py\n"
+        )
+    );
+}
+
+/// `master_doc` and `root_doc` are one setting (`Config.__setattr__` copies
+/// either into the other, `SP/sphinx/config.py:434-439`), which
+/// `check_confval_types` reads as `master_doc` first (`:239-240`): the root
+/// is the first of a `-D master_doc`, conf.py's `master_doc`, a
+/// `-D root_doc` and conf.py's `root_doc`, whatever order conf.py assigns
+/// them in or the overrides come in, and `index` without any. The project's
+/// documents are all orphans but the root, so the orphan records name the
+/// root by its absence. On a `contents` project, `-D master_doc=contents`
+/// leaves nothing to fall back from, `-D master_doc=index` falls back over
+/// conf.py's `root_doc = 'contents'`, and conf.py's `master_doc =
+/// 'contents'` keeps `-D root_doc=index` from it. Sphinx 9.1.0 prints
+/// exactly these records (`scratchpad/t17c-fix3/p2_root_alias.py`).
+#[test]
+fn master_doc_and_root_doc_are_one_setting() {
+    const MASTER: &str = "master_doc = 'a'\n";
+    const ROOT: &str = "root_doc = 'b'\n";
+    const D_MASTER: [&str; 2] = ["-D", "master_doc=c"];
+    const D_ROOT: [&str; 2] = ["-D", "root_doc=d"];
+    let docs = ["index", "a", "b", "c", "d"];
+    let pages: Vec<(String, String)> = docs
+        .iter()
+        .map(|doc| {
+            let title = doc.to_uppercase();
+            (
+                format!("{doc}.rst"),
+                format!("{title}\n{}\n\nText.\n", "=".repeat(title.len())),
+            )
+        })
+        .collect();
+    let both = [D_MASTER, D_ROOT].concat();
+    let both_reversed = [D_ROOT, D_MASTER].concat();
+    for (test, conf, extra, root) in [
+        ("t17c-alias-none", String::new(), &[][..], "index"),
+        ("t17c-alias-master", MASTER.to_string(), &[][..], "a"),
+        ("t17c-alias-root", ROOT.to_string(), &[][..], "b"),
+        ("t17c-alias-d-master", String::new(), &D_MASTER[..], "c"),
+        ("t17c-alias-d-root", String::new(), &D_ROOT[..], "d"),
+        (
+            "t17c-alias-master-root",
+            format!("{MASTER}{ROOT}"),
+            &[][..],
+            "a",
+        ),
+        (
+            "t17c-alias-root-master",
+            format!("{ROOT}{MASTER}"),
+            &[][..],
+            "a",
+        ),
+        (
+            "t17c-alias-d-master-master",
+            MASTER.to_string(),
+            &D_MASTER[..],
+            "c",
+        ),
+        (
+            "t17c-alias-d-master-root",
+            ROOT.to_string(),
+            &D_MASTER[..],
+            "c",
+        ),
+        (
+            "t17c-alias-d-root-master",
+            MASTER.to_string(),
+            &D_ROOT[..],
+            "a",
+        ),
+        ("t17c-alias-d-root-root", ROOT.to_string(), &D_ROOT[..], "d"),
+        (
+            "t17c-alias-d-root-both",
+            format!("{MASTER}{ROOT}"),
+            &D_ROOT[..],
+            "a",
+        ),
+        (
+            "t17c-alias-d-master-both",
+            format!("{MASTER}{ROOT}"),
+            &D_MASTER[..],
+            "c",
+        ),
+        ("t17c-alias-d-both", String::new(), &both[..], "c"),
+        (
+            "t17c-alias-d-both-reversed",
+            String::new(),
+            &both_reversed[..],
+            "c",
+        ),
+        (
+            "t17c-alias-d-both-over-both",
+            format!("{ROOT}{MASTER}"),
+            &both_reversed[..],
+            "c",
+        ),
+    ] {
+        let conf = format!("project = 'p'\n{conf}");
+        let mut files = vec![("conf.py", conf.as_str())];
+        files.extend(
+            pages
+                .iter()
+                .map(|(path, text)| (path.as_str(), text.as_str())),
+        );
+        let src = temp_source(test, &files);
+        let out = out_dir(test);
+        let (result, written) = warning_stream(&src, &out, extra);
+        assert!(
+            result.status.success(),
+            "{test}: stderr: {}",
+            stderr_of(&result)
+        );
+        let mut orphans: Vec<&str> = docs.iter().copied().filter(|doc| *doc != root).collect();
+        orphans.sort();
+        let expected: String = orphans
+            .iter()
+            .map(|doc| {
+                format!(
+                    "<SRCDIR>/{doc}.rst: WARNING: document isn't included in any toctree \
+                     [toc.not_included]\n"
+                )
+            })
+            .collect();
+        assert_eq!(written, expected, "{test}");
+        assert_eq!(srcdir_spelled(&result.stderr, &src), written, "{test}");
+    }
+
+    const FALLBACK: &str = "WARNING: Sphinx now uses \"index\" as the master document by \
+                            default. To keep pre-2.0 behaviour, set \"master_doc = \
+                            'contents'\".\n";
+    let contents = (
+        "contents.rst",
+        "Contents\n========\n\n.. toctree::\n\n   a\n",
+    );
+    let a = ("a.rst", "A\n=\n\nText.\n");
+    for (test, conf, extra, expected) in [
+        (
+            "t17c-alias-contents-d-master",
+            "",
+            &["-D", "master_doc=contents"][..],
+            "",
+        ),
+        (
+            "t17c-alias-contents-d-master-index",
+            "",
+            &["-D", "master_doc=index"][..],
+            FALLBACK,
+        ),
+        (
+            "t17c-alias-contents-root-d-master-index",
+            "root_doc = 'contents'\n",
+            &["-D", "master_doc=index"][..],
+            FALLBACK,
+        ),
+        (
+            "t17c-alias-contents-master-d-root-index",
+            "master_doc = 'contents'\n",
+            &["-D", "root_doc=index"][..],
+            "",
+        ),
+    ] {
+        let conf = format!("project = 'p'\n{conf}");
+        let src = temp_source(test, &[("conf.py", conf.as_str()), contents, a]);
+        let out = out_dir(test);
+        let (result, written) = warning_stream(&src, &out, extra);
+        assert!(
+            result.status.success(),
+            "{test}: stderr: {}",
+            stderr_of(&result)
+        );
+        assert_eq!(written, expected, "{test}");
+        assert_eq!(srcdir_spelled(&result.stderr, &src), written, "{test}");
+        assert!(out.join("contents.html").is_file(), "{test}");
+    }
+}
+
+/// An HTTP server on 127.0.0.1 that answers every request with `body` and
+/// keeps the path of each `GET`: a remote intersphinx inventory, without
+/// the network. It serves until the test process ends.
+fn serve_inventory(body: Vec<u8>) -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::Write;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let gets = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = gets.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut request = Vec::new();
+            let mut byte = [0u8; 1];
+            while !request.ends_with(b"\r\n\r\n") {
+                match stream.read(&mut byte) {
+                    Ok(1) => request.push(byte[0]),
+                    _ => break,
+                }
+            }
+            let request = String::from_utf8_lossy(&request);
+            if let Some(path) = request.strip_prefix("GET ") {
+                let path = path.split(' ').next().unwrap_or_default();
+                seen.lock().unwrap().push(path.to_string());
+            }
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(&body);
+        }
+    });
+    (port, gets)
+}
+
+/// Sphinx keeps the inventories intersphinx fetched in its doctree
+/// directory (`__intersphinx_cache__`), which neither a configuration
+/// change nor `-E` deletes, and reads a project's file there whenever its
+/// memory holds no inventory for the target URI and the file is younger
+/// than `intersphinx_cache_limit` (`SP/sphinx/ext/intersphinx/_load.py:
+/// 264-280`). So a project fetches its inventory once: cold, then never on
+/// a warm build, a configuration change, `-E`, or a new target URI, whose
+/// links take the bytes already fetched. That holds for the `contents`
+/// fallback, whose every build is a configuration change too. Sphinx 9.1.0
+/// fetches exactly this often, and resolves the reference on every build
+/// (`scratchpad/t17c-fix3/p5_intersphinx_cache.py`): no record.
+#[test]
+fn the_inventory_cache_outlives_a_configuration_change() {
+    let (port, gets) =
+        serve_inventory(std::fs::read(fixture("intersphinx").join("local.inv")).unwrap());
+    let conf = |uri: &str, extra: &str| {
+        format!(
+            "project = 'p'\nextensions = ['sphinx.ext.intersphinx']\n\
+             intersphinx_mapping = {{'x': ('{uri}', None)}}\n{extra}"
+        )
+    };
+    let base = format!("http://127.0.0.1:{port}/");
+    // The build of `src` into `out`, `-q -w`, with no proxy between it and
+    // the server: the paths it fetched, and its warning stream.
+    let fetched = |src: &Path, out: &Path, extra: &[&str]| {
+        let log = out.with_extension("w");
+        let before = gets.lock().unwrap().len();
+        let mut command = bin();
+        command
+            .arg(src)
+            .arg(out)
+            .args(["-q", "-w"])
+            .arg(&log)
+            .args(extra);
+        for key in [
+            "http_proxy",
+            "HTTP_PROXY",
+            "https_proxy",
+            "HTTPS_PROXY",
+            "all_proxy",
+            "ALL_PROXY",
+        ] {
+            command.env_remove(key);
+        }
+        let result = command.output().expect("binary should run");
+        assert!(result.status.success(), "stderr: {}", stderr_of(&result));
+        let written = srcdir_spelled(&std::fs::read(&log).unwrap(), src);
+        (gets.lock().unwrap()[before..].to_vec(), written)
+    };
+    let root = |name: &str| {
+        (
+            format!("{name}.rst"),
+            "Root\n====\n\n.. toctree::\n\n   a\n\nSee :ref:`x:example`.\n".to_string(),
+        )
+    };
+    let a = ("a.rst", "A\n=\n\nText.\n");
+
+    let (index, index_text) = root("index");
+    let control_conf = conf(&base, "");
+    let src = temp_source(
+        "t17c-inventory-cache",
+        &[
+            ("conf.py", control_conf.as_str()),
+            (index.as_str(), index_text.as_str()),
+            a,
+        ],
+    );
+    let out = out_dir("t17c-inventory-cache");
+    let inventory = vec!["/objects.inv".to_string()];
+    assert_eq!(
+        fetched(&src, &out, &[]),
+        (inventory.clone(), String::new()),
+        "cold"
+    );
+    assert_eq!(fetched(&src, &out, &[]), (vec![], String::new()), "warm");
+    std::fs::write(src.join("conf.py"), conf(&base, "html_title = 'T'\n")).unwrap();
+    assert_eq!(fetched(&src, &out, &[]), (vec![], String::new()), "changed");
+    assert_eq!(fetched(&src, &out, &["-E"]), (vec![], String::new()), "-E");
+    let moved = format!("{base}v2/");
+    std::fs::write(src.join("conf.py"), conf(&moved, "html_title = 'T'\n")).unwrap();
+    assert_eq!(fetched(&src, &out, &[]), (vec![], String::new()), "moved");
+
+    const FALLBACK: &str = "WARNING: Sphinx now uses \"index\" as the master document by \
+                            default. To keep pre-2.0 behaviour, set \"master_doc = \
+                            'contents'\".\n";
+    let (contents, contents_text) = root("contents");
+    let src = temp_source(
+        "t17c-inventory-cache-fallback",
+        &[
+            ("conf.py", control_conf.as_str()),
+            (contents.as_str(), contents_text.as_str()),
+            a,
+        ],
+    );
+    let out = out_dir("t17c-inventory-cache-fallback");
+    let fallback = FALLBACK.to_string();
+    assert_eq!(
+        fetched(&src, &out, &[]),
+        (inventory, fallback.clone()),
+        "cold"
+    );
+    for build in ["warm", "warm again"] {
+        assert_eq!(
+            fetched(&src, &out, &[]),
+            (vec![], fallback.clone()),
+            "{build}"
+        );
+    }
+}
+
+/// `-D source_suffix=.rst,.txt` is the one suffix `.rst,.txt`: no comma
+/// splits it, as none splits Sphinx's (see the test above). The project's
+/// documents are the files whose name ends with it, `index.rst,.txt`
+/// alone, whose page is `index.html`; `page.rst` and `page.txt` are none,
+/// and the toctree entry `page.rst,.txt` is stripped to `page`. Sphinx
+/// 9.1.0 prints exactly these records and writes this page (probe
+/// `scratchpad/t17c/p3_misc.py`, `D_rst_txt_design`).
+#[test]
+fn a_source_suffix_override_is_not_split_on_commas() {
+    let src = temp_source(
+        "source-suffix-override-comma",
+        &[
+            (
+                "index.rst,.txt",
+                "Index\n=====\n\n.. toctree::\n\n   page\n   page.rst,.txt\n",
+            ),
+            ("page.rst", "Page\n====\n\nrst page.\n"),
+            ("page.txt", "Page\n====\n\ntxt page.\n"),
+        ],
+    );
+    let (result, written, out) = sphinx_build_warnings(
+        "source-suffix-override-comma",
+        &src,
+        &["-D", "source_suffix=.rst,.txt"],
+    );
+
+    assert!(result.status.success(), "stderr: {}", stderr_of(&result));
+    let index = sphinx_ultra::utils::canonicalize_simplified(&src)
+        .unwrap()
+        .join("index.rst,.txt");
+    let record = format!(
+        "{}:4: WARNING: toctree contains reference to nonexisting document 'page' \
+         [toc.not_readable]\n",
+        index.display()
+    );
+    assert_eq!(written, format!("{record}{record}"));
+    assert!(out.join("index.html").is_file());
+    assert!(
+        !out.join("page.html").exists(),
+        "neither page file is a document"
+    );
+}
+
+/// A `source_suffix` value that is no string, list or dict is Sphinx's own
+/// `ConfigError`, raised where `convert_source_suffix` runs (`config-inited`
+/// @800, `SP/sphinx/config.py:636-667`), after the records logged before it
+/// (`deprecate_source_encoding` @790; probe `scratchpad/t17c/
+/// p7_config_error.py`).
+///
+/// A file type other than `restructuredtext` is no error while no document
+/// has it, in this crate as in Sphinx, which builds such a project as if the
+/// suffix were not there (probe `scratchpad/t17c-fix1/p1_filetype.py`:
+/// `md_type_no_md_file`, `md_type_md_excluded`, Sphinx 9.1.0's whole `-w`).
+/// A document of that type that discovery finds, after `exclude_patterns`
+/// apply, stops the build before any document is read, with a
+/// configuration error naming it: this crate has no parser for it. Sphinx
+/// reads such a document through the parser an extension registers for it,
+/// and stops at it without one (`Source parser for markdown not
+/// registered`, after the records of the documents read before it:
+/// `md_type_md_file`), a deliberate divergence. `-D source_suffix`
+/// replaces what `conf.py` says, as Sphinx's does: the project then builds
+/// with the records Sphinx prints for it (probe `scratchpad/t17c/
+/// p1_suffix.py`, `dict_md_D`).
+#[test]
+fn a_source_suffix_this_crate_cannot_build_is_a_configuration_error() {
+    let src = temp_source(
+        "source-suffix-int",
+        &[
+            (
+                "conf.py",
+                "project = 'p'\nsource_encoding = 'latin-1'\nsource_suffix = 5\n",
+            ),
+            ("index.rst", "Index\n=====\n"),
+        ],
+    );
+    let (result, written, _) = sphinx_build_warnings("source-suffix-int", &src, &[]);
+    assert_eq!(
+        result.status.code(),
+        Some(2),
+        "stderr: {}",
+        stderr_of(&result)
+    );
+    assert_eq!(
+        written,
+        "WARNING: Support for source encodings other than UTF-8 is deprecated and will be \
+         removed in Sphinx 10. Please comment at \
+         https://github.com/sphinx-doc/sphinx/issues/13665 if this causes a problem.\n\
+         \nConfiguration error!\n\n    sphinx.errors.ConfigError: The config value \
+         `source_suffix' expects a dictionary, a string, or a list of strings. Got `5' instead \
+         (type <class 'int'>).\n"
+    );
+
+    let markdown = "project = 'p'\n\
+                    source_suffix = {'.rst': 'restructuredtext', '.md': 'markdown'}\n";
+    let index = (
+        "index.rst",
+        "Index\n=====\n\n.. toctree::\n\n   notes\n   readme\n   notes.txt\n\n\
+         :doc:`notes` :doc:`readme`\n",
+    );
+    let notes = ("notes.txt", "Notes\n=====\n\nPlain *text* file.\n");
+    let readme = ("readme.md", "# Readme\n\nSome *markdown*.\n");
+    // What Sphinx 9.1.0 prints for the project once `readme.md` is no
+    // document, whichever way it is not.
+    let records = |src: &Path| {
+        let index = sphinx_ultra::utils::canonicalize_simplified(src)
+            .unwrap()
+            .join("index.rst");
+        let index = index.display();
+        format!(
+            "{index}:4: WARNING: toctree contains reference to nonexisting document 'notes' \
+             [toc.not_readable]\n\
+             {index}:4: WARNING: toctree contains reference to nonexisting document 'readme' \
+             [toc.not_readable]\n\
+             {index}:4: WARNING: toctree contains reference to nonexisting document \
+             'notes.txt' [toc.not_readable]\n\
+             {index}:10: WARNING: unknown document: 'notes' [ref.doc]\n\
+             {index}:10: WARNING: unknown document: 'readme' [ref.doc]\n"
+        )
+    };
+
+    let src = temp_source(
+        "source-suffix-markdown-unused",
+        &[("conf.py", markdown), index, notes],
+    );
+    let (result, written, _) = sphinx_build_warnings("source-suffix-markdown-unused", &src, &[]);
+    assert!(result.status.success(), "stderr: {}", stderr_of(&result));
+    assert_eq!(written, records(&src));
+
+    let src = temp_source(
+        "source-suffix-markdown-excluded",
+        &[
+            (
+                "conf.py",
+                &format!("{markdown}exclude_patterns = ['readme.md']\n"),
+            ),
+            index,
+            notes,
+            readme,
+        ],
+    );
+    let (result, written, _) = sphinx_build_warnings("source-suffix-markdown-excluded", &src, &[]);
+    assert!(result.status.success(), "stderr: {}", stderr_of(&result));
+    assert_eq!(written, records(&src));
+
+    // The report of the project at `src` holding `readme.md`.
+    let report = |src: &Path| {
+        format!(
+            "\nConfiguration error!\n\n    sphinx.errors.ConfigError: source_suffix maps '.md' \
+             to the file type markdown, and the document 'readme' ({}) has that suffix: \
+             sphinx-ultra reads only reStructuredText documents; set -D source_suffix=<suffix> \
+             to build the documents of one suffix without editing conf.py\n",
+            sphinx_ultra::utils::canonicalize_simplified(src)
+                .unwrap()
+                .join("readme.md")
+                .display()
+        )
+    };
+    let src = temp_source(
+        "source-suffix-markdown",
+        &[("conf.py", markdown), index, notes, readme],
+    );
+    let (result, written, _) = sphinx_build_warnings("source-suffix-markdown", &src, &[]);
+    assert_eq!(
+        result.status.code(),
+        Some(2),
+        "stderr: {}",
+        stderr_of(&result)
+    );
+    let report_here = report(&src);
+    assert_eq!(written, report_here);
+    assert!(
+        stderr_of(&result).ends_with(&report_here),
+        "stderr: {}",
+        stderr_of(&result)
+    );
+    // The native subcommand stops with exit 1, and its advice names the
+    // sphinx-build form of the command, since `sphinx-ultra build` takes
+    // no `-D`.
+    let native = build(&src, &out_dir("source-suffix-markdown-native"), &[]);
+    assert_eq!(native.status.code(), Some(1), "{}", stderr_of(&native));
+    let native_error = format!(
+        "Error: source_suffix maps '.md' to the file type markdown, and the document 'readme' \
+         ({}) has that suffix: sphinx-ultra reads only reStructuredText documents; run \
+         `sphinx-ultra SOURCEDIR OUTPUTDIR -D source_suffix=<suffix>` (`sphinx-ultra build` \
+         takes no -D) to build the documents of one suffix without editing conf.py",
+        sphinx_ultra::utils::canonicalize_simplified(&src)
+            .unwrap()
+            .join("readme.md")
+            .display()
+    );
+    assert!(
+        stderr_of(&native).lines().any(|line| line == native_error),
+        "{}",
+        stderr_of(&native)
+    );
+
+    let (result, written, out) = sphinx_build_warnings(
+        "source-suffix-markdown-override",
+        &src,
+        &["-D", "source_suffix=.rst"],
+    );
+    assert!(result.status.success(), "stderr: {}", stderr_of(&result));
+    assert_eq!(written, records(&src));
+    assert!(!out.join("readme.html").exists());
+
+    // The records the build prints before discovery print first.
+    let src = temp_source(
+        "source-suffix-markdown-records",
+        &[
+            (
+                "conf.py",
+                &format!("{markdown}source_encoding = 'latin-1'\n"),
+            ),
+            index,
+            notes,
+            readme,
+        ],
+    );
+    let (result, written, _) = sphinx_build_warnings("source-suffix-markdown-records", &src, &[]);
+    assert_eq!(
+        result.status.code(),
+        Some(2),
+        "stderr: {}",
+        stderr_of(&result)
+    );
+    assert_eq!(
+        written,
+        format!(
+            "WARNING: Support for source encodings other than UTF-8 is deprecated and will be \
+             removed in Sphinx 10. Please comment at \
+             https://github.com/sphinx-doc/sphinx/issues/13665 if this causes a problem.\n\
+             {}",
+            report(&src)
+        )
+    );
+}
+
+/// Decision 13: a `source_suffix` list holding an item that is no string
+/// is one Sphinx 9.1.0 keeps (`dict.fromkeys`) and crashes on when its
+/// discovery first tests a file name against it (`TypeError`,
+/// `Project.path2doc`), which with a fresh environment it does while it
+/// sets its application up: after every `config-inited` record (the type
+/// check and `check_primary_domain` among them), before `builder-inited`
+/// loads the inventories, whose record it never prints. An item Python
+/// cannot hash crashes `convert_source_suffix` itself, a `config-inited`
+/// handler, before the records of the handlers after it. `-D
+/// source_suffix` replaces either. Probes `scratchpad/t17c/p1_suffix.py`
+/// (`list_nonstr`), `scratchpad/t17c-fix1/p5c_nonstr_records.py`.
+#[test]
+fn a_source_suffix_item_sphinx_crashes_on_exits_two() {
+    const ENCODING: &str = "WARNING: Support for source encodings other than UTF-8 is \
+                            deprecated and will be removed in Sphinx 10. Please comment at \
+                            https://github.com/sphinx-doc/sphinx/issues/13665 if this causes a \
+                            problem.\n";
+    const CHECKS: &str = "WARNING: The config value `maximum_signature_line_length' has type \
+                          `str'; expected `NoneType' or `int'.\n\
+                          WARNING: primary_domain 'nope' not found, ignored.\n";
+    let conf = |source_suffix: &str| {
+        format!(
+            "project = 'p'\nsource_encoding = 'latin-1'\nmaximum_signature_line_length = 'x'\n\
+             primary_domain = 'nope'\nextensions = ['sphinx.ext.intersphinx']\n\
+             intersphinx_mapping = {{'x': ('https://example.invalid/', 'missing.inv')}}\n\
+             source_suffix = {source_suffix}\n"
+        )
+    };
+
+    let conf_int = conf("['.rst', 1]");
+    let stream = crash_stream(
+        "t17c-suffix-int-item",
+        &[("conf.py", &conf_int), ("index.rst", "Index\n=====\n")],
+        &[],
+        &[],
+    );
+    assert_eq!(
+        stream,
+        format!(
+            "{ENCODING}{CHECKS}{}",
+            crash_report(
+                None,
+                "TypeError: endswith first arg must be str or a tuple of str, not int",
+                None
+            )
+        )
+    );
+
+    let conf_list = conf("['.rst', ['.txt']]");
+    let stream = crash_stream(
+        "t17c-suffix-list-item",
+        &[("conf.py", &conf_list), ("index.rst", "Index\n=====\n")],
+        &[],
+        &[],
+    );
+    assert_eq!(
+        stream,
+        format!(
+            "{ENCODING}{}",
+            crash_report(
+                Some("Extension error (sphinx.config)"),
+                "sphinx.errors.ExtensionError: Handler <function convert_source_suffix at \
+                 0x...> for event 'config-inited' threw an exception (exception: unhashable \
+                 type: 'list')",
+                None
+            )
+        )
+    );
+
+    let src = temp_source(
+        "t17c-suffix-int-item-override",
+        &[
+            (
+                "conf.py",
+                "project = 'p'\nsource_encoding = 'latin-1'\nmaximum_signature_line_length = \
+                 'x'\nprimary_domain = 'nope'\nsource_suffix = ['.rst', 1]\n",
+            ),
+            ("index.rst", "Index\n=====\n"),
+        ],
+    );
+    let (result, written, out) = sphinx_build_warnings(
+        "t17c-suffix-int-item-override",
+        &src,
+        &["-D", "source_suffix=.rst"],
+    );
+    assert!(result.status.success(), "stderr: {}", stderr_of(&result));
+    assert_eq!(written, format!("{ENCODING}{CHECKS}"));
+    assert!(out.join("index.html").is_file());
+}
+
+/// `TocTree.parse_content` tells an excluded entry from a nonexisting one
+/// by matching `exclude_patterns` against `doc2path(entry, False)`, which
+/// for a document the project does not have is the entry plus
+/// `source_suffix[0]` (`SP/sphinx/directives/other.py:150-166`): under
+/// `exclude_patterns = ['missing.txt']`, `missing` is excluded when `.txt`
+/// comes first and nonexisting when `.rst` does. Probed on Sphinx 9.1.0
+/// (`scratchpad/t17c/p3_misc.py`, `exc_rst_first` and `exc_txt_first`).
+#[test]
+fn a_toctree_entry_is_matched_against_exclude_patterns_with_the_first_source_suffix() {
+    for (order, first, verdict) in [
+        (
+            "'.rst', '.txt'",
+            "rst",
+            "nonexisting document 'missing' [toc.not_readable]",
+        ),
+        (
+            "'.txt', '.rst'",
+            "txt",
+            "excluded document 'missing' [toc.excluded]",
+        ),
+    ] {
+        let name = format!("toctree-excluded-first-suffix-{first}");
+        let src = temp_source(
+            &name,
+            &[
+                (
+                    "conf.py",
+                    &format!(
+                        "project = 'p'\nsource_suffix = [{order}]\n\
+                         exclude_patterns = ['missing.txt']\n"
+                    ),
+                ),
+                (
+                    "index.rst",
+                    "Index\n=====\n\n.. toctree::\n\n   missing\n   gone\n",
+                ),
+            ],
+        );
+        let (result, written, _) = sphinx_build_warnings(&name, &src, &[]);
+
+        assert!(result.status.success(), "stderr: {}", stderr_of(&result));
+        let index = sphinx_ultra::utils::canonicalize_simplified(&src)
+            .unwrap()
+            .join("index.rst");
+        let index = index.display();
+        assert_eq!(
+            written,
+            format!(
+                "{index}:4: WARNING: toctree contains reference to {verdict}\n\
+                 {index}:4: WARNING: toctree contains reference to nonexisting document 'gone' \
+                 [toc.not_readable]\n"
+            ),
+            "source_suffix = [{order}]"
+        );
+    }
+}
+
+/// Two files mapping to one docname are not two documents: every piece of
+/// per-document state downstream of discovery is keyed by docname alone,
+/// so one of them has to go (`Project.discover`,
+/// `SP/sphinx/project.py:64-79`). Under `source_suffix = ['.rst', '.txt']`
+/// `page.rst` and `page.txt` collide (`page.md` beside them is no
+/// document), and Sphinx keeps the first its walk yields, which takes a
+/// directory's files in sorted order: `page.rst`, in either order of the
+/// suffixes. It warns `multiple files found for the document "page"` once
+/// on every build, cold or warm, since discovery runs on each, which `-W`
+/// turns into a failure. Probed on Sphinx 9.1.0 (`scratchpad/t17c/
+/// p3_misc.py`, `collision`, `collision_txt_first`).
+#[test]
+fn two_files_for_one_docname_warn_and_keep_the_first_in_sorted_order() {
+    for order in ["'.rst', '.txt'", "'.txt', '.rst'"] {
+        let name = format!("duplicate-docname-{}", &order[2..5]);
+        let src = out_dir(&format!("{name}-src"));
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(
+            src.join("conf.py"),
+            format!("project = 'p'\nsource_suffix = [{order}]\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            src.join("index.rst"),
+            "Index\n=====\n\n.. toctree::\n\n   page\n",
+        )
+        .unwrap();
+        std::fs::write(src.join("page.rst"), "Page RST\n========\n\nrst body.\n").unwrap();
+        std::fs::write(src.join("page.md"), "Page MD\n=======\n\nmd body.\n").unwrap();
+        std::fs::write(src.join("page.txt"), "Page TXT\n========\n\ntxt body.\n").unwrap();
+
+        // The output directory persists across the two builds: the second
+        // is warm.
+        let out = out_dir(&format!("{name}-out"));
+        let page = out.join("page.html");
+        let mut cold = None;
+        for build in ["cold", "warm"] {
+            let result = sphinx_build(&[src.to_str().unwrap(), out.to_str().unwrap()]);
+            let stderr = stderr_of(&result);
+            assert!(
+                result.status.success(),
+                "{order}, {build}: stderr: {stderr}"
+            );
+            assert_eq!(
+                stderr
+                    .matches("multiple files found for the document \"page\"")
+                    .count(),
+                1,
+                "{order}, {build}: one record, stderr: {stderr}"
+            );
+            let rendered = std::fs::read_to_string(&page).unwrap();
+            assert!(
+                rendered.contains("rst body"),
+                "{order}, {build}: page.rst wins: {rendered}"
+            );
+            // The defect this pins was an output page that alternated
+            // between the two sources.
+            assert_eq!(
+                cold.get_or_insert_with(|| rendered.clone()),
+                &rendered,
+                "{order}: the page must not alternate between the sources"
+            );
+        }
+        let strict = sphinx_build(&[src.to_str().unwrap(), out.to_str().unwrap(), "-W"]);
+        assert_eq!(
+            strict.status.code(),
+            Some(1),
+            "{order}: -W fails on the record, stderr: {}",
+            stderr_of(&strict)
         );
     }
 }
@@ -1609,6 +3249,183 @@ fn sphinx_build_doctreedir_flag() {
     );
 }
 
+/// With `-d DIR` the directory is the user's, where Sphinx only ever adds
+/// files: a foreign file and a foreign directory survive the first build,
+/// `-E` and a configuration change, while the cache's own stale entries
+/// (a doctree, a document entry) are still emptied by the last two
+/// (Sphinx 9.1.0 keeps the foreign entries through the same sequence:
+/// scratch tfinal/fix1/item7/d_foreign.out).
+#[test]
+fn a_doctree_dir_keeps_the_entries_the_cache_did_not_write() {
+    let test = "tfinal-d-foreign";
+    let src = temp_source(test, &[("index.rst", "Index\n=====\n\nText.\n")]);
+    let sandbox = out_dir(test);
+    let shared = sandbox.join("shared");
+    let out = sandbox.join("out");
+    std::fs::create_dir_all(shared.join("keepme")).unwrap();
+    std::fs::write(shared.join("notes.txt"), "precious\n").unwrap();
+    std::fs::write(shared.join("keepme").join("data.bin"), "x\n").unwrap();
+    let stale_doctree = shared.join("doctrees").join("stale.doctree");
+    let stale_entry = shared.join(format!("{}.json", "0".repeat(64)));
+    let plant = || {
+        std::fs::create_dir_all(stale_doctree.parent().unwrap()).unwrap();
+        std::fs::write(&stale_doctree, "stale").unwrap();
+        std::fs::write(&stale_entry, "{}").unwrap();
+    };
+    let build = |extra: &[&str]| {
+        let mut args = vec![
+            src.to_str().unwrap(),
+            out.to_str().unwrap(),
+            "-q",
+            "-d",
+            shared.to_str().unwrap(),
+        ];
+        args.extend_from_slice(extra);
+        let result = sphinx_build(&args);
+        assert!(result.status.success(), "{extra:?}: {}", stderr_of(&result));
+    };
+    let foreign_survives = |step: &str| {
+        assert_eq!(
+            std::fs::read_to_string(shared.join("notes.txt")).unwrap(),
+            "precious\n",
+            "{step}"
+        );
+        assert!(shared.join("keepme").join("data.bin").is_file(), "{step}");
+    };
+    build(&[]);
+    foreign_survives("first build");
+    assert!(shared.join(".config-fingerprint").is_file());
+    plant();
+    build(&["-E"]);
+    foreign_survives("-E");
+    assert!(!stale_doctree.exists() && !stale_entry.exists(), "-E");
+    plant();
+    std::fs::write(src.join("conf.py"), "project = 'q'\n").unwrap();
+    build(&[]);
+    foreign_survives("configuration change");
+    assert!(
+        !stale_doctree.exists() && !stale_entry.exists(),
+        "configuration change"
+    );
+}
+
+/// A document nested to the parser's cap (`MAX_NEST_DEPTH`, 200 levels)
+/// builds, then builds warm twice from the cache with the same exit
+/// status: a warm build decodes its doctree on a read worker, whose stack
+/// is set for it (the debug binary needs about 3.2 MiB, the default is
+/// 2 MiB; scratch tfinal/fix1/item8/stack_measure.out). Sphinx 9.1.0
+/// itself stops with `RecursionError` from about 150 levels (exit 2), a
+/// cold-build difference this test does not touch. Not on Windows: its
+/// main thread has a 1 MiB stack, which this change does not raise
+/// (carried).
+#[cfg(not(windows))]
+#[test]
+fn a_document_nested_to_the_cap_builds_warm_as_it_builds_cold() {
+    let test = "tfinal-nest-warm";
+    let index = format!("{}x\n", "- ".repeat(200));
+    let src = temp_source(test, &[("index.rst", index.as_str())]);
+    let out = out_dir(test);
+    let statuses: Vec<Option<i32>> = (0..3)
+        .map(|_| {
+            sphinx_build(&[src.to_str().unwrap(), out.to_str().unwrap(), "-q"])
+                .status
+                .code()
+        })
+        .collect();
+    assert!(statuses[0].is_some(), "{statuses:?}");
+    assert_eq!(statuses, [statuses[0]; 3]);
+}
+
+/// `-j` larger than the documents runs one worker per document: Sphinx
+/// 9.1.0 builds one document with `-j 100000`, exit 0, empty stream
+/// (scratch tfinal/fix1/item8/j100000.out).
+#[test]
+fn a_job_count_past_the_documents_builds() {
+    let test = "tfinal-j-100000";
+    let src = temp_source(test, &[("index.rst", "T\n=\n\ntext\n")]);
+    let (result, written) = warning_stream(&src, &out_dir(test), &["-j", "100000"]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert_eq!(written, "");
+}
+
+/// A `nitpick_ignore_regex` pattern the `regex` crate rejects (a
+/// look-ahead, a back-reference) ignores nothing, and the build says so
+/// once per entry, as a conf.py notice outside the warning stream. The
+/// stream keeps the four warnings (Sphinx 9.1.0, whose `re` reads both
+/// patterns, prints two: a documented divergence; scratch
+/// tfinal/fix1/item12/p11-nitpick-regex-lookahead.out). A build whose
+/// patterns all compile prints no notice.
+#[test]
+fn an_unsupported_nitpick_ignore_regex_entry_is_noticed() {
+    let test = "tfinal-nitpick-regex";
+    let index = "Index\n=====\n\n:py:class:`typing.Foo` :py:class:`mypkg.Missing` :py:func:`xx` \
+                 :py:func:`xy`\n";
+    let src = temp_source(
+        test,
+        &[
+            (
+                "conf.py",
+                "nitpicky = True\nnitpick_ignore_regex = [('py:class', r'(?!mypkg\\.).*'), \
+                 ('py:func', r'(?P<a>x)(?P=a)')]\n",
+            ),
+            ("index.rst", index),
+        ],
+    );
+    let (result, written) = warning_stream(&src, &out_dir(test), &[]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    let missing = |role: &str, target: &str| {
+        format!(
+            "<SRCDIR>/index.rst:4: WARNING: py:{role} reference target not found: {target} \
+             [ref.{role}]\n"
+        )
+    };
+    assert_eq!(
+        written,
+        [
+            missing("class", "typing.Foo"),
+            missing("class", "mypkg.Missing"),
+            missing("func", "xx"),
+            missing("func", "xy"),
+        ]
+        .concat()
+    );
+    let notice = |entry: &str| {
+        format!(
+            "] nitpick_ignore_regex entry {entry} uses regular-expression syntax sphinx-ultra \
+             does not support; the entry ignores nothing"
+        )
+    };
+    let stderr = stderr_of(&result);
+    let notices: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.contains("nitpick_ignore_regex"))
+        .collect();
+    assert_eq!(notices.len(), 2, "{stderr}");
+    assert!(
+        notices[0].ends_with(&notice("('py:class', '(?!mypkg\\\\.).*')")),
+        "{stderr}"
+    );
+    assert!(
+        notices[1].ends_with(&notice("('py:func', '(?P<a>x)(?P=a)')")),
+        "{stderr}"
+    );
+
+    // Patterns that compile: no notice.
+    let test = "tfinal-nitpick-regex-ok";
+    let src = temp_source(
+        test,
+        &[
+            (
+                "conf.py",
+                "nitpicky = True\nnitpick_ignore_regex = [('py:class', r'typing\\..*')]\n",
+            ),
+            ("index.rst", index),
+        ],
+    );
+    let (result, _) = warning_stream(&src, &out_dir(test), &[]);
+    assert!(!stderr_of(&result).contains("nitpick_ignore_regex"));
+}
+
 #[test]
 fn sphinx_build_incremental_by_default_and_fresh_env() {
     let sandbox = out_dir("sb-incremental");
@@ -1643,10 +3460,23 @@ fn sphinx_build_incremental_by_default_and_fresh_env() {
     );
 }
 
+/// `-q` keeps the warnings on stderr and drops the status lines the
+/// default prints on stdout, as Sphinx 9.1.0 does: its default run ends
+/// stdout with `build succeeded, 1 warning.`, its `-q` run prints nothing
+/// there (probed: `S/t19b10/item7-sphinx-quiet.out`).
 #[test]
 fn sphinx_build_quiet_keeps_warnings() {
-    let out = out_dir("sb-quiet");
     let src = fixture("basic_missing_ref");
+    let default_out = out_dir("sb-quiet-default");
+    let default = sphinx_build(&[src.to_str().unwrap(), default_out.to_str().unwrap()]);
+    assert!(default.status.success(), "stderr: {}", stderr_of(&default));
+    let default_stdout = String::from_utf8_lossy(&default.stdout);
+    assert!(
+        default_stdout.contains("build succeeded, 1 warning."),
+        "the default prints the status lines, stdout: {default_stdout}"
+    );
+
+    let out = out_dir("sb-quiet");
     let result = sphinx_build(&[src.to_str().unwrap(), out.to_str().unwrap(), "-q"]);
 
     assert!(result.status.success(), "stderr: {}", stderr_of(&result));
@@ -1655,9 +3485,10 @@ fn sphinx_build_quiet_keeps_warnings() {
         stderr.contains("WARNING: toctree contains reference"),
         "-q keeps warnings, stderr: {stderr}"
     );
-    assert!(
-        !stderr.contains("Build completed successfully"),
-        "-q suppresses progress output, stderr: {stderr}"
+    assert_eq!(
+        String::from_utf8_lossy(&result.stdout),
+        "",
+        "-q drops the status lines"
     );
 }
 
@@ -2164,13 +3995,15 @@ fn warning_stream(src: &Path, out: &Path, extra: &[&str]) -> (Output, String) {
 }
 
 /// `bytes` as strict UTF-8 with the canonical `src` (and the separator
-/// after it) spelled `<SRCDIR>/`.
+/// after it) spelled `<SRCDIR>/`, both as a path prints and as it prints
+/// in a Python repr, which doubles each backslash of a Windows path.
 fn srcdir_spelled(bytes: &[u8], src: &Path) -> String {
     let root = sphinx_ultra::utils::canonicalize_simplified(src).unwrap();
-    String::from_utf8(bytes.to_vec()).unwrap().replace(
-        &format!("{}{}", root.display(), std::path::MAIN_SEPARATOR),
-        "<SRCDIR>/",
-    )
+    let printed = format!("{}{}", root.display(), std::path::MAIN_SEPARATOR);
+    String::from_utf8(bytes.to_vec())
+        .unwrap()
+        .replace(&printed, "<SRCDIR>/")
+        .replace(&printed.replace('\\', "\\\\"), "<SRCDIR>/")
 }
 
 /// Rewrites `path` with its own bytes, so its mtime moves past the build
@@ -2731,6 +4564,29 @@ fn docutils_conf_notice_survives_a_closed_stderr() {
     assert!(out.join("index.html").is_file());
 }
 
+/// sphinx-build mode's own messages outside the warning stream are written
+/// as the warning stream writes stderr: a stderr whose reader is gone
+/// loses the refusal of a builder this crate does not have, and the exit
+/// status still says it, as it says it with stderr open.
+#[test]
+fn an_unsupported_builder_exits_two_with_a_closed_stderr() {
+    let src = temp_source(
+        "unsupported-builder-closed-stderr",
+        &[("index.rst", "Title\n=====\n\nBody.\n")],
+    );
+    let out = out_dir("unsupported-builder-closed-stderr");
+    let mut child = bin()
+        .args([src.to_str().unwrap(), out.to_str().unwrap(), "-b", "latex"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("binary should run");
+    // Close the pipe's read end before the refusal is written.
+    drop(child.stderr.take());
+    let status = child.wait().expect("the build ends");
+    assert_eq!(status.code(), Some(2), "a closed stderr does not panic");
+}
+
 #[test]
 fn nitpicky_flags_broken_refs() {
     let src = temp_source(
@@ -2978,6 +4834,49 @@ fn intersphinx_resolves_a_cross_project_ref_and_reports_a_missing_external() {
     assert!(
         stdout.contains("build succeeded, 1 warning."),
         "the external miss is the only warning, stdout: {stdout}"
+    );
+}
+
+/// `IntersphinxRole` reads its inventory name as written and calls the
+/// domain's role with the text unescaped (`_resolve.py:378-473`): an
+/// `intersphinx_mapping` key with a capital is found under that spelling
+/// only, and an escaped `\<` opens an explicit target there. Sphinx 9.1.0,
+/// probed on this project: exit 0 and the lowercase spelling's warning
+/// alone, the two other references linking into the inventory. The stream
+/// pins both halves: a lowercased inventory name warns on lines 4 and 6
+/// too, and a target read through the escape warns `external std:ref
+/// reference target not found: x <example>` on line 6.
+#[test]
+fn an_external_role_keeps_its_inventory_case_and_unescapes_its_text() {
+    let src = temp_source(
+        "external-role-case",
+        &[
+            (
+                "conf.py",
+                "extensions = ['sphinx.ext.intersphinx']\n\
+                 intersphinx_mapping = {'Other': ('https://example.org/', 'local.inv')}\n",
+            ),
+            (
+                "index.rst",
+                "Title\n=====\n\nUpper :external+Other:ref:`example`.\n\n\
+                 Escaped :external+Other:ref:`x \\<example>` here.\n\n\
+                 Lower :external+other:ref:`example`.\n",
+            ),
+        ],
+    );
+    std::fs::copy(
+        fixture("intersphinx").join("local.inv"),
+        src.join("local.inv"),
+    )
+    .unwrap();
+    let out = out_dir("external-role-case");
+    let (result, written) = warning_stream(&src, &out, &[]);
+
+    assert!(result.status.success(), "stderr: {}", stderr_of(&result));
+    assert_eq!(
+        written,
+        "<SRCDIR>/index.rst:8: WARNING: inventory for external cross-reference not found: \
+         'other' [intersphinx.external]\n"
     );
 }
 
@@ -3237,6 +5136,179 @@ fn a_load_time_config_error_writes_sphinxs_report_to_both_halves() {
     assert_eq!(String::from_utf8(result.stderr).unwrap(), written);
 }
 
+/// A build educates quotes, dashes and apostrophes, as Sphinx's default
+/// `smartquotes = True` (`config.py:289`) has it, so a title reaches the
+/// search index curled; `-D smartquotes=0` turns that off; and any other
+/// spelling, `False` included, is the `ConfigError` Sphinx raises for a
+/// bool option (`convert_overrides`, `config.py:366-374`): exit 2 and
+/// Sphinx's report.
+//
+// oracle (Sphinx 9.1.0, smart-quotes report S2 `probe_conftypes.out`):
+//   `-D smartquotes=0` leaves `"Hi" -- it's`; `-D smartquotes=False`
+//   raises `ConfigError: 'smartquotes' must be '0' or '1', got 'False'`.
+#[test]
+fn smartquotes_follow_the_default_and_the_d_override() {
+    let src = temp_source(
+        "smartquotes",
+        &[("index.rst", "\"Hi\" -- it's\n============\n\nText.\n")],
+    );
+    let titles = |name: &str, overrides: &[&str]| {
+        let out = out_dir(name);
+        let mut args = vec![src.to_str().unwrap(), out.to_str().unwrap(), "-q"];
+        args.extend_from_slice(overrides);
+        let result = sphinx_build(&args);
+        assert!(result.status.success(), "{name}: {}", stderr_of(&result));
+        search_value(&out)["titles"].clone()
+    };
+    assert_eq!(
+        titles("smartquotes-default", &[]),
+        serde_json::json!(["\u{201c}Hi\u{201d} \u{2013} it\u{2019}s"])
+    );
+    assert_eq!(
+        titles("smartquotes-off", &["-D", "smartquotes=0"]),
+        serde_json::json!(["\"Hi\" -- it's"])
+    );
+
+    let out = out_dir("smartquotes-false");
+    let result = sphinx_build(&[
+        src.to_str().unwrap(),
+        out.to_str().unwrap(),
+        "-q",
+        "-D",
+        "smartquotes=False",
+    ]);
+    assert_eq!(
+        result.status.code(),
+        Some(2),
+        "stderr: {}",
+        stderr_of(&result)
+    );
+    assert_eq!(
+        stderr_of(&result),
+        "\nConfiguration error!\n\n    sphinx.errors.ConfigError: 'smartquotes' must be \
+         '0' or '1', got 'False'\n"
+    );
+}
+
+/// A `-D smartquotes_excludes.<key>` override is the string as given,
+/// which Sphinx's `in` searches: `dirhtml` excludes the `html` builder,
+/// `en_GB` the `en` language, and `man,text` is no list and excludes no
+/// `html`. With no `conf.py` dict the override starts an empty one, so a
+/// `ja` build, which the default dict excludes, educates with `ja`'s
+/// quotes.
+//
+// oracle (Sphinx 9.1.0 `-b html` builds, wave 5a T16b fix round 1,
+//   scratch `t16bf/probe_excludes.out`): the doctree's text, `"Hi" --
+//   it's` or educated as asserted.
+#[test]
+fn smartquotes_excludes_overrides_are_searched_strings() {
+    let titles = |name: &str, conf: &str, overrides: &[&str]| {
+        let src = temp_source(
+            name,
+            &[
+                ("conf.py", conf),
+                ("index.rst", "\"Hi\" -- it's\n============\n\nText.\n"),
+            ],
+        );
+        let out = out_dir(name);
+        let mut args = vec![src.to_str().unwrap(), out.to_str().unwrap(), "-q"];
+        args.extend_from_slice(overrides);
+        let result = sphinx_build(&args);
+        assert!(result.status.success(), "{name}: {}", stderr_of(&result));
+        assert_eq!(stderr_of(&result), "", "{name}");
+        search_value(&out)["titles"].clone()
+    };
+    let straight = serde_json::json!(["\"Hi\" -- it's"]);
+    let curled = serde_json::json!(["\u{201c}Hi\u{201d} \u{2013} it\u{2019}s"]);
+    let project = "project = 'Temp'\n";
+    for (name, value, expected) in [
+        (
+            "sq-excl-dirhtml",
+            "smartquotes_excludes.builders=dirhtml",
+            &straight,
+        ),
+        (
+            "sq-excl-man-text",
+            "smartquotes_excludes.builders=man,text",
+            &curled,
+        ),
+        (
+            "sq-excl-en-gb",
+            "smartquotes_excludes.languages=en_GB",
+            &straight,
+        ),
+    ] {
+        assert_eq!(&titles(name, project, &["-D", value]), expected, "{value}");
+    }
+    let japanese = "project = 'Temp'\nlanguage = 'ja'\n";
+    assert_eq!(titles("sq-excl-ja", japanese, &[]), straight);
+    assert_eq!(
+        titles(
+            "sq-excl-ja-man",
+            japanese,
+            &["-D", "smartquotes_excludes.builders=man"]
+        ),
+        serde_json::json!(["\u{300c}Hi\u{300d} \u{2013} it\u{2019}s"])
+    );
+}
+
+/// A `smartquotes` in `conf.py` that is no bool keeps smart quotes on, as
+/// Sphinx tests it with `is False`, and earns `check_confval_types`'
+/// warning, with no location and no type, which `-W` counts; an `int`,
+/// `bool`'s base, earns none.
+//
+// oracle (Sphinx 9.1.0 `-b html` builds, wave 5a T16b fix round 1,
+//   scratch `t16bf/probe_conftypes.out`): stderr and the `-w` file hold
+//   the one line asserted; `-W` exits 1.
+#[test]
+fn a_mistyped_smartquotes_warns_and_keeps_smart_quotes_on() {
+    let src = temp_source(
+        "smartquotes-none",
+        &[
+            ("conf.py", "project = 'Temp'\nsmartquotes = None\n"),
+            ("index.rst", "\"Hi\" -- it's\n============\n\nText.\n"),
+        ],
+    );
+    let out = out_dir("smartquotes-none");
+    let warnings = out_dir("smartquotes-none-w").join("warnings.txt");
+    let result = sphinx_build(&[
+        src.to_str().unwrap(),
+        out.to_str().unwrap(),
+        "-q",
+        "-w",
+        warnings.to_str().unwrap(),
+    ]);
+    assert!(result.status.success(), "stderr: {}", stderr_of(&result));
+    let line = "WARNING: The config value `smartquotes' has type `NoneType'; expected `bool'.\n";
+    assert_eq!(stderr_of(&result), line);
+    assert_eq!(std::fs::read_to_string(&warnings).unwrap(), line);
+    assert_eq!(
+        search_value(&out)["titles"],
+        serde_json::json!(["\u{201c}Hi\u{201d} \u{2013} it\u{2019}s"])
+    );
+
+    let out = out_dir("smartquotes-none-W");
+    let result = sphinx_build(&[src.to_str().unwrap(), out.to_str().unwrap(), "-q", "-W"]);
+    assert_eq!(
+        result.status.code(),
+        Some(1),
+        "stderr: {}",
+        stderr_of(&result)
+    );
+
+    let src = temp_source(
+        "smartquotes-zero",
+        &[
+            ("conf.py", "project = 'Temp'\nsmartquotes = 0\n"),
+            ("index.rst", "\"Hi\" -- it's\n============\n\nText.\n"),
+        ],
+    );
+    let out = out_dir("smartquotes-zero");
+    let result = sphinx_build(&[src.to_str().unwrap(), out.to_str().unwrap(), "-q"]);
+    assert!(result.status.success(), "stderr: {}", stderr_of(&result));
+    assert_eq!(stderr_of(&result), "");
+}
+
 /// `source_encoding` is a real key (panel fix round B, [19]): `-D` reaches
 /// it, a non-UTF-8 value prints sphinx's deprecation warning byte-exactly
 /// (probed), and the warning counts toward `-W`.
@@ -3443,4 +5515,6050 @@ fn trim_doctest_flags_reaches_the_search_index() {
             .collect();
         assert_eq!(indexed, terms, "{name}");
     }
+}
+
+/// Decision 14: custom roles and the default role follow Sphinx's
+/// build-scoped registry, documents read in sorted docname order, under
+/// `-j 4` as under `-j 1`. `d01` uses `:red:` before `d02` defines it;
+/// `d03` defines `blue` over `red`, so its parse needs `d02`'s registry;
+/// `d04` uses both; `d05`'s `.. default-role::` (no `default_role` set)
+/// leaks into `d06` and `d07`, which `d07` then resets for `d08`. Each
+/// document's parse in parallel starts from the baseline registry, and
+/// every one after `d02`, the first to leave another, is read again in
+/// order. The pinned streams are Sphinx 9.1.0's `-j 1` ones (its own `-j 4`
+/// reads chunks in separate processes, where the registry does not
+/// carry). A warm build in which `d04` alone is outdated reads it from
+/// the baseline registry: the cached `d02` and `d03` contribute nothing,
+/// as in Sphinx's incremental build.
+#[test]
+fn custom_roles_under_parallel_reads() {
+    let index = format!(
+        "Index\n=====\n\n.. toctree::\n\n{}",
+        (1..=8).map(|n| format!("   d0{n}\n")).collect::<String>()
+    );
+    let files = [
+        ("index.rst", index.as_str()),
+        ("d01.rst", "D01\n===\n\n:red:`a` comes before its role.\n"),
+        ("d02.rst", "D02\n===\n\n.. role:: red\n\n:red:`b` is red.\n"),
+        (
+            "d03.rst",
+            "D03\n===\n\n.. role:: blue(red)\n\n:blue:`c` is blue.\n",
+        ),
+        ("d04.rst", "D04\n===\n\n:red:`d` and :blue:`e`.\n"),
+        ("d05.rst", "D05\n===\n\n.. default-role:: pep-reference\n"),
+        ("d06.rst", "D06\n===\n\n`abc` is no PEP.\n"),
+        ("d07.rst", "D07\n===\n\n`8` is one.\n\n.. default-role::\n"),
+        ("d08.rst", "D08\n===\n\n`abc` is a title.\n"),
+    ];
+    let src = temp_source("t17a-parallel-roles", &files);
+    let cold = "\
+<SRCDIR>/d01.rst:4: ERROR: Unknown interpreted text role \"red\". [docutils]
+<SRCDIR>/d06.rst:4: ERROR: PEP number must be a number from 0 to 9999; \"abc\" is invalid. [docutils]
+";
+    for jobs in ["4", "1"] {
+        let (result, written) = warning_stream(
+            &src,
+            &out_dir(&format!("t17a-parallel-roles-j{jobs}")),
+            &["-j", jobs],
+        );
+        assert!(result.status.success(), "stderr: {}", stderr_of(&result));
+        assert_eq!(written, cold, "-j {jobs}");
+    }
+
+    let out = out_dir("t17a-parallel-roles-warm");
+    let (result, written) = warning_stream(&src, &out, &["-j", "4"]);
+    assert!(result.status.success(), "stderr: {}", stderr_of(&result));
+    assert_eq!(written, cold);
+    touch(&src.join("d04.rst"));
+    let (result, written) = warning_stream(&src, &out, &["-j", "4"]);
+    assert!(result.status.success(), "stderr: {}", stderr_of(&result));
+    assert_eq!(
+        written,
+        "\
+<SRCDIR>/d04.rst:4: ERROR: Unknown interpreted text role \"red\". [docutils]
+<SRCDIR>/d04.rst:4: ERROR: Unknown interpreted text role \"blue\". [docutils]
+"
+    );
+}
+
+/// A build of `files` that Sphinx 9.1.0 crashes on (decision 13), with no
+/// record before the crash: exit status 2, and a stream — on stderr and in
+/// the `-w` file ([`crash_stream`]) — that is the report alone
+/// ([`crash_report`]), under `category`'s heading when Sphinx raises one of
+/// its own errors, naming the exception Sphinx raises and where the input
+/// is.
+fn assert_crash_exits_two(
+    test: &str,
+    files: &[(&str, &str)],
+    category: Option<&str>,
+    exception: &str,
+    location: &str,
+) {
+    assert_eq!(
+        crash_stream(test, files, &[], &[]),
+        crash_report(category, exception, Some(location)),
+        "{test}"
+    );
+}
+
+/// Decision 13: a trailing `&` leaves `GUILabel` an empty span, whose first
+/// character Sphinx 9.1.0 takes: `IndexError`.
+#[test]
+fn guilabel_trailing_ampersand_exits_two() {
+    assert_crash_exits_two(
+        "t17a-crash-guilabel",
+        &[("index.rst", "Title\n=====\n\nPress :guilabel:`a&`.\n")],
+        None,
+        "IndexError: string index out of range",
+        "<SRCDIR>/index.rst:4",
+    );
+}
+
+/// Decision 13: the token role's `process_link` crashes Sphinx 9.1.0 on
+/// an implicit `~` title with two colons (`ValueError`) and on an empty
+/// implicit title (`IndexError`), after the parse's records before it, in
+/// both CLI modes.
+//
+// oracle: Sphinx 9.1.0, `sphinx-build -b html` over each index.rst: exit
+//   2, the emphasis warning, then the exception
+//   (S/t19b5a/spec_e2e_token_*.json, p_before_e2e_token_*.out).
+#[test]
+fn token_role_crashes_exit_two() {
+    let warning =
+        "<SRCDIR>/index.rst:4: WARNING: Inline emphasis start-string without end-string. \
+         [docutils]\n";
+    for (test, token, exception) in [
+        (
+            "t19b5a-crash-token-colons",
+            ":token:`~a:b:c`",
+            "ValueError: too many values to unpack (expected 2)",
+        ),
+        (
+            "t19b5a-crash-token-empty",
+            ":token:`\\ `",
+            "IndexError: string index out of range",
+        ),
+    ] {
+        let index = format!("Title\n=====\n\n*oops\n\nPress {token}.\n");
+        let files = [("index.rst", index.as_str())];
+        let expected = format!(
+            "{warning}{}",
+            crash_report(None, exception, Some("<SRCDIR>/index.rst:6"))
+        );
+        assert_eq!(crash_stream(test, &files, &[], &[]), expected, "{test}");
+        assert_eq!(
+            native_crash_stream(&format!("{test}-native"), &files, &[]),
+            expected,
+            "{test}-native"
+        );
+    }
+}
+
+/// Decision 13: a `meta` field whose name is Python whitespace alone
+/// leaves `MetaBody.parsemeta` no token, and `tokens[0]` raises
+/// `IndexError` out of the directive
+/// (`SP/docutils/parsers/rst/directives/misc.py:595`).
+//
+// oracle: Sphinx 9.1.0, `sphinx-build -b html` over this index.rst: exit 2,
+//   `IndexError: list index out of range` (scratchpad/t18a/probes/crash).
+#[test]
+fn meta_field_named_by_whitespace_exits_two() {
+    assert_crash_exits_two(
+        "t18a-crash-meta",
+        &[("index.rst", "Title\n=====\n\n.. meta::\n   :\u{1f}: x\n")],
+        None,
+        "IndexError: list index out of range",
+        "<SRCDIR>/index.rst:5",
+    );
+}
+
+/// Decision 13: a `:local:` contents directive in content the parse
+/// discards (a `replace` directive's, which may hold a single paragraph
+/// only) still leaves its pending node to Contents (720), whose walk up
+/// from the topic to a section or the document runs out of parents:
+/// `AttributeError` at `docutils/transforms/parts.py:100`, after the two
+/// records the parse logged. The report locates it at the directive.
+//
+// oracle: Sphinx 9.1.0, `sphinx-build -b html -q -w` over this index.rst:
+//   exit 2, the two records, then the exception
+//   (scratchpad/rereview-t18a-r3/e2e/projC).
+#[test]
+fn contents_local_in_replace_content_exits_two() {
+    assert_eq!(
+        crash_stream(
+            "t18b-crash-contents",
+            &[(
+                "index.rst",
+                "Title\n=====\n\n.. |x| replace::\n\n   .. contents::\n      :local:\n\nSec\n---\n\n\
+                 Body.\n",
+            )],
+            &[],
+            &[],
+        ),
+        format!(
+            "\
+<SRCDIR>/index.rst:4: ERROR: Error in \"replace\" directive: may contain a single paragraph only. \
+             [docutils]
+<SRCDIR>/index.rst:4: WARNING: Substitution definition \"x\" empty or invalid.
+
+.. |x| replace::
+
+   .. contents::
+      :local: [docutils]
+{}",
+            crash_report(
+                None,
+                "AttributeError: 'NoneType' object has no attribute 'parent'",
+                Some("<SRCDIR>/index.rst:6")
+            )
+        )
+    );
+}
+
+/// Decision 13: a `productionlist` whose argument holds no production — a
+/// group name alone, or a group name and then a line without a colon —
+/// leaves `max()` an empty sequence: `ValueError` out of the directive
+/// (`SP/sphinx/domains/std/__init__.py:615`), after the record the parse
+/// logged before it and before the ones after it.
+//
+// oracle: Sphinx 9.1.0, `sphinx-build -b html -q -w` over these index.rst
+//   files: exit 2, the line-4 record, then the exception
+//   (scratchpad/t18c/probes/cli.py over crash2.json).
+#[test]
+fn productionlist_without_productions_exits_two() {
+    for (test, directive) in [
+        (
+            "t18c-crash-productionlist-group",
+            ".. productionlist:: grp\n",
+        ),
+        (
+            "t18c-crash-productionlist-no-colon",
+            ".. productionlist:: grp\n   nocolon\n",
+        ),
+    ] {
+        let index = format!("Title\n=====\n\nBefore *x.\n\n{directive}\nAfter *y.\n");
+        assert_eq!(
+            crash_stream(test, &[("index.rst", index.as_str())], &[], &[]),
+            format!(
+                "<SRCDIR>/index.rst:4: WARNING: Inline emphasis start-string without end-string. \
+                 [docutils]\n{}",
+                crash_report(
+                    None,
+                    "ValueError: max() iterable argument is empty",
+                    Some("<SRCDIR>/index.rst:6")
+                )
+            ),
+            "{test}"
+        );
+    }
+}
+
+/// Decision 13: Sphinx's `make_id` formats an id with Python's `%`,
+/// `(prefix + '-%s') % term` (`SP/sphinx/util/nodes.py:619`, `:625`), and
+/// the std domain puts a production group and a program name into the
+/// prefix (`SP/sphinx/domains/std/__init__.py:686-687`, `:296-303`). A `%`
+/// that is not doubled raises at the list's first named production, or at
+/// an option of the program, with what Python raises, after the records
+/// logged before it (a malformed spelling the option's signature held
+/// first) and before the option's content and the rest of the document.
+//
+// oracle: Sphinx 9.1.0, `sphinx-build -b html -q -w` over these index.rst
+//   files: exit 2, the records, then the exception
+//   (scratchpad/t18c/fix1/cli.py over pct_cli.json).
+#[test]
+fn a_percent_in_an_id_prefix_exits_two() {
+    let malformed = "<SRCDIR>/index.rst:8: WARNING: Malformed option description '', should look \
+                     like \"opt\", \"-opt args\", \"--opt args\", \"/opt args\" or \"+opt args\"\n";
+    for (test, directive, before, line, exception) in [
+        (
+            "t18c-crash-percent-group",
+            ".. productionlist:: 100%\n   a: b\n",
+            "",
+            6,
+            "ValueError: unsupported format character '%' (0x25) at index 19",
+        ),
+        (
+            "t18c-crash-percent-after-unnamed",
+            ".. productionlist:: 100%\n   : x\n   a: b\n",
+            "",
+            6,
+            "ValueError: unsupported format character '%' (0x25) at index 19",
+        ),
+        (
+            "t18c-crash-percent-conversion",
+            ".. productionlist:: a%b\n   a: b\n",
+            "",
+            6,
+            "ValueError: unsupported format character 'b' (0x62) at index 16",
+        ),
+        (
+            "t18c-crash-percent-arguments",
+            ".. productionlist:: x%sy\n   a: b\n",
+            "",
+            6,
+            "TypeError: not enough arguments for format string",
+        ),
+        (
+            "t18c-crash-percent-program",
+            ".. program:: 50%\n\n.. option:: -a\n\n   Content *z.\n",
+            "",
+            8,
+            "ValueError: unsupported format character '%' (0x25) at index 14",
+        ),
+        (
+            "t18c-crash-percent-program-malformed",
+            ".. program:: 50%\n\n.. option:: , -a\n",
+            malformed,
+            8,
+            "ValueError: unsupported format character '%' (0x25) at index 14",
+        ),
+    ] {
+        let index = format!("Title\n=====\n\nBefore *x.\n\n{directive}\nAfter *y.\n");
+        let location = format!("<SRCDIR>/index.rst:{line}");
+        assert_eq!(
+            crash_stream(test, &[("index.rst", index.as_str())], &[], &[]),
+            format!(
+                "<SRCDIR>/index.rst:4: WARNING: Inline emphasis start-string without end-string. \
+                 [docutils]\n{before}{}",
+                crash_report(None, exception, Some(&location))
+            ),
+            "{test}"
+        );
+    }
+}
+
+/// An option whose first spelling is empty fails its signature
+/// (`if not firstname: raise ValueError`,
+/// `SP/sphinx/domains/std/__init__.py:288-289`) before
+/// `add_target_and_index` makes an id, so a program name with an
+/// undoubled `%` formats nothing and raises nothing: Sphinx 9.1.0 exits 0
+/// with no record, in sphinx-build mode and in the native subcommand.
+//
+// oracle: Sphinx 9.1.0, `sphinx-build -q -w` over these index.rst files
+//   (scratch/t19b4a/spec_opt_empty_first_pct.json, _pct_d.json and
+//   opt_empty_first.json through S/tools/p.sh: p_before.out).
+#[test]
+fn an_option_with_an_empty_first_spelling_exits_zero() {
+    for (test, program) in [
+        ("t19b4a-option-empty-first", ""),
+        ("t19b4a-option-empty-first-percent", ".. program:: 50%\n\n"),
+        (
+            "t19b4a-option-empty-first-conversion",
+            ".. program:: %d\n\n",
+        ),
+    ] {
+        let index = format!("T\n=\n\n{program}.. option:: [=x]\n\n   Body.\n");
+        let src = temp_source(test, &[("index.rst", index.as_str())]);
+        let (result, written) = warning_stream(&src, &out_dir(test), &[]);
+        assert!(result.status.success(), "{test}: {}", stderr_of(&result));
+        assert_eq!(written, "", "{test}");
+        let native = format!("{test}-native");
+        let (result, written) = native_warning_stream(&src, &out_dir(&native));
+        assert!(result.status.success(), "{native}: {}", stderr_of(&result));
+        assert_eq!(written, "", "{native}");
+    }
+}
+
+/// The std domain's `ProductionList` notes each token with
+/// `location=self.get_location()` (`SP/sphinx/domains/std/__init__.py:616`,
+/// `:692`), a `source:line` string Sphinx prints as it is, where a node
+/// location would be made absolute: the source of the directive's input
+/// line, which for an included file is the include's own spelling, the
+/// one the reporter's records print, for the prologue `<rst_prologue>`,
+/// and for the document its path. Every document read after the first
+/// holds `rst_prolog`'s `productionlist` again, so the second one warns.
+//
+// oracle: Sphinx 9.1.0, `sphinx-build -b html -q -w` from the source
+//   directory over these files (scratchpad/t18c/probes/cli.py over
+//   inc1.json and prolog1.json).
+#[test]
+fn a_duplicate_token_is_located_as_its_source_spells_it() {
+    let include = [
+        (
+            "index.rst",
+            "Title\n=====\n\n.. productionlist::\n   tok: a\n\n.. include:: part.inc\n\nBad *x.\n",
+        ),
+        (
+            "part.inc",
+            "Part.\n\n.. productionlist::\n   tok: b\n\nBad *y.\n",
+        ),
+    ];
+    let prolog = [
+        (
+            "conf.py",
+            "project = 'Temp'\nrst_prolog = '''\n.. productionlist::\n   tok: p\n'''\n",
+        ),
+        ("index.rst", "Title\n=====\n\n.. toctree::\n\n   a\n"),
+        ("a.rst", "A\n=\n\nText.\n"),
+    ];
+    for (test, files, expected) in [
+        (
+            "t18c-token-include",
+            &include[..],
+            "\
+part.inc:3: WARNING: duplicate token description of tok, other instance in index
+part.inc:6: WARNING: Inline emphasis start-string without end-string. [docutils]
+<SRCDIR>/index.rst:9: WARNING: Inline emphasis start-string without end-string. [docutils]
+",
+        ),
+        (
+            "t18c-token-prolog",
+            &prolog[..],
+            "<rst_prologue>:2: WARNING: duplicate token description of tok, other instance in a\n",
+        ),
+    ] {
+        let src = temp_source(test, files);
+        let out = out_dir(test);
+        let (result, written) = warning_stream(&src, &out, &[]);
+        assert!(result.status.success(), "{test}: {}", stderr_of(&result));
+        assert_eq!(written, expected, "{test}");
+    }
+}
+
+/// Decision 13: `VersionChange` takes its type from the directive's name
+/// as written, through `name_aliases` (`version-added` is `versionadded`),
+/// and a name in another case has no label: `KeyError` out of the
+/// directive (`SP/sphinx/domains/changeset.py:65-71`), before its content
+/// is parsed, for the hyphenated spellings and the plain ones alike.
+//
+// oracle: Sphinx 9.1.0, `sphinx-build -b html -q -w` over these index.rst
+//   files: exit 2, the line-4 record, then the exception
+//   (scratchpad/t18c/probes/cli.py over crash2.json).
+#[test]
+fn version_change_in_another_case_exits_two() {
+    for (test, name) in [
+        ("t18c-crash-version-added", "Version-Added"),
+        ("t18c-crash-version-removed", "version-Removed"),
+        ("t18c-crash-versionadded", "VersionAdded"),
+        ("t18c-crash-deprecated", "DEPRECATED"),
+    ] {
+        let index =
+            format!("Title\n=====\n\nBefore *x.\n\n.. {name}:: 1.0\n\n   Body *z.\n\nAfter *y.\n");
+        assert_eq!(
+            crash_stream(test, &[("index.rst", index.as_str())], &[], &[]),
+            format!(
+                "<SRCDIR>/index.rst:4: WARNING: Inline emphasis start-string without end-string. \
+                 [docutils]\n{}",
+                crash_report(
+                    None,
+                    &format!("KeyError: '{name}'"),
+                    Some("<SRCDIR>/index.rst:6")
+                )
+            ),
+            "{test}"
+        );
+    }
+}
+
+/// Decision 13: `MenuSelection` is `GUILabel` after its `-->`s: the same
+/// `IndexError`.
+#[test]
+fn menuselection_trailing_ampersand_exits_two() {
+    assert_crash_exits_two(
+        "t17a-crash-menuselection",
+        &[(
+            "index.rst",
+            "Title\n=====\n\nOpen :menuselection:`File --> Save &`.\n",
+        )],
+        None,
+        "IndexError: string index out of range",
+        "<SRCDIR>/index.rst:4",
+    );
+}
+
+/// Decision 13: an entry type `process_index_entry` no longer supports, in
+/// an `:index:` role's explicit target, raises `ValueError` out of the
+/// role.
+#[test]
+fn index_role_removed_entry_type_exits_two() {
+    assert_crash_exits_two(
+        "t17a-crash-index",
+        &[(
+            "index.rst",
+            "Title\n=====\n\nSee :index:`os <module: os>`.\n",
+        )],
+        None,
+        "ValueError: 'module' is no longer supported for index entries (from entry 'module: \
+         os'). Use 'pair: module; os' instead.",
+        "<SRCDIR>/index.rst:4",
+    );
+}
+
+/// Decision 13: `Manpage` builds its link with
+/// `manpages_url.format_map(info)` over the page's `path`, `page` and
+/// `section`, so a field naming none of them raises `KeyError` out of the
+/// role, and a positional field `ValueError` (Sphinx 9.1.0, probed: exit 2
+/// with each).
+#[test]
+fn manpages_url_unknown_field_exits_two() {
+    for (test, url, exception) in [
+        (
+            "t17a-crash-manpages-url-key",
+            "https://man.example/{foo}",
+            "KeyError: 'foo'",
+        ),
+        (
+            "t17a-crash-manpages-url-positional",
+            "https://man.example/{}",
+            "ValueError: Format string contains positional fields",
+        ),
+    ] {
+        let conf = format!("manpages_url = '{url}'\n");
+        assert_crash_exits_two(
+            test,
+            &[
+                ("conf.py", conf.as_str()),
+                ("index.rst", "Title\n=====\n\nSee :manpage:`ls(1)`.\n"),
+            ],
+            None,
+            exception,
+            "<SRCDIR>/index.rst:4",
+        );
+    }
+}
+
+/// Decision 13: with no `default_role`, a `.. default-role::` of a Sphinx
+/// role leaks into the documents read after its own, and the first of
+/// them that uses bare interpreted text calls that role with no default
+/// role to name it: `SphinxError('cannot determine default role!')`,
+/// reported under Sphinx's `Sphinx error!` heading. Under `-j 4` too: the
+/// leak reaches `b` through the sorted re-read.
+#[test]
+fn leaked_sphinx_default_role_exits_two() {
+    let files = [
+        ("index.rst", "Index\n=====\n\n.. toctree::\n\n   a\n   b\n"),
+        (
+            "a.rst",
+            "A\n=\n\n.. default-role:: kbd\n\nPress `Ctrl+C`.\n",
+        ),
+        ("b.rst", "B\n=\n\nThen `y` here.\n"),
+    ];
+    assert_crash_exits_two(
+        "t17a-crash-default-role",
+        &files,
+        Some("Sphinx error"),
+        "sphinx.errors.SphinxError: cannot determine default role!",
+        "<SRCDIR>/b.rst:4",
+    );
+    // The whole crash stream, on stderr and in the `-w` file, no page.
+    assert_eq!(
+        crash_stream("t17a-crash-default-role-j4", &files, &[], &["-j", "4"]),
+        crash_report(
+            Some("Sphinx error"),
+            "sphinx.errors.SphinxError: cannot determine default role!",
+            Some("<SRCDIR>/b.rst:4"),
+        )
+    );
+}
+
+/// Decision 13: `IntersphinxRole.run` opens with `assert self.name ==
+/// self.orig_name.lower()` (`_resolve.py:379`), so Sphinx 9.1.0 crashes
+/// with a message-less `AssertionError` when an `:external:` role is called
+/// by another name: through a custom role over it, or as a default role
+/// whose name has a capital (`SphinxRole.__call__` lowercases only a
+/// written name). Probed on both projects: exit 2, the traceback ending in
+/// the bare `AssertionError`.
+#[test]
+fn external_role_called_by_another_name_exits_two() {
+    for (test, index) in [
+        (
+            "t17a-crash-external-custom-role",
+            "Title\n=====\n\n.. role:: ext(external+myinv:py:class)\n\nCustom :ext:`int`.\n",
+        ),
+        (
+            "t17a-crash-external-default-role",
+            "Title\n=====\n\n.. default-role:: external+MyInv:py:class\n\nDefault `int`.\n",
+        ),
+    ] {
+        assert_crash_exits_two(
+            test,
+            &[
+                ("conf.py", "extensions = ['sphinx.ext.intersphinx']\n"),
+                ("index.rst", index),
+            ],
+            None,
+            "AssertionError",
+            "<SRCDIR>/index.rst:6",
+        );
+    }
+}
+
+/// Sphinx looks `default_role` up for each document inside
+/// `sphinx_domains` but before `source-read`, where intersphinx installs
+/// the dispatcher that claims the `external:` names
+/// (`SP/sphinx/util/docutils.py:886-898`,
+/// `SP/sphinx/ext/intersphinx/__init__.py:81`). A configured `:external:`
+/// default role is therefore an unknown domain's role, not found, in every
+/// document, and bare interpreted text stays a `title_reference`. Sphinx
+/// 9.1.0's stream for this project, probed: both warnings once per
+/// document, in read order, the first with no location and the second at
+/// the document.
+#[test]
+fn a_configured_external_default_role_is_not_found() {
+    let src = temp_source(
+        "t17a-external-default-role-conf",
+        &[
+            (
+                "conf.py",
+                "extensions = ['sphinx.ext.intersphinx']\n\
+                 intersphinx_mapping = {'myinv': ('https://other.example/', 'local.inv')}\n\
+                 default_role = 'external+myinv:py:class'\n",
+            ),
+            (
+                "index.rst",
+                "Title\n=====\n\n.. toctree::\n\n   other\n\nDefault `int`.\n",
+            ),
+            ("other.rst", "Other\n=====\n\nAlso `str`.\n"),
+        ],
+    );
+    std::fs::copy(
+        fixture("intersphinx").join("local.inv"),
+        src.join("local.inv"),
+    )
+    .unwrap();
+    let out = out_dir("t17a-external-default-role-conf");
+    let (result, written) = warning_stream(&src, &out, &[]);
+    assert!(result.status.success(), "stderr: {}", stderr_of(&result));
+    assert_eq!(
+        written,
+        "\
+WARNING: unknown role name: external+myinv:py:class
+<SRCDIR>/index.rst: WARNING: default role external+myinv:py:class not found
+WARNING: unknown role name: external+myinv:py:class
+<SRCDIR>/other.rst: WARNING: default role external+myinv:py:class not found
+"
+    );
+}
+
+/// An `:external:` role that names no domain searches the document's
+/// default domain, then std: `primary_domain` until `.. default-domain::`
+/// changes it, std alone when there is none or it is std
+/// (`SP/sphinx/ext/intersphinx/_resolve.py:426-435`). Each project writes
+/// one reference against the fixture inventory, so its one record has no
+/// order to disagree on (Ultra reports a role-name failure at resolve time,
+/// decision 17). Sphinx 9.1.0's streams, probed
+/// (`S/t19b5b/specs/<name>.json`, `S/t19b5b/base/<name>.out`; the probes
+/// name the inventory's base `https://docs.example.invalid/`).
+#[test]
+fn an_external_role_without_a_domain_searches_the_documents_default_domain() {
+    let not_in_std = |line: u32| {
+        format!(
+            "<SRCDIR>/index.rst:{line}: WARNING: role for external cross-reference not found \
+             in domains 'std': 'func' [intersphinx.external]\n"
+        )
+    };
+    let title = "Title\n=====\n\n";
+    let no_primary = "primary_domain = None\n";
+    for (test, conf, body, expected) in [
+        // pd_none
+        (
+            "t19b5b-pd-none",
+            no_primary,
+            ":external+inv:func:`f`\n",
+            not_in_std(4),
+        ),
+        // pd_none_hint
+        (
+            "t19b5b-pd-none-hint",
+            no_primary,
+            ":external+inv:cmdoption:`f`\n",
+            "<SRCDIR>/index.rst:4: WARNING: role for external cross-reference not found in \
+             domains 'std': 'cmdoption' (perhaps you meant one of: 'std:option') \
+             [intersphinx.external]\n"
+                .to_string(),
+        ),
+        // pd_none_ref: std answers `ref`, and `example` is in the inventory.
+        (
+            "t19b5b-pd-none-ref",
+            no_primary,
+            ":external+inv:ref:`example` and :external+inv:ref:`nolabel`\n",
+            "<SRCDIR>/index.rst:4: WARNING: external std:ref reference target not found: \
+             nolabel [ref.ref]\n"
+                .to_string(),
+        ),
+        // pd_none_dd_py: `.. default-domain::` gives the document one.
+        (
+            "t19b5b-pd-none-dd-py",
+            no_primary,
+            ".. default-domain:: py\n\n:external+inv:func:`g`\n",
+            "<SRCDIR>/index.rst:6: WARNING: external py:func reference target not found: g \
+             [ref.func]\n"
+                .to_string(),
+        ),
+        // dd_std
+        (
+            "t19b5b-dd-std",
+            "",
+            ".. default-domain:: std\n\n:external+inv:func:`f`\n",
+            not_in_std(6),
+        ),
+        // dd_std_then_py: the directive changes the domain for the text
+        // after it; `mymod.greet` is in the inventory.
+        (
+            "t19b5b-dd-std-then-py",
+            "",
+            ".. default-domain:: std\n\n:external+inv:func:`f`\n\n\
+             .. default-domain:: py\n\n:external+inv:func:`mymod.greet`\n",
+            not_in_std(6),
+        ),
+        // dd_unknown: a name no domain is registered under leaves none.
+        (
+            "t19b5b-dd-unknown",
+            "",
+            ".. default-domain:: nosuch\n\n:external+inv:func:`f`\n",
+            not_in_std(6),
+        ),
+    ] {
+        let conf = format!(
+            "extensions = ['sphinx.ext.intersphinx']\n\
+             intersphinx_mapping = {{'inv': ('https://docs.example.invalid/', 'local.inv')}}\n\
+             {conf}"
+        );
+        let index = format!("{title}{body}");
+        let src = temp_source(test, &[("conf.py", conf.as_str()), ("index.rst", &index)]);
+        std::fs::copy(
+            fixture("intersphinx").join("local.inv"),
+            src.join("local.inv"),
+        )
+        .unwrap();
+        let (result, written) = warning_stream(&src, &out_dir(test), &[]);
+        assert!(result.status.success(), "{test}: {}", stderr_of(&result));
+        assert_eq!(written, expected, "{test}");
+    }
+}
+
+/// A resolver that logs a warning and still resolves the reference
+/// resolves it on every path that calls it. `MathDomain.resolve_any_xref`
+/// is the domain's `resolve_xref` (`SP/sphinx/domains/math.py:136-150`).
+/// The self-referential retry of `intersphinx_resolve_self`
+/// (`SP/sphinx/transforms/post_transforms/__init__.py:140-155`) runs the
+/// domain again and keeps what it returns, which for `:numref:` can be the
+/// content node. So a `math_eqref_format` the number cannot fill warns
+/// `Invalid math_eqref_format` and the reference still links, under
+/// `:any:` and after the retry as under `:eq:`. A `:numref:` that numfig
+/// leaves alone warns `numfig is disabled` after the retry, with no
+/// dangling warning. Sphinx 9.1.0's streams, probed on each project (the
+/// two retry projects load the fixture inventory, which holds neither
+/// target).
+///
+/// Sphinx runs the retry, and the `:external+self:` short-circuit, whenever
+/// the extension is loaded, with or without an `intersphinx_mapping`: the
+/// `nomap` rows set `intersphinx_resolve_self` and no mapping
+/// (`S/t19b5b/base/p1_self.out`, `p1_numref.out`, `nomap.out`). In `nomap`,
+/// `:external+self:ref:` builds a plain `:ref:`, and the retried
+/// `:ref:`self:missing`` names the stripped target in its warning, as the
+/// std domain's `warn-missing-reference` handler reads the rewritten
+/// `reftarget` (`SP/sphinx/domains/std/__init__.py:1444-1461`).
+#[test]
+fn a_reference_resolved_with_a_warning_resolves_on_every_path() {
+    let equation = "Title\n=====\n\n.. math:: x^2\n   :label: why\n\n";
+    let any = format!("{equation}See :eq:`why` and :any:`why`.\n");
+    let retried = format!("{equation}Self :eq:`self:why` and :any:`self:why`.\n");
+    let invalid = "<SRCDIR>/index.rst:7: WARNING: Invalid math_eqref_format: KeyError('foo')\n";
+    let resolve_self = "extensions = ['sphinx.ext.intersphinx']\n\
+                        intersphinx_mapping = {'other': ('https://other.example/', 'local.inv')}\n\
+                        intersphinx_resolve_self = 'self'\n";
+    let eqref_format = "math_eqref_format = '{foo} {number}'\n";
+    let resolve_self_nomap = "extensions = ['sphinx.ext.intersphinx']\n\
+                              intersphinx_resolve_self = 'self'\n";
+    let numref =
+        "Title\n=====\n\n.. table:: The caption.\n   :name: tbl\n\n   =  =\n   a  b\n   =  =\n\n\
+                  See :numref:`self:tbl`.\n";
+    let numfig_disabled =
+        "<SRCDIR>/index.rst:11: WARNING: numfig is disabled. :numref: is ignored.\n";
+    for (test, conf, index, expected) in [
+        (
+            "t17a-any-eqref-format",
+            eqref_format.to_string(),
+            any.as_str(),
+            invalid.repeat(2),
+        ),
+        (
+            "t17a-retry-eqref-format",
+            format!("{resolve_self}{eqref_format}"),
+            retried.as_str(),
+            invalid.repeat(2),
+        ),
+        (
+            "t17a-retry-numref-kept",
+            resolve_self.to_string(),
+            numref,
+            numfig_disabled.to_string(),
+        ),
+        (
+            "t19b5b-nomap-retry-eqref-format",
+            format!("{resolve_self_nomap}{eqref_format}"),
+            retried.as_str(),
+            invalid.repeat(2),
+        ),
+        (
+            "t19b5b-nomap-retry-numref-kept",
+            resolve_self_nomap.to_string(),
+            numref,
+            numfig_disabled.to_string(),
+        ),
+        (
+            "t19b5b-nomap-self-ref",
+            resolve_self_nomap.to_string(),
+            "Title\n=====\n\n.. _lbl:\n\nSection\n-------\n\n\
+             :external+self:ref:`lbl` and :ref:`self:lbl`.\n\n\
+             :external+self:ref:`missing` and :ref:`self:missing`.\n",
+            "<SRCDIR>/index.rst:11: WARNING: undefined label: 'missing' [ref.ref]\n".repeat(2),
+        ),
+    ] {
+        let src = temp_source(test, &[("conf.py", conf.as_str()), ("index.rst", index)]);
+        if conf.contains("local.inv") {
+            std::fs::copy(
+                fixture("intersphinx").join("local.inv"),
+                src.join("local.inv"),
+            )
+            .unwrap();
+        }
+        let (result, written) = warning_stream(&src, &out_dir(test), &[]);
+        assert!(result.status.success(), "{test}: {}", stderr_of(&result));
+        assert_eq!(written, expected, "{test}");
+    }
+}
+
+/// The body of [`a_retried_ref_miss_names_the_stripped_target`]'s `:doc:`
+/// rows: misses of `:doc:` and of the other roles after a
+/// self-referential retry.
+const SELF_RETRY_ROLES: &str = ":doc:`self:missing-doc` and :doc:`self:index` and \
+                                :doc:`t <self:nope>`.\n\n:ref:`self:missing`\n\n\
+                                :term:`self:noterm` and :option:`self:--nope` and \
+                                :envvar:`self:PATH` and :py:func:`self:f` and \
+                                :numref:`self:fig`\n";
+
+/// After a self-referential retry, a `:ref:` miss names the stripped
+/// target: intersphinx rewrites `node['reftarget']` and never restores it
+/// (`SP/sphinx/ext/intersphinx/_resolve.py:326-333`), and the std domain's
+/// `warn-missing-reference` handler reads it
+/// (`SP/sphinx/domains/std/__init__.py:1444-1461`), for `undefined label`
+/// and for the label with no title alike. Nitpick matching reads the
+/// target as written (`SP/sphinx/transforms/post_transforms/__init__.py:
+/// 255-279`), so `nitpick_ignore` names `self:missing`. Sphinx 9.1.0's
+/// streams, probed (`S/t19b5b/base/withmap_ref.out`, `nomap_split.out`,
+/// `nomap_nitpick.out`).
+#[test]
+fn a_retried_ref_miss_names_the_stripped_target() {
+    let resolve_self = "extensions = ['sphinx.ext.intersphinx']\n\
+                        intersphinx_resolve_self = 'self'\n";
+    for (test, conf, body, expected) in [
+        // withmap_ref: the retry with a mapping loaded.
+        (
+            "t19b5b-withmap-ref",
+            format!(
+                "{resolve_self}intersphinx_mapping = \
+                 {{'inv': ('https://docs.example.invalid/', 'local.inv')}}\n"
+            ),
+            ":ref:`self:missing`\n",
+            "<SRCDIR>/index.rst:4: WARNING: undefined label: 'missing' [ref.ref]\n",
+        ),
+        // nomap_split
+        (
+            "t19b5b-nomap-split",
+            resolve_self.to_string(),
+            ".. _lbl:\n\nSection\n-------\n\n\
+             :external+self:ref:`lbl` and :ref:`self:lbl`.\n\n\
+             :ref:`self:missing`\n\n:ref:`self:notitle`\n\n.. _notitle:\n\nPara.\n",
+            "<SRCDIR>/index.rst:11: WARNING: undefined label: 'missing' [ref.ref]\n\
+             <SRCDIR>/index.rst:13: WARNING: Failed to create a cross reference. A title or \
+             caption not found: 'notitle' [ref.ref]\n",
+        ),
+        // nomap_nitpick
+        (
+            "t19b5b-nomap-nitpick",
+            format!(
+                "{resolve_self}nitpicky = True\n\
+                 nitpick_ignore = [('std:ref', 'self:missing')]\n"
+            ),
+            ":ref:`self:missing` and :ref:`self:other`\n",
+            "<SRCDIR>/index.rst:4: WARNING: undefined label: 'other' [ref.ref]\n",
+        ),
+        // The `:doc:` half and the other roles keep the target as written
+        // (scratch tfinal/fix1/item18/fw_doc_self_retry.out).
+        (
+            "tfinal-doc-self-retry",
+            resolve_self.to_string(),
+            SELF_RETRY_ROLES,
+            "<SRCDIR>/index.rst:4: WARNING: unknown document: 'self:missing-doc' [ref.doc]\n\
+             <SRCDIR>/index.rst:4: WARNING: unknown document: 'self:nope' [ref.doc]\n\
+             <SRCDIR>/index.rst:6: WARNING: undefined label: 'missing' [ref.ref]\n\
+             <SRCDIR>/index.rst:8: WARNING: term not in glossary: 'self:noterm' [ref.term]\n\
+             <SRCDIR>/index.rst:8: WARNING: unknown option: 'self:--nope' [ref.option]\n\
+             <SRCDIR>/index.rst:8: WARNING: undefined label: 'self:fig' [ref.numref]\n",
+        ),
+        // The same, nitpicky (fw_doc_self_retry_nitpicky.out).
+        (
+            "tfinal-doc-self-retry-nitpicky",
+            format!("{resolve_self}nitpicky = True\n"),
+            SELF_RETRY_ROLES,
+            "<SRCDIR>/index.rst:4: WARNING: unknown document: 'self:missing-doc' [ref.doc]\n\
+             <SRCDIR>/index.rst:4: WARNING: unknown document: 'self:nope' [ref.doc]\n\
+             <SRCDIR>/index.rst:6: WARNING: undefined label: 'missing' [ref.ref]\n\
+             <SRCDIR>/index.rst:8: WARNING: term not in glossary: 'self:noterm' [ref.term]\n\
+             <SRCDIR>/index.rst:8: WARNING: unknown option: 'self:--nope' [ref.option]\n\
+             <SRCDIR>/index.rst:8: WARNING: 'envvar' reference target not found: self:PATH \
+             [ref.envvar]\n\
+             <SRCDIR>/index.rst:8: WARNING: py:func reference target not found: self:f \
+             [ref.func]\n\
+             <SRCDIR>/index.rst:8: WARNING: undefined label: 'self:fig' [ref.numref]\n",
+        ),
+    ] {
+        let index = format!("Title\n=====\n\n{body}");
+        let src = temp_source(test, &[("conf.py", conf.as_str()), ("index.rst", &index)]);
+        if conf.contains("local.inv") {
+            std::fs::copy(
+                fixture("intersphinx").join("local.inv"),
+                src.join("local.inv"),
+            )
+            .unwrap();
+        }
+        let (result, written) = warning_stream(&src, &out_dir(test), &[]);
+        assert!(result.status.success(), "{test}: {}", stderr_of(&result));
+        assert_eq!(written, expected, "{test}");
+    }
+}
+
+/// A local inventory that is missing, with no other location to fall back
+/// on: one location-less WARNING whose last line is Python's `str(err)` of
+/// the failed `open(srcdir / 'python.inv')`, with the path's repr. Sphinx
+/// 9.1.0's stream, probed (`S/t19b5b/specs/missing_only.json`,
+/// `S/t19b5b/base/missing_only.out`). The stream is read through
+/// [`srcdir_spelled`], which spells the source directory inside the repr
+/// `<SRCDIR>/` too, its backslashes doubled on Windows.
+#[test]
+fn a_missing_local_inventory_warns_with_pythons_file_not_found_text() {
+    let test = "t19b5b-missing-local-inventory";
+    let src = temp_source(
+        test,
+        &[
+            (
+                "conf.py",
+                "extensions = ['sphinx.ext.intersphinx']\n\
+                 intersphinx_mapping = \
+                 {'python': ('https://docs.example.invalid/', ('python.inv',))}\n",
+            ),
+            ("index.rst", "Title\n=====\n\nText.\n"),
+        ],
+    );
+    let (result, written) = warning_stream(&src, &out_dir(test), &[]);
+    assert!(result.status.success(), "stderr: {}", stderr_of(&result));
+    assert_eq!(
+        written,
+        "WARNING: failed to reach any of the inventories with the following issues:\n\
+         intersphinx inventory 'python.inv' not readable due to FileNotFoundError: \
+         [Errno 2] No such file or directory: '<SRCDIR>/python.inv'\n"
+    );
+}
+
+/// The report a build that Sphinx 9.1.0 crashes on ends its warning stream
+/// with (decision 13, `SphinxCrash::report`): the category line of one of
+/// Sphinx's own errors, the exception, and where the input is, when the
+/// crash has a place in a document.
+fn crash_report(category: Option<&str>, exception: &str, location: Option<&str>) -> String {
+    let category = category
+        .map(|category| format!("{category}!\n"))
+        .unwrap_or_default();
+    let location = location
+        .map(|location| format!("{location}: "))
+        .unwrap_or_default();
+    format!(
+        "\n{category}\n    {exception}\n\n{location}Sphinx 9.1.0 crashes on this input; \
+         sphinx-ultra stops the build as it does.\n"
+    )
+}
+
+/// The report of the `SphinxError` Sphinx 9.1.0 raises on purpose when its
+/// read did not find the root document, `Sphinx is unable to load the
+/// master document <message>`: the category line and the exception, the
+/// form of the `Configuration error!` report and all of Sphinx's report the
+/// HTML oracle keeps (`reduce_sphinx_error_report`). It does not say
+/// Sphinx crashes, as [`crash_report`] does: Sphinx does not.
+fn root_document_error(message: &str) -> String {
+    format!(
+        "\nSphinx error!\n\n    sphinx.errors.SphinxError: Sphinx is unable to load the master \
+         document {message}\n"
+    )
+}
+
+/// The warning stream of a sphinx-build of `files` that Sphinx 9.1.0
+/// crashes on (decision 13), or stops on purpose ([`root_document_error`]),
+/// run with `env` set and `extra` arguments: the build exits 2, and stderr
+/// holds what the `-w` file does, which is returned with the source
+/// directory spelled `<SRCDIR>/`.
+///
+/// No page is written: Sphinx crashes, or stops, before it writes one,
+/// except at resolve time ([`resolve_crash_stream`]); probed on a parse
+/// crash and a configuration crash (`S/t19b10/item8-*-crash-pages.out`).
+fn crash_stream(
+    test: &str,
+    files: &[(&str, &str)],
+    env: &[(&str, &str)],
+    extra: &[&str],
+) -> String {
+    crash_stream_after(test, files, env, extra, false)
+}
+
+/// [`crash_stream`] for a crash at resolve time. Sphinx 9.1.0 resolves
+/// each document as it writes it, so it has written the pages of the
+/// documents before the crashing one (`a.html` for
+/// `a_crash_at_resolve_time_prints_the_read_records_first`, probed:
+/// `S/t19b10/item8-resolve-crash-pages.out`); sphinx-ultra resolves every
+/// document before it writes any and writes none, which this asserts as
+/// the page set it writes today, so a change to it is seen. Which pages a
+/// build writes is the HTML builder's (5b/5c).
+fn resolve_crash_stream(
+    test: &str,
+    files: &[(&str, &str)],
+    env: &[(&str, &str)],
+    extra: &[&str],
+) -> String {
+    crash_stream_after(test, files, env, extra, false)
+}
+
+/// [`crash_stream`] for a project whose conf.py holds statements the
+/// conf.py reader drops, each with a notice on stderr outside the warning
+/// stream (a `def` among them): stderr holds those notices, then what the
+/// `-w` file does.
+fn conf_crash_stream(
+    test: &str,
+    files: &[(&str, &str)],
+    env: &[(&str, &str)],
+    extra: &[&str],
+) -> String {
+    crash_stream_after(test, files, env, extra, true)
+}
+
+/// [`crash_stream`], with `notices` [`conf_crash_stream`]: every crash
+/// helper asserts that sphinx-ultra writes no page.
+fn crash_stream_after(
+    test: &str,
+    files: &[(&str, &str)],
+    env: &[(&str, &str)],
+    extra: &[&str],
+    notices: bool,
+) -> String {
+    let src = temp_source(test, files);
+    let out = out_dir(test);
+    let log = out.with_extension("w");
+    let _ = std::fs::remove_file(&log);
+    let mut command = bin();
+    command
+        .arg(&src)
+        .arg(&out)
+        .args(["-q", "-w"])
+        .arg(&log)
+        .args(extra);
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    let result = command.output().expect("binary should run");
+    assert_eq!(
+        result.status.code(),
+        Some(2),
+        "{test}: {}",
+        stderr_of(&result)
+    );
+    let written = srcdir_spelled(&std::fs::read(&log).unwrap(), &src);
+    let stderr = srcdir_spelled(&result.stderr, &src);
+    if notices {
+        // stderr ends with what the `-w` file holds; an empty stderr, or
+        // one that does not end with the stream, fails.
+        let before = stderr
+            .strip_suffix(written.as_str())
+            .filter(|_| !written.is_empty())
+            .unwrap_or_else(|| panic!("{test}: stderr does not end with the -w stream: {stderr}"));
+        assert!(
+            before
+                .lines()
+                .all(|line| line.contains(" sphinx_ultra::config] ") && line.contains("conf.py:")),
+            "{test}: only the reader's notices come before the stream: {stderr}"
+        );
+    } else {
+        assert_eq!(
+            stderr, written,
+            "{test}: the -w file holds what stderr does"
+        );
+    }
+    let pages = html_pages(&out);
+    assert!(
+        pages.is_empty(),
+        "{test}: sphinx-ultra writes no page on a crash, it wrote {pages:?}"
+    );
+    written
+}
+
+/// The `.html` files under `out`, at any depth, relative to it; none when
+/// `out` does not exist.
+fn html_pages(out: &Path) -> Vec<PathBuf> {
+    fn walk(dir: &Path, out: &Path, pages: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk(&path, out, pages);
+            } else if path
+                .extension()
+                .is_some_and(|extension| extension == "html")
+            {
+                pages.push(path.strip_prefix(out).unwrap().to_path_buf());
+            }
+        }
+    }
+    let mut pages = Vec::new();
+    walk(out, out, &mut pages);
+    pages.sort();
+    pages
+}
+
+/// The project of the stream-before-the-crash pins: a configuration
+/// warning, one in the document read before the crashing one, and the
+/// crashing document's own before and after the input Sphinx crashes on.
+const STREAM_BEFORE_THE_CRASH: [(&str, &str); 5] = [
+    ("conf.py", "project = 'Temp'\nhtml_logo = 'missing.png'\n"),
+    (
+        "index.rst",
+        "Index\n=====\n\n.. toctree::\n\n   a\n   b\n   c\n",
+    ),
+    ("a.rst", "A\n=\n\nSee :nope:`x` here.\n"),
+    (
+        "b.rst",
+        "B\n=\n\nFirst :nope:`y`.\n\nPress :guilabel:`a&`.\n\nLater :nope:`z` and `dangling`_.\n",
+    ),
+    ("c.rst", "C\n=\n\nAlso :nope:`w`.\n"),
+];
+
+/// What Sphinx 9.1.0 prints for [`STREAM_BEFORE_THE_CRASH`], probed under
+/// its default `-j 1`: the configuration's record, the record of `a`, read
+/// before `b`, and the one `b` raised before its role crashed.
+fn stream_before_the_crash() -> String {
+    format!(
+        "\
+WARNING: logo file 'missing.png' does not exist
+<SRCDIR>/a.rst:4: ERROR: Unknown interpreted text role \"nope\". [docutils]
+<SRCDIR>/b.rst:4: ERROR: Unknown interpreted text role \"nope\". [docutils]
+{}",
+        crash_report(
+            None,
+            "IndexError: string index out of range",
+            Some("<SRCDIR>/b.rst:6")
+        )
+    )
+}
+
+/// Decision 13, the stream before the crash: Sphinx 9.1.0 reads the
+/// documents one at a time in sorted docname order and holds their
+/// warnings back until the read ends (`logging.pending_warnings()`), which
+/// flushes them when the read raises. So a crash prints, before its
+/// report, the configuration's records, every record of the documents read
+/// before the crashing one, and the crashing document's records up to the
+/// crash: here a role's, at parse time, so not the document's later ones.
+/// The build prints the same stream whatever its `-j`.
+#[test]
+fn a_crash_prints_the_records_before_it() {
+    for jobs in ["1", "4"] {
+        assert_eq!(
+            crash_stream(
+                &format!("t17a2-stream-parse-j{jobs}"),
+                &STREAM_BEFORE_THE_CRASH,
+                &[],
+                &["-j", jobs],
+            ),
+            stream_before_the_crash(),
+            "-j {jobs}"
+        );
+    }
+}
+
+/// The native subcommand writes the same stream to its `-w` file when the
+/// build crashes: the configuration's records, which it otherwise writes
+/// once the build is done, then the records before the crash, then the
+/// report; and it exits 2.
+#[test]
+fn a_native_crash_writes_the_configuration_records_first() {
+    let src = temp_source("t17a2-stream-native", &STREAM_BEFORE_THE_CRASH);
+    let src = sphinx_ultra::utils::canonicalize_simplified(&src).unwrap();
+    let out = out_dir("t17a2-stream-native");
+    let log = out.with_extension("w");
+    let _ = std::fs::remove_file(&log);
+    let result = build(&src, &out, &["-w", log.to_str().unwrap()]);
+    assert_eq!(
+        result.status.code(),
+        Some(2),
+        "stderr: {}",
+        stderr_of(&result)
+    );
+    assert_eq!(
+        srcdir_spelled(&std::fs::read(&log).unwrap(), &src),
+        stream_before_the_crash()
+    );
+}
+
+/// Decision 13: when several documents would crash, the first in Sphinx's
+/// read order decides, whatever stage it crashes in. Sphinx reads `a`
+/// whole — parse and transforms — before it parses `b`, so `a`'s crash in
+/// `HandleCodeBlocks` (210) wins over `b`'s role crash at parse time, and
+/// `a`'s parse records print before it. Probed on Sphinx 9.1.0 (`-j 1`);
+/// the build's result does not depend on its `-j`.
+#[test]
+fn the_first_crash_in_read_order_decides() {
+    let files = [
+        ("conf.py", "project = 'Temp'\nhtml_logo = 'missing.png'\n"),
+        (
+            "index.rst",
+            "Index\n=====\n\n.. toctree::\n\n   a\n   b\n   c\n",
+        ),
+        (
+            "a.rst",
+            "A\n=\n\nSee :nope:`x`.\n\n.. epigraph::\n\n   .. default-domain:: py\n\nAfter :nope:`z`.\n",
+        ),
+        ("b.rst", "B\n=\n\nPress :guilabel:`a&`.\n"),
+        ("c.rst", "C\n=\n\nAlso :nope:`w`.\n"),
+    ];
+    let expected = format!(
+        "\
+WARNING: logo file 'missing.png' does not exist
+<SRCDIR>/a.rst:4: ERROR: Unknown interpreted text role \"nope\". [docutils]
+<SRCDIR>/a.rst:10: ERROR: Unknown interpreted text role \"nope\". [docutils]
+{}",
+        crash_report(
+            None,
+            "AssertionError: Losing \"classes\" attribute: ['epigraph']",
+            Some("<SRCDIR>/a.rst:8")
+        )
+    );
+    for jobs in ["1", "4"] {
+        assert_eq!(
+            crash_stream(
+                &format!("t17a2-two-crashes-j{jobs}"),
+                &files,
+                &[],
+                &["-j", jobs],
+            ),
+            expected,
+            "-j {jobs}"
+        );
+    }
+}
+
+/// The project of [`a_crash_prints_the_parse_time_duplicates_before_it`]:
+/// `a` registers `x` with `register`; `b` logs a reporter record,
+/// registers `x` again (the other instance is in `a`, merged before it),
+/// registers `y` twice (the other instance is earlier in `b`), crashes on
+/// `crash`, then registers `z` twice.
+fn duplicates_then_crash(register: fn(&str) -> String, crash: &str) -> [(&'static str, String); 4] {
+    [
+        ("conf.py", "project = 'Temp'\n".to_string()),
+        (
+            "index.rst",
+            "Index\n=====\n\n.. toctree::\n\n   a\n   b\n".to_string(),
+        ),
+        ("a.rst", format!("A\n=\n\n{}", register("x"))),
+        (
+            "b.rst",
+            format!(
+                "B\n=\n\nFirst :nope:`q`.\n\n{}\n{}\n{}\n{crash}\n{}\n{}",
+                register("x"),
+                register("y"),
+                register("y"),
+                register("z"),
+                register("z"),
+            ),
+        ),
+    ]
+}
+
+/// Decision 13, the parse-time duplicates before a crash: Sphinx 9.1.0
+/// warns about a duplicate description while the directive registers it,
+/// during the parse, so a document that crashes later prints those
+/// warnings before the crash report, among its parse records in the order
+/// the parse made them; and the crashed document's registrations reach no
+/// later document. That holds for the std domain's objects, the py
+/// domain's, glossary terms and equation labels, whether the other
+/// instance is in a document read before or earlier in the crashing one.
+/// A crash in the parse (`:guilabel:`) cuts off the duplicates after it; a
+/// crash in a read transform (the epigraph's `HandleCodeBlocks`, 210)
+/// comes after the whole parse, so every duplicate prints. An equation's
+/// warning precedes the `Duplicate ID` error docutils reports at the
+/// same registration. The stream is the same in both CLI modes, whatever
+/// the `-j`.
+//
+// oracle: Sphinx 9.1.0, `sphinx-build -q -w` at -j 1 over these projects
+//   (.superpowers/sdd/2026-11-22-m2-wave5a-read-parity/scratch/t19b4b/
+//   mkspecs.py, spec_*_j1.json, p_before.out). At -j 4 Sphinx reports a
+//   `Sphinx parallel build error!` with no records instead; the build
+//   prints the -j 1 stream whatever its -j, as the other crash pins do.
+#[test]
+fn a_crash_prints_the_parse_time_duplicates_before_it() {
+    let parse = (
+        "Press :guilabel:`a&`.\n",
+        "IndexError: string index out of range",
+    );
+    let transform = (
+        ".. epigraph::\n\n   .. default-domain:: py\n",
+        "AssertionError: Losing \"classes\" attribute: ['epigraph']",
+    );
+    let nope = "<SRCDIR>/b.rst:4: ERROR: Unknown interpreted text role \"nope\". [docutils]\n";
+    let duplicate_id = |label: &str| {
+        format!(
+            "<SRCDIR>/b.rst:10: ERROR: Duplicate ID: \"equation-{label}\" used by \
+             <target ids=\"equation-{label}\"> and <target ids=\"equation-{label}\"> [docutils]\n"
+        )
+    };
+    type Kind = (
+        &'static str,
+        fn(&str) -> String,
+        fn(&str, &str, u32) -> String,
+    );
+    let kinds: [Kind; 4] = [
+        (
+            "std",
+            |name| format!(".. envvar:: {name}\n"),
+            |name, other, line| {
+                format!(
+                    "<SRCDIR>/b.rst:{line}: WARNING: duplicate envvar description of {name}, \
+                     other instance in {other}\n"
+                )
+            },
+        ),
+        (
+            "py",
+            |name| format!(".. py:function:: {name}()\n"),
+            |name, other, line| {
+                format!(
+                    "<SRCDIR>/b.rst:{line}: WARNING: duplicate object description of {name}, \
+                     other instance in {other}, use :no-index: for one of them\n"
+                )
+            },
+        ),
+        (
+            "term",
+            |name| format!(".. glossary::\n\n   {name}\n      Def.\n"),
+            |name, other, line| {
+                format!(
+                    "<SRCDIR>/b.rst:{line}: WARNING: duplicate term description of {name}, \
+                     other instance in {other}\n"
+                )
+            },
+        ),
+        (
+            "equation",
+            |name| format!(".. math::\n   :label: {name}\n\n   x\n"),
+            |name, other, line| {
+                format!(
+                    "<SRCDIR>/b.rst:{line}: WARNING: duplicate label of equation {name}, \
+                     other instance in {other} [ref.equation]\n"
+                )
+            },
+        ),
+    ];
+    for (kind, register, duplicate) in kinds {
+        // The duplicates' lines, and the crash's, per kind and crash.
+        let (x, y, z, parse_line, transform_line) = match kind {
+            "std" | "py" => (6, 10, 18, 12, 14),
+            "term" => (7, 17, 31, 21, 23),
+            _ => (6, 16, 30, 21, 23),
+        };
+        let after = |label: &str| {
+            if kind == "equation" {
+                duplicate_id(label)
+            } else {
+                String::new()
+            }
+        };
+        let before_the_crash = format!(
+            "{nope}{}{}{}",
+            duplicate("x", "a", x),
+            duplicate("y", "b", y),
+            after("y")
+        );
+        let cases = [
+            (
+                "parse",
+                parse,
+                format!(
+                    "{before_the_crash}{}",
+                    crash_report(None, parse.1, Some(&format!("<SRCDIR>/b.rst:{parse_line}")))
+                ),
+            ),
+            (
+                "transform",
+                transform,
+                format!(
+                    "{before_the_crash}{}{}{}",
+                    duplicate("z", "b", z),
+                    after("z"),
+                    crash_report(
+                        None,
+                        transform.1,
+                        Some(&format!("<SRCDIR>/b.rst:{transform_line}"))
+                    )
+                ),
+            ),
+        ];
+        for (crash_name, (crash, _), expected) in cases {
+            let files = duplicates_then_crash(register, crash);
+            let files: Vec<(&str, &str)> = files
+                .iter()
+                .map(|(name, text)| (*name, text.as_str()))
+                .collect();
+            for jobs in ["1", "4"] {
+                let test = format!("t19b4b-{kind}-{crash_name}-j{jobs}");
+                assert_eq!(
+                    crash_stream(&test, &files, &[], &["-j", jobs]),
+                    expected,
+                    "{test}"
+                );
+                assert_eq!(
+                    native_crash_stream_with(&format!("{test}-native"), &files, &[], &["-j", jobs]),
+                    expected,
+                    "{test} native"
+                );
+            }
+        }
+    }
+}
+
+/// Decision 13, a crash at resolve time: Sphinx 9.1.0 resolves each
+/// document as it writes it, in sorted docname order, after the whole
+/// read and the consistency checks. So the stream holds every read
+/// record, the consistency check's, the resolve records of the documents
+/// written before the crashing one, and the crashing document's up to the
+/// reference that crashes; here an explicit `:numref:` title with a
+/// positional field, which `str.format` cannot fill (`IndexError`, which
+/// `_resolve_numref_xref` does not catch). Probed on Sphinx 9.1.0.
+#[test]
+fn a_crash_at_resolve_time_prints_the_read_records_first() {
+    let table = ".. _tbl:\n\n.. table:: Cap\n\n   ===  ===\n   a    b\n   ===  ===\n\n";
+    let b = format!(
+        "B\n=\n\nFirst :nope:`y` and :ref:`nolabel-b1`.\n\n{table}\
+         See :numref:`Tab {{0}} {{number}} <tbl>` and :ref:`nolabel-b2`.\n"
+    );
+    let files = [
+        (
+            "conf.py",
+            "project = 'Temp'\nhtml_logo = 'missing.png'\nnumfig = True\n",
+        ),
+        (
+            "index.rst",
+            "Index\n=====\n\n.. toctree::\n\n   a\n   b\n   c\n",
+        ),
+        ("a.rst", "A\n=\n\nSee :nope:`x` and :ref:`nolabel-a`.\n"),
+        ("b.rst", b.as_str()),
+        ("c.rst", "C\n=\n\nAlso :nope:`w` and :ref:`nolabel-c`.\n"),
+        ("orphan.rst", "Orphan\n======\n\nText.\n"),
+    ];
+    assert_eq!(
+        resolve_crash_stream("t17a2-stream-resolve", &files, &[], &[]),
+        format!(
+            "\
+WARNING: logo file 'missing.png' does not exist
+<SRCDIR>/a.rst:4: ERROR: Unknown interpreted text role \"nope\". [docutils]
+<SRCDIR>/b.rst:4: ERROR: Unknown interpreted text role \"nope\". [docutils]
+<SRCDIR>/c.rst:4: ERROR: Unknown interpreted text role \"nope\". [docutils]
+<SRCDIR>/orphan.rst: WARNING: document isn't included in any toctree [toc.not_included]
+<SRCDIR>/a.rst:4: WARNING: undefined label: 'nolabel-a' [ref.ref]
+<SRCDIR>/b.rst:4: WARNING: undefined label: 'nolabel-b1' [ref.ref]
+{}",
+            crash_report(
+                None,
+                "IndexError: Replacement index 0 out of range for positional args tuple",
+                Some("<SRCDIR>/b.rst:14")
+            )
+        )
+    );
+}
+
+/// Decision 13, crash input 1: `HandleCodeBlocks` (210) replaces an empty
+/// block quote by its no children, and docutils' `replace_self([])`
+/// asserts that no basic attribute is lost, so a quote with a class whose
+/// content makes no node crashes Sphinx 9.1.0 there, where the quote is.
+fn assert_empty_quote_exits_two(test: &str, index: &str, classes: &str) {
+    assert_eq!(
+        crash_stream(test, &[("index.rst", index)], &[], &[]),
+        crash_report(
+            None,
+            &format!("AssertionError: Losing \"classes\" attribute: {classes}"),
+            Some("<SRCDIR>/index.rst:5")
+        )
+    );
+}
+
+/// Crash input 1: an `epigraph` whose content parses to nothing.
+#[test]
+fn empty_epigraph_exits_two() {
+    assert_empty_quote_exits_two(
+        "t17a2-crash-epigraph",
+        "Para.\n\n.. epigraph::\n\n   .. default-domain:: py\n",
+        "['epigraph']",
+    );
+}
+
+/// Crash input 1: a `highlights` whose content parses to nothing.
+#[test]
+fn empty_highlights_exits_two() {
+    assert_empty_quote_exits_two(
+        "t17a2-crash-highlights",
+        "Para.\n\n.. highlights::\n\n   .. default-domain:: py\n",
+        "['highlights']",
+    );
+}
+
+/// Crash input 1: a `pull-quote` whose content parses to nothing.
+#[test]
+fn empty_pull_quote_exits_two() {
+    assert_empty_quote_exits_two(
+        "t17a2-crash-pull-quote",
+        "Para.\n\n.. pull-quote::\n\n   .. default-domain:: py\n",
+        "['pull-quote']",
+    );
+}
+
+/// Crash input 1: `.. rst-class::` gives its classes to each node its
+/// content makes, an indented block that parses to nothing among them.
+#[test]
+fn empty_quote_under_rst_class_exits_two() {
+    assert_empty_quote_exits_two(
+        "t17a2-crash-rst-class",
+        ".. rst-class:: foo bar\n\n   Para.\n\n      .. default-domain:: py\n",
+        "['foo', 'bar']",
+    );
+}
+
+/// Decision 13, crash input 2: `Substitutions` (220) looks a nested
+/// reference's name up with `normed[name.lower()]`, which raises
+/// `KeyError` when no definition has it, while the copy of the reference
+/// that holds it is made.
+#[test]
+fn undefined_nested_substitution_exits_two() {
+    assert_eq!(
+        crash_stream(
+            "t17a2-crash-subst-undefined",
+            &[(
+                "index.rst",
+                "Use |a| here.\n\n.. |a| replace:: x |Nope| y\n"
+            )],
+            &[],
+            &[],
+        ),
+        crash_report(None, "KeyError: 'nope'", Some("<SRCDIR>/index.rst:1"))
+    );
+}
+
+/// Crash input 2: a definition found circular a second time, after the
+/// first message took its place, is replaced again: `replace_self` looks
+/// it up among its former parent's children (`ValueError`, naming it by
+/// docutils' `repr`), after the second message is logged.
+#[test]
+fn circular_substitution_reported_twice_exits_two() {
+    let detected = "<SRCDIR>/index.rst:3: ERROR: Circular substitution definition detected:\n\n\
+                    .. |c| replace:: |c| |c| [docutils]\n";
+    assert_eq!(
+        crash_stream(
+            "t17a2-crash-subst-twice",
+            &[("index.rst", "P0 |c| q.\n\n.. |c| replace:: |c| |c|\n")],
+            &[],
+            &[],
+        ),
+        format!(
+            "<SRCDIR>/index.rst:1: ERROR: Circular substitution definition referenced: \"c\". \
+             [docutils]\n{detected}{detected}{}",
+            crash_report(
+                None,
+                "ValueError: <substitution_definition \"c\": <substitution_reference...><#text: \
+                 ' '><substitution_ref ...> is not in list",
+                Some("<SRCDIR>/index.rst:3")
+            )
+        )
+    );
+}
+
+/// Crash input 2: a reference left in a copy that a circular reference
+/// stopped before it was placed is reached by the loop all the same, and
+/// when its own copy is circular, the copy it stands in is replaced by the
+/// message: that copy has no parent (`AttributeError`).
+#[test]
+fn circular_substitution_in_a_dropped_copy_exits_two() {
+    let detected = |line: u32, definition: &str| {
+        format!(
+            "<SRCDIR>/index.rst:{line}: ERROR: Circular substitution definition detected:\n\n\
+             {definition} [docutils]\n"
+        )
+    };
+    let referenced = |name: &str, line: u32| {
+        format!(
+            "<SRCDIR>/index.rst:{line}: ERROR: Circular substitution definition referenced: \
+             \"{name}\". [docutils]\n"
+        )
+    };
+    let a = ".. |a| replace:: |b| |a|";
+    assert_eq!(
+        crash_stream(
+            "t17a2-crash-subst-dropped",
+            &[(
+                "index.rst",
+                "P0 |a| q.\n\nP1 |a| q.\n\n.. |a| replace:: |b| |a|\n.. |b| replace:: |b|\n",
+            )],
+            &[],
+            &[],
+        ),
+        format!(
+            "{}{}{}{}{}{}{}",
+            referenced("a", 3),
+            detected(5, a),
+            detected(6, ".. |b| replace:: |b|"),
+            referenced("b", 1),
+            referenced("a", 1),
+            detected(5, a),
+            crash_report(
+                None,
+                "AttributeError: 'NoneType' object has no attribute 'replace'",
+                Some("<SRCDIR>/index.rst:5")
+            )
+        )
+    );
+}
+
+/// Decision 13, crash input 3: `today_fmt`'s `%U` and `%W` map to babel's
+/// `WW`, which babel rejects. Sphinx's `babel_format_date` takes the
+/// `ValueError` for an unknown locale, warns `Invalid Babel locale`, and
+/// tries `en`, which raises it again, where `|today|` is substituted
+/// (`DefaultSubstitutions`, 210).
+#[test]
+fn today_fmt_week_number_exits_two() {
+    for (test, today_fmt) in [
+        ("t17a2-crash-today-fmt-u", "%U"),
+        ("t17a2-crash-today-fmt-w", "%Y week %W"),
+    ] {
+        let conf = format!("project = 'Temp'\ntoday_fmt = '{today_fmt}'\n");
+        assert_eq!(
+            crash_stream(
+                test,
+                &[
+                    ("conf.py", conf.as_str()),
+                    ("index.rst", "Index\n=====\n\nToday |today|.\n"),
+                ],
+                &[],
+                &[],
+            ),
+            format!(
+                "WARNING: Invalid Babel locale: 'en'. [i18n.babel]\n{}",
+                crash_report(
+                    None,
+                    "ValueError: Invalid length for field: 'WW'",
+                    Some("<SRCDIR>/index.rst:4")
+                )
+            ),
+            "{today_fmt}"
+        );
+    }
+}
+
+/// Decision 13, crash input 4: Sphinx 9.1.0 reads `SOURCE_DATE_EPOCH`
+/// three times, and each can crash it. `sphinx.builders.gettext`, which
+/// Sphinx loads before it logs anything about the configuration, takes
+/// `time.gmtime(float(value))` when it is imported; `correct_copyright_year`,
+/// a `config-inited` handler, `int(value)`, which Sphinx reports as an
+/// `ExtensionError` naming the handler (its address in memory, which no
+/// build can repeat, is elided), after the records of the handlers before
+/// it; and `format_date`, where `|today|` is substituted,
+/// `datetime.fromtimestamp(float(value))`, which holds only years 1 to
+/// 9999. Probed on Sphinx 9.1.0.
+#[test]
+fn unreadable_source_date_epoch_exits_two() {
+    let conf = ("conf.py", "project = 'Temp'\nhtml_logo = 'missing.png'\n");
+    let index = ("index.rst", "Index\n=====\n\nToday :nope:`x` |today|.\n");
+    let logo = "WARNING: logo file 'missing.png' does not exist\n";
+    let role = "<SRCDIR>/index.rst:4: ERROR: Unknown interpreted text role \"nope\". [docutils]\n";
+    // 4,301 digits, which `float()` reads as 1.
+    let over_the_int_limit = format!("{}1", "0".repeat(4300));
+    let eoverflow = if cfg!(target_os = "macos") {
+        "[Errno 84] Value too large to be stored in data type"
+    } else {
+        "[Errno 75] Value too large for defined data type"
+    };
+    let gmtime_int = format!(
+        "{logo}{}",
+        crash_report(
+            Some("Extension error (sphinx.config)"),
+            &format!(
+                "sphinx.errors.ExtensionError: Handler <function correct_copyright_year at 0x...> \
+                 for event 'config-inited' threw an exception (exception: {eoverflow})"
+            ),
+            None,
+        )
+    );
+    for (test, epoch, expected) in [
+        // `gmtime(int(value))` raises for a year `struct tm` does not
+        // hold, where the import's `gmtime(float(value))` read the rounded
+        // value (S/t19b8a/specs/epoch_*, epoch_notoday_*: also without
+        // `|today|` in the project).
+        (
+            "t19b8a-crash-epoch-gmtime-int",
+            "-67768040609740801",
+            gmtime_int.clone(),
+        ),
+        (
+            "t17a2-crash-epoch-float",
+            "soon",
+            crash_report(
+                None,
+                "ValueError: could not convert string to float: 'soon'",
+                None,
+            ),
+        ),
+        (
+            "t17a2-crash-epoch-int",
+            "1.5",
+            format!(
+                "{logo}{}",
+                crash_report(
+                    Some("Extension error (sphinx.config)"),
+                    "sphinx.errors.ExtensionError: Handler <function correct_copyright_year at \
+                     0x...> for event 'config-inited' threw an exception (exception: invalid \
+                     literal for int() with base 10: '1.5')",
+                    None,
+                )
+            ),
+        ),
+        (
+            "t17a2-crash-epoch-year",
+            "300000000000",
+            format!(
+                "{logo}{role}{}",
+                crash_report(
+                    None,
+                    "ValueError: year 11476 is out of range",
+                    Some("<SRCDIR>/index.rst:4"),
+                )
+            ),
+        ),
+        // `float()` and `int()` read a decimal digit of any script
+        // (ARABIC-INDIC here) and strip ASCII whitespace alone, not the C0
+        // separators `str.isspace` also admits.
+        (
+            "t17a2-crash-epoch-int-digits",
+            "\u{661}.\u{665}",
+            format!(
+                "{logo}{}",
+                crash_report(
+                    Some("Extension error (sphinx.config)"),
+                    "sphinx.errors.ExtensionError: Handler <function correct_copyright_year at \
+                     0x...> for event 'config-inited' threw an exception (exception: invalid \
+                     literal for int() with base 10: '\u{661}.\u{665}')",
+                    None,
+                )
+            ),
+        ),
+        (
+            "t17a2-crash-epoch-year-digits",
+            "\u{663}\u{660}\u{660}\u{660}\u{660}\u{660}\u{660}\u{660}\u{660}\u{660}\u{660}\u{660}",
+            format!(
+                "{logo}{role}{}",
+                crash_report(
+                    None,
+                    "ValueError: year 11476 is out of range",
+                    Some("<SRCDIR>/index.rst:4"),
+                )
+            ),
+        ),
+        (
+            "t17a2-crash-epoch-separator",
+            "\x1c1700000000",
+            crash_report(
+                None,
+                "ValueError: could not convert string to float: '\\x1c1700000000'",
+                None,
+            ),
+        ),
+        // `int()` reads no more than 4,300 digits, leading zeros among
+        // them, where `float()` reads any number.
+        (
+            "t17a2-crash-epoch-int-limit",
+            over_the_int_limit.as_str(),
+            format!(
+                "{logo}{}",
+                crash_report(
+                    Some("Extension error (sphinx.config)"),
+                    "sphinx.errors.ExtensionError: Handler <function correct_copyright_year at \
+                     0x...> for event 'config-inited' threw an exception (exception: Exceeds the \
+                     limit (4300 digits) for integer string conversion: value has 4301 digits; use \
+                     sys.set_int_max_str_digits() to increase the limit)",
+                    None,
+                )
+            ),
+        ),
+    ] {
+        assert_eq!(
+            crash_stream(test, &[conf, index], &[("SOURCE_DATE_EPOCH", epoch)], &[]),
+            expected,
+            "{test}"
+        );
+    }
+    // The native subcommand reads `SOURCE_DATE_EPOCH` as sphinx-build mode
+    // does (decision 13: an input both modes take crashes both).
+    assert_eq!(
+        native_crash_stream(
+            "t19b8b-crash-epoch-gmtime-int-native",
+            &[conf, index],
+            &[("SOURCE_DATE_EPOCH", "-67768040609740801")]
+        ),
+        gmtime_int
+    );
+}
+
+/// Python's `float()` and `int()` read a decimal digit of any script as
+/// its ASCII digit, and whitespace past ASCII as a space (CPython's
+/// `_PyUnicode_TransformDecimalAndSpaceToASCII`), so Sphinx 9.1.0 reads a
+/// `SOURCE_DATE_EPOCH` of ARABIC-INDIC or FULLWIDTH digits, grouped or
+/// not, or one between a NO-BREAK SPACE and an IDEOGRAPHIC SPACE, as it
+/// reads `1700000000`: the build succeeds with no record, and `|today|`
+/// is that day. Probed on Sphinx 9.1.0 (`Built on20231114`); the pages
+/// are 5b's, so the date is read from the search index.
+#[test]
+fn a_source_date_epoch_of_any_decimal_digits_dates_the_build() {
+    let src = temp_source(
+        "t17a2-epoch-digits",
+        &[
+            ("conf.py", "project = 'Temp'\ntoday_fmt = 'on%Y%m%d'\n"),
+            ("index.rst", "Index\n=====\n\nBuilt |today|.\n"),
+        ],
+    );
+    for (name, epoch) in [
+        (
+            "arabic",
+            "\u{661}\u{667}\u{660}\u{660}\u{660}\u{660}\u{660}\u{660}\u{660}\u{660}",
+        ),
+        (
+            "fullwidth",
+            "\u{ff11}\u{ff17}\u{ff10}\u{ff10}\u{ff10}\u{ff10}\u{ff10}\u{ff10}\u{ff10}\u{ff10}",
+        ),
+        (
+            "grouped",
+            "\u{661}_\u{667}\u{660}\u{660}_\u{660}\u{660}\u{660}_\u{660}\u{660}\u{660}",
+        ),
+        ("spaced", "\u{a0}1700000000\u{3000}"),
+    ] {
+        let out = out_dir(&format!("t17a2-epoch-digits-{name}"));
+        let log = out.with_extension("w");
+        let _ = std::fs::remove_file(&log);
+        let result = bin()
+            .arg(&src)
+            .arg(&out)
+            .args(["-q", "-w"])
+            .arg(&log)
+            .env("SOURCE_DATE_EPOCH", epoch)
+            .output()
+            .expect("binary should run");
+        assert!(result.status.success(), "{name}: {}", stderr_of(&result));
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "", "{name}");
+        let terms = search_value(&out)["terms"].clone();
+        assert!(
+            terms.get("on20231114").is_some(),
+            "{name}: no term on20231114 in {terms}"
+        );
+    }
+}
+
+/// Decision 13, crash input 4, the configuration's records: those Sphinx
+/// logs before `correct_copyright_year` raises — the ignored `-D`
+/// override, `deprecate_source_encoding` (790) and the HTML builder's logo
+/// check (800, registered before `sphinx.config`'s handlers) — print
+/// before the report, and the type and `primary_domain` checks that would
+/// follow it do not. Probed on Sphinx 9.1.0.
+#[test]
+fn a_configuration_crash_prints_the_records_before_it() {
+    assert_eq!(
+        crash_stream(
+            "t17a2-crash-config-records",
+            &[
+                (
+                    "conf.py",
+                    "project = 'Temp'\nhtml_logo = 'missing.png'\nsmartquotes = 'yes'\n\
+                     primary_domain = 'nope'\nsource_encoding = 'latin-1'\n",
+                ),
+                ("index.rst", "Index\n=====\n\nText.\n"),
+            ],
+            &[("SOURCE_DATE_EPOCH", "1.5")],
+            &["-D", "nonexistent_key=1"],
+        ),
+        format!(
+            "\
+WARNING: unknown config value 'nonexistent_key' in override, ignoring
+WARNING: Support for source encodings other than UTF-8 is deprecated and will be removed in \
+             Sphinx 10. Please comment at https://github.com/sphinx-doc/sphinx/issues/13665 if \
+             this causes a problem.
+WARNING: logo file 'missing.png' does not exist
+{}",
+            crash_report(
+                Some("Extension error (sphinx.config)"),
+                "sphinx.errors.ExtensionError: Handler <function correct_copyright_year at 0x...> \
+                 for event 'config-inited' threw an exception (exception: invalid literal for \
+                 int() with base 10: '1.5')",
+                None,
+            )
+        )
+    );
+}
+
+/// `check_confval_types` reports a discovery key's literal under its Python
+/// type, a tuple `include_patterns` as `tuple`, in Sphinx's registration
+/// order among the other checked keys, after the 790 and the HTML
+/// builder's 800 records; a tuple `html_static_path` and a dict
+/// `html_extra_path` warn nothing (the HTML builder's validators leave a
+/// list), and a tuple `smartquotes` or `maximum_signature_line_length` is
+/// a `tuple`. A `-D` override of the key is a list (`convert_overrides`
+/// splits it), which nothing reports. Both CLI modes print the same
+/// stream.
+//
+// oracle: Sphinx 9.1.0 over S/t19b8a/specs/types_e2e.json and
+//   types_e2e_D.json (exit 0 with each; outputs in S/t19b8a/out/).
+#[test]
+fn discovery_key_type_warnings_follow_sphinx() {
+    let files = [
+        (
+            "conf.py",
+            "source_encoding = 'latin-1'\nhtml_logo = 'missing.png'\nprimary_domain = 'nope'\n\
+             rst_prolog = 0\nsmartquotes = ()\ninclude_patterns = ('**',)\n\
+             html_static_path = ('_static',)\nmaximum_signature_line_length = ()\n\
+             html_extra_path = {'_extra': 1}\n",
+        ),
+        ("index.rst", "Index\n=====\n\nText.\n"),
+        ("_static/keep.txt", "x\n"),
+        ("_extra/robots.txt", "x\n"),
+    ];
+    let src = temp_source("t19b8a-discovery-types", &files);
+    let include =
+        "WARNING: The config value `include_patterns' has type `tuple'; expected `str'.\n";
+    let rest = "\
+WARNING: The config value `rst_prolog' has type `int'; expected `str'.
+WARNING: The config value `maximum_signature_line_length' has type `tuple'; expected `NoneType' \
+or `int'.
+WARNING: The config value `smartquotes' has type `tuple'; expected `bool'.
+WARNING: primary_domain 'nope' not found, ignored.
+";
+    let (result, written) = warning_stream(&src, &out_dir("t19b8a-discovery-types"), &[]);
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(
+        written,
+        format!("{CONFIG_RECORDS_BEFORE_THE_COPYRIGHT_YEAR}{include}{rest}")
+    );
+    let (result, written) = warning_stream(
+        &src,
+        &out_dir("t19b8a-discovery-types-d"),
+        &["-D", "include_patterns=**"],
+    );
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(
+        written,
+        format!("{CONFIG_RECORDS_BEFORE_THE_COPYRIGHT_YEAR}{rest}"),
+        "-D include_patterns"
+    );
+    let out = out_dir("t19b8a-discovery-types-native");
+    let log = out.with_extension("w");
+    let result = bin()
+        .args(["build", "--source"])
+        .arg(&src)
+        .arg("--output")
+        .arg(&out)
+        .arg("-w")
+        .arg(&log)
+        .output()
+        .expect("binary should run");
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(
+        srcdir_spelled(&std::fs::read(&log).unwrap(), &src),
+        format!("{CONFIG_RECORDS_BEFORE_THE_COPYRIGHT_YEAR}{include}{rest}"),
+        "native"
+    );
+}
+
+/// The configuration of [`configuration_records_follow_the_handler_order`]:
+/// one value for each `config-inited` check that warns.
+const CONFIG_RECORDS_CONF: &str = "project = 'Temp'\nhtml_logo = 'missing.png'\n\
+                                   smartquotes = 'yes'\nprimary_domain = 'nope'\n\
+                                   source_encoding = 'latin-1'\n";
+
+/// The records Sphinx 9.1.0 logs for [`CONFIG_RECORDS_CONF`] up to
+/// `correct_copyright_year`: `deprecate_source_encoding` (790), then the
+/// HTML builder's logo check (800, `sphinx.builders.html` registers it
+/// before `sphinx.config` registers its handlers).
+const CONFIG_RECORDS_BEFORE_THE_COPYRIGHT_YEAR: &str = "\
+WARNING: Support for source encodings other than UTF-8 is deprecated and will be removed in \
+Sphinx 10. Please comment at https://github.com/sphinx-doc/sphinx/issues/13665 if this causes a \
+problem.
+WARNING: logo file 'missing.png' does not exist
+";
+
+/// The `config-inited` records in Sphinx's handler order (priority, then
+/// registration), whatever the order of conf.py: `deprecate_source_encoding`
+/// (790), the HTML builder's logo check (800), then, after
+/// `correct_copyright_year`, `sphinx.config`'s `check_confval_types` and
+/// `check_primary_domain` (800). Probed on Sphinx 9.1.0, which exits 0.
+#[test]
+fn configuration_records_follow_the_handler_order() {
+    let src = temp_source(
+        "t17a2-config-order",
+        &[
+            ("conf.py", CONFIG_RECORDS_CONF),
+            ("index.rst", "Index\n=====\n\nText.\n"),
+        ],
+    );
+    let (result, written) = warning_stream(&src, &out_dir("t17a2-config-order"), &[]);
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(
+        written,
+        format!(
+            "{CONFIG_RECORDS_BEFORE_THE_COPYRIGHT_YEAR}\
+             WARNING: The config value `smartquotes' has type `str'; expected `bool'.\n\
+             WARNING: primary_domain 'nope' not found, ignored.\n"
+        )
+    );
+}
+
+/// A native build of `files` with `env` set that Sphinx 9.1.0 would crash
+/// on (decision 13): it exits 2, and its `-w` file, returned with the
+/// source directory spelled `<SRCDIR>/`, holds the stream sphinx-build
+/// mode prints.
+fn native_crash_stream(test: &str, files: &[(&str, &str)], env: &[(&str, &str)]) -> String {
+    native_crash_stream_with(test, files, env, &[])
+}
+
+/// [`native_crash_stream`], with `extra` arguments after the subcommand's
+/// own.
+fn native_crash_stream_with(
+    test: &str,
+    files: &[(&str, &str)],
+    env: &[(&str, &str)],
+    extra: &[&str],
+) -> String {
+    let src = temp_source(test, files);
+    let src = sphinx_ultra::utils::canonicalize_simplified(&src).unwrap();
+    let out = out_dir(test);
+    let log = out.with_extension("w");
+    let _ = std::fs::remove_file(&log);
+    let mut command = bin();
+    command
+        .arg("build")
+        .arg("--source")
+        .arg(&src)
+        .arg("--output")
+        .arg(&out)
+        .arg("-w")
+        .arg(&log)
+        .args(extra);
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    let result = command.output().expect("binary should run");
+    assert_eq!(
+        result.status.code(),
+        Some(2),
+        "{test}: {}",
+        stderr_of(&result)
+    );
+    srcdir_spelled(&std::fs::read(&log).unwrap(), &src)
+}
+
+/// The native subcommand writes a `config-inited` crash's stream to its
+/// `-w` file as sphinx-build mode prints it: the configuration's records
+/// logged before `correct_copyright_year` raises, which it otherwise
+/// writes once the build is done, then the report; and it exits 2.
+#[test]
+fn a_native_configuration_crash_writes_the_records_before_it() {
+    assert_eq!(
+        native_crash_stream(
+            "t17a2-native-config-crash",
+            &[
+                ("conf.py", CONFIG_RECORDS_CONF),
+                ("index.rst", "Index\n=====\n\nText.\n"),
+            ],
+            &[("SOURCE_DATE_EPOCH", "1.5")],
+        ),
+        format!(
+            "{CONFIG_RECORDS_BEFORE_THE_COPYRIGHT_YEAR}{}",
+            crash_report(
+                Some("Extension error (sphinx.config)"),
+                "sphinx.errors.ExtensionError: Handler <function correct_copyright_year at 0x...> \
+                 for event 'config-inited' threw an exception (exception: invalid literal for \
+                 int() with base 10: '1.5')",
+                None,
+            )
+        )
+    );
+}
+
+/// The native subcommand crashes on a `SOURCE_DATE_EPOCH` `float()`
+/// rejects where Sphinx 9.1.0 does, while it sets its application up,
+/// before it logs anything about the configuration: the `-w` file holds
+/// the report alone, and the build exits 2.
+#[test]
+fn a_native_build_crashes_on_an_unreadable_source_date_epoch_first() {
+    assert_eq!(
+        native_crash_stream(
+            "t17a2-native-epoch-crash",
+            &[
+                ("conf.py", CONFIG_RECORDS_CONF),
+                ("index.rst", "Index\n=====\n\nText.\n"),
+            ],
+            &[("SOURCE_DATE_EPOCH", "soon")],
+        ),
+        crash_report(
+            None,
+            "ValueError: could not convert string to float: 'soon'",
+            None,
+        )
+    );
+}
+
+/// Decision 13: `del app.config.<key>` in conf.py's `setup(app)`, or `del
+/// app.config['<key>']`, which `Config.__delitem__` turns into the same
+/// `delattr` (`SP/sphinx/config.py:484-485`), crashes Sphinx 9.1.0 with
+/// `AttributeError`: `Config` has no `__delattr__`, and the value is in no
+/// instance `__dict__` yet. `setup()` runs before Sphinx logs anything
+/// about the configuration, so the report comes alone, with a `-D`
+/// override of the key or of an unknown key as without, in both CLI
+/// modes; a `SOURCE_DATE_EPOCH` the builtin extensions' import rejects
+/// crashes Sphinx before conf.py runs, and its report wins.
+//
+// oracle: Sphinx 9.1.0 over each project (S/t19b8a/specs/del_attr_setup_*,
+//   del_item_setup_*, del_attr_setup_records, del_item_records,
+//   pair_setup_epoch_import, pair_setup_epoch_config; outputs in
+//   S/t19b8a/out/): exit 2, no record, the AttributeError.
+#[test]
+fn a_config_value_deleted_in_setup_exits_two() {
+    let index = ("index.rst", "T\n=\n\nText.\n");
+    for (test, conf, key) in [
+        (
+            "t19b8a-del-attr-setup",
+            "extensions = []\ndef setup(app):\n    del app.config.rst_prolog\n",
+            "rst_prolog",
+        ),
+        (
+            "t19b8a-del-item-setup",
+            "extensions = []\nrst_epilog = 'a'\ndef setup(app):\n    \
+             del app.config['rst_epilog']\n",
+            "rst_epilog",
+        ),
+        // S/t19b8a/specs/ss_del_setup.json
+        (
+            "t19b8a-del-attr-setup-suffix",
+            "extensions = []\ndef setup(app):\n    del app.config.source_suffix\n",
+            "source_suffix",
+        ),
+    ] {
+        let expected = crash_report(
+            None,
+            &format!("AttributeError: 'Config' object has no attribute '{key}'"),
+            None,
+        );
+        let override_ = format!("{key}=x");
+        for extra in [
+            &[][..],
+            &["-D", "nonexistent_key=1"][..],
+            &["-D", override_.as_str()][..],
+        ] {
+            assert_eq!(
+                conf_crash_stream(test, &[("conf.py", conf), index], &[], extra),
+                expected,
+                "{test} {extra:?}"
+            );
+        }
+        assert_eq!(
+            native_crash_stream(test, &[("conf.py", conf), index], &[]),
+            expected,
+            "{test} native"
+        );
+        assert_eq!(
+            conf_crash_stream(
+                test,
+                &[("conf.py", conf), index],
+                &[("SOURCE_DATE_EPOCH", "1.5")],
+                &[]
+            ),
+            expected,
+            "{test}: setup() runs before config-inited"
+        );
+        assert_eq!(
+            conf_crash_stream(
+                test,
+                &[("conf.py", conf), index],
+                &[("SOURCE_DATE_EPOCH", "soon")],
+                &[]
+            ),
+            crash_report(
+                None,
+                "ValueError: could not convert string to float: 'soon'",
+                None,
+            ),
+            "{test}: the import's crash comes first"
+        );
+    }
+}
+
+/// Decision 13: `config.rst_epilog += ...` (or `rst_prolog`) in a
+/// `config-inited` handler conf.py's `setup(app)` connects at the default
+/// priority, 500, with no value of the key in conf.py and no `-D` override
+/// of it, adds to `None`: Sphinx 9.1.0's event manager raises the
+/// `TypeError` as an `ExtensionError` naming the handler
+/// (`SP/sphinx/events.py:452`), whose module, conf.py's, has no name, so
+/// the report's heading is `Extension error`. The handler runs after the
+/// override warnings and before `deprecate_source_encoding` (790) and the
+/// logo check (800), and before `correct_copyright_year`'s crash; the first
+/// handler connected that crashes is the one reported. The native
+/// subcommand writes the same stream.
+//
+// oracle: Sphinx 9.1.0 over each project (S/t19b8a/specs/
+//   attr_inited_plus_noD_*, inited_plus_two_handlers, inited_plus_none_literal,
+//   pair_inited_epoch_config; outputs in S/t19b8a/out/).
+#[test]
+fn a_config_inited_handler_adding_to_an_unset_value_exits_two() {
+    let index = ("index.rst", "T\n=\n\nText.\n");
+    let handler_crash = |handler: &str, right: &str| {
+        crash_report(
+            Some("Extension error"),
+            &format!(
+                "sphinx.errors.ExtensionError: Handler <function {handler} at 0x...> for event \
+                 'config-inited' threw an exception (exception: unsupported operand type(s) for \
+                 +=: 'NoneType' and '{right}')"
+            ),
+            None,
+        )
+    };
+    let records = "extensions = []\nhtml_logo = 'missing.png'\nsource_encoding = 'latin-1'\n\
+                   smartquotes = 'yes'\n\
+                   def f(app, config):\n    config.rst_epilog += '.. |a| replace:: A\\n'\n\
+                   def setup(app):\n    app.connect('config-inited', f)\n";
+    assert_eq!(
+        conf_crash_stream(
+            "t19b8a-inited-plus",
+            &[("conf.py", records), index],
+            &[("SOURCE_DATE_EPOCH", "1.5")],
+            &["-D", "nonexistent_key=1"],
+        ),
+        format!(
+            "WARNING: unknown config value 'nonexistent_key' in override, ignoring\n{}",
+            handler_crash("f", "str")
+        )
+    );
+    assert_eq!(
+        native_crash_stream("t19b8a-inited-plus", &[("conf.py", records), index], &[]),
+        handler_crash("f", "str"),
+        "native"
+    );
+    // With an override of the key, Sphinx adds to the override and builds
+    // (S/t19b8a/specs/attr_inited_plus_D_*); this crate keeps the
+    // configuration error of an attribute binding no override replaces
+    // ([`an_attribute_binding_is_fatal_even_with_a_d_override`]).
+    let src = temp_source("t19b8a-inited-plus-d", &[("conf.py", records), index]);
+    let (result, written) = warning_stream(
+        &src,
+        &out_dir("t19b8a-inited-plus-d"),
+        &["-D", "rst_epilog=x"],
+    );
+    assert_eq!(result.status.code(), Some(2), "{}", stderr_of(&result));
+    assert!(
+        written.ends_with(
+            "cannot evaluate rst_epilog (conf.py, line 6: an assignment to an attribute of that \
+             name): sphinx-ultra reads conf.py without running it, so rst_prolog and rst_epilog \
+             must be string literals; conf.py changes an attribute or item of that name, which a \
+             -D rst_epilog=... override does not replace, so edit conf.py\n"
+        ),
+        "{written}"
+    );
+    for (test, conf, handler, right) in [
+        (
+            "t19b8a-inited-plus-prolog",
+            "extensions = []\ndef on_init(app, config):\n    config.rst_prolog += 'x'\n\
+             def setup(app):\n    app.connect('config-inited', on_init)\n",
+            "on_init",
+            "str",
+        ),
+        (
+            "t19b8a-inited-plus-none",
+            "extensions = []\nrst_epilog = None\ndef f(app, config):\n    \
+             config.rst_epilog += ['x']\ndef setup(app):\n    app.connect('config-inited', f)\n",
+            "f",
+            "list",
+        ),
+        (
+            "t19b8a-inited-plus-two",
+            "extensions = []\ndef f(app, config):\n    config.rst_prolog += 'x'\n\
+             def g(app, config):\n    config.rst_epilog += 'y'\ndef setup(app):\n    \
+             app.connect('config-inited', g)\n    app.connect('config-inited', f)\n",
+            "g",
+            "str",
+        ),
+    ] {
+        assert_eq!(
+            conf_crash_stream(test, &[("conf.py", conf), index], &[], &[]),
+            handler_crash(handler, right),
+            "{test}"
+        );
+    }
+}
+
+/// A conf.py `source_suffix` this crate cannot evaluate is a configuration
+/// error naming the key and the line, as an unevaluable `rst_prolog` is
+/// (ruling D2, T17c-06): Sphinx 9.1.0 builds `ss_concat` with both
+/// suffixes. A `-D source_suffix=<suffix>` override replaces it, and both
+/// build with that one suffix read as reStructuredText, here leaving
+/// `other.txt` out of the documents. An attribute of that name set in
+/// `setup(app)` is a binding no override replaces. The native subcommand
+/// fails its configuration with the same error.
+//
+// oracle: Sphinx 9.1.0 over S/t19b8a/specs/ss_concat.json (exit 0),
+//   ss_concat_D_rst.json (exit 0, the toctree warning below),
+//   ss_attr_setup.json (exit 0); outputs in S/t19b8a/out/ss_*.base.out.
+#[test]
+fn an_unevaluable_source_suffix_is_a_configuration_error() {
+    let files = |conf| {
+        [
+            ("conf.py", conf),
+            ("index.rst", "Index\n=====\n\n.. toctree::\n\n   other\n"),
+            ("other.txt", "Other\n=====\n\nText.\n"),
+        ]
+    };
+    let concat = files("source_suffix = ['.rst'] + ['.txt']\n");
+    let src = temp_source("t19b8a-suffix-concat", &concat);
+    let out = out_dir("t19b8a-suffix-concat");
+    let error = "\nConfiguration error!\n\n    sphinx.errors.ConfigError: cannot evaluate \
+                 source_suffix (conf.py, line 1: trailing expression): sphinx-ultra reads conf.py \
+                 without running it, so source_suffix must be a string, list, tuple or dict \
+                 literal; set it with -D source_suffix=... to build without editing conf.py (the \
+                 override is one suffix, read as reStructuredText)\n";
+    let (result, written) = warning_stream(&src, &out, &[]);
+    assert_eq!(result.status.code(), Some(2), "{}", stderr_of(&result));
+    assert_eq!(written, error);
+    let (result, written) = warning_stream(&src, &out, &["-D", "source_suffix=.rst"]);
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(
+        written,
+        "<SRCDIR>/index.rst:4: WARNING: toctree contains reference to nonexisting document \
+         'other' [toc.not_readable]\n"
+    );
+    let native = bin()
+        .args(["build", "--source"])
+        .arg(&src)
+        .arg("--output")
+        .arg(out_dir("t19b8a-suffix-concat-native"))
+        .output()
+        .expect("binary should run");
+    assert_eq!(native.status.code(), Some(1), "{}", stderr_of(&native));
+    // The native subcommand takes no `-D`: its error names the
+    // sphinx-build form of the command.
+    let native_error = "Error: cannot evaluate source_suffix (conf.py, line 1: trailing \
+                        expression): sphinx-ultra reads conf.py without running it, so \
+                        source_suffix must be a string, list, tuple or dict literal; run \
+                        `sphinx-ultra SOURCEDIR OUTPUTDIR -D source_suffix=...` (`sphinx-ultra \
+                        build` takes no -D) to build without editing conf.py (the override is \
+                        one suffix, read as reStructuredText)";
+    assert!(
+        stderr_of(&native).lines().any(|line| line == native_error),
+        "{}",
+        stderr_of(&native)
+    );
+
+    // A list changed in place (S/t19b8a/specs/ss_append.json: Sphinx
+    // builds with both suffixes; ss_append_D.json: the override's one).
+    let append = files("source_suffix = ['.rst']\nsource_suffix.append('.txt')\n");
+    let src = temp_source("t19b8a-suffix-append", &append);
+    let out = out_dir("t19b8a-suffix-append");
+    let (result, written) = warning_stream(&src, &out, &[]);
+    assert_eq!(result.status.code(), Some(2), "{}", stderr_of(&result));
+    assert_eq!(
+        written,
+        "\nConfiguration error!\n\n    sphinx.errors.ConfigError: cannot evaluate \
+         source_suffix (conf.py, line 2: a call of a method that changes it): sphinx-ultra \
+         reads conf.py without running it, so source_suffix must be a string, list, tuple or \
+         dict literal; set it with -D source_suffix=... to build without editing conf.py (the \
+         override is one suffix, read as reStructuredText)\n"
+    );
+    let (result, written) = warning_stream(&src, &out, &["-D", "source_suffix=.rst"]);
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(
+        written,
+        "<SRCDIR>/index.rst:4: WARNING: toctree contains reference to nonexisting document \
+         'other' [toc.not_readable]\n"
+    );
+
+    let attr = files("def setup(app):\n    app.config.source_suffix = ['.rst', '.txt']\n");
+    let src = temp_source("t19b8a-suffix-attr-setup", &attr);
+    for extra in [&[][..], &["-D", "source_suffix=.rst"][..]] {
+        let (result, written) = warning_stream(&src, &out_dir("t19b8a-suffix-attr-setup"), extra);
+        assert_eq!(
+            result.status.code(),
+            Some(2),
+            "{extra:?}: {}",
+            stderr_of(&result)
+        );
+        assert_eq!(
+            written,
+            "\nConfiguration error!\n\n    sphinx.errors.ConfigError: cannot evaluate \
+             source_suffix (conf.py, line 2: an assignment to an attribute of that name): \
+             sphinx-ultra reads conf.py without running it, so source_suffix must be a string, \
+             list, tuple or dict literal; conf.py changes an attribute or item of that name, \
+             which a -D source_suffix=... override does not replace, so edit conf.py\n",
+            "{extra:?}"
+        );
+    }
+}
+
+/// Decision 13, crash input 5: `DocInfo` (340) words its warning about a
+/// bibliographic field that is not one paragraph from the body's children
+/// other than system messages, and `content[0]` of a body holding only
+/// messages raises `IndexError`.
+#[test]
+fn bibliographic_field_of_messages_exits_two() {
+    assert_eq!(
+        crash_stream(
+            "t17a2-crash-docinfo",
+            &[("index.rst", ":Author: .. bogus::\n\nText.\n")],
+            &[],
+            &[],
+        ),
+        format!(
+            "<SRCDIR>/index.rst:1: ERROR: Unknown directive type \"bogus\".\n\n.. bogus:: \
+             [docutils]\n{}",
+            crash_report(
+                None,
+                "IndexError: list index out of range",
+                Some("<SRCDIR>/index.rst:1")
+            )
+        )
+    );
+}
+
+/// Decision 13, crash input 6: with `numfig` on, `MathDomain.resolve_xref`
+/// reads an equation's number from `env.toc_fignumbers[docname]
+/// ['displaymath']`, which a numbered document whose figures the toctree
+/// numbered but which holds no numbered equation lacks (`KeyError`): here
+/// the equation's block went with a list-table its parse rejected, while
+/// its label stayed registered. Probed on Sphinx 9.1.0.
+#[test]
+fn numfig_without_displaymath_numbers_exits_two() {
+    let list_table = ".. list-table::\n\n   * - .. math:: x\n          :label: e1\n   \
+                      * - text\n     - more\n\n";
+    let index = format!(
+        "Index\n=====\n\n.. figure:: pic.png\n\n   Caption.\n\n{list_table}See :eq:`e1`.\n"
+    );
+    assert_eq!(
+        crash_stream(
+            "t17a2-crash-displaymath",
+            &[
+                ("conf.py", "project = 'Temp'\nnumfig = True\n"),
+                ("index.rst", index.as_str()),
+            ],
+            &[],
+            &[],
+        ),
+        format!(
+            "<SRCDIR>/index.rst:8: ERROR: Error parsing content block for the \"list-table\" \
+             directive: uniform two-level bullet list expected, but row 2 does not contain the \
+             same number of items as row 1 (2 vs 1).\n\n{}[docutils]\n\
+             <SRCDIR>/index.rst:4: WARNING: image file not readable: pic.png \
+             [image.not_readable]\n{}",
+            list_table.trim_end().to_string() + " ",
+            crash_report(
+                None,
+                "KeyError: 'displaymath'",
+                Some("<SRCDIR>/index.rst:15")
+            )
+        )
+    );
+}
+
+/// Decision 13, crash input 7: the `index` directive hands each entry to
+/// `process_index_entry`, which raises `ValueError` for an entry type it
+/// no longer supports, as for the role (`index_role_removed_entry_type_exits_two`),
+/// at parse time: nothing the document holds after it prints.
+#[test]
+fn index_directive_removed_entry_type_exits_two() {
+    assert_eq!(
+        crash_stream(
+            "t17a2-crash-index-directive",
+            &[(
+                "index.rst",
+                "Title\n=====\n\n.. index::\n   single: ok\n   module: os\n\nText :nope:`x`.\n",
+            )],
+            &[],
+            &[],
+        ),
+        crash_report(
+            None,
+            "ValueError: 'module' is no longer supported for index entries (from entry 'module: \
+             os'). Use 'pair: module; os' instead.",
+            Some("<SRCDIR>/index.rst:4")
+        )
+    );
+}
+
+/// Decision 13, crash input 8: a new-style format that Python's
+/// `str.format` cannot parse (`ValueError`) or fill (`IndexError` for a
+/// positional field) in `math_eqref_format`, in `numfig_format` or in an
+/// explicit `:numref:` title (`a_crash_at_resolve_time_prints_the_read_records_first`):
+/// `MathDomain` catches only `KeyError` and `StandardDomain` `KeyError`
+/// and `TypeError`, so Sphinx 9.1.0 crashes where the reference is
+/// resolved. A doubled brace is a literal one, so `{{x}` ends on a single
+/// `}`. The rest of a field is looked up on the string its keyword gives
+/// (`a_format_field_indexes_a_string_as_python_does`): an empty attribute
+/// or anything but `.` or `[` after a `]` is a `ValueError`, an index past
+/// the string's end an `IndexError`, an attribute `str` lacks an
+/// `AttributeError` (with the suggestion Python's traceback adds), and a
+/// name in brackets a `TypeError`, which `MathDomain` does not catch.
+/// Python reads a decimal digit of any script as a digit, in a positional
+/// field and in an index alike. Probed on Sphinx 9.1.0.
+#[test]
+fn invalid_new_style_format_exits_two() {
+    let equation = "Index\n=====\n\n.. math:: x\n   :label: e1\n\nSee :eq:`e1`.\n";
+    let any_equation = equation.replace(":eq:", ":any:");
+    let math_numref = equation.replace(":eq:", ":math:numref:");
+    let table = "Index\n=====\n\n.. _tbl:\n\n.. table:: Cap\n\n   ===  ===\n   a    b\n   \
+                 ===  ===\n\nSee :numref:`tbl`.\n";
+    let titled = table.replace(":numref:`tbl`", ":numref:`Tab {name[3]} {number} <tbl>`");
+    // A decimal digit of any script is a digit (ARABIC-INDIC DIGIT THREE,
+    // twenty ARABIC-INDIC DIGIT NINEs).
+    let nines = "\u{669}".repeat(20);
+    let eqref_many_digits = format!("math_eqref_format = 'Eq {{number[{nines}]}}'\n");
+    let titled_many_digits = table.replace(
+        ":numref:`tbl`",
+        &format!(":numref:`Tab {{name[{nines}]}} {{number}} <tbl>`"),
+    );
+    let titled_positional =
+        table.replace(":numref:`tbl`", ":numref:`Tab {\u{663}} {number} <tbl>`");
+    for (test, conf, index, exception, line) in [
+        (
+            "t17a2-crash-eqref-positional",
+            "math_eqref_format = 'Eq {0}'\n",
+            equation,
+            "IndexError: Replacement index 0 out of range for positional args tuple",
+            7,
+        ),
+        (
+            "t17a2-crash-eqref-single-close",
+            "math_eqref_format = 'Eq }'\n",
+            equation,
+            "ValueError: Single '}' encountered in format string",
+            7,
+        ),
+        (
+            "t17a2-crash-eqref-doubled-open",
+            "math_eqref_format = '{{x} {number}'\n",
+            equation,
+            "ValueError: Single '}' encountered in format string",
+            7,
+        ),
+        (
+            "t17a2-crash-numfig-format-unbalanced",
+            "numfig = True\nnumfig_format = {'table': 'Table {number'}\n",
+            table,
+            "ValueError: expected '}' before end of string",
+            12,
+        ),
+        // `MathDomain.resolve_any_xref` is the domain's `resolve_xref`, and
+        // `:math:numref:` is the domain's other role.
+        (
+            "t17a2-crash-eqref-any",
+            "math_eqref_format = 'Eq {0}'\n",
+            any_equation.as_str(),
+            "IndexError: Replacement index 0 out of range for positional args tuple",
+            7,
+        ),
+        (
+            "t17a2-crash-eqref-math-numref",
+            "math_eqref_format = 'Eq }'\n",
+            math_numref.as_str(),
+            "ValueError: Single '}' encountered in format string",
+            7,
+        ),
+        (
+            "t17a2-crash-eqref-empty-attribute",
+            "math_eqref_format = 'Eq {number.}'\n",
+            equation,
+            "ValueError: Empty attribute in format string",
+            7,
+        ),
+        (
+            "t17a2-crash-eqref-after-index",
+            "math_eqref_format = 'Eq {number[0]x}'\n",
+            equation,
+            "ValueError: Only '.' or '[' may follow ']' in format field specifier",
+            7,
+        ),
+        (
+            "t17a2-crash-eqref-index-range",
+            "math_eqref_format = 'Eq {number[5]}'\n",
+            equation,
+            "IndexError: string index out of range",
+            7,
+        ),
+        (
+            "t17a2-crash-eqref-attribute",
+            "math_eqref_format = 'Eq {number.uper}'\n",
+            equation,
+            "AttributeError: 'str' object has no attribute 'uper'. Did you mean: 'upper'?",
+            7,
+        ),
+        (
+            "t17a2-crash-eqref-string-index",
+            "math_eqref_format = 'Eq {number[x]}'\n",
+            any_equation.as_str(),
+            "TypeError: string indices must be integers, not 'str'",
+            7,
+        ),
+        (
+            "t17a2-crash-numfig-format-empty-attribute",
+            "numfig = True\nnumfig_format = {'table': 'Table {number.}'}\n",
+            table,
+            "ValueError: Empty attribute in format string",
+            12,
+        ),
+        (
+            "t17a2-crash-numref-title-index-range",
+            "numfig = True\n",
+            titled.as_str(),
+            "IndexError: string index out of range",
+            12,
+        ),
+        (
+            "t17a2-crash-eqref-arabic-positional",
+            "math_eqref_format = 'Eq {\u{663}}'\n",
+            equation,
+            "IndexError: Replacement index 3 out of range for positional args tuple",
+            7,
+        ),
+        (
+            "t17a2-crash-eqref-many-digits",
+            eqref_many_digits.as_str(),
+            equation,
+            "ValueError: Too many decimal digits in format string",
+            7,
+        ),
+        (
+            "t17a2-crash-numref-title-many-digits",
+            "numfig = True\n",
+            titled_many_digits.as_str(),
+            "ValueError: Too many decimal digits in format string",
+            12,
+        ),
+        (
+            "t17a2-crash-numref-title-arabic-positional",
+            "numfig = True\n",
+            titled_positional.as_str(),
+            "IndexError: Replacement index 3 out of range for positional args tuple",
+            12,
+        ),
+    ] {
+        let conf = format!("project = 'Temp'\n{conf}");
+        assert_eq!(
+            crash_stream(
+                test,
+                &[("conf.py", conf.as_str()), ("index.rst", index)],
+                &[],
+                &[],
+            ),
+            crash_report(None, exception, Some(&format!("<SRCDIR>/index.rst:{line}"))),
+            "{test}"
+        );
+    }
+}
+
+/// `str.format` looks up the rest of a field on the string its keyword
+/// gives (CPython's `FieldNameIterator`): an index of digits is that
+/// string's character, so `Eq {number[0]}` and `Tab {name[0]}{number[0]}`
+/// fill without a record, as do their digits of another script (here
+/// ARABIC-INDIC DIGIT ZERO and ONE), which Python reads as decimal digits;
+/// a name in brackets is a `TypeError`, which `_resolve_numref_xref`
+/// catches and warns about without the exception (`invalid numfig_format:
+/// <title>`), where `MathDomain` crashes
+/// (`invalid_new_style_format_exits_two`). Sphinx 9.1.0's streams, probed
+/// on each project.
+#[test]
+fn a_format_field_indexes_a_string_as_python_does() {
+    let equation = "Index\n=====\n\n.. math:: x\n   :label: e1\n\nSee :eq:`e1`.\n";
+    let titled = |title: &str| {
+        format!(
+            "Index\n=====\n\n.. _tbl:\n\n.. table:: Cap\n\n   ===  ===\n   a    b\n   ===  \
+             ===\n\nSee :numref:`{title} <tbl>`.\n"
+        )
+    };
+    for (test, conf, index, expected) in [
+        (
+            "t17a2-eqref-index",
+            "math_eqref_format = 'Eq {number[0]}'\n",
+            equation.to_string(),
+            "",
+        ),
+        (
+            "t17a2-numref-title-index",
+            "numfig = True\n",
+            titled("Tab {name[0]}{number[0]}"),
+            "",
+        ),
+        (
+            "t17a2-numref-title-string-index",
+            "numfig = True\n",
+            titled("Tab {name[x]} {number}"),
+            "<SRCDIR>/index.rst:12: WARNING: invalid numfig_format: Tab {name[x]} {number}\n",
+        ),
+        (
+            "t17a2-eqref-arabic-index",
+            "math_eqref_format = 'Eq {number[\u{660}]}'\n",
+            equation.to_string(),
+            "",
+        ),
+        (
+            "t17a2-numref-title-arabic-index",
+            "numfig = True\n",
+            titled("Tab {name[\u{661}]}{number[\u{660}]}"),
+            "",
+        ),
+    ] {
+        let conf = format!("project = 'Temp'\n{conf}");
+        let src = temp_source(test, &[("conf.py", conf.as_str()), ("index.rst", &index)]);
+        let (result, written) = warning_stream(&src, &out_dir(test), &[]);
+        assert!(result.status.success(), "{test}: {}", stderr_of(&result));
+        assert_eq!(written, expected, "{test}");
+    }
+}
+
+/// Decision 13, crash input 9, the HTML oracle's reference crash
+/// `docutils-0500`: a figure whose `:figname:` registered the name before
+/// Sphinx's `Figure` gives it `:name:` and registers its names again, so
+/// `set_duplicate_name_id` finds the figure's own name taken by the figure
+/// and `dupname` removes it from the figure twice (`ValueError`), before
+/// any message is made. The build's stream opens with Sphinx's own, which
+/// the oracle recorded with its exit status.
+#[test]
+fn figure_name_after_figname_exits_two() {
+    let input = fixture("html_oracle/core/inputs/docutils_snippets/docutils-0500");
+    let files: Vec<(String, String)> = ["conf.py", "index.rst"]
+        .into_iter()
+        .map(|name| {
+            (
+                name.to_string(),
+                std::fs::read_to_string(input.join(name)).unwrap(),
+            )
+        })
+        .collect();
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(name, text)| (name.as_str(), text.as_str()))
+        .collect();
+    let index: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(fixture("html_oracle/core/index.json")).unwrap(),
+    )
+    .unwrap();
+    let case = index["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["case_id"] == "docutils-0500")
+        .expect("the oracle records docutils-0500");
+    assert_eq!(case["status"], "reference-crash");
+    assert_eq!(case["exit_code"], 2);
+    let written = crash_stream("t17a2-crash-figname", &files, &[], &[]);
+    assert_eq!(
+        written,
+        crash_report(
+            None,
+            "ValueError: list.remove(x): x not in list",
+            Some("<SRCDIR>/index.rst:1")
+        )
+    );
+    assert!(
+        written.starts_with(case["warnings"].as_str().unwrap()),
+        "{written:?} opens with the oracle's stream"
+    );
+}
+
+/// Decision 13, crash input 9's variant: a figure whose `:name:` is its
+/// `:figname:` carries the name twice when Sphinx's `Figure` registers
+/// its names again. docutils' `dupname` removes one occurrence per call,
+/// so the first duplicate's `dupname`s of the figure as the new node and
+/// as the old one both succeed and its `Duplicate explicit target name`
+/// warning is logged; the second duplicate's `dupname` finds the name
+/// gone and raises `ValueError`. So the build prints that warning, after
+/// the document's records before it and before the report; the earlier
+/// implicit target a section title made does not change it. Probed on
+/// Sphinx 9.1.0.
+#[test]
+fn figure_named_as_its_figname_exits_two() {
+    let figure = ".. figure:: pic.png\n   :figname: x\n   :name: x\n\n   Caption.\n";
+    let duplicate = |line: u32| {
+        format!(
+            "<SRCDIR>/index.rst:{line}: WARNING: Duplicate explicit target name: \"x\". \
+             [docutils]\n"
+        )
+    };
+    let crash = |line: u32| {
+        crash_report(
+            None,
+            "ValueError: list.remove(x): x not in list",
+            Some(&format!("<SRCDIR>/index.rst:{line}")),
+        )
+    };
+    for (test, index, expected) in [
+        (
+            "t17a2-crash-figname-twice",
+            figure.to_string(),
+            format!("{}{}", duplicate(1), crash(1)),
+        ),
+        (
+            "t17a2-crash-figname-twice-later",
+            format!("Title\n=====\n\nText :nope:`a`.\n\n{figure}\nLater :nope:`b`.\n"),
+            format!(
+                "<SRCDIR>/index.rst:4: ERROR: Unknown interpreted text role \"nope\". \
+                 [docutils]\n{}{}",
+                duplicate(6),
+                crash(6)
+            ),
+        ),
+        (
+            "t17a2-crash-figname-twice-section",
+            format!("x\n=\n\nText.\n\n{figure}"),
+            format!("{}{}", duplicate(6), crash(6)),
+        ),
+    ] {
+        assert_eq!(
+            crash_stream(test, &[("index.rst", index.as_str())], &[], &[]),
+            expected,
+            "{test}"
+        );
+    }
+}
+
+/// The project of the Task 17a3 math pins: one numbered equation and one
+/// reference to it, at line 7.
+const EQUATION: &str = "Index\n=====\n\n.. math:: x^2\n   :label: e1\n\nSee :eq:`e1`.\n";
+
+/// The project of the Task 17a3 numref pins: one numbered table, labelled
+/// `tbl`, and one reference to it, at line 12, written as `reference`.
+fn numbered_table(reference: &str) -> String {
+    format!(
+        "Index\n=====\n\n.. _tbl:\n\n.. table:: Cap\n\n   ===  ===\n   a    b\n   ===  ===\n\n\
+         See {reference}.\n"
+    )
+}
+
+/// `MathDomain.resolve_xref` formats `math_eqref_format` with Python's
+/// `str.format`, which renders a format spec (`str.__format__`) and a
+/// conversion (`repr()`) before it: `Eq{number:x>4}` gives `Eqxxx1` and
+/// `Eq{number!r}` gives `Eq'1'`, with no record. Sphinx 9.1.0's pages,
+/// probed; here the text is read from the search index (the pages are
+/// 5b's), whose terms hold `eqxxx1` and `eq` only when the format renders,
+/// not `(1)`.
+#[test]
+fn math_eqref_format_renders_a_format_spec_and_a_conversion() {
+    for (test, eqref_format, term) in [
+        ("t17a3-eqref-spec", "Eq{number:x>4}", "eqxxx1"),
+        ("t17a3-eqref-conversion", "Eq{number!r}", "eq"),
+    ] {
+        let conf = format!("project = 'Temp'\nmath_eqref_format = '{eqref_format}'\n");
+        let src = temp_source(test, &[("conf.py", conf.as_str()), ("index.rst", EQUATION)]);
+        let out = out_dir(test);
+        let (result, written) = warning_stream(&src, &out, &[]);
+        assert!(result.status.success(), "{test}: {}", stderr_of(&result));
+        assert_eq!(written, "", "{test}");
+        let terms = search_value(&out)["terms"].clone();
+        assert!(
+            terms.get(term).is_some(),
+            "{test}: no term {term} in {terms}"
+        );
+    }
+}
+
+/// Decision 13: `str.format` raises `ValueError` for a format spec a
+/// `str` does not take (`Unknown format code 'd'`) and for a conversion
+/// other than `s`, `r` and `a`, which `MathDomain.resolve_xref` does not
+/// catch: Sphinx 9.1.0 crashes where the reference is resolved. Probed.
+#[test]
+fn math_eqref_format_invalid_spec_or_conversion_exits_two() {
+    for (test, eqref_format, exception) in [
+        (
+            "t17a3-crash-eqref-spec",
+            "Eq {number:d}",
+            "ValueError: Unknown format code 'd' for object of type 'str'",
+        ),
+        (
+            "t17a3-crash-eqref-conversion",
+            "Eq {number!z}",
+            "ValueError: Unknown conversion specifier z",
+        ),
+    ] {
+        let conf = format!("project = 'Temp'\nmath_eqref_format = '{eqref_format}'\n");
+        assert_eq!(
+            crash_stream(
+                test,
+                &[("conf.py", conf.as_str()), ("index.rst", EQUATION)],
+                &[],
+                &[],
+            ),
+            crash_report(None, exception, Some("<SRCDIR>/index.rst:7")),
+            "{test}"
+        );
+    }
+}
+
+/// Decision 13: a `numfig_format` entry, or an explicit `:numref:` title,
+/// that holds neither `{name}` nor `number` is applied with `%`
+/// (`title % fignum`), and `_resolve_numref_xref` catches `KeyError` and
+/// `TypeError` only. A format that ends in its `%` is `ValueError:
+/// incomplete format`, and a conversion character `%` does not know is
+/// `ValueError: unsupported format character`, after the argument is
+/// taken: Sphinx 9.1.0 crashes where the reference is resolved. Probed.
+#[test]
+fn old_style_numfig_format_value_error_exits_two() {
+    let plain = numbered_table(":numref:`tbl`");
+    let titled = numbered_table(":numref:`Tab %z <tbl>`");
+    for (test, conf, index, exception) in [
+        (
+            "t17a3-crash-numfig-format-incomplete",
+            "numfig = True\nnumfig_format = {'table': 'Table %'}\n",
+            plain.as_str(),
+            "ValueError: incomplete format",
+        ),
+        (
+            "t17a3-crash-numref-title-unsupported",
+            "numfig = True\n",
+            titled.as_str(),
+            "ValueError: unsupported format character 'z' (0x7a) at index 5",
+        ),
+    ] {
+        let conf = format!("project = 'Temp'\n{conf}");
+        assert_eq!(
+            crash_stream(
+                test,
+                &[("conf.py", conf.as_str()), ("index.rst", index)],
+                &[],
+                &[],
+            ),
+            crash_report(None, exception, Some("<SRCDIR>/index.rst:12")),
+            "{test}"
+        );
+    }
+}
+
+/// `title % fignum` renders `%r` as `repr()` of the number, so an explicit
+/// `:numref:` title `Tab%r` gives `Tab'1'` with no record, where a title
+/// with no conversion is `TypeError: not all arguments converted`, which
+/// `_resolve_numref_xref` catches: `invalid numfig_format: <title>`, and the
+/// content node stays (its text `Tab%r` would index the term `r`). Sphinx
+/// 9.1.0's streams and pages, probed.
+#[test]
+fn old_style_numref_titles_render_or_warn_as_python_formats_them() {
+    for (test, title, expected) in [
+        ("t17a3-numref-title-repr", "Tab%r", ""),
+        (
+            "t17a3-numref-title-no-conversion",
+            "Figure 1",
+            "<SRCDIR>/index.rst:12: WARNING: invalid numfig_format: Figure 1\n",
+        ),
+    ] {
+        let index = numbered_table(&format!(":numref:`{title} <tbl>`"));
+        let src = temp_source(
+            test,
+            &[
+                ("conf.py", "project = 'Temp'\nnumfig = True\n"),
+                ("index.rst", index.as_str()),
+            ],
+        );
+        let out = out_dir(test);
+        let (result, written) = warning_stream(&src, &out, &[]);
+        assert!(result.status.success(), "{test}: {}", stderr_of(&result));
+        assert_eq!(written, expected, "{test}");
+        if expected.is_empty() {
+            let terms = search_value(&out)["terms"].clone();
+            assert!(terms.get("r").is_none(), "{test}: the title rendered");
+        }
+    }
+}
+
+/// Decision 13: `Manpage.run` builds its link with
+/// `manpages_url.format_map(info)`, whose `section` is `None` for a page the
+/// target names no section of (`ls.`). `None` takes no format spec
+/// (`TypeError: unsupported format string passed to NoneType.__format__`),
+/// which nothing catches: Sphinx 9.1.0 crashes at parse time. Probed.
+#[test]
+fn manpages_url_spec_on_a_missing_section_exits_two() {
+    assert_crash_exits_two(
+        "t17a3-crash-manpages-url-none-spec",
+        &[
+            (
+                "conf.py",
+                "manpages_url = 'https://man.example/{page}.{section:>3}'\n",
+            ),
+            ("index.rst", "Title\n=====\n\nSee :manpage:`ls.`.\n"),
+        ],
+        None,
+        "TypeError: unsupported format string passed to NoneType.__format__",
+        "<SRCDIR>/index.rst:4",
+    );
+}
+
+/// `manpages_url.format_map(info)` renders a format spec on a `str` and a
+/// conversion of the `None` section as Python does
+/// (`https://man.example/ls____.'1'` and `https://man.example/ls____.None`,
+/// pinned in the role's tree by `manpage_matches_sphinx`), with no record.
+/// Probed on Sphinx 9.1.0.
+#[test]
+fn manpages_url_with_a_valid_spec_renders() {
+    let test = "t17a3-manpages-url-spec";
+    let src = temp_source(
+        test,
+        &[
+            (
+                "conf.py",
+                "manpages_url = 'https://man.example/{page:_<6}.{section!r}'\n",
+            ),
+            (
+                "index.rst",
+                "Title\n=====\n\nSee :manpage:`ls(1)` and :manpage:`ls.`.\n",
+            ),
+        ],
+    );
+    let (result, written) = warning_stream(&src, &out_dir(test), &[]);
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(written, "");
+}
+
+/// Decision 13: Python formats the value of an attribute a string has
+/// (`{page.upper}`, a bound method whose text names its address, which
+/// sphinx-ultra does not model) and reads on, so a later field raises what
+/// it raises: in `manpages_url`, a `KeyError` for a key `info` lacks and
+/// the `ValueError` of a positional field, at parse time; in
+/// `math_eqref_format`, a format spec a `str` does not take, at resolve
+/// time. Sphinx 9.1.0 crashes on each. Probed.
+#[test]
+fn a_field_after_an_attribute_value_exits_two() {
+    for (test, url, exception) in [
+        (
+            "t17a3-crash-manpages-url-after-attribute-key",
+            "https://m/{page.upper}/{nope}",
+            "KeyError: 'nope'",
+        ),
+        (
+            "t17a3-crash-manpages-url-after-attribute-positional",
+            "https://m/{page.upper}/{0}",
+            "ValueError: Format string contains positional fields",
+        ),
+    ] {
+        let conf = format!("manpages_url = '{url}'\n");
+        assert_crash_exits_two(
+            test,
+            &[
+                ("conf.py", conf.as_str()),
+                ("index.rst", "Title\n=====\n\nSee :manpage:`ls(1)`.\n"),
+            ],
+            None,
+            exception,
+            "<SRCDIR>/index.rst:4",
+        );
+    }
+    let test = "t17a3-crash-eqref-after-attribute";
+    assert_eq!(
+        crash_stream(
+            test,
+            &[
+                (
+                    "conf.py",
+                    "project = 'Temp'\nmath_eqref_format = 'Eq {number.upper} {number:d}'\n",
+                ),
+                ("index.rst", EQUATION),
+            ],
+            &[],
+            &[],
+        ),
+        crash_report(
+            None,
+            "ValueError: Unknown format code 'd' for object of type 'str'",
+            Some("<SRCDIR>/index.rst:7")
+        ),
+        "{test}"
+    );
+}
+
+/// Decision 13: after `!r` the value of an attribute a string has
+/// (`{number.upper!r}`, whose text sphinx-ultra does not model) is a
+/// `str`, so Python checks its format spec as `str.__format__` does,
+/// whatever the text, and reads on. In `math_eqref_format`, a spec a `str`
+/// does not take crashes Sphinx 9.1.0 where the reference is resolved, and
+/// a later field that names no argument is the `KeyError` it warns about.
+/// Probed.
+#[test]
+fn math_eqref_format_checks_a_spec_after_a_converted_attribute_value() {
+    let test = "t17a3-crash-eqref-converted-attribute-spec";
+    assert_eq!(
+        crash_stream(
+            test,
+            &[
+                (
+                    "conf.py",
+                    "project = 'Temp'\nmath_eqref_format = '{number.upper!r:d}'\n",
+                ),
+                ("index.rst", EQUATION),
+            ],
+            &[],
+            &[],
+        ),
+        crash_report(
+            None,
+            "ValueError: Unknown format code 'd' for object of type 'str'",
+            Some("<SRCDIR>/index.rst:7")
+        ),
+        "{test}"
+    );
+    let test = "t17a3-eqref-converted-attribute-then-key";
+    let src = temp_source(
+        test,
+        &[
+            (
+                "conf.py",
+                "project = 'Temp'\nmath_eqref_format = '{number.upper!r:>3} {nope}'\n",
+            ),
+            ("index.rst", EQUATION),
+        ],
+    );
+    let (result, written) = warning_stream(&src, &out_dir(test), &[]);
+    assert!(result.status.success(), "{test}: {}", stderr_of(&result));
+    assert_eq!(
+        written, "<SRCDIR>/index.rst:7: WARNING: Invalid math_eqref_format: KeyError('nope')\n",
+        "{test}"
+    );
+}
+
+/// docutils reads a `unicode` directive's character code with
+/// `chr(int(code))`, or `chr(int(value, 16))` for a hexadecimal one, and
+/// CPython 3.12's `chr` takes a C `int`: up to `2**31 - 1` a code past
+/// 0x10FFFF is `ValueError: chr() arg not in range(0x110000)`, and past it
+/// `OverflowError: Python int too large to convert to C int`, which
+/// `unicode_code` words as its own `ValueError`, `code too large (...)`.
+/// `csv-table`'s `:delim:` reads a code the same way. Sphinx 9.1.0's
+/// stream, probed.
+#[test]
+fn character_codes_past_chr_range_read_as_python_words_them() {
+    let test = "t17a3-unicode-code-chr-bounds";
+    let index = "Title\n=====\n\n\
+                 .. |c| unicode:: 2147483647\n.. |d| unicode:: 2147483648\n\
+                 .. |e| unicode:: U+7FFFFFFF\n.. |f| unicode:: U+80000000\n\n\
+                 .. csv-table::\n   :delim: 2147483648\n\n   a, b\n";
+    let not_in_range = "ValueError: chr() arg not in range(0x110000)";
+    let too_large = "code too large (Python int too large to convert to C int)";
+    let src = temp_source(test, &[("index.rst", index)]);
+    let (result, written) = warning_stream(&src, &out_dir(test), &[]);
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(
+        written,
+        format!(
+            "<SRCDIR>/index.rst:4: ERROR: Invalid character code: 2147483647\n\
+             {not_in_range} [docutils]\n\
+             <SRCDIR>/index.rst:4: WARNING: Substitution definition \"c\" empty or invalid.\n\n\
+             .. |c| unicode:: 2147483647 [docutils]\n\
+             <SRCDIR>/index.rst:5: ERROR: Invalid character code: 2147483648\n\
+             ValueError: {too_large} [docutils]\n\
+             <SRCDIR>/index.rst:5: WARNING: Substitution definition \"d\" empty or invalid.\n\n\
+             .. |d| unicode:: 2147483648 [docutils]\n\
+             <SRCDIR>/index.rst:6: ERROR: Invalid character code: U+7FFFFFFF\n\
+             {not_in_range} [docutils]\n\
+             <SRCDIR>/index.rst:6: WARNING: Substitution definition \"e\" empty or invalid.\n\n\
+             .. |e| unicode:: U+7FFFFFFF [docutils]\n\
+             <SRCDIR>/index.rst:7: ERROR: Invalid character code: U+80000000\n\
+             ValueError: {too_large} [docutils]\n\
+             <SRCDIR>/index.rst:7: WARNING: Substitution definition \"f\" empty or invalid.\n\n\
+             .. |f| unicode:: U+80000000 [docutils]\n\
+             <SRCDIR>/index.rst:9: ERROR: Error in \"csv-table\" directive:\n\
+             invalid option value: (option: \"delim\"; value: '2147483648')\n\
+             {too_large}.\n\n\
+             .. csv-table::\n   :delim: 2147483648\n\n   a, b [docutils]\n"
+        )
+    );
+}
+
+/// Sphinx's `CSVTable` patch reads a csv-table `:file:` that starts with
+/// `/` (or, on Windows, `\`) from the source directory, rewritten relative
+/// to the document's directory, unless that absolute path exists
+/// (`SP/sphinx/directives/patches.py:58-81`). Each table's cell is read, so
+/// its inline warning is printed. Sphinx 9.1.0's stream, probed (scratch
+/// t19b3/spec_e2e_rooted.json, p_e2e_rooted.out).
+#[test]
+fn csv_table_reads_a_rooted_file_from_the_source_directory() {
+    let test = "t19b3-csv-rooted-file";
+    let windows_table = if cfg!(windows) {
+        "\n.. csv-table:: Backslash\n   :file: \\sub\\deep.csv\n"
+    } else {
+        ""
+    };
+    let page = format!(
+        "Page\n====\n\n.. csv-table:: Up\n   :file: /data.csv\n\n\
+         .. csv-table:: Here\n   :file: /sub/deep.csv\n{windows_table}"
+    );
+    let src = temp_source(
+        test,
+        &[
+            (
+                "index.rst",
+                "Title\n=====\n\n.. toctree::\n\n   sub/page\n\n\
+                 .. csv-table:: Root\n   :file: /data.csv\n",
+            ),
+            ("data.csv", "a, *b\n"),
+            ("sub/page.rst", &page),
+            ("sub/deep.csv", "c, *d\n"),
+        ],
+    );
+    let (result, written) = warning_stream(&src, &out_dir(test), &[]);
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    let page_path = format!("<SRCDIR>/sub{}page.rst", std::path::MAIN_SEPARATOR);
+    let emphasis = "WARNING: Inline emphasis start-string without end-string. [docutils]";
+    let mut expected = format!(
+        "<SRCDIR>/index.rst:11: {emphasis}\n{page_path}:7: {emphasis}\n{page_path}:10: {emphasis}\n"
+    );
+    if cfg!(windows) {
+        expected.push_str(&format!("{page_path}:13: {emphasis}\n"));
+    }
+    assert_eq!(written, expected);
+}
+
+/// When a csv-table's `/`-led `:file:` exists as an absolute path, Sphinx
+/// reads it as given and warns at the document and the directive's line
+/// (`SP/sphinx/directives/patches.py:65-73`). A Windows absolute path
+/// starts with its drive, which the patch does not see: it is read as
+/// docutils reads it, with no warning. Sphinx 9.1.0's stream, probed
+/// (scratch t19b3/spec_e2e_absolute.json, p_e2e_absolute.out).
+#[test]
+fn csv_table_warns_on_an_existing_absolute_file() {
+    let test = "t19b3-csv-absolute-file";
+    let src = temp_source(test, &[("data.csv", "a, *b\n")]);
+    let absolute = src.join("data.csv");
+    let index = format!(
+        "Title\n=====\n\n.. csv-table:: Abs\n   :file: {}\n",
+        absolute.display()
+    );
+    std::fs::write(src.join("index.rst"), index).unwrap();
+    let (result, written) = warning_stream(&src, &out_dir(test), &[]);
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    let patch_warning = if cfg!(windows) {
+        ""
+    } else {
+        "<SRCDIR>/index.rst:4: WARNING: \":file:\" option for csv-table directive now \
+         recognizes an absolute path as a relative path from source directory. Please update \
+         your document.\n"
+    };
+    assert_eq!(
+        written,
+        format!(
+            "{patch_warning}<SRCDIR>/index.rst:7: WARNING: Inline emphasis start-string without \
+             end-string. [docutils]\n"
+        )
+    );
+}
+
+/// The patch warning's line is Sphinx's `self.lineno`, the
+/// `abs_line_number()` that counts rst_prolog's lines and the lines an
+/// include inserts. Sphinx 9.1.0's stream, probed (scratch
+/// t19b3/fix1/spec_e2e_abs_prolog.json, p_e2e_abs_prolog.out).
+#[test]
+fn csv_table_absolute_file_warning_counts_prolog_and_included_lines() {
+    let test = "t19b3-csv-absolute-file-prolog";
+    let src = temp_source(
+        test,
+        &[
+            ("data.csv", "a, b\n"),
+            (
+                "conf.py",
+                "project = 'Temp'\nrst_prolog = 'One.\\n\\nTwo.\\n'\n\
+                 exclude_patterns = ['inc.rst']\n",
+            ),
+        ],
+    );
+    let absolute = src.join("data.csv");
+    let absolute = absolute.display();
+    std::fs::write(
+        src.join("index.rst"),
+        format!(
+            "Title\n=====\n\n.. csv-table:: Abs\n   :file: {absolute}\n\n\
+             .. include:: inc.rst\n\n.. csv-table:: After\n   :file: {absolute}\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        src.join("inc.rst"),
+        format!("Inc.\n\n.. csv-table:: Inside\n   :file: {absolute}\n"),
+    )
+    .unwrap();
+    let (result, written) = warning_stream(&src, &out_dir(test), &[]);
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    let expected = if cfg!(windows) {
+        String::new()
+    } else {
+        [8, 16, 21]
+            .iter()
+            .map(|line| {
+                format!(
+                    "<SRCDIR>/index.rst:{line}: WARNING: \":file:\" option for csv-table \
+                     directive now recognizes an absolute path as a relative path from source \
+                     directory. Please update your document.\n"
+                )
+            })
+            .collect()
+    };
+    assert_eq!(written, expected);
+}
+
+/// docutils reads a csv-table `:file:` with `splitlines()`, so `\r\n`, a
+/// lone `\r` and `\f` end CSV lines and a quoted field before one is not
+/// followed by a stray `\r` the strict dialect rejects. Each table builds;
+/// the `*` cells show each row read. Sphinx 9.1.0's stream, probed
+/// (scratch t19b3/fix1/spec_csv_crlf.json, p_csv_crlf.native.out).
+#[test]
+fn csv_table_file_reads_python_line_ends() {
+    let test = "t19b3-csv-crlf-file";
+    let src = temp_source(
+        test,
+        &[
+            (
+                "index.rst",
+                "Title\n=====\n\n.. csv-table:: CRLF\n   :file: crlf.csv\n\n\
+                 .. csv-table:: CR\n   :file: cr.csv\n\n\
+                 .. csv-table:: FF\n   :file: ff.csv\n\n\
+                 .. csv-table:: Span\n   :file: span.csv\n\n\
+                 .. csv-table:: Plain\n   :file: plain.csv\n",
+            ),
+            ("crlf.csv", "a,\"*b\"\r\nc,\"d\"\r\n"),
+            ("cr.csv", "a,\"*b\"\rc,\"d\"\r"),
+            ("ff.csv", "a,\"*b\"\x0cc,\"*d\"\n"),
+            ("span.csv", "\"*a\r\nb\",c\r\nx,\"*y\"\r\n"),
+            ("plain.csv", "a, *b\r\nc, *d\r\n"),
+        ],
+    );
+    let (result, written) = warning_stream(&src, &out_dir(test), &[]);
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    let expected: String = [7, 10, 13, 13, 16, 16, 19, 19]
+        .iter()
+        .map(|line| {
+            format!(
+                "<SRCDIR>/index.rst:{line}: WARNING: Inline emphasis start-string without \
+                 end-string. [docutils]\n"
+            )
+        })
+        .collect();
+    assert_eq!(written, expected);
+}
+
+/// A message in a cell of a `:file:` csv-table stands at the line the
+/// directive's `content_offset` counts in the top-level input: under a
+/// three-line `rst_prolog` it is past the input's end, so it keeps the
+/// document and the absolute line (11, not 7); after an include likewise
+/// (20, not 11); with only an `rst_epilog` and the table at the end it is
+/// the epilog's first line. Sphinx 9.1.0's streams, probed (scratch
+/// tfinal/fix1/item1/fw1_csv_file_cells_{prolog,after_include,epilog_only}.out).
+#[test]
+fn csv_table_file_cell_messages_stand_at_the_absolute_line() {
+    type Row<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)], &'a str);
+    let rows: [Row; 3] = [
+        (
+            "tfinal-csv-cells-prolog",
+            "project = 'p'\nrst_prolog = 'One.\\n\\nTwo.\\n'\n",
+            &[(
+                "index.rst",
+                "Title\n=====\n\n.. csv-table:: Rel\n   :file: rel.csv\n",
+            )],
+            "<SRCDIR>/index.rst:11:",
+        ),
+        (
+            "tfinal-csv-cells-include",
+            "project = 'p'\nexclude_patterns = ['inc.rst']\n",
+            &[
+                (
+                    "index.rst",
+                    "Title\n=====\n\nPara.\n\n.. include:: inc.rst\n\n\
+                     .. csv-table:: After\n   :file: rel.csv\n",
+                ),
+                ("inc.rst", "Inc.\n\nMore.\n\nMore.\n"),
+            ],
+            "<SRCDIR>/index.rst:20:",
+        ),
+        (
+            "tfinal-csv-cells-epilog",
+            "project = 'p'\nrst_epilog = 'End.\\n'\n",
+            &[(
+                "index.rst",
+                "Title\n=====\n\n.. csv-table:: Rel\n   :file: rel.csv\n",
+            )],
+            "<rst_epilogue>:1:",
+        ),
+    ];
+    for (test, conf, files, location) in rows {
+        let mut all = vec![("conf.py", conf), ("rel.csv", "a, *b\n")];
+        all.extend_from_slice(files);
+        let src = temp_source(test, &all);
+        let (result, written) = warning_stream(&src, &out_dir(test), &[]);
+        assert!(result.status.success(), "{test}: {}", stderr_of(&result));
+        assert_eq!(
+            written,
+            format!(
+                "{location} WARNING: Inline emphasis start-string without end-string. \
+                 [docutils]\n"
+            ),
+            "{test}"
+        );
+    }
+}
+
+/// A `.. rst-class::` first in a figure's content stays in the figure as
+/// docutils passes a `pending` through (`images.py:167`), so the caption,
+/// the legend and the label stand: Sphinx 9.1.0 builds with an empty
+/// stream and resolves `:ref:` to the figure (scratch
+/// tfinal/fix1/item9/fig_class_ref.out).
+#[test]
+fn a_figure_keeps_its_caption_after_an_rst_class() {
+    let test = "tfinal-fig-class-ref";
+    let src = temp_source(
+        test,
+        &[
+            ("x.png", ""),
+            (
+                "index.rst",
+                "Doc\n===\n\n.. _f2:\n\n.. figure:: x.png\n\n   .. rst-class:: cap\n\n   \
+                 Second caption.\n\n   Legend text.\n\nSee :ref:`f2`.\n",
+            ),
+        ],
+    );
+    let (result, written) = warning_stream(&src, &out_dir(test), &[]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert_eq!(written, "");
+}
+
+/// `csv-table :file:` and `raw :file:` read their file with `:encoding:`:
+/// Sphinx 9.1.0 builds both latin-1 files under `-W` with exit 0 and an
+/// empty stream (scratch tfinal/fix1/item11/csv_latin1_W.out,
+/// raw_file_latin1.out).
+#[test]
+fn csv_and_raw_files_read_with_their_encoding_option() {
+    let test = "tfinal-file-latin1";
+    let src = temp_source(
+        test,
+        &[(
+            "index.rst",
+            "T\n=\n\n.. csv-table:: Data\n   :file: data.csv\n   :encoding: latin-1\n   \
+             :header-rows: 1\n\n.. raw:: html\n   :file: frag.html\n   :encoding: latin-1\n\n\
+             After.\n",
+        )],
+    );
+    std::fs::write(src.join("data.csv"), b"Name,Value\ncaf\xe9,1\n").unwrap();
+    std::fs::write(src.join("frag.html"), b"<p>caf\xe9</p>\n").unwrap();
+    let (result, written) = warning_stream(&src, &out_dir(test), &["-W"]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert_eq!(written, "");
+}
+
+/// docutils reads `:header-rows:` with `int()`, which reads no more than
+/// 4,300 digits, leading zeros among them: 4,300 zeros and a 1 is the
+/// option error Python's message words, not a table of one header row.
+/// Sphinx 9.1.0's stream, probed.
+#[test]
+fn a_directive_option_past_int_digit_limit_is_invalid() {
+    let digits = format!("{}1", "0".repeat(4300));
+    let index = format!("Title\n=====\n\n.. csv-table::\n   :header-rows: {digits}\n\n   a, b\n");
+    let test = "t17a3-option-int-limit";
+    let src = temp_source(test, &[("index.rst", index.as_str())]);
+    let (result, written) = warning_stream(&src, &out_dir(test), &[]);
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(
+        written,
+        format!(
+            "<SRCDIR>/index.rst:4: ERROR: Error in \"csv-table\" directive:\n\
+             invalid option value: (option: \"header-rows\"; value: '{digits}')\n\
+             Exceeds the limit (4300 digits) for integer string conversion: value has 4301 \
+             digits; use sys.set_int_max_str_digits() to increase the limit.\n\n\
+             .. csv-table::\n   :header-rows: {digits}\n\n   a, b [docutils]\n"
+        )
+    );
+}
+
+/// Every caller of `int()` reads Python's one: its message names a literal
+/// it cannot read by its `repr()` cut to 200 characters (`%.200R`), and its
+/// 4,300-digit limit holds for a `unicode` directive's character code,
+/// which `code.isdigit()` lets through to `int()`, as for an option.
+/// Sphinx 9.1.0's streams, probed.
+#[test]
+fn int_errors_read_as_python_words_them() {
+    let xs = "x".repeat(250);
+    let ones = "1".repeat(4301);
+    for (test, index, expected) in [
+        (
+            "t17a3-option-int-literal",
+            format!("Title\n=====\n\n.. csv-table::\n   :header-rows: {xs}\n\n   a, b\n"),
+            format!(
+                "<SRCDIR>/index.rst:4: ERROR: Error in \"csv-table\" directive:\n\
+                 invalid option value: (option: \"header-rows\"; value: '{xs}')\n\
+                 invalid literal for int() with base 10: '{}.\n\n\
+                 .. csv-table::\n   :header-rows: {xs}\n\n   a, b [docutils]\n",
+                "x".repeat(199)
+            ),
+        ),
+        (
+            "t17a3-unicode-code-int-limit",
+            format!("Title\n=====\n\n.. |x| unicode:: {ones}\n\nText |x|.\n"),
+            format!(
+                "<SRCDIR>/index.rst:4: ERROR: Invalid character code: {ones}\n\
+                 ValueError: Exceeds the limit (4300 digits) for integer string conversion: value \
+                 has 4301 digits; use sys.set_int_max_str_digits() to increase the limit \
+                 [docutils]\n\
+                 <SRCDIR>/index.rst:4: WARNING: Substitution definition \"x\" empty or invalid.\n\n\
+                 .. |x| unicode:: {ones} [docutils]\n\
+                 <SRCDIR>/index.rst:6: ERROR: Undefined substitution referenced: \"x\". \
+                 [docutils]\n"
+            ),
+        ),
+    ] {
+        let src = temp_source(test, &[("index.rst", index.as_str())]);
+        let (result, written) = warning_stream(&src, &out_dir(test), &[]);
+        assert!(result.status.success(), "{test}: {}", stderr_of(&result));
+        assert_eq!(written, expected, "{test}");
+    }
+}
+
+/// The `config:` hash of the `.buildinfo` the build into `out` wrote.
+fn buildinfo_config_hash(out: &Path) -> String {
+    std::fs::read_to_string(out.join(".buildinfo"))
+        .unwrap()
+        .lines()
+        .find_map(|line| line.strip_prefix("config: "))
+        .unwrap()
+        .to_string()
+}
+
+/// A one-page project of `conf`, built in sphinx-build mode with `-q` and
+/// `extra`: the output directory, after the build exited 0 and printed
+/// nothing.
+fn quiet_build(test: &str, conf: &str, extra: &[&str]) -> PathBuf {
+    let src = temp_source(test, &[("conf.py", conf), ("index.rst", "Title\n=====\n")]);
+    let out = out_dir(test);
+    let mut args = vec![
+        src.to_str().unwrap(),
+        out.to_str().unwrap(),
+        "-b",
+        "html",
+        "-q",
+    ];
+    args.extend_from_slice(extra);
+    let result = sphinx_build(&args);
+    assert!(result.status.success(), "{test}: {}", stderr_of(&result));
+    assert_eq!(stderr_of(&result), "", "{test}");
+    out
+}
+
+/// Sphinx's `Config.__init__` keeps a dotted `-D html_context.<key>=<text>`
+/// as the `str` given (`config.py:309-312`), so `.buildinfo` hashes the text
+/// as typed, whatever number it spells, and the `str` replaces an entry
+/// `conf.py` gave another type, with no warning. The hashes are the ones
+/// Sphinx 9.1.0 writes for the same `conf.py` and command line. Probed.
+#[test]
+fn a_dotted_html_context_override_hashes_the_text_given() {
+    let typed =
+        "project = 'Fixture'\nhtml_context = {'x': 1, 'y': True, 'z': [1, 2], 'w': {'v': 1}}\n";
+    for (test, conf, defines, hash) in [
+        (
+            "t17a3-d-html-context-fixed",
+            "project = 'Fixture'\n",
+            &["html_context.x=0.00001"][..],
+            "69e66bb85cad83a51b8604826fe329af",
+        ),
+        (
+            "t17a3-d-html-context-short-exponent",
+            "project = 'Fixture'\n",
+            &["html_context.x=1e-7"][..],
+            "8632daeb5d418bb25b3332372ab8d54f",
+        ),
+        (
+            "t17a3-d-html-context-unsigned-exponent",
+            "project = 'Fixture'\n",
+            &["html_context.x=1e16"][..],
+            "aba83ce55c1a8736a05ebc77b0c899e6",
+        ),
+        (
+            "t17a3-d-html-context-typed",
+            typed,
+            &[
+                "html_context.x=2",
+                "html_context.y=yes",
+                "html_context.z=a,b",
+                "html_context.w=u",
+                "html_context.a.b=c",
+            ][..],
+            "da25bc31eb8d89cf120ce1efdb743ef2",
+        ),
+    ] {
+        let extra: Vec<&str> = defines.iter().flat_map(|define| ["-D", define]).collect();
+        let out = quiet_build(test, conf, &extra);
+        assert_eq!(buildinfo_config_hash(&out), hash, "{test}");
+    }
+}
+
+/// Sphinx's `_parse_confoverrides` stores each `-A name=value` in
+/// `html_context` as `int(value)` where Python's `int()` reads it (leading
+/// zeros, underscores, a sign, surrounding whitespace, decimal digits of
+/// any script), and the `str` otherwise (`SP/sphinx/cmd/build.py:379-387`),
+/// so `.buildinfo` hashes the int. An int past what a JSON number holds is
+/// kept as the `str` of its canonical digits, which Sphinx's hash reads
+/// alike. The hashes are the ones Sphinx 9.1.0 writes for the same
+/// `conf.py` and command line (S/t19b8a/a_hash_probe.py, outputs in
+/// S/t19b8a/a_hash_probe.sphinx.out). Sphinx-build mode only: the native
+/// subcommand has no `-A`.
+#[test]
+fn html_define_values_read_through_int() {
+    for (test, defines, hash) in [
+        (
+            "t19b8a-a-leading-zeros",
+            &["x=007"][..],
+            "e73125ddeaf77cd0b8ab1c74f49e2e80",
+        ),
+        (
+            "t19b8a-a-underscores",
+            &["x=1_000"][..],
+            "bdb1a128c44870c2077a3e828a046a85",
+        ),
+        (
+            "t19b8a-a-spaced",
+            &["x= 12 "][..],
+            "32a583a94cee67002cbe51070b5df01f",
+        ),
+        (
+            "t19b8a-a-arabic-indic",
+            &["x=\u{661}\u{662}"][..],
+            "32a583a94cee67002cbe51070b5df01f",
+        ),
+        (
+            "t19b8a-a-plus",
+            &["x=+5"][..],
+            "4220aae0db1e8023335630694610eadf",
+        ),
+        (
+            "t19b8a-a-two",
+            &["x=007", "y=1_000"][..],
+            "fa1edae4728bcb50f6bd1c4b74598876",
+        ),
+        (
+            "t19b8a-a-past-u64",
+            &["x=00099999999999999999999"][..],
+            "c9b08769491f8183f649ebbec18584af",
+        ),
+        (
+            "t19b8a-a-past-i64-grouped",
+            &["x=-99_999_999_999_999_999_999"][..],
+            "7db7319cc25b3cacea191ac967be0485",
+        ),
+        (
+            "t19b8a-a-not-an-int",
+            &["x=1.5"][..],
+            "6f5b0e1b10ea5a93b0ca03da75fe8c8b",
+        ),
+        (
+            "t19b8a-a-empty",
+            &["x="][..],
+            "facb2a529db0d42b53d6cb5231fa773c",
+        ),
+        // The JSON-number boundaries: `i64::MIN`, `u64::MAX` and a
+        // negative int (S/t19b8a/out/a_hash_probe.sphinx.out).
+        (
+            "t19b8b-a-i64-min",
+            &["x=-9223372036854775808"][..],
+            "b2dbb8b09ecd94434e9c38a67137417e",
+        ),
+        (
+            "t19b8b-a-u64-max",
+            &["x=18446744073709551615"][..],
+            "b18ef29eaae8e91e0254d351e1112a0b",
+        ),
+        (
+            "t19b8b-a-negative",
+            &["x=-5"][..],
+            "9faa2e287589378620335ce482648d9d",
+        ),
+    ] {
+        let extra: Vec<&str> = defines.iter().flat_map(|define| ["-A", define]).collect();
+        let out = quiet_build(test, "project = 'Fixture'\n", &extra);
+        assert_eq!(buildinfo_config_hash(&out), hash, "{test}");
+    }
+}
+
+/// A `conf.py` float literal whose exponent has a sign is Python's float:
+/// Sphinx 9.1.0 prints nothing, and `.buildinfo` hashes the floats'
+/// `repr()`. Probed.
+#[test]
+fn conf_py_floats_with_a_signed_exponent_are_read() {
+    let out = quiet_build(
+        "t17a3-conf-py-signed-exponent",
+        "project = 'Fixture'\nhtml_context = {'a': 1e-05, 'b': -1e-07, 'c': 1e+16}\n",
+        &[],
+    );
+    assert_eq!(
+        buildinfo_config_hash(&out),
+        "f61e44fa098222f240ecbdf89dc96a4d"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// -D fidelity (wave 5a T19b8b)
+// ---------------------------------------------------------------------------
+
+/// Sphinx's `Config.__init__` files every dotted `-D name.entry=value` as
+/// `raw_config.setdefault(name, {})[entry] = value`, split at the first dot
+/// (`SP/sphinx/config.py:309-312`), with no warning, whatever the name, and
+/// the `.buildinfo` hash reads the raw configuration: these are the hashes
+/// Sphinx 9.1.0 writes for the same `conf.py` and command line, each build
+/// printing nothing. This crate's own sections (`output`, `theme`,
+/// `conf_values`) are out of `-D`'s reach, as Sphinx files them under a raw
+/// name it never reads (`S/t19b8b/cases_dotted.json`, `out/dotted.out`).
+#[test]
+fn a_dotted_override_hashes_as_sphinx_does() {
+    let default = "bc9d5af5c9b6d45a25e31a5ff598283a";
+    for (test, conf, defines, hash) in [
+        (
+            "t19b8b-d-numfig-dotted-entry",
+            "project = 'Fixture'\n",
+            &["numfig_format.a.b=x"][..],
+            default,
+        ),
+        (
+            "t19b8b-d-numfig-conf-dict",
+            "project = 'Fixture'\nnumfig_format = {'figure': 'F %s'}\n",
+            &["numfig_format.table=T %s"][..],
+            default,
+        ),
+        (
+            "t19b8b-d-output-section",
+            "project = 'Fixture'\n",
+            &["output.minify_html=true"][..],
+            default,
+        ),
+        (
+            "t19b8b-d-theme-section",
+            "project = 'Fixture'\n",
+            &["theme.name=furo"][..],
+            default,
+        ),
+        (
+            "t19b8b-d-conf-values-section",
+            "project = 'Fixture'\n",
+            &["conf_values.x=1"][..],
+            default,
+        ),
+        (
+            "t19b8b-d-unknown-name",
+            "project = 'Fixture'\n",
+            &["foo.bar=1"][..],
+            default,
+        ),
+        (
+            "t19b8b-d-unknown-name-conf-dict",
+            "project = 'Fixture'\nfoo = {'a': 1}\n",
+            &["foo.bar=1"][..],
+            default,
+        ),
+        (
+            "t19b8b-d-source-suffix-conf-dict",
+            "project = 'Fixture'\nsource_suffix = {'.rst': 'restructuredtext'}\n",
+            &["source_suffix..md=markdown"][..],
+            default,
+        ),
+    ] {
+        let extra: Vec<&str> = defines.iter().flat_map(|define| ["-D", define]).collect();
+        let out = quiet_build(test, conf, &extra);
+        assert_eq!(buildinfo_config_hash(&out), hash, "{test}");
+    }
+
+    // `html_theme_options`, which only the raw configuration holds here.
+    // Sphinx also warns `unsupported theme option 'x' given` for each entry
+    // alabaster does not know, which is the theme's, wave 5b's: the build
+    // here prints nothing, and only the hash is pinned.
+    for (test, conf, defines, hash) in [
+        (
+            "t19b8b-d-theme-options",
+            "project = 'Fixture'\n",
+            &["html_theme_options.x=1"][..],
+            "30e40e96a60ae2c93fa0b369833efffc",
+        ),
+        (
+            "t19b8b-d-theme-options-conf-dict",
+            "project = 'Fixture'\nhtml_theme_options = {'y': 2}\n",
+            &["html_theme_options.x=1"][..],
+            "783514e0a0aad882727fecbfbd177619",
+        ),
+        (
+            "t19b8b-d-theme-options-two",
+            "project = 'Fixture'\n",
+            &["html_theme_options.x=1", "html_theme_options.y=2"][..],
+            "783514e0a0aad882727fecbfbd177619",
+        ),
+    ] {
+        let src = temp_source(test, &[("conf.py", conf), ("index.rst", "Title\n=====\n")]);
+        let extra: Vec<&str> = defines.iter().flat_map(|define| ["-D", define]).collect();
+        let (result, _, out) = sphinx_build_warnings(test, &src, &extra);
+        assert!(result.status.success(), "{test}: {}", stderr_of(&result));
+        assert_eq!(buildinfo_config_hash(&out), hash, "{test}");
+    }
+}
+
+/// With no `conf.py` value, `-D source_suffix..md=markdown` makes the dict
+/// that replaces the default, `{'.md': 'markdown'}` alone, so Sphinx 9.1.0
+/// looks for the root document as `index.md` and stops
+/// (`S/t19b8b/out/dotted.out`, `suffix-none`, `suffix-none-rst`).
+#[test]
+fn a_dotted_source_suffix_override_replaces_the_default() {
+    for (test, define, root) in [
+        (
+            "t19b8b-d-source-suffix-unset",
+            "source_suffix..md=markdown",
+            "index.md",
+        ),
+        (
+            "t19b8b-d-source-suffix-unset-rst",
+            "source_suffix..txt=restructuredtext",
+            "index.txt",
+        ),
+    ] {
+        assert_eq!(
+            crash_stream(
+                test,
+                &[
+                    ("conf.py", "project = 'Fixture'\n"),
+                    ("index.rst", "Title\n=====\n")
+                ],
+                &[],
+                &["-D", define]
+            ),
+            root_document_error(&format!(
+                "(<SRCDIR>/{root}). The master document must be within the source directory or \
+                 a subdirectory of it."
+            )),
+            "{test}"
+        );
+    }
+}
+
+/// A dotted `-D` over a `conf.py` value that is no dict crashes Sphinx
+/// 9.1.0's `Config.__init__` with a `TypeError` before anything else: no
+/// override warning, no configuration record, and before `conf.py`'s
+/// `setup()` and a `-D` bool Sphinx would reject (decision 13; the native
+/// subcommand has no `-D`). Probed (`S/t19b8b/specs/dotted/`,
+/// `out/dotted_*.out`, `out/dotted.out`).
+#[test]
+fn a_dotted_override_over_a_value_that_is_no_dict_exits_two() {
+    let index = ("index.rst", "Title\n=====\n");
+    let list = "TypeError: list indices must be integers or slices, not str";
+    let item = |type_name: &str| {
+        format!("TypeError: '{type_name}' object does not support item assignment")
+    };
+    for (test, conf, defines, exception) in [
+        (
+            "t19b8b-d-crash-suffix-list",
+            "project = 'Fixture'\nsource_suffix = ['.rst']\nsource_encoding = 'latin-1'\n",
+            &["nonexistent=1", "source_suffix..md=markdown"][..],
+            list.to_string(),
+        ),
+        (
+            "t19b8b-d-crash-suffix-str",
+            "project = 'Fixture'\nsource_suffix = '.rst'\n",
+            &["source_suffix..md=markdown"][..],
+            item("str"),
+        ),
+        (
+            "t19b8b-d-crash-exclude-list",
+            "project = 'Fixture'\nexclude_patterns = ['_build']\n",
+            &["exclude_patterns.x=1"][..],
+            list.to_string(),
+        ),
+        (
+            "t19b8b-d-crash-logo-none",
+            "project = 'Fixture'\nhtml_logo = None\n",
+            &["html_logo.x=1"][..],
+            item("NoneType"),
+        ),
+        (
+            "t19b8b-d-crash-unknown-float",
+            "project = 'Fixture'\nfoo = 1.5\n",
+            &["foo.x=1"][..],
+            item("float"),
+        ),
+        (
+            "t19b8b-d-crash-bad-bool-after",
+            "project = 'Fixture'\nsource_suffix = ['.rst']\n",
+            &["smartquotes=bogus", "source_suffix..md=markdown"][..],
+            list.to_string(),
+        ),
+        (
+            "t19b8b-d-crash-excludes-list",
+            "project = 'Fixture'\nsmartquotes_excludes = ['html']\n",
+            &["smartquotes_excludes.builders=x"][..],
+            list.to_string(),
+        ),
+        (
+            "t19b8b-d-crash-context-list",
+            "project = 'Fixture'\nhtml_context = [1]\n",
+            &["html_context.a=b"][..],
+            list.to_string(),
+        ),
+    ] {
+        let extra: Vec<&str> = defines.iter().flat_map(|define| ["-D", define]).collect();
+        assert_eq!(
+            crash_stream(test, &[("conf.py", conf), index], &[], &extra),
+            crash_report(None, &exception, None),
+            "{test}"
+        );
+    }
+    assert_eq!(
+        conf_crash_stream(
+            "t19b8b-d-crash-before-setup",
+            &[
+                (
+                    "conf.py",
+                    "project = 'Fixture'\nsource_suffix = ['.rst']\ndef setup(app):\n    \
+                     del app.config.rst_prolog\n"
+                ),
+                index
+            ],
+            &[],
+            &["-D", "source_suffix..md=markdown"]
+        ),
+        crash_report(None, list, None)
+    );
+}
+
+/// Sphinx's `Config.__init__` files every dotted `-D` into the raw
+/// configuration before it reads a whole one, which it keeps apart
+/// (`self._overrides`, `SP/sphinx/config.py:303-312`) and reads first: a
+/// whole `-D` and a dotted `-D` of one name build with the whole value, in
+/// either order, and the dotted one crashes on `conf.py`'s value alone.
+/// Sphinx 9.1.0 prints nothing for the quiet rows and writes these hashes
+/// (`S/t19b8b/fix1/cases.json`, `probe.fix.out`).
+#[test]
+fn a_whole_override_keeps_conf_py_apart_from_a_dotted_one() {
+    let default = "bc9d5af5c9b6d45a25e31a5ff598283a";
+    let title = "df7a1688b996f487bd7f77e74e779c5e";
+    for (test, conf, defines, hash) in [
+        (
+            "t19b8b-d-whole-then-dotted",
+            "project = 'Fixture'\n",
+            &["html_title=T", "html_title.y=1"][..],
+            title,
+        ),
+        (
+            "t19b8b-d-dotted-then-whole",
+            "project = 'Fixture'\n",
+            &["html_title.y=1", "html_title=T"][..],
+            title,
+        ),
+        (
+            "t19b8b-d-whole-then-dotted-conf-dict",
+            "project = 'Fixture'\nhtml_title = {'a': 1}\n",
+            &["html_title=T", "html_title.y=1"][..],
+            title,
+        ),
+        (
+            "t19b8b-d-whole-then-dotted-master",
+            "project = 'Fixture'\n",
+            &["master_doc=index", "master_doc.x=1"][..],
+            default,
+        ),
+        (
+            "t19b8b-d-whole-then-dotted-theme",
+            "project = 'Fixture'\n",
+            &["html_theme=classic", "html_theme.x=1"][..],
+            "58dd99f3a17211a74d9b5a57b3e09abd",
+        ),
+    ] {
+        let extra: Vec<&str> = defines.iter().flat_map(|define| ["-D", define]).collect();
+        let out = quiet_build(test, conf, &extra);
+        assert_eq!(buildinfo_config_hash(&out), hash, "{test}");
+    }
+
+    // The whole `source_suffix` wins: the root document is `index.txt`.
+    for (test, defines) in [
+        (
+            "t19b8b-d-whole-then-dotted-suffix",
+            ["source_suffix=.txt", "source_suffix..md=markdown"],
+        ),
+        (
+            "t19b8b-d-dotted-then-whole-suffix",
+            ["source_suffix..md=markdown", "source_suffix=.txt"],
+        ),
+    ] {
+        let src = temp_source(
+            test,
+            &[
+                ("conf.py", "project = 'Fixture'\n"),
+                ("index.txt", "Title\n=====\n"),
+            ],
+        );
+        let extra: Vec<&str> = defines.iter().flat_map(|define| ["-D", define]).collect();
+        let (result, written, out) = sphinx_build_warnings(test, &src, &extra);
+        assert!(result.status.success(), "{test}: {}", stderr_of(&result));
+        assert_eq!(written, "", "{test}");
+        assert_eq!(buildinfo_config_hash(&out), default, "{test}");
+    }
+
+    let index = ("index.rst", "Title\n=====\n");
+    for (test, conf, defines, exception) in [
+        (
+            "t19b8b-d-whole-then-dotted-conf-str",
+            "project = 'Fixture'\nhtml_title = 'X'\n",
+            &["html_title=T", "html_title.y=1"][..],
+            "TypeError: 'str' object does not support item assignment",
+        ),
+        (
+            "t19b8b-d-whole-then-dotted-suffix-conf-list",
+            "project = 'Fixture'\nsource_suffix = ['.rst']\n",
+            &["source_suffix=.txt", "source_suffix..md=markdown"][..],
+            "TypeError: list indices must be integers or slices, not str",
+        ),
+    ] {
+        let extra: Vec<&str> = defines.iter().flat_map(|define| ["-D", define]).collect();
+        assert_eq!(
+            crash_stream(test, &[("conf.py", conf), index], &[], &extra),
+            crash_report(None, exception, None),
+            "{test}"
+        );
+    }
+}
+
+/// Sphinx 9.1.0 refuses a whole `-D` value for a dict setting with
+/// `cannot override dictionary config setting '<name>', ignoring (use
+/// '<name>.key=value' to set individual elements)` for every setting whose
+/// default is a dict, this crate's untyped `html_theme_options` too. It
+/// logs it at the value's first read, which is the `repr(config)` of the
+/// `config-inited` event: after the unknown-override warnings, in the
+/// settings' registration order, before the first handler's record.
+/// `-D output=x` names no setting Sphinx knows (`S/t19b8b/specs/pos2/`,
+/// `out/pos2_*.out`).
+#[test]
+fn a_whole_dict_override_warns_where_sphinx_does() {
+    let conf = "project = 'Fixture'\nsource_encoding = 'latin-1'\nhtml_logo = 'missing.png'\n\
+                maximum_signature_line_length = 'x'\nprimary_domain = 'nope'\n";
+    let src = temp_source(
+        "t19b8b-d-whole-dict-order",
+        &[
+            ("conf.py", conf),
+            ("index.rst", "Title\n=====\n\n.. nosuch::\n"),
+        ],
+    );
+    let (result, written, _) = sphinx_build_warnings(
+        "t19b8b-d-whole-dict-order",
+        &src,
+        &[
+            "-D",
+            "html_context=x",
+            "-D",
+            "nonexistent=1",
+            "-D",
+            "numfig_format=x",
+            "-D",
+            "smartquotes_excludes=y",
+            "-D",
+            "html_theme_options=z",
+        ],
+    );
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    let refused = |name: &str| {
+        format!(
+            "WARNING: cannot override dictionary config setting '{name}', ignoring \
+             (use '{name}.key=value' to set individual elements)\n"
+        )
+    };
+    assert_eq!(
+        srcdir_spelled(written.as_bytes(), &src),
+        format!(
+            "WARNING: unknown config value 'nonexistent' in override, ignoring\n{}{}{}{}\
+             WARNING: Support for source encodings other than UTF-8 is deprecated and will be \
+             removed in Sphinx 10. Please comment at \
+             https://github.com/sphinx-doc/sphinx/issues/13665 if this causes a problem.\n\
+             WARNING: logo file 'missing.png' does not exist\n\
+             WARNING: The config value `maximum_signature_line_length' has type `str'; expected \
+             `NoneType' or `int'.\n\
+             WARNING: primary_domain 'nope' not found, ignored.\n\
+             <SRCDIR>/index.rst:4: ERROR: Unknown directive type \"nosuch\".\n\n\
+             .. nosuch:: [docutils]\n",
+            refused("numfig_format"),
+            refused("smartquotes_excludes"),
+            refused("html_theme_options"),
+            refused("html_context"),
+        )
+    );
+
+    let plain = [
+        ("conf.py", "project = 'Fixture'\n"),
+        ("index.rst", "Title\n=====\n"),
+    ];
+    for (test, define, expected) in [
+        (
+            "t19b8b-d-whole-theme-options",
+            "html_theme_options=x",
+            refused("html_theme_options"),
+        ),
+        (
+            "t19b8b-d-whole-output",
+            "output=x",
+            "WARNING: unknown config value 'output' in override, ignoring\n".to_string(),
+        ),
+    ] {
+        let src = temp_source(test, &plain);
+        let (result, written, _) = sphinx_build_warnings(test, &src, &["-D", define]);
+        assert!(result.status.success(), "{test}: {}", stderr_of(&result));
+        assert_eq!(written, expected, "{test}");
+        assert_eq!(stderr_of(&result), expected, "{test}");
+    }
+}
+
+/// `convert_overrides` gives a list setting `value.split(',')`
+/// (`SP/sphinx/config.py:383-384`): an item keeps the space after a comma,
+/// so `-D exclude_patterns=_build, drafts.rst` excludes `' drafts.rst'`,
+/// which names no file, and `-D include_patterns=` is `['']`, which the
+/// root-document check names. Sphinx 9.1.0's streams
+/// (`S/t19b8b/specs/list/`, `out/list_*.out`).
+#[test]
+fn a_list_override_keeps_every_item_of_the_split() {
+    let conf = ("conf.py", "project = 'Fixture'\n");
+    let index = ("index.rst", "Title\n=====\n");
+    let src = temp_source(
+        "t19b8b-d-list-space",
+        &[conf, index, ("drafts.rst", "Drafts\n======\n")],
+    );
+    let (result, written, _) = sphinx_build_warnings(
+        "t19b8b-d-list-space",
+        &src,
+        &["-D", "exclude_patterns=_build, drafts.rst"],
+    );
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(
+        srcdir_spelled(written.as_bytes(), &src),
+        "<SRCDIR>/drafts.rst: WARNING: document isn't included in any toctree [toc.not_included]\n"
+    );
+
+    let src = temp_source(
+        "t19b8b-d-list-suppress-space",
+        &[
+            conf,
+            ("index.rst", "Title\n=====\n\n.. toctree::\n\n   missing\n"),
+        ],
+    );
+    let (result, written, _) = sphinx_build_warnings(
+        "t19b8b-d-list-suppress-space",
+        &src,
+        &["-D", "suppress_warnings=ref.ref, toc.not_readable"],
+    );
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(
+        srcdir_spelled(written.as_bytes(), &src),
+        "<SRCDIR>/index.rst:4: WARNING: toctree contains reference to nonexisting document \
+         'missing' [toc.not_readable]\n"
+    );
+
+    assert_eq!(
+        crash_stream(
+            "t19b8b-d-list-empty",
+            &[conf, index],
+            &[],
+            &["-D", "include_patterns="]
+        ),
+        root_document_error(
+            "(<SRCDIR>/index.rst) because it is not included in the custom include_patterns = \
+             ['']. Ensure that a pattern in include_patterns matches the master document."
+        )
+    );
+}
+
+/// Sphinx 9.1.0's `SphinxSmartQuotes.is_available` crashes on a
+/// `smartquotes_excludes` it cannot read, as it reads the first document,
+/// after the records Sphinx prints first (decision 13, both CLI modes):
+/// `.get` raises `AttributeError` on a value that is no dict before any of
+/// its tests, smart quotes on or off, and `check_confval_types` has warned
+/// about its type; `in` raises `TypeError` on a key's value that is no
+/// container where a test reaches it, and nowhere else. Probed
+/// (`S/t19b8b/specs/sq/`, `out/sq_*.out`).
+#[test]
+fn a_smartquotes_excludes_sphinx_cannot_read_exits_two() {
+    let index = (
+        "index.rst",
+        "Title\n=====\n\n\"Quoted\" -- text.\n\n.. nosuch::\n\nAfter |undefined|.\n",
+    );
+    let other = ("other.rst", "Other\n=====\n\n.. nosuch2::\n");
+    let records = "<SRCDIR>/index.rst:6: ERROR: Unknown directive type \"nosuch\".\n\n\
+                   .. nosuch:: [docutils]\n\
+                   <SRCDIR>/index.rst:8: ERROR: Undefined substitution referenced: \
+                   \"undefined\". [docutils]\n";
+    let logo = "WARNING: logo file 'missing.png' does not exist\n";
+    let conf =
+        |value: &str, smartquotes: bool| {
+            format!(
+            "project = 'Fixture'\nhtml_logo = 'missing.png'\nsmartquotes_excludes = {value}\n{}",
+            if smartquotes { "" } else { "smartquotes = False\n" }
+        )
+        };
+    let mut rows = Vec::new();
+    for (value, type_name) in [
+        ("['html']", "list"),
+        ("('html',)", "tuple"),
+        ("'x'", "str"),
+        ("None", "NoneType"),
+        ("1", "int"),
+    ] {
+        for smartquotes in [true, false] {
+            rows.push((
+                conf(value, smartquotes),
+                format!(
+                    "{logo}WARNING: The config value `smartquotes_excludes' has type \
+                     `{type_name}'; expected `dict'.\n{records}{}",
+                    crash_report(
+                        None,
+                        &format!("AttributeError: '{type_name}' object has no attribute 'get'"),
+                        Some("<SRCDIR>/index.rst")
+                    )
+                ),
+            ));
+        }
+    }
+    for (value, type_name) in [
+        ("{'builders': None}", "NoneType"),
+        ("{'builders': True}", "bool"),
+        ("{'languages': 3}", "int"),
+        ("{'languages': 1.5}", "float"),
+    ] {
+        rows.push((
+            conf(value, true),
+            format!(
+                "{logo}{records}{}",
+                crash_report(
+                    None,
+                    &format!("TypeError: argument of type '{type_name}' is not iterable"),
+                    Some("<SRCDIR>/index.rst")
+                )
+            ),
+        ));
+    }
+    for (number, (conf, expected)) in rows.iter().enumerate() {
+        let test = format!("t19b8b-sq-crash-{number}");
+        let files = [("conf.py", conf.as_str()), index, other];
+        assert_eq!(&crash_stream(&test, &files, &[], &[]), expected, "{conf}");
+        assert_eq!(
+            &native_crash_stream(&format!("{test}-native"), &files, &[]),
+            expected,
+            "{conf} native"
+        );
+    }
+
+    // Where no test reaches the value, Sphinx builds.
+    let built = format!(
+        "{logo}{records}<SRCDIR>/other.rst:4: ERROR: Unknown directive type \"nosuch2\".\n\n\
+         .. nosuch2:: [docutils]\n\
+         <SRCDIR>/other.rst: WARNING: document isn't included in any toctree [toc.not_included]\n"
+    );
+    for (number, conf) in [
+        conf("{'builders': None}", false),
+        conf("{'languages': 3}", false),
+        conf("{'builders': ['html'], 'languages': 3}", true),
+        conf("{'builders': 'dirhtml', 'languages': 3}", true),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let test = format!("t19b8b-sq-built-{number}");
+        let src = temp_source(&test, &[("conf.py", conf.as_str()), index, other]);
+        let (result, written, _) = sphinx_build_warnings(&test, &src, &[]);
+        assert!(result.status.success(), "{conf}: {}", stderr_of(&result));
+        assert_eq!(srcdir_spelled(written.as_bytes(), &src), built, "{conf}");
+        // The native subcommand builds them too, with the same stream.
+        let log = out_dir(&format!("{test}-native")).with_extension("w");
+        let _ = std::fs::remove_file(&log);
+        let native = build(
+            &src,
+            &out_dir(&format!("{test}-native")),
+            &["-w", log.to_str().unwrap()],
+        );
+        assert_eq!(
+            native.status.code(),
+            Some(0),
+            "{conf}: {}",
+            stderr_of(&native)
+        );
+        assert_eq!(
+            srcdir_spelled(&std::fs::read(&log).unwrap(), &src),
+            built,
+            "{conf} native"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// rst_prolog and rst_epilog (wave 5a T17b)
+// ---------------------------------------------------------------------------
+
+/// An `rst_prolog` this crate's `conf.py` reader cannot evaluate — here an
+/// f-string, which Python formats and this reader, which runs no Python,
+/// cannot — is a fatal configuration error naming the key, never dropped:
+/// the prolog is read before every document, so a build without it would
+/// read every document differently from Sphinx. The report is the one a
+/// configuration that fails to load gets, on stderr and in the `-w`
+/// file, exit 2; it names the `-D` override that builds all the same
+/// ([`a_d_override_rescues_an_unevaluable_rst_epilog`]).
+#[test]
+fn unevaluable_rst_prolog_is_a_configuration_error() {
+    let src = temp_source(
+        "t17b-unevaluable-prolog",
+        &[
+            (
+                "conf.py",
+                "project = 'P'\nversion = '1.0'\n\
+                 rst_prolog = f\"\"\"\n.. |version| replace:: {version}\n\"\"\"\n",
+            ),
+            ("index.rst", "Title\n=====\n\nVersion |version|.\n"),
+        ],
+    );
+    let (result, written) = warning_stream(&src, &out_dir("t17b-unevaluable-prolog"), &[]);
+    assert_eq!(
+        result.status.code(),
+        Some(2),
+        "stderr: {}",
+        stderr_of(&result)
+    );
+    assert_eq!(
+        written,
+        "\nConfiguration error!\n\n    sphinx.errors.ConfigError: cannot evaluate rst_prolog \
+         (conf.py, line 3: unsupported expression): sphinx-ultra reads conf.py without \
+         running it, so rst_prolog and rst_epilog must be string literals; set it with \
+         -D rst_prolog=... to build without editing conf.py\n"
+    );
+    assert_eq!(String::from_utf8(result.stderr).unwrap(), written);
+}
+
+/// A UTF-8 byte order mark opens conf.py: Python's tokenizer drops it, so
+/// the first statement binds `rst_prolog` or `source_suffix` and Sphinx
+/// 9.1.0 builds both projects with an empty stream (scratch
+/// tfinal/fix1/item3/bom_prolog.out, bom_suffix.out).
+#[test]
+fn a_byte_order_mark_opening_conf_py_is_dropped() {
+    let rows = [
+        (
+            "tfinal-bom-prolog",
+            "\u{feff}rst_prolog = \".. |a| replace:: A\\n\"\n",
+            ("index.rst", "T\n=\n\n|a| text\n"),
+        ),
+        (
+            "tfinal-bom-suffix",
+            "\u{feff}source_suffix = \".txt\"\n",
+            ("index.txt", "T\n=\n\ntext\n"),
+        ),
+    ];
+    for (test, conf, document) in rows {
+        let src = temp_source(test, &[("conf.py", conf), document]);
+        let (result, written) = warning_stream(&src, &out_dir(test), &[]);
+        assert_eq!(
+            result.status.code(),
+            Some(0),
+            "{test}: {}",
+            stderr_of(&result)
+        );
+        assert_eq!(written, "", "{test}");
+        assert_eq!(stderr_of(&result), "", "{test}");
+    }
+}
+
+/// An item named `source_suffix` of a plain dict literal (`html_context`)
+/// is neither Sphinx's configuration nor the module's namespace: Sphinx
+/// 9.1.0 builds with exit 0 and an empty stream, and so does sphinx-ultra,
+/// which drops the statement with its notice outside the stream (scratch
+/// tfinal/fix1/item5/ctx_item_suffix.out).
+#[test]
+fn an_item_of_a_plain_dict_named_like_a_key_builds() {
+    let test = "tfinal-ctx-item-suffix";
+    let src = temp_source(
+        test,
+        &[
+            (
+                "conf.py",
+                "source_suffix = \".rst\"\nhtml_context = {\"display_github\": True}\n\
+                 html_context[\"source_suffix\"] = source_suffix\n",
+            ),
+            ("index.rst", "T\n=\n\ntext\n"),
+        ],
+    );
+    let (result, written) = warning_stream(&src, &out_dir(test), &[]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert_eq!(written, "");
+}
+
+/// The native subcommand takes no `-D`, so its configuration error for an
+/// `rst_epilog` the reader cannot evaluate names the sphinx-build form of
+/// the command, which takes it; the exit status stays 1, and the form it
+/// names builds. Sphinx 9.1.0 builds the project with exit 0 (it runs
+/// conf.py); sphinx-ultra's native message is its own (scratch
+/// tfinal/fix1/item2/native_unevaluable_epilog.out).
+#[test]
+fn the_native_configuration_error_names_the_form_that_takes_d() {
+    let test = "tfinal-native-d-hint";
+    let src = temp_source(
+        test,
+        &[
+            (
+                "conf.py",
+                "import os\nversion = os.environ.get(\"V\", \"1.0\")\n\
+                 rst_epilog = \".. |v| replace:: \" + version\n",
+            ),
+            ("index.rst", "Title\n=====\n\nText |v|.\n"),
+        ],
+    );
+    let result = build(&src, &out_dir(test), &[]);
+    assert_eq!(result.status.code(), Some(1), "{}", stderr_of(&result));
+    let message = "Error: cannot evaluate rst_epilog (conf.py, line 3: trailing expression): \
+                   sphinx-ultra reads conf.py without running it, so rst_prolog and rst_epilog \
+                   must be string literals; run `sphinx-ultra SOURCEDIR OUTPUTDIR -D \
+                   rst_epilog=...` (`sphinx-ultra build` takes no -D) to build without editing \
+                   conf.py";
+    let stderr = stderr_of(&result);
+    assert!(
+        stderr.lines().any(|line| line == message),
+        "stderr: {stderr}"
+    );
+    // The form the message names.
+    let (rescued, written) = warning_stream(
+        &src,
+        &out_dir(&format!("{test}-rescued")),
+        &["-D", "rst_epilog=.. |v| replace:: 2.0"],
+    );
+    assert_eq!(rescued.status.code(), Some(0), "{}", stderr_of(&rescued));
+    assert_eq!(written, "");
+}
+
+/// Sphinx never reads a value a `-D` override replaces, so a `-D` for an
+/// `rst_epilog` this crate could not evaluate builds as Sphinx 9.1.0 does
+/// with the same override: the epilog's record and the document's, exit
+/// 0 (scratch `t17b-fix1/specs/d_rescue.json`). Without it, or with an
+/// override of `rst_prolog` only, the configuration error names
+/// `rst_epilog`.
+#[test]
+fn a_d_override_rescues_an_unevaluable_rst_epilog() {
+    let src = temp_source(
+        "t17b-d-rescue",
+        &[
+            (
+                "conf.py",
+                "project = 'P'\nversion = '1.0'\n\
+                 rst_epilog = f\"\"\"\n.. |a| replace:: {version}\n\"\"\"\n",
+            ),
+            ("index.rst", "Index\n=====\n\nUses |a| and |b|.\n"),
+        ],
+    );
+    let out = out_dir("t17b-d-rescue");
+    let epilog = "rst_epilog=.. |a| replace:: A\n\n*unclosed epilog emphasis\n";
+    let (result, written) = warning_stream(&src, &out, &["-D", epilog]);
+    assert!(result.status.success(), "stderr: {}", stderr_of(&result));
+    assert_eq!(
+        written,
+        "\
+<rst_epilogue>:3: WARNING: Inline emphasis start-string without end-string. [docutils]
+<SRCDIR>/index.rst:4: ERROR: Undefined substitution referenced: \"b\". [docutils]
+"
+    );
+
+    let error = "\nConfiguration error!\n\n    sphinx.errors.ConfigError: cannot evaluate \
+                 rst_epilog (conf.py, line 3: unsupported expression): sphinx-ultra reads \
+                 conf.py without running it, so rst_prolog and rst_epilog must be string \
+                 literals; set it with -D rst_epilog=... to build without editing conf.py\n";
+    for extra in [&[][..], &["-D", "rst_prolog=.. |b| replace:: B"][..]] {
+        let (result, written) = warning_stream(&src, &out, extra);
+        assert_eq!(result.status.code(), Some(2), "{extra:?}");
+        assert_eq!(written, error, "{extra:?}");
+    }
+}
+
+/// An assignment to an attribute of Sphinx's configuration goes through
+/// `Config.__setattr__` into the instance's `__dict__`, which Python reads
+/// before `Config.__getattr__` ever takes a `-D` override: Sphinx 9.1.0
+/// reads `app.config.rst_prolog = ...` in `setup(app)` over `-D
+/// rst_prolog=...`, and `config.rst_epilog += ...` in a `config-inited`
+/// handler extends the override as it extends `conf.py`'s value, exit 0
+/// with and without the override (scratch `t17b-fix2/specs/attr_setup*`,
+/// `attr_inited_lit*`). So it does when the statement binds the name as
+/// well, in a chained assignment or a one-line `for` body
+/// (`t17b-fix3/specs/chain_local_attr*`, `chain_global_attr*`,
+/// `for_body_attr*`), and for an item of the configuration, which
+/// `Config.__setitem__` sets as an attribute, and a `setattr` call
+/// (`item_setup*`, `setattr_setup*`); a `del` of the attribute in
+/// `setup(app)` crashes Sphinx, which
+/// [`a_config_value_deleted_in_setup_exits_two`] pins. This crate
+/// evaluates none of them, so each is the configuration error with the
+/// override as without it,
+/// naming the line of the binding no override replaces, and the error
+/// offers no `-D`. A function's `global` binding of the module's name, or
+/// an item of `globals()`, is not such a binding: `Config.__getattr__`
+/// takes the override before the namespace that binding changes, and the
+/// override builds as Sphinx does (`t17b-fix2/specs/global_setup_D.json`,
+/// `t17b-fix3/specs/globals_setup_D.json`). An item of `vars()` in a
+/// function binds nothing, and the build reads no prolog, as Sphinx's
+/// (`vars_setup.json`).
+#[test]
+fn an_attribute_binding_is_fatal_even_with_a_d_override() {
+    let index = ("index.rst", "T\n=\n\nText |a| |b|.\n");
+    let attribute = "an assignment to an attribute of that name";
+    let cases = [
+        (
+            "t17b-attr-setup",
+            "extensions = []\ndef setup(app):\n    \
+             app.config.rst_prolog = '.. |a| replace:: A\\n'\n",
+            "rst_prolog",
+            3,
+            attribute,
+        ),
+        (
+            "t17b-attr-inited",
+            "extensions = []\nrst_epilog = '.. |c| replace:: C\\n'\n\
+             def f(app, config):\n    config.rst_epilog += '.. |a| replace:: A\\n'\n\
+             def setup(app):\n    app.connect('config-inited', f)\n",
+            "rst_epilog",
+            4,
+            attribute,
+        ),
+        // After a binding of the key an override replaces, which neither
+        // hides the attribute's nor is reported before it
+        // (`mixed_top_attr*.json`: Sphinx reads the attribute's, exit 0).
+        (
+            "t17b-attr-after-top",
+            "extensions = []\nx = 'C'\nrst_prolog = f'.. |c| replace:: {x}\\n'\n\
+             def setup(app):\n    app.config.rst_prolog = '.. |a| replace:: A\\n'\n",
+            "rst_prolog",
+            5,
+            attribute,
+        ),
+        (
+            "t17b-chain-local-attr",
+            "extensions = []\ndef setup(app):\n    \
+             rst_prolog = app.config.rst_prolog = '.. |a| replace:: A\\n'\n",
+            "rst_prolog",
+            3,
+            attribute,
+        ),
+        // The `global` binding on the same line is one an override
+        // replaces; the attribute's is reported.
+        (
+            "t17b-chain-global-attr",
+            "extensions = []\ndef setup(app):\n    global rst_prolog\n    \
+             rst_prolog = app.config.rst_prolog = '.. |a| replace:: A\\n'\n",
+            "rst_prolog",
+            4,
+            attribute,
+        ),
+        (
+            "t17b-for-body-attr",
+            "extensions = []\ndef setup(app):\n    \
+             for rst_prolog in ['.. |a| replace:: A\\n']: app.config.rst_prolog = rst_prolog\n",
+            "rst_prolog",
+            3,
+            attribute,
+        ),
+        (
+            "t17b-item-setup",
+            "extensions = []\ndef setup(app):\n    \
+             app.config['rst_prolog'] = '.. |a| replace:: A\\n'\n",
+            "rst_prolog",
+            3,
+            "an assignment to an item of that name",
+        ),
+        (
+            "t17b-setattr-setup",
+            "extensions = []\ndef setup(app):\n    \
+             setattr(app.config, 'rst_prolog', '.. |a| replace:: A\\n')\n",
+            "rst_prolog",
+            3,
+            "a setattr call with that name",
+        ),
+    ];
+    for (name, conf, key, line, reason) in cases {
+        let src = temp_source(name, &[("conf.py", conf), index]);
+        let out = out_dir(name);
+        let error = format!(
+            "\nConfiguration error!\n\n    sphinx.errors.ConfigError: cannot evaluate {key} \
+             (conf.py, line {line}: {reason}): sphinx-ultra reads conf.py without running it, \
+             so rst_prolog and rst_epilog must be string literals; conf.py changes an attribute \
+             or item of that name, which a -D {key}=... override does not replace, so edit \
+             conf.py\n"
+        );
+        let override_ = format!("{key}=.. |b| replace:: B\n");
+        for extra in [&["-D", override_.as_str()][..], &[][..]] {
+            let (result, written) = warning_stream(&src, &out, extra);
+            assert_eq!(
+                result.status.code(),
+                Some(2),
+                "{name} {extra:?}: {}",
+                stderr_of(&result)
+            );
+            assert_eq!(written, error, "{name} {extra:?}");
+            // After the reader's notices of the statements it dropped.
+            assert!(
+                srcdir_spelled(&result.stderr, &src).ends_with(&error),
+                "{name} {extra:?}: {}",
+                stderr_of(&result)
+            );
+        }
+    }
+
+    let undefined = |name: &str| {
+        format!("<SRCDIR>/index.rst:4: ERROR: Undefined substitution referenced: \"{name}\". [docutils]\n")
+    };
+    let override_ = ["-D", "rst_prolog=.. |b| replace:: B\n"];
+    let boundaries = [
+        (
+            "t17b-global-setup",
+            "extensions = []\ndef setup(app):\n    global rst_prolog\n    \
+             rst_prolog = '.. |a| replace:: A\\n'\n",
+            &override_[..],
+            undefined("a"),
+        ),
+        (
+            "t17b-globals-setup",
+            "extensions = []\ndef setup(app):\n    \
+             globals()['rst_prolog'] = '.. |a| replace:: A\\n'\n",
+            &override_[..],
+            undefined("a"),
+        ),
+        (
+            "t17b-vars-setup",
+            "extensions = []\ndef setup(app):\n    \
+             vars()['rst_prolog'] = '.. |a| replace:: A\\n'\n",
+            &[][..],
+            undefined("a") + &undefined("b"),
+        ),
+    ];
+    for (name, conf, extra, expected) in boundaries {
+        let src = temp_source(name, &[("conf.py", conf), index]);
+        let (result, written) = warning_stream(&src, &out_dir(name), extra);
+        assert!(result.status.success(), "{name}: {}", stderr_of(&result));
+        assert_eq!(written, expected, "{name}");
+    }
+}
+
+/// A statement that binds `rst_epilog` and another name is the
+/// configuration error for the key, and the reader drops what else it
+/// binds, as it drops any statement it cannot read: with a `-D` override
+/// that lifts the error, the build reads the override as Sphinx 9.1.0
+/// does, and the dropped `html_title` still gets its notice, as the next
+/// line's `html_short_title` does (scratch `t17b-fix3/specs/chain_title*`).
+/// Without the override, the notice comes before the error.
+#[test]
+fn a_statement_binding_rst_epilog_and_another_name_notices_the_other() {
+    let src = temp_source(
+        "t17b-chain-title",
+        &[
+            (
+                "conf.py",
+                "project = 'P'\nhtml_title = rst_epilog = f'{project} docs'\n\
+                 html_short_title = f'{project}'\n",
+            ),
+            ("index.rst", "T\n=\n\nText |a| |b|.\n"),
+        ],
+    );
+    let out = out_dir("t17b-chain-title");
+    // The reader's notices name `conf.py` by the path the build was given.
+    let notice = "conf.py:2: unsupported statement dropped: \
+                  html_title = rst_epilog = f'{project} docs'\n";
+    let short_title = "conf.py:3: unsupported value for 'html_short_title' dropped \
+                       (unsupported expression): f'{project}'\n";
+
+    let (result, written) = warning_stream(&src, &out, &["-D", "rst_epilog=.. |b| replace:: B\n"]);
+    assert!(result.status.success(), "stderr: {}", stderr_of(&result));
+    assert_eq!(
+        written,
+        "<SRCDIR>/index.rst:4: ERROR: Undefined substitution referenced: \"a\". [docutils]\n"
+    );
+    let stderr = stderr_of(&result);
+    let at = |text: &str| {
+        stderr
+            .find(text)
+            .unwrap_or_else(|| panic!("{text}: {stderr}"))
+    };
+    assert!(at(notice) < at(short_title), "{stderr}");
+
+    let (result, written) = warning_stream(&src, &out, &[]);
+    assert_eq!(
+        result.status.code(),
+        Some(2),
+        "stderr: {}",
+        stderr_of(&result)
+    );
+    let error = "\nConfiguration error!\n\n    sphinx.errors.ConfigError: cannot evaluate \
+                 rst_epilog (conf.py, line 2: an assignment it cannot evaluate): sphinx-ultra \
+                 reads conf.py without running it, so rst_prolog and rst_epilog must be string \
+                 literals; set it with -D rst_epilog=... to build without editing conf.py\n";
+    assert_eq!(written, error);
+    let stderr = stderr_of(&result);
+    assert!(
+        stderr.contains(notice) && stderr.ends_with(error),
+        "{stderr}"
+    );
+}
+
+/// A backslash that ends a line of a string literal removes the line
+/// break, as Python reads it: the epilog opens with its substitution
+/// definition, and Sphinx 9.1.0 prints nothing (scratch `t17b/esc`).
+#[test]
+fn an_escaped_line_break_in_rst_epilog_is_removed() {
+    let src = temp_source(
+        "t17b-esc",
+        &[
+            (
+                "conf.py",
+                "project = 'P'\nrst_epilog = \"\"\"\\\n.. |a| replace:: A\n\"\"\"\n",
+            ),
+            ("index.rst", "T\n=\n\nText |a|.\n"),
+        ],
+    );
+    let (result, written) = warning_stream(&src, &out_dir("t17b-esc"), &[]);
+    assert!(result.status.success(), "stderr: {}", stderr_of(&result));
+    assert_eq!(written, "");
+}
+
+/// A true `rst_prolog` or `rst_epilog` that is no `str` crashes Sphinx
+/// 9.1.0 (decision 13): `check_confval_types` warns about its type, and
+/// the reader raises `AttributeError` on its `splitlines` as it decorates
+/// the first document it reads (`a`, of `a`, `b` and `index`), before any
+/// of its records: exit 2, nothing on stdout under `-q`, and the same
+/// stream on stderr and in the `-w` file (scratch
+/// `t17b-fix1/specs/crash_*.json`, `stdout/so.out`; Sphinx `-j 1`).
+#[test]
+fn a_true_mistyped_prolog_or_epilog_crashes_the_first_read() {
+    let documents = [
+        (
+            "index.rst",
+            "Index\n=====\n\n.. toctree::\n\n   a\n   b\n\nText :nope:`x`.\n",
+        ),
+        ("a.rst", "A\n=\n\nText :nope:`y`.\n"),
+        ("b.rst", "B\n=\n\nText.\n"),
+    ];
+    for (test, conf, key, type_name) in [
+        ("t17b-crash-int", "rst_prolog = 1\n", "rst_prolog", "int"),
+        (
+            "t17b-crash-bool",
+            "rst_prolog = True\n",
+            "rst_prolog",
+            "bool",
+        ),
+        (
+            "t17b-crash-list",
+            "rst_epilog = ['x']\n",
+            "rst_epilog",
+            "list",
+        ),
+        (
+            "t17b-crash-dict",
+            "rst_epilog = {'a': 1}\n",
+            "rst_epilog",
+            "dict",
+        ),
+    ] {
+        let conf = format!("project = 'P'\n{conf}");
+        let mut files = vec![("conf.py", conf.as_str())];
+        files.extend(documents);
+        let src = temp_source(test, &files);
+        let out = out_dir(test);
+        let log = out.with_extension("w");
+        let result = bin()
+            .arg(&src)
+            .arg(&out)
+            .args(["-q", "-w"])
+            .arg(&log)
+            .output()
+            .expect("binary should run");
+        assert_eq!(
+            result.status.code(),
+            Some(2),
+            "{test}: {}",
+            stderr_of(&result)
+        );
+        assert_eq!(result.stdout, b"", "{test}");
+        let written = srcdir_spelled(&std::fs::read(&log).unwrap(), &src);
+        assert_eq!(srcdir_spelled(&result.stderr, &src), written, "{test}");
+        assert_eq!(
+            written,
+            format!(
+                "WARNING: The config value `{key}' has type `{type_name}'; expected `str'.\n{}",
+                crash_report(
+                    None,
+                    &format!("AttributeError: '{type_name}' object has no attribute 'splitlines'"),
+                    Some("<SRCDIR>/a.rst")
+                )
+            ),
+            "{test}"
+        );
+    }
+
+    // The records Sphinx logs before it, the configuration's and the
+    // first document's default role's, print first (scratch
+    // `t17b-fix1/specs/crash_default_role3.json`).
+    let conf = "project = 'P'\nhtml_logo = 'missing.png'\ndefault_role = 'nope'\nrst_prolog = 1\n";
+    let mut files = vec![("conf.py", conf)];
+    files.extend(documents);
+    assert_eq!(
+        crash_stream("t17b-crash-after-records", &files, &[], &[]),
+        format!(
+            "WARNING: logo file 'missing.png' does not exist\n\
+             WARNING: The config value `rst_prolog' has type `int'; expected `str'.\n\
+             <SRCDIR>/a.rst: WARNING: default role nope not found\n{}",
+            crash_report(
+                None,
+                "AttributeError: 'int' object has no attribute 'splitlines'",
+                Some("<SRCDIR>/a.rst")
+            )
+        )
+    );
+}
+
+/// A hyperlink target's location is docutils' `abs_line_number()`, its
+/// line in the decorated input, so `rst_prolog`'s lines and the blank line
+/// after them move it down: Sphinx 9.1.0 (`-q -w`, `-j 1`, scratch
+/// `t17b/specs/a1_e2e.json`) prints the target on `index.rst` line 4 at
+/// line 6, and the duplicate label on `z.rst` line 6 at line 8 (wave 5a
+/// final review A1).
+#[test]
+fn explicit_target_lines_count_the_prolog() {
+    let src = temp_source(
+        "t17b-target-lines",
+        &[
+            (
+                "conf.py",
+                "project = 'P'\nrst_prolog = '.. |p| replace:: P\\n'\n",
+            ),
+            (
+                "index.rst",
+                "Title\n=====\n\n.. _x: y_\n\n.. toctree::\n\n   a\n   z\n",
+            ),
+            ("a.rst", ".. _dup:\n\nA\n=\n\nText.\n"),
+            ("z.rst", "Z\n=\n\nText.\n\n.. _dup:\n"),
+        ],
+    );
+    let (result, written) = warning_stream(&src, &out_dir("t17b-target-lines"), &[]);
+    assert!(result.status.success(), "stderr: {}", stderr_of(&result));
+    assert_eq!(
+        written,
+        "\
+<SRCDIR>/index.rst:6: ERROR: Indirect hyperlink target \"x\" (id=\"x\") refers to target \"y\", which does not exist. [docutils]
+<SRCDIR>/z.rst:8: WARNING: duplicate label dup, other instance in <SRCDIR>/a.rst
+"
+    );
+}
+
+/// Sphinx reads the first document of each read before any other has
+/// registered a role, so only that document's leading field-marker lines,
+/// which come before `rst_prolog`, miss the prolog's role: `a` on a cold
+/// build, and `b`, the one document a warm build re-reads, once `b` is
+/// touched (Sphinx 9.1.0, `-q`, cold then warm, scratch `t17b/incr`).
+#[test]
+fn the_first_document_read_misses_the_prolog_roles_in_its_field_lines() {
+    let src = temp_source(
+        "t17b-first-read",
+        &[
+            (
+                "conf.py",
+                "project = 'P'\nrst_prolog = '.. role:: red\\n'\n",
+            ),
+            ("index.rst", "Index\n=====\n\n.. toctree::\n\n   a\n   b\n"),
+            ("a.rst", ":author: :red:`me`\n\nA\n=\n\nText.\n"),
+            ("b.rst", ":author: :red:`me`\n\nB\n=\n\nText.\n"),
+        ],
+    );
+    let records = |doc: &str| {
+        format!(
+            "<SRCDIR>/{doc}.rst:1: ERROR: Unknown interpreted text role \"red\". [docutils]\n\
+             <SRCDIR>/{doc}.rst:1: WARNING: Bibliographic field \"author\"\n\
+             must contain a single <paragraph>, not a <paragraph>. [docutils]\n"
+        )
+    };
+    let out = out_dir("t17b-first-read");
+    let (result, written) = warning_stream(&src, &out, &[]);
+    assert!(result.status.success(), "stderr: {}", stderr_of(&result));
+    assert_eq!(written, records("a"), "cold");
+    touch(&src.join("b.rst"));
+    let (result, written) = warning_stream(&src, &out, &[]);
+    assert!(result.status.success(), "stderr: {}", stderr_of(&result));
+    assert_eq!(written, records("b"), "warm, b touched");
+}
+
+// ---------------------------------------------------------------------------
+// The conf.py reader's scopes and annotations (wave 5a T19b1)
+// ---------------------------------------------------------------------------
+
+/// A native `build` of `src`, canonicalized, into `out` with a `-w` file:
+/// the run, and the file's text with the source directory spelled
+/// `<SRCDIR>/`.
+fn native_warning_stream(src: &Path, out: &Path) -> (Output, String) {
+    let src = sphinx_ultra::utils::canonicalize_simplified(src).unwrap();
+    let log = out.with_extension("w");
+    let _ = std::fs::remove_file(&log);
+    let result = build(&src, out, &["-w", log.to_str().unwrap()]);
+    let written = std::fs::read(&log).unwrap();
+    (result, srcdir_spelled(&written, &src))
+}
+
+/// A statement in a `def` or a `class` body binds a local variable or a
+/// class attribute, not the module's name, for every key: Sphinx 9.1.0
+/// reads no `html_logo` that only `setup(app)` or a class body assigns,
+/// and keeps the module's value, and the `source_suffix` that makes
+/// `other.txt` a document, over a later local one, so it prints no record
+/// about them (scratch `t17b-rr1/specs/generic_local.json`;
+/// `t19b1/specs/generic_class.json`, `generic_local_after_top.json`,
+/// `generic_local_dict.json`). A name the innermost `def` or `class`
+/// declares `global` is the module's, and Sphinx warns about the missing
+/// logo (`generic_global.json`, `generic_class_global.json`). The native
+/// subcommand reads conf.py the same way.
+#[test]
+fn a_def_or_class_body_binds_a_conf_value_only_where_it_declares_it_global() {
+    let logo = "WARNING: logo file 'missing.png' does not exist\n";
+    let index = ("index.rst", "T\n=\n\nText.\n");
+    let cases = [
+        (
+            "t19b1-generic-local",
+            "extensions = []\ndef setup(app):\n    html_logo = 'missing.png'\n",
+            "",
+        ),
+        (
+            "t19b1-generic-class",
+            "extensions = []\nclass C:\n    html_logo = 'missing.png'\n",
+            "",
+        ),
+        (
+            "t19b1-generic-local-after-top",
+            "extensions = []\nhtml_logo = 'missing.png'\ndef setup(app):\n    \
+             html_logo = 'other.png'\n",
+            logo,
+        ),
+        (
+            "t19b1-generic-global",
+            "extensions = []\ndef setup(app):\n    global html_logo\n    \
+             html_logo = 'missing.png'\n",
+            logo,
+        ),
+        (
+            "t19b1-generic-class-global",
+            "extensions = []\nclass C:\n    global html_logo\n    html_logo = 'missing.png'\n",
+            logo,
+        ),
+    ];
+    for (name, conf, expected) in cases {
+        let src = temp_source(name, &[("conf.py", conf), index]);
+        let (result, written) = warning_stream(&src, &out_dir(name), &[]);
+        assert!(result.status.success(), "{name}: {}", stderr_of(&result));
+        assert_eq!(written, expected, "{name}");
+        let native = format!("{name}-native");
+        let (result, written) = native_warning_stream(&src, &out_dir(&native));
+        assert!(result.status.success(), "{native}: {}", stderr_of(&result));
+        assert_eq!(written, expected, "{native}");
+    }
+
+    let src = temp_source(
+        "t19b1-generic-local-dict",
+        &[
+            (
+                "conf.py",
+                "extensions = []\n\
+                 source_suffix = {'.txt': 'restructuredtext', '.rst': 'restructuredtext'}\n\
+                 def setup(app):\n    source_suffix = {'.rst': 'restructuredtext'}\n",
+            ),
+            ("index.rst", "T\n=\n\n.. toctree::\n\n   other\n"),
+            ("other.txt", "Other\n=====\n\nText.\n"),
+        ],
+    );
+    let out = out_dir("t19b1-generic-local-dict");
+    let (result, written) = warning_stream(&src, &out, &[]);
+    assert!(result.status.success(), "stderr: {}", stderr_of(&result));
+    assert_eq!(written, "");
+    assert!(out.join("other.html").is_file());
+    let out = out_dir("t19b1-generic-local-dict-native");
+    let (result, written) = native_warning_stream(&src, &out);
+    assert!(result.status.success(), "stderr: {}", stderr_of(&result));
+    assert_eq!(written, "");
+    assert!(out.join("other.html").is_file());
+}
+
+/// An annotated assignment binds its target as a plain one does, for
+/// every key: Sphinx 9.1.0 reads `rst_prolog: str = <literal>`, and reads
+/// a `-D` override of the key over it, and warns about the logo
+/// `html_logo: str = <literal>` names (scratch `t17b-rr3/specs/ann.json`,
+/// `ann_D.json`; `t19b1/specs/generic_ann.json`). Its annotation binds
+/// nothing, so the reader drops nothing and notices nothing: stderr is
+/// the warning stream. The native subcommand reads conf.py the same way.
+#[test]
+fn an_annotated_assignment_binds_as_a_plain_one_does() {
+    let undefined = |name: &str| {
+        format!("<SRCDIR>/index.rst:4: ERROR: Undefined substitution referenced: \"{name}\". [docutils]\n")
+    };
+    let src = temp_source(
+        "t19b1-ann",
+        &[
+            (
+                "conf.py",
+                "extensions = []\nrst_prolog: str = '.. |a| replace:: A\\n'\n",
+            ),
+            ("index.rst", "T\n=\n\nText |a| |b|.\n"),
+        ],
+    );
+    let out = out_dir("t19b1-ann");
+    for (extra, expected) in [
+        (&[][..], undefined("b")),
+        (
+            &["-D", "rst_prolog=.. |b| replace:: B\n"][..],
+            undefined("a"),
+        ),
+    ] {
+        let (result, written) = warning_stream(&src, &out, extra);
+        assert!(result.status.success(), "{extra:?}: {}", stderr_of(&result));
+        assert_eq!(written, expected, "{extra:?}");
+        assert_eq!(srcdir_spelled(&result.stderr, &src), written, "{extra:?}");
+    }
+    let (result, written) = native_warning_stream(&src, &out_dir("t19b1-ann-native"));
+    assert!(result.status.success(), "stderr: {}", stderr_of(&result));
+    assert_eq!(written, undefined("b"));
+
+    let src = temp_source(
+        "t19b1-generic-ann",
+        &[
+            (
+                "conf.py",
+                "extensions = []\nhtml_logo: str = 'missing.png'\n",
+            ),
+            ("index.rst", "T\n=\n\nText.\n"),
+        ],
+    );
+    let logo = "WARNING: logo file 'missing.png' does not exist\n";
+    let (result, written) = warning_stream(&src, &out_dir("t19b1-generic-ann"), &[]);
+    assert!(result.status.success(), "stderr: {}", stderr_of(&result));
+    assert_eq!(written, logo);
+    assert_eq!(srcdir_spelled(&result.stderr, &src), written);
+    let (result, written) = native_warning_stream(&src, &out_dir("t19b1-generic-ann-native"));
+    assert!(result.status.success(), "stderr: {}", stderr_of(&result));
+    assert_eq!(written, logo);
+}
+
+// ---------------------------------------------------------------------------
+// The conf.py reader's logical lines through PEP 701 f-strings (wave 5a T19b1b)
+// ---------------------------------------------------------------------------
+
+/// The statements after a PEP 701 f-string read as Sphinx 9.1.0 reads
+/// them: a `#` in a string a replacement field nests starts no comment
+/// (scratch `t19b1/fix5/specs/fstring_hash_prolog.json`); a field spreads
+/// over lines with a comment on each, one holding the f-string's quote
+/// (`t19b1b/specs/call_lines_semi_prolog.json`,
+/// `t19b1-rereview-r5/specs/r5_field_comment_quote_prolog.json`); and a `;`
+/// before a quote a field nests splits the line as on its own
+/// (`t19b1-rereview-r5/specs/r5_guard_*`). Sphinx defines `|a|` from the
+/// prolog, and warns about the logo the generic spelling names: exit 0
+/// and the same `-w` stream each time.
+///
+/// In the last two cases the prolog is bound in the f-string's own
+/// statement, by an assignment expression after it and by a chained
+/// assignment after a subscript it is the key of, where Sphinx 9.1.0
+/// builds with the prolog, exit 0 and `|b|` undefined
+/// (`t19b1b/fix2/specs/oos_*`; outputs in `t19b1b/fix2/out/probes-*.out`).
+/// The reader finds the binding past the f-string, but evaluates neither
+/// spelling, with the nested quote or without (`t19b1b/fix2/specs/ctl_*`):
+/// the configuration error, exit 2, where the build went on without the
+/// prolog before.
+#[test]
+fn statements_after_a_pep_701_fstring_read_as_sphinx_reads_them() {
+    let undefined = |name: &str| {
+        format!("<SRCDIR>/index.rst:4: ERROR: Undefined substitution referenced: \"{name}\". [docutils]\n")
+    };
+    let read = undefined("b");
+    let logo = format!(
+        "WARNING: logo file 'missing.png' does not exist\n{}{}",
+        undefined("a"),
+        undefined("b")
+    );
+    let cannot = |line: usize, reason: &str| {
+        format!(
+            "\nConfiguration error!\n\n    sphinx.errors.ConfigError: cannot evaluate rst_prolog \
+             (conf.py, line {line}: {reason}): sphinx-ultra reads conf.py without running it, \
+             so rst_prolog and rst_epilog must be string literals; set it with \
+             -D rst_prolog=... to build without editing conf.py\n"
+        )
+    };
+    let walrus = cannot(2, "an assignment expression");
+    let chained = cannot(3, "an assignment it cannot evaluate");
+    let cases = [
+        (
+            "t19b1b-fstring-hash-prolog",
+            "extensions = []\nx = f\"{\"#\"}\"; rst_prolog = '.. |a| replace:: A\\n'\n",
+            0,
+            &read,
+        ),
+        (
+            "t19b1b-call-lines-semi-prolog",
+            "extensions = []\nx = f\"{max(1,  # one \"\n        2,  # two }\n        \
+             3)  # three {\n}\"; rst_prolog = '.. |a| replace:: A\\n'\ny = 'q'\n",
+            0,
+            &read,
+        ),
+        (
+            "t19b1b-field-comment-quote-prolog",
+            "extensions = []\nx = f\"{1 # \"\n}\"; rst_prolog = '.. |a| replace:: A\\n'\n",
+            0,
+            &read,
+        ),
+        (
+            "t19b1b-guard-import-semi-prolog",
+            "extensions = []\nimport os; rst_prolog = '.. |a| replace:: A\\n'; \
+             x = f\"{\"'\"}\"\ny = 1\n",
+            0,
+            &read,
+        ),
+        (
+            "t19b1b-guard-after-semi-prolog",
+            "extensions = []\nrst_prolog = '.. |a| replace:: A\\n'; x = f\"{\"'\"}\"\ny = 1\n",
+            0,
+            &read,
+        ),
+        (
+            "t19b1b-guard-import-semi-generic",
+            "extensions = []\nimport os; html_logo = 'missing.png'; x = f\"{\"'\"}\"\ny = 1\n",
+            0,
+            &logo,
+        ),
+        (
+            "t19b1b-oos-walrus-after-nested-quote-prolog",
+            "extensions = []\nx = [f\"{\"'\"}\",\n     (rst_prolog := '.. |a| replace:: A\\n')]\n",
+            2,
+            &walrus,
+        ),
+        (
+            "t19b1b-oos-subscript-nested-quote-prolog",
+            "extensions = []\nx = {}\nx[f\"{\"'\"}\"] = rst_prolog = '.. |a| replace:: A\\n'\n",
+            2,
+            &chained,
+        ),
+    ];
+    for (name, conf, status, expected) in cases {
+        let src = temp_source(
+            name,
+            &[("conf.py", conf), ("index.rst", "T\n=\n\nText |a| |b|.\n")],
+        );
+        let (result, written) = warning_stream(&src, &out_dir(name), &[]);
+        assert_eq!(
+            result.status.code(),
+            Some(status),
+            "{name}: {}",
+            stderr_of(&result)
+        );
+        assert_eq!(&written, expected, "{name}");
+    }
+}
+
+/// The `multiple files found` record of the T19b6 discovery projects
+/// (`page.rst` and `page.txt` under `source_suffix = ['.rst', '.txt']`), in
+/// this crate's spelling (a sorted list and a plain repr, T17c-38).
+const T19B6_COLLISION: &str = "WARNING: multiple files found for the document \"page\": page.rst, \
+                               page.txt\nUse '<SRCDIR>/page.rst' for the build.\n";
+
+/// The record `sphinx.ext.intersphinx` logs at `builder-inited` for the
+/// T19b6 projects' local `bad.inv`.
+const T19B6_INVENTORY: &str = "WARNING: failed to reach any of the inventories with the following \
+                               issues:\nunknown or unsupported inventory version: \
+                               ValueError('invalid inventory header: Not a Sphinx inventory \
+                               header')\n";
+
+/// The `conf.py` of the T19b6 discovery projects: an intersphinx mapping
+/// whose one inventory is a local file that is no inventory (`bad.inv`;
+/// the base URL is never fetched), and two suffixes.
+fn t19b6_conf(project: &str, extra: &str) -> String {
+    format!(
+        "project = '{project}'\nextensions = ['sphinx.ext.intersphinx']\n\
+         intersphinx_mapping = {{'x': ('https://example.invalid/', 'bad.inv')}}\n\
+         source_suffix = ['.rst', '.txt']\n{extra}"
+    )
+}
+
+/// The files of the T19b6 discovery projects but `conf.py`.
+const T19B6_FILES: [(&str, &str); 4] = [
+    (
+        "bad.inv",
+        "Not a Sphinx inventory header\nsome other content\n",
+    ),
+    ("index.rst", "Index\n=====\n\n.. toctree::\n\n   page\n"),
+    ("page.rst", "Page\n====\n"),
+    ("page.txt", "Page txt\n========\n"),
+];
+
+/// T17c-23, 5a1-14: Sphinx discovers while it sets its application up when
+/// its environment is fresh (no pickle, `-E`), before `builder-inited`
+/// loads the inventories, and again in `Builder.read()`, after them, on
+/// every build. `multiple files found` is logged `once=True`, so it prints
+/// at the first discovery: before the inventory record on a fresh build,
+/// after it on a build that loads the environment, a configuration change
+/// included (Sphinx loads its pickle and marks it `CONFIG_CHANGED`).
+//
+// oracle: Sphinx 9.1.0, the four builds of S/t19b6/specs/order.json
+//   (S/t19b6/order.base.out).
+#[test]
+fn discovery_records_fall_where_sphinx_discovers() {
+    let conf = t19b6_conf("p", "");
+    let mut files = vec![("conf.py", conf.as_str())];
+    files.extend(T19B6_FILES);
+    let src = temp_source("t19b6-order", &files);
+    let out = out_dir("t19b6-order");
+    let fresh = format!("{T19B6_COLLISION}{T19B6_INVENTORY}");
+    let loaded = format!("{T19B6_INVENTORY}{T19B6_COLLISION}");
+    for (build, extra, expected) in [
+        ("fresh", &[][..], &fresh),
+        ("warm", &[][..], &loaded),
+        ("-E", &["-E"][..], &fresh),
+        ("warm after -E", &[][..], &loaded),
+    ] {
+        let (result, written) = warning_stream(&src, &out, extra);
+        assert!(result.status.success(), "{build}: {}", stderr_of(&result));
+        assert_eq!(&written, expected, "{build}");
+    }
+    std::fs::write(src.join("conf.py"), t19b6_conf("q", "")).unwrap();
+    let (result, written) = warning_stream(&src, &out, &[]);
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(written, loaded, "configuration change");
+}
+
+/// The T19b6 discovery project with `extra` appended to its `conf.py`,
+/// built into `out`: the build's exit status and its warning stream.
+fn t19b6_build(src: &Path, out: &Path, extra_conf: &str, args: &[&str]) -> (Option<i32>, String) {
+    std::fs::write(src.join("conf.py"), t19b6_conf("p", extra_conf)).unwrap();
+    let (result, written) = warning_stream(src, out, args);
+    (result.status.code(), written)
+}
+
+/// T17c-22, T17c-28 (D4): Sphinx's discovery crashes (decision 13) where
+/// that discovery runs: a fresh environment's before `builder-inited`
+/// loads the inventories, a loaded one's after it. `find_files` joins
+/// `exclude_patterns + templates_path + get_asset_paths()` first, so its
+/// `TypeError` comes before the `source_suffix` one; `get_matching_files`
+/// then iterates `include_patterns`. A `templates_path` Python cannot take
+/// `len()` of crashes the HTML builder's `init()` before `builder-inited`,
+/// which only a loaded environment reaches (a fresh one's discovery
+/// crashes first). Each crash follows the configuration's type warning.
+//
+// oracle: Sphinx 9.1.0, S/t19b6/specs/{excl_tuple,ss_crash,both,tmpl_None,
+//   tmpl_str}.json and S/t19b6/specs/l_incl_{None,bytes}.json (the
+//   `loaded` and `-E` builds; S/t19b6/out/base/, S/t19b6/out/loaded/).
+#[test]
+fn discovery_crashes_fall_where_sphinx_discovers() {
+    let tuple_warning = "WARNING: The config value `exclude_patterns' has type `tuple'; expected \
+                         `str'.\n";
+    let concat = crash_report(
+        None,
+        "TypeError: can only concatenate tuple (not \"list\") to tuple",
+        None,
+    );
+    let suffix = crash_report(
+        None,
+        "TypeError: endswith first arg must be str or a tuple of str, not int",
+        None,
+    );
+    let none_warning =
+        "WARNING: The config value `templates_path' has type `NoneType'; expected `list'.\n";
+    let include_warning =
+        "WARNING: The config value `include_patterns' has type `NoneType'; expected `str'.\n";
+    let bytes_warning =
+        "WARNING: The config value `include_patterns' has type `bytes'; expected `str'.\n";
+    let cases = [
+        (
+            "t19b6-crash-exclude-tuple",
+            "exclude_patterns = ('_build',)\n",
+            format!("{tuple_warning}{concat}"),
+            format!("{tuple_warning}{T19B6_INVENTORY}{concat}"),
+        ),
+        (
+            "t19b6-crash-suffix",
+            "source_suffix = ['.rst', 1]\n",
+            suffix.clone(),
+            format!("{T19B6_INVENTORY}{suffix}"),
+        ),
+        (
+            "t19b6-crash-both",
+            "source_suffix = ['.rst', 1]\nexclude_patterns = ('_build',)\n",
+            format!("{tuple_warning}{concat}"),
+            format!("{tuple_warning}{T19B6_INVENTORY}{concat}"),
+        ),
+        (
+            "t19b6-crash-templates-none",
+            "templates_path = None\n",
+            format!(
+                "{none_warning}{}",
+                crash_report(
+                    None,
+                    "TypeError: can only concatenate list (not \"NoneType\") to list",
+                    None
+                )
+            ),
+            format!(
+                "{none_warning}{}",
+                crash_report(
+                    None,
+                    "TypeError: object of type 'NoneType' has no len()",
+                    None
+                )
+            ),
+        ),
+        (
+            "t19b6-crash-templates-str",
+            "templates_path = '_x'\n",
+            format!(
+                "WARNING: The config value `templates_path' has type `str'; expected \
+                 `list'.\n{}",
+                crash_report(
+                    None,
+                    "TypeError: can only concatenate list (not \"str\") to list",
+                    None
+                )
+            ),
+            format!(
+                "WARNING: The config value `templates_path' has type `str'; expected \
+                 `list'.\n{T19B6_INVENTORY}{}",
+                crash_report(
+                    None,
+                    "TypeError: can only concatenate list (not \"str\") to list",
+                    None
+                )
+            ),
+        ),
+        (
+            "t19b6-crash-include-none",
+            "include_patterns = None\n",
+            format!(
+                "{include_warning}{}",
+                crash_report(None, "TypeError: 'NoneType' object is not iterable", None)
+            ),
+            format!(
+                "{include_warning}{T19B6_INVENTORY}{}",
+                crash_report(None, "TypeError: 'NoneType' object is not iterable", None)
+            ),
+        ),
+        (
+            "t19b6-crash-include-bytes",
+            "include_patterns = b'ab'\n",
+            format!(
+                "{bytes_warning}{}",
+                crash_report(None, "TypeError: object of type 'int' has no len()", None)
+            ),
+            format!(
+                "{bytes_warning}{T19B6_INVENTORY}{}",
+                crash_report(None, "TypeError: object of type 'int' has no len()", None)
+            ),
+        ),
+    ];
+    for (test, extra, fresh, loaded) in cases {
+        let mut files = vec![];
+        files.extend(T19B6_FILES);
+        let src = temp_source(test, &files);
+        let out = out_dir(test);
+        let (status, written) = t19b6_build(&src, &out, extra, &[]);
+        assert_eq!((status, written), (Some(2), fresh.clone()), "{test}: fresh");
+
+        let out = out_dir(&format!("{test}-loaded"));
+        let (status, _) = t19b6_build(&src, &out, "", &[]);
+        assert_eq!(status, Some(0), "{test}: the build before");
+        let (status, written) = t19b6_build(&src, &out, extra, &[]);
+        assert_eq!((status, written), (Some(2), loaded), "{test}: loaded");
+        let (status, written) = t19b6_build(&src, &out, extra, &["-E"]);
+        assert_eq!((status, written), (Some(2), fresh), "{test}: -E");
+    }
+
+    // The native subcommand crashes alike.
+    let conf = t19b6_conf("p", "exclude_patterns = ('_build',)\n");
+    let mut files = vec![("conf.py", conf.as_str())];
+    files.extend(T19B6_FILES);
+    assert_eq!(
+        native_crash_stream("t19b6-crash-native", &files, &[]),
+        format!("{tuple_warning}{concat}")
+    );
+}
+
+/// Sets the Unix mode of `path`.
+#[cfg(unix)]
+fn set_mode(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// Paths whose Unix mode a test took away, given back when it ends, a
+/// failing assertion included, so that its temporary tree can be removed.
+#[cfg(unix)]
+struct Locked(Vec<(PathBuf, u32)>);
+
+#[cfg(unix)]
+impl Locked {
+    /// Sets each path's mode to its first, and its second back on drop.
+    fn new(paths: &[(PathBuf, u32, u32)]) -> Self {
+        for (path, mode, _) in paths {
+            set_mode(path, *mode);
+        }
+        Locked(
+            paths
+                .iter()
+                .map(|(path, _, back)| (path.clone(), *back))
+                .collect(),
+        )
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Locked {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        for (path, mode) in &self.0 {
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(*mode));
+        }
+    }
+}
+
+/// Whether the test can read `path` despite its mode: it runs as root.
+#[cfg(unix)]
+fn reads_anyway(path: &Path) -> bool {
+    std::fs::File::open(path).is_ok()
+}
+
+/// T17c-12: Sphinx skips a discovered file it cannot read (`os.access(R_OK)`
+/// fails, a broken symbolic link included) and warns `Ignored unreadable
+/// document %r.` at `location=docname`, the file's posix path relative to
+/// the source directory in Python's repr (`SP/sphinx/project.py:80-91`).
+/// The record has no `once`, so a fresh environment's two discoveries
+/// print it twice. The location is `doc2path(docname)`: at the first
+/// discovery the docname has no file yet, so it is
+/// `<docname><source_suffix[0]>`; the second's records are held until the
+/// read is done (`pending_warnings`), when an unreadable `page.rst` left
+/// `page.txt` the document's file. Only an admitted file collides: an
+/// unreadable `page.rst` leaves `page.txt` no collision.
+//
+// oracle: Sphinx 9.1.0, the four builds of S/t19b6/specs/unreadable_e2e.json
+//   (S/t19b6/out/base/unreadable_e2e.out); the double record is the triage's
+//   doubt on T17c-12 (plan.md section 8).
+#[cfg(unix)]
+#[test]
+fn unreadable_documents_are_ignored_as_sphinx_ignores_them() {
+    let sep = std::path::MAIN_SEPARATOR;
+    let cafe = format!("zz{sep}café it's.rst");
+    let deep = format!("sub{sep}deep.rst");
+    let mut files = vec![
+        ("conf.py", t19b6_conf("p", "")),
+        (
+            "bad.inv",
+            "Not a Sphinx inventory header\nsome other content\n".to_string(),
+        ),
+        (
+            "index.rst",
+            "Index\n=====\n\n.. toctree::\n\n   page\n   b\n".to_string(),
+        ),
+        ("page.rst", "Page\n====\n".to_string()),
+        ("page.txt", "Page txt\n========\n".to_string()),
+        ("b.rst", "B\n=\n".to_string()),
+        ("b.txt", "B\n=\n".to_string()),
+        ("secret.rst", "S\n=\n".to_string()),
+        ("alt.txt", "A\n=\n".to_string()),
+    ];
+    files.push((deep.as_str(), "D\n=\n".to_string()));
+    files.push((cafe.as_str(), "C\n=\n".to_string()));
+    let files: Vec<(&str, &str)> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
+    let src = temp_source("t19b6-unreadable", &files);
+    let locked: Vec<(PathBuf, u32, u32)> = [
+        "secret.rst",
+        "alt.txt",
+        "page.rst",
+        deep.as_str(),
+        cafe.as_str(),
+    ]
+    .iter()
+    .map(|name| (src.join(name), 0o000, 0o644))
+    .collect();
+    let _locked = Locked::new(&locked);
+    std::os::unix::fs::symlink("nowhere.rst", src.join("broken.rst")).unwrap();
+    if reads_anyway(&src.join("secret.rst")) {
+        eprintln!("skipped: the test runs as root");
+        return;
+    }
+
+    let unreadable = |page: &str| {
+        format!(
+            "<SRCDIR>/alt.rst: WARNING: Ignored unreadable document 'alt.txt'.\n\
+             <SRCDIR>/broken.rst: WARNING: Ignored unreadable document 'broken.rst'.\n\
+             <SRCDIR>/{page}: WARNING: Ignored unreadable document 'page.rst'.\n\
+             <SRCDIR>/secret.rst: WARNING: Ignored unreadable document 'secret.rst'.\n\
+             <SRCDIR>/sub{sep}deep.rst: WARNING: Ignored unreadable document 'sub/deep.rst'.\n\
+             <SRCDIR>/zz{sep}café it's.rst: WARNING: Ignored unreadable document \"zz/café \
+             it's.rst\".\n"
+        )
+    };
+    let collision = "WARNING: multiple files found for the document \"b\": b.rst, b.txt\n\
+                     Use '<SRCDIR>/b.rst' for the build.\n";
+    // The first discovery's records, the collision among them in walk
+    // order.
+    let first = unreadable("page.rst").replacen(
+        "<SRCDIR>/broken.rst",
+        &format!("{collision}<SRCDIR>/broken.rst"),
+        1,
+    );
+    let fresh = format!("{first}{T19B6_INVENTORY}{}", unreadable("page.txt"));
+    let loaded = format!(
+        "{T19B6_INVENTORY}{}",
+        unreadable("page.txt").replacen(
+            "<SRCDIR>/broken.rst",
+            &format!("{collision}<SRCDIR>/broken.rst"),
+            1,
+        )
+    );
+
+    let out = out_dir("t19b6-unreadable");
+    let mut outcomes = vec![];
+    for extra in [&[][..], &[][..], &["-E"][..]] {
+        let (result, written) = warning_stream(&src, &out, extra);
+        outcomes.push((result.status.code(), written));
+    }
+    std::fs::write(src.join("conf.py"), t19b6_conf("q", "")).unwrap();
+    let (result, written) = warning_stream(&src, &out, &[]);
+    outcomes.push((result.status.code(), written));
+    let expected = [&fresh, &loaded, &fresh, &loaded];
+    for ((status, written), (build, expected)) in outcomes.into_iter().zip(
+        ["fresh", "warm", "-E", "config change"]
+            .iter()
+            .zip(expected),
+    ) {
+        assert_eq!(status, Some(0), "{build}");
+        assert_eq!(&written, expected, "{build}");
+    }
+    assert!(out.join("page.html").is_file(), "page.txt is the page");
+}
+
+/// T17c-31: `os.walk` skips a directory it cannot list, silently; one it
+/// can list but not search yields its entries as files, which
+/// `os.access` then cannot read: `Ignored unreadable document`, twice on a
+/// fresh build and once on a warm one.
+//
+// oracle: Sphinx 9.1.0, S/t19b6/specs/udir_e2e.json
+//   (S/t19b6/out/base/udir_e2e.out).
+#[cfg(unix)]
+#[test]
+fn an_unreadable_directory_is_skipped_as_os_walk_skips_it() {
+    let sep = std::path::MAIN_SEPARATOR;
+    let locked_page = format!("locked{sep}a.rst");
+    let noexec_page = format!("noexec{sep}b.rst");
+    let noexec_file = format!("noexec{sep}c.txt");
+    let src = temp_source(
+        "t19b6-unreadable-dir",
+        &[
+            ("conf.py", "project = 'p'\n"),
+            ("index.rst", "Index\n=====\n\n.. toctree::\n\n   z\n"),
+            (locked_page.as_str(), "A\n=\n"),
+            (noexec_page.as_str(), "B\n=\n"),
+            (noexec_file.as_str(), "c\n"),
+            ("z.rst", "Z\n=\n"),
+        ],
+    );
+    let _locked = Locked::new(&[
+        (src.join("locked"), 0o000, 0o755),
+        (src.join("noexec"), 0o644, 0o755),
+    ]);
+    if std::fs::read_dir(src.join("locked")).is_ok() {
+        eprintln!("skipped: the test runs as root");
+        return;
+    }
+    let out = out_dir("t19b6-unreadable-dir");
+    let record = format!(
+        "<SRCDIR>/noexec{sep}b.rst: WARNING: Ignored unreadable document 'noexec/b.rst'.\n"
+    );
+    let mut outcomes = vec![];
+    for _ in ["fresh", "warm"] {
+        let (result, written) = warning_stream(&src, &out, &[]);
+        outcomes.push((result.status.code(), written));
+    }
+    assert_eq!(
+        outcomes,
+        [(Some(0), record.repeat(2)), (Some(0), record.clone())]
+    );
+}
+
+/// T17c-26: on any exception in `build()`, Sphinx unlinks
+/// `environment.pickle` (`SP/sphinx/application.py:445-451`), so the build
+/// after a failed one is fresh: it discovers before the inventories load
+/// and reads every document again, repeating their records. A crash in a
+/// document's read (decision 13), the root-document error, a loaded
+/// environment's discovery crash and an input this crate cannot read
+/// (`check_source_filetypes`' configuration error, where Sphinx reads the
+/// documents before it and raises) fail the build that way. `-W` does not
+/// (Sphinx 9.1.0 counts the warnings and exits 1 after a whole build), nor
+/// a failure while Sphinx sets its application up, before `build()`: a
+/// fresh environment's discovery crash under `-E`, or the HTML builder's
+/// `init()` crash, leaves the environment the build before saved, which
+/// the next build loads.
+//
+// oracle: Sphinx 9.1.0, S/t19b6/specs/failed.json, failed_E.json and
+//   l_tmpl_None_again.json (S/t19b6/out/base/failed.out, failed_E.out,
+//   S/t19b6/out/loaded/l_tmpl_None_again.out); the build after the
+//   builder init crash: S/t19b6/fix1/init_crash_reread.json (.out, step 5);
+//   the -E crash undone: S/t19b6/fix1/E_crash_undone.json (.out, steps 1-5).
+#[test]
+fn a_failed_build_leaves_the_next_one_fresh() {
+    let b_record = "<SRCDIR>/b.rst:4: WARNING: Inline emphasis start-string without end-string. \
+                    [docutils]\n";
+    let fresh = format!("{T19B6_COLLISION}{T19B6_INVENTORY}{b_record}");
+    let warm = format!("{T19B6_INVENTORY}{T19B6_COLLISION}");
+    let src = temp_source(
+        "t19b6-failed",
+        &[
+            ("conf.py", &t19b6_conf("p", "")),
+            (
+                "bad.inv",
+                "Not a Sphinx inventory header\nsome other content\n",
+            ),
+            (
+                "index.rst",
+                "Index\n=====\n\n.. toctree::\n\n   page\n   b\n",
+            ),
+            ("page.rst", "Page\n====\n"),
+            ("page.txt", "Page txt\n========\n"),
+            ("b.rst", "B\n=\n\n*oops\n"),
+        ],
+    );
+    let out = out_dir("t19b6-failed");
+    let build = |extra_conf: &str, args: &[&str]| t19b6_build(&src, &out, extra_conf, args);
+
+    assert_eq!(build("", &[]), (Some(0), fresh.clone()), "fresh");
+    // A crash in a document's read.
+    std::fs::write(src.join("crash.rst"), "C\n=\n\nPress :guilabel:`a&`.\n").unwrap();
+    assert_eq!(
+        build("", &[]),
+        (
+            Some(2),
+            format!(
+                "{warm}{}",
+                crash_report(
+                    None,
+                    "IndexError: string index out of range",
+                    Some("<SRCDIR>/crash.rst:4")
+                )
+            )
+        ),
+        "read crash"
+    );
+    std::fs::remove_file(src.join("crash.rst")).unwrap();
+    assert_eq!(build("", &[]), (Some(0), fresh.clone()), "after the crash");
+    assert_eq!(build("", &[]), (Some(0), warm.clone()), "warm");
+    // The root-document error.
+    assert_eq!(
+        build("root_doc = 'nope'\n", &[]),
+        (
+            Some(2),
+            format!(
+                "{warm}{b_record}{}",
+                root_document_error(
+                    "(<SRCDIR>/nope.rst). The master document must be within the source \
+                     directory or a subdirectory of it."
+                )
+            )
+        ),
+        "root error"
+    );
+    assert_eq!(
+        build("", &[]),
+        (Some(0), fresh.clone()),
+        "after the root error"
+    );
+    // `-W` fails the build after the whole of it.
+    std::fs::write(src.join("b.rst"), "B\n=\n\n*oops again\n").unwrap();
+    assert_eq!(
+        build("", &["-W"]),
+        (Some(1), format!("{warm}{b_record}")),
+        "-W"
+    );
+    assert_eq!(build("", &[]), (Some(0), warm.clone()), "after -W");
+    // A loaded environment's discovery crash.
+    let tuple_warning = "WARNING: The config value `exclude_patterns' has type `tuple'; expected \
+                         `str'.\n";
+    let concat = crash_report(
+        None,
+        "TypeError: can only concatenate tuple (not \"list\") to tuple",
+        None,
+    );
+    assert_eq!(
+        build("exclude_patterns = ('_build',)\n", &[]),
+        (Some(2), format!("{tuple_warning}{T19B6_INVENTORY}{concat}")),
+        "loaded discovery crash"
+    );
+    assert_eq!(
+        build("exclude_patterns = ('_build',)\n", &[]),
+        (Some(2), format!("{tuple_warning}{concat}")),
+        "after the loaded discovery crash"
+    );
+    assert_eq!(build("", &[]), (Some(0), fresh.clone()), "fixed");
+    // A fresh environment's discovery crash under `-E`.
+    assert_eq!(
+        build("exclude_patterns = ('_build',)\n", &["-E"]),
+        (Some(2), format!("{tuple_warning}{concat}")),
+        "-E discovery crash"
+    );
+    // The documents and doctrees stay too: with the configuration put
+    // back, nothing is re-read.
+    assert_eq!(
+        build("", &[]),
+        (Some(0), warm.clone()),
+        "-E discovery crash undone"
+    );
+    assert_eq!(
+        build("exclude_patterns = ('_build',)\n", &[]),
+        (Some(2), format!("{tuple_warning}{T19B6_INVENTORY}{concat}")),
+        "after the -E discovery crash"
+    );
+    assert_eq!(build("", &[]), (Some(0), fresh.clone()), "fixed again");
+    // The HTML builder's `init()` crash, before `builder-inited`: the
+    // environment and the doctrees stay, and so does the configuration
+    // they were built under, so the next builds load them and find the
+    // configuration changed; the build with that configuration put back
+    // finds nothing to re-read.
+    let none_warning =
+        "WARNING: The config value `templates_path' has type `NoneType'; expected `list'.\n";
+    let init_crash = format!(
+        "{none_warning}{}",
+        crash_report(
+            None,
+            "TypeError: object of type 'NoneType' has no len()",
+            None
+        )
+    );
+    for build_name in ["builder init crash", "the same again"] {
+        assert_eq!(
+            build("templates_path = None\n", &[]),
+            (Some(2), init_crash.clone()),
+            "{build_name}"
+        );
+    }
+    assert_eq!(
+        build("", &[]),
+        (Some(0), warm.clone()),
+        "after the builder init crash"
+    );
+    // A document of a file type this crate cannot read.
+    std::fs::write(src.join("z.md"), "# z\n").unwrap();
+    let (status, _) = build(
+        "source_suffix = {'.rst': 'restructuredtext', '.txt': 'restructuredtext', '.md': \
+         'markdown'}\n",
+        &[],
+    );
+    assert_eq!(status, Some(2), "markdown");
+    std::fs::remove_file(src.join("z.md")).unwrap();
+    assert_eq!(build("", &[]), (Some(0), fresh), "after markdown");
+}
+
+/// T17c-32: discovery has no pattern-less fallback. A pattern whose
+/// translation Python's `re` rejects crashes Sphinx's discovery as
+/// `compile_matchers` meets it, the exclude patterns before the include
+/// ones (decision 13): `re.error`, its position counted in the
+/// translated expression.
+//
+// oracle: Sphinx 9.1.0, S/t19b6/specs/{excl_badrange,incl_badrange,
+//   excl_dash,star_bad,esc_bad,cls_caret_range,excl_first}.json
+//   (S/t19b6/out/base/).
+#[test]
+fn a_pattern_python_rejects_crashes_discovery() {
+    for (test, conf, error) in [
+        (
+            "t19b6-pattern-exclude-range",
+            "exclude_patterns = ['[z-a]']\n",
+            "bad character range z-a at position 1",
+        ),
+        (
+            "t19b6-pattern-include-range",
+            "include_patterns = ['**', '[z-a]']\n",
+            "bad character range z-a at position 1",
+        ),
+        (
+            "t19b6-pattern-dash",
+            "exclude_patterns = ['[a--b]x']\n",
+            "bad character range a-- at position 1",
+        ),
+        (
+            "t19b6-pattern-after-star",
+            "exclude_patterns = ['*[z-a]']\n",
+            "bad character range z-a at position 6",
+        ),
+        (
+            "t19b6-pattern-after-escape",
+            "exclude_patterns = ['a.b[z-a]']\n",
+            "bad character range z-a at position 5",
+        ),
+        (
+            "t19b6-pattern-escaped-caret",
+            "exclude_patterns = ['[^-!]x']\n",
+            "bad character range \\^-! at position 1",
+        ),
+        (
+            "t19b6-pattern-exclude-first",
+            "exclude_patterns = ['[z-a]']\ninclude_patterns = None\n",
+            "bad character range z-a at position 1",
+        ),
+    ] {
+        let conf = format!("project = 'p'\n{conf}");
+        let files = [("conf.py", conf.as_str()), ("index.rst", "Index\n=====\n")];
+        let warning = if conf.contains("None") {
+            "WARNING: The config value `include_patterns' has type `NoneType'; expected `str'.\n"
+        } else {
+            ""
+        };
+        assert_eq!(
+            crash_stream(test, &files, &[], &[]),
+            format!(
+                "{warning}{}",
+                crash_report(None, &format!("re.error: {error}"), None)
+            ),
+            "{test}"
+        );
+    }
+}
+
+/// T17c-32: a pattern Python's `re` accepts matches as Python reads its
+/// translation, where a character class's `[`, `&&`, `~~` and a `]` in
+/// first place are literal characters, and `[!]` closes at once.
+//
+// oracle: Sphinx 9.1.0, S/t19b6/specs/cls_*.json (S/t19b6/out/base/cls_*.out).
+#[test]
+fn patterns_match_as_python_reads_them() {
+    let documents = ["&x", "-x", "[x", "]x", "^x", "ax", "~x"];
+    for (pattern, excluded) in [
+        ("[[]x.rst", &["[x"][..]),
+        ("[a&&b]x.rst", &["&x", "ax"][..]),
+        ("[a~~b]x.rst", &["~x", "ax"][..]),
+        ("[^q]x.rst", &["^x"][..]),
+        ("[]a]x.rst", &["]x", "ax"][..]),
+        ("[a-]x.rst", &["-x", "ax"][..]),
+        ("[!-a]x.rst", &["&x", "-x", "~x"][..]),
+        ("[!]x]x.rst", &[][..]),
+    ] {
+        let test = format!(
+            "t19b6-class-{}",
+            pattern
+                .bytes()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>()
+        );
+        let conf = format!("project = 'p'\nexclude_patterns = [{pattern:?}]\n");
+        let names: Vec<String> = documents
+            .iter()
+            .map(|document| format!("{document}.rst"))
+            .collect();
+        let mut files = vec![("conf.py", conf.as_str()), ("index.rst", "Index\n=====\n")];
+        files.extend(names.iter().map(|name| (name.as_str(), "T\n=\n")));
+        let src = temp_source(&test, &files);
+        let (result, written) = warning_stream(&src, &out_dir(&test), &[]);
+        assert!(result.status.success(), "{pattern}: {}", stderr_of(&result));
+        let expected: String = documents
+            .iter()
+            .filter(|document| !excluded.contains(document))
+            .map(|document| {
+                format!(
+                    "<SRCDIR>/{document}.rst: WARNING: document isn't included in any toctree \
+                     [toc.not_included]\n"
+                )
+            })
+            .collect();
+        assert_eq!(written, expected, "{pattern}");
+    }
+}
+
+/// T17c-30: the root check formats `include_patterns = {...}` with the
+/// value's repr, so a `conf.py` tuple prints as one (`()`, `('a.rst',)`),
+/// a `str` and an empty `bytes` as theirs; a `-D` override is a list.
+/// Sphinx's discovery iterates a `str` `include_patterns`, its characters
+/// each a pattern: `'**'` is two `*`, which match the files at the top of
+/// the source directory only.
+//
+// oracle: Sphinx 9.1.0, S/t19b6/specs/root_e2e_*.json
+//   (S/t19b6/out/base/root_e2e_*.out).
+#[test]
+fn the_root_check_names_include_patterns_as_python_prints_them() {
+    let sep = std::path::MAIN_SEPARATOR;
+    let sub_page = format!("sub{sep}b.rst");
+    let warning = |type_name: &str| {
+        format!(
+            "WARNING: The config value `include_patterns' has type `{type_name}'; expected \
+             `str'.\n"
+        )
+    };
+    let error = |repr: &str| {
+        root_document_error(&format!(
+            "(<SRCDIR>/index.rst) because it is not included in the custom include_patterns = \
+             {repr}. Ensure that a pattern in include_patterns matches the master document."
+        ))
+    };
+    for (test, conf, args, expected) in [
+        (
+            "t19b6-root-tuple-empty",
+            "include_patterns = ()\n",
+            &[][..],
+            format!("{}{}", warning("tuple"), error("()")),
+        ),
+        (
+            "t19b6-root-tuple-one",
+            "include_patterns = ('a.rst',)\n",
+            &[][..],
+            format!("{}{}", warning("tuple"), error("('a.rst',)")),
+        ),
+        (
+            "t19b6-root-tuple-two",
+            "include_patterns = ('a.rst', 'sub/**')\n",
+            &[][..],
+            format!("{}{}", warning("tuple"), error("('a.rst', 'sub/**')")),
+        ),
+        (
+            "t19b6-root-str",
+            "include_patterns = 'a.rst'\n",
+            &[][..],
+            error("'a.rst'"),
+        ),
+        (
+            "t19b6-root-empty-bytes",
+            "include_patterns = b''\n",
+            &[][..],
+            format!("{}{}", warning("bytes"), error("b''")),
+        ),
+        (
+            "t19b6-root-override",
+            "include_patterns = ('a.rst',)\n",
+            &["-D", "include_patterns=a.rst"][..],
+            error("['a.rst']"),
+        ),
+    ] {
+        let conf = format!("project = 'p'\n{conf}");
+        let files = [
+            ("conf.py", conf.as_str()),
+            ("index.rst", "Index\n=====\n"),
+            ("a.rst", "A\n=\n"),
+            (sub_page.as_str(), "B\n=\n"),
+        ];
+        assert_eq!(crash_stream(test, &files, &[], args), expected, "{test}");
+    }
+
+    let src = temp_source(
+        "t19b6-root-str-stars",
+        &[
+            ("conf.py", "project = 'p'\ninclude_patterns = '**'\n"),
+            ("index.rst", "Index\n=====\n"),
+            ("a.rst", "A\n=\n"),
+            (sub_page.as_str(), "B\n=\n"),
+        ],
+    );
+    let (result, written) = warning_stream(&src, &out_dir("t19b6-root-str-stars"), &[]);
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(
+        written,
+        "<SRCDIR>/a.rst: WARNING: document isn't included in any toctree [toc.not_included]\n"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Toctree resolution and record order pins (wave 5a T19b10)
+// ---------------------------------------------------------------------------
+
+/// The `only` nodes of a document's toc are evaluated when a toctree that
+/// lists the document is resolved (`_only_node_keep_children`,
+/// `SP/sphinx/util/nodes.py:732-742`): an expression that does not
+/// evaluate warns once at the `.. only::` line, from the body's
+/// `OnlyNodeTransform`, and once more with no location, from the toc's
+/// copy, which `TocTreeCollector` builds without a source or a line. Both
+/// keep their content, which this test does not see: the unit tests
+/// `transforms::post::tests::only_nodes_pass_on_their_ids_and_warn_on_bad_expressions`
+/// (the body's) and
+/// `env::toctree::tests::toc_only_children_follow_the_tags_and_keep_on_a_missing_expr`
+/// (the toc's, `keep_only_children`) prove it. Sphinx 9.1.0's `-b dummy`
+/// prints this stream
+/// (`S/t19b10/item2-toc-only-dummy.out`); its `-b html` prints two more
+/// location-less copies, from the toctrees and tocs its pages render
+/// (the HTML writer's, 5b/5c; `S/t19b10/item2-toc-only.out`).
+#[test]
+fn toc_only_expression_that_does_not_evaluate_warns_twice() {
+    let src = temp_source(
+        "t19b10-toc-only",
+        &[
+            ("conf.py", ""),
+            ("index.rst", "Index\n=====\n\n.. toctree::\n\n   a\n"),
+            (
+                "a.rst",
+                "A\n=\n\n.. only:: html and\n\n   Sub\n   ---\n\n   Text.\n\n\
+                 .. only:: latex\n\n   Gone\n   ----\n\n   Text.\n",
+            ),
+        ],
+    );
+    let warning = "WARNING: exception while evaluating only directive expression: \
+                   unexpected token 'end of template'\n  line 1\n";
+    let expected = format!("<SRCDIR>/a.rst:4: {warning}{warning}");
+    let (result, written) = warning_stream(&src, &out_dir("t19b10-toc-only"), &[]);
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(written, expected, "sphinx-build mode");
+    let (result, written) = native_warning_stream(&src, &out_dir("t19b10-toc-only-native"));
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(written, expected, "native");
+}
+
+/// A toctree in an included file is located at that file and the
+/// toctree's line in it, spelled as an absolute path
+/// (`TocTree.parse_content` logs with `location=toctree`, the node, whose
+/// source is the included file): Sphinx 9.1.0 prints this stream
+/// (`S/t19b10/item3-include-toctree.out`).
+#[test]
+fn toctree_in_an_included_file_is_located_at_its_absolute_path() {
+    let part = Path::new("sub").join("part.inc");
+    let src = temp_source(
+        "t19b10-include-toctree",
+        &[
+            ("conf.py", ""),
+            ("index.rst", "Index\n=====\n\n.. include:: sub/part.inc\n"),
+            (
+                part.to_str().unwrap(),
+                "Shared fragment.\n\n.. toctree::\n\n   nosuchdoc\n",
+            ),
+        ],
+    );
+    let expected = format!(
+        "<SRCDIR>/sub{}part.inc:3: WARNING: toctree contains reference to nonexisting \
+         document 'nosuchdoc' [toc.not_readable]\n",
+        std::path::MAIN_SEPARATOR
+    );
+    let (result, written) = warning_stream(&src, &out_dir("t19b10-include-toctree"), &[]);
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(written, expected, "sphinx-build mode");
+    let (result, written) = native_warning_stream(&src, &out_dir("t19b10-include-toctree-native"));
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(written, expected, "native");
+}
+
+/// A document's post-transform records print before its toctree's,
+/// whatever their lines: Sphinx 9.1.0 runs `ReferencesResolver` in
+/// `apply_post_transforms`, then resolves the document's toctrees
+/// (`get_and_resolve_doctree`), so the `undefined label` at line 8 comes
+/// before the toctree's `doesn't have a title` at line 4. Its `-b dummy`
+/// prints this stream (`S/t19b10/item4-record-order-dummy.out`); its
+/// `-b html` prints the toctree record four more times, from the toctrees
+/// its pages render (the HTML writer's, 5b/5c;
+/// `S/t19b10/item4-record-order.out`).
+#[test]
+fn post_transform_records_print_before_toctree_records() {
+    let src = temp_source(
+        "t19b10-record-order",
+        &[
+            ("conf.py", ""),
+            (
+                "index.rst",
+                "Index\n=====\n\n.. toctree::\n\n   notitle\n\nSee :ref:`missing`.\n",
+            ),
+            ("notitle.rst", "Just text.\n"),
+        ],
+    );
+    let expected = "\
+<SRCDIR>/index.rst:8: WARNING: undefined label: 'missing' [ref.ref]
+<SRCDIR>/index.rst:4: WARNING: toctree contains reference to document 'notitle' that doesn't have a title: no link will be generated [toc.no_title]
+";
+    let (result, written) = warning_stream(&src, &out_dir("t19b10-record-order"), &[]);
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(written, expected, "sphinx-build mode");
+    let (result, written) = native_warning_stream(&src, &out_dir("t19b10-record-order-native"));
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(written, expected, "native");
 }

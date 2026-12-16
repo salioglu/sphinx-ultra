@@ -511,3 +511,141 @@ fn pathological_wide_inputs() {
     let many_targets = ".. _t:\n".repeat(5_000);
     let _ = parse_rst(&many_targets, &opts());
 }
+
+// ----------------------------------------------------------------------
+// final review (E2-tests-tools-1): the conf.py reader, the read with
+// smart quotes on, and a random `rst_prolog`
+// ----------------------------------------------------------------------
+
+/// A scratch directory per sweep, for the `conf.py` the reader opens by
+/// path. Leaked like [`scratch`], under the same prefix.
+fn conf_dir(name: &str) -> std::path::PathBuf {
+    static DIR: OnceLock<tempfile::TempDir> = OnceLock::new();
+    let root = DIR.get_or_init(|| {
+        tempfile::Builder::new()
+            .prefix("sphinx-ultra-proptest-")
+            .tempdir()
+            .expect("scratch conf dir")
+    });
+    let dir = root.path().join(name);
+    std::fs::create_dir_all(&dir).expect("conf subdir");
+    dir
+}
+
+/// `conf.py` text with brackets: an assignment of a key the reader treats
+/// differently (a must-evaluate key, a dict, a pattern list, an unknown
+/// name) to one bracket kind nested up to 600 levels deep, past CPython's
+/// 200, around a short literal; or free text over the characters the
+/// statement scanner and the literal parser branch on, brackets left
+/// unbalanced as they come.
+fn bracket_text() -> impl Strategy<Value = String> {
+    let key = prop_oneof![
+        Just("x"),
+        Just("rst_prolog"),
+        Just("source_suffix"),
+        Just("html_context"),
+        Just("exclude_patterns"),
+        Just("html_context['source_suffix']"),
+    ];
+    prop_oneof![
+        (
+            key,
+            0usize..600,
+            prop_oneof![Just(("(", ",)")), Just(("[", "]")), Just(("{'k': ", "}"))],
+            "[a-z0-9' ,:]{0,10}",
+        )
+            .prop_map(|(key, depth, (open, close), inner)| {
+                format!(
+                    "{key} = {}{inner}{}\n",
+                    open.repeat(depth),
+                    close.repeat(depth)
+                )
+            }),
+        "(?s)[\\[\\](){}'\",:=+*. a-z0-9\\n\\\\#\u{feff}]{0,200}",
+    ]
+}
+
+/// Lines of reStructuredText for the read with smart quotes on: the
+/// structure directives (`contents`, `sectnum`, `target-notes`), the
+/// Sphinx roles the branch added, quotes and dashes for the smart-quotes
+/// transform, sections, references and targets for the structure
+/// transforms to number and collect.
+fn sphinx_rst_line() -> impl Strategy<Value = String> {
+    prop_oneof![
+        Just("Title\n=====\n".to_string()),
+        Just("Sub\n---\n".to_string()),
+        Just("\n".to_string()),
+        Just(".. contents::\n".to_string()),
+        Just(".. contents:: Here\n   :depth: 1\n   :local:\n".to_string()),
+        Just(".. contents::\n   :backlinks: top\n".to_string()),
+        Just(".. sectnum::\n".to_string()),
+        Just(".. sectnum::\n   :depth: 2\n   :prefix: A.\n   :start: 3\n".to_string()),
+        Just(".. target-notes::\n".to_string()),
+        Just("`link <https://example.com/>`_ and `other`_\n".to_string()),
+        Just(".. _other: https://example.org/\n".to_string()),
+        Just(".. _label:\n".to_string()),
+        Just("\"Quoted\" 'single' -- dash --- em ... \"\n".to_string()),
+        Just("It's \"a 'nested' quote\"\n".to_string()),
+        Just(".. rst-class:: language-de\n".to_string()),
+        Just(":kbd:`Ctrl+\"x\"` :menuselection:`A --> B` :guilabel:`&Go`\n".to_string()),
+        Just(":file:`a/{b}/c` :samp:`x {y} \\{z\\}` :abbr:`LIFO (last in)`\n".to_string()),
+        Just(":pep:`8#sec` :rfc:`2822` :cve:`2024-1` :cwe:`79`\n".to_string()),
+        Just(":manpage:`ls(1)` :download:`x.txt` :index:`single: a; b`\n".to_string()),
+        Just(":token:`~g:a` :c:func:`~f` :cpp:class:`~a::b` :any:`x`\n".to_string()),
+        Just(":doc:`index` :ref:`label` :numref:`label` :term:`t` :option:`-a`\n".to_string()),
+        Just(":eq:`e` :math:`x^2` :keyword:`if` :envvar:`PATH`\n".to_string()),
+        Just(":dfn:`d` :command:`c` :program:`p` :regexp:`r` :mimetype:`m`\n".to_string()),
+        Just("- item \"q\"\n".to_string()),
+        Just("   indented\n".to_string()),
+        Just("::\n\n   literal \"q\"\n".to_string()),
+        Just("*unclosed\n".to_string()),
+        (".{0,20}").prop_map(|text| format!("{text}\n")),
+    ]
+}
+
+/// A random `rst_prolog`: the same lines, or free text.
+fn rst_prolog() -> impl Strategy<Value = Option<String>> {
+    prop_oneof![
+        Just(None),
+        proptest::collection::vec(sphinx_rst_line(), 0..6).prop_map(|v| Some(v.concat())),
+        "(?s).{0,40}".prop_map(Some),
+    ]
+}
+
+proptest! {
+    /// The conf.py reader over arbitrary text: it never panics, whatever
+    /// it makes of the text (a configuration, or an error).
+    #[test]
+    fn conf_py_reader_never_panics_on_arbitrary_text(s in "(?s)\\PC{0,300}") {
+        let path = conf_dir("arbitrary").join("conf.py");
+        std::fs::write(&path, &s).expect("write conf.py");
+        let _ = sphinx_ultra::config::BuildConfig::from_conf_py(&path);
+    }
+
+    /// The conf.py reader over bracket-nested text, deeper than CPython
+    /// reads: no stack overflow, no panic.
+    #[test]
+    fn conf_py_reader_never_panics_on_nested_brackets(s in bracket_text()) {
+        let path = conf_dir("brackets").join("conf.py");
+        std::fs::write(&path, &s).expect("write conf.py");
+        let _ = sphinx_ultra::config::BuildConfig::from_conf_py(&path);
+    }
+
+    /// The whole read (parse, transforms, collectors) with smart quotes on,
+    /// over the structure directives, the Sphinx roles and a random
+    /// `rst_prolog`.
+    #[test]
+    fn read_with_smart_quotes_never_panics(
+        lines in proptest::collection::vec(sphinx_rst_line(), 0..24),
+        prolog in rst_prolog(),
+    ) {
+        let mut options = opts();
+        options.read.rst_prolog = prolog;
+        let read = sphinx_ultra::read::read_standalone(
+            &lines.concat(),
+            &options,
+            &sphinx_ultra::read::ReadSettings::sphinx_defaults(),
+        );
+        let _ = read.diagnostics.len();
+    }
+}

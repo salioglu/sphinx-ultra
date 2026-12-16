@@ -22,6 +22,12 @@ use crate::error::{BuildWarning, WarningType};
 use crate::rst::RegistryExport;
 use crate::transforms::state::NameTable;
 
+/// The std object type of a `productionlist`'s named production
+/// (`note_object('token', ...)`, `SP/sphinx/domains/std/__init__.py:692`):
+/// the block parser registers it, and a duplicate of it is located as its
+/// directive's source spells it.
+pub(crate) const TOKEN_OBJTYPE: &str = "token";
+
 /// Standard-domain (`std`) registries: cross-reference labels, generic
 /// objects (`:option:`, `:envvar:`, ...), program options, and glossary
 /// terms. Field shapes mirror Sphinx's `StandardDomain.data` exactly
@@ -173,6 +179,20 @@ pub(crate) fn source_path_of(doc: &DocumentSource<'_>, source: u16) -> PathBuf {
         .unwrap_or_else(|| doc.path.to_path_buf())
 }
 
+/// The path a `source:line` location string names, which Sphinx prints as
+/// it is (`SphinxDirective.get_location()`): source-table entry `source`
+/// as the input spells its lines, which is how the reporter's records name
+/// it too ([`crate::transforms::reporter::render_records`]), so an
+/// included file stays `part.rst`; the document's own path for an id the
+/// table doesn't know.
+fn source_spelling_of(doc: &DocumentSource<'_>, source: u16) -> PathBuf {
+    doc.doctree
+        .sources
+        .get(source as usize)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| doc.path.to_path_buf())
+}
+
 /// What [`process_doc`] warns about, in the two places Sphinx warns.
 #[derive(Debug, Default)]
 pub struct DomainWarnings {
@@ -210,11 +230,24 @@ pub fn process_doc(
     doc2path: &dyn Fn(&str) -> PathBuf,
 ) -> DomainWarnings {
     let mut warnings = DomainWarnings::default();
-    collect_glossary_terms(env, doc, &mut warnings.parse_time);
-    collect_descriptions(env, doc, &mut warnings.parse_time);
-    crate::env::py_domain::collect_registrations(env, doc, &mut warnings.parse_time);
+    collect_parse_time(env, doc, &mut warnings.parse_time);
     collect_labels(env, doc, doc2path, &mut warnings.labels);
     warnings
+}
+
+/// The parse-time half of [`process_doc`]: the glossary terms', the object
+/// descriptions' and the py domain's registrations, replayed into `env`,
+/// each duplicate warning with the seq the parse drew for it. A crashed
+/// read replays these alone, into a scratch environment
+/// ([`crate::read::merge_document`]).
+pub(crate) fn collect_parse_time(
+    env: &mut BuildEnvironment,
+    doc: &DocumentSource<'_>,
+    warnings: &mut Vec<(u32, BuildWarning)>,
+) {
+    collect_glossary_terms(env, doc, warnings);
+    collect_descriptions(env, doc, warnings);
+    crate::env::py_domain::collect_registrations(env, doc, warnings);
 }
 
 /// The label half of `process_doc` (`:938-993`): every explicit name, in
@@ -413,7 +446,8 @@ fn collect_glossary_terms(
 /// the finished doctree does not carry — see
 /// [`RegistryExport::program_options`] — so the parse layer records the
 /// calls and this replays them, each duplicate warning keyed by the
-/// record's seq.
+/// record's seq. So do a `productionlist`'s tokens
+/// (`ProductionList.make_name_target`, `:677-693`).
 ///
 /// `describe`/`object` produce no records at all: the base
 /// `add_target_and_index` is a no-op, so they contribute neither an object
@@ -436,10 +470,19 @@ fn collect_descriptions(
             env.std
                 .note_object(&record.objtype, &record.name, doc.docname, &record.node_id)
         {
+            // An object description is located at its signature node
+            // (`location=signode`); a `productionlist` token, the only
+            // `token` object, at its directive's `self.get_location()`
+            // string (`SP/sphinx/domains/std/__init__.py:616`, `:692`).
+            let path = if record.objtype == TOKEN_OBJTYPE {
+                source_spelling_of(doc, record.source)
+            } else {
+                source_path_of(doc, record.source)
+            };
             warnings.push((
                 record.seq,
                 duplicate_object_warning(
-                    source_path_of(doc, record.source),
+                    path,
                     record.line as usize,
                     &record.objtype,
                     &record.name,

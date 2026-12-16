@@ -12,22 +12,23 @@ for the sphinx-needs profile `sphinx-needs==8.5.0` at commit `58bcb59` with
 ## Running the suite
 
 ```bash
-cargo test --locked --all-features        # what CI runs: 1,371 tests (+6 ignored), 14 targets
+cargo test --locked --all-features        # what CI runs: 1,719 tests (+6 ignored), 15 targets
 scripts/dev.sh check                       # fmt --check, clippy -D warnings, then the suite
 ```
 
 | Target | Tests | What it pins |
 |---|---|---|
-| lib unit tests (`src/`) | 1,111 | parser, read transforms, environment, domains, search, inventory, config |
+| lib unit tests (`src/`) | 1,318 | parser, read transforms, environment, domains, search, inventory, config, the conf.py reader, smart quotes and Python formatting (over their unit fixtures) |
 | bin unit tests (`src/main.rs`) | 7 | argument-mode dispatch |
-| `tests/e2e_cli.rs` | 89 | the real binary against fixture projects: exit codes, the warning stream on stderr and `-w`, record order at `-j 1` and `-j 4`, output trees, `--config` routing, incremental rebuilds, the three Sphinx artifacts |
-| `tests/html_differential.rs` | 62 (+3 ignored) | the HTML oracle harness: ledger schema, comparators, diagnostics, report, and the strict aux gate over every runnable core case |
-| `tests/env_differential.rs` | 61 | the environment oracle, one test per compared key group |
-| `tests/rst_proptest.rs` | 14 | the parser never panics on arbitrary input, signatures, annotations, include options |
+| `tests/e2e_cli.rs` | 216 | the real binary against fixture projects: exit codes, the warning stream on stderr and `-w`, record order at `-j 1` and `-j 4`, output trees, `--config` routing, incremental rebuilds, the three Sphinx artifacts, every input that crashes Sphinx 9.1.0 in both CLI modes, conf.py reading, `-D`/`-A`, discovery and the root check |
+| `tests/html_differential.rs` | 70 (+3 ignored) | the HTML oracle harness: ledger schema, comparators, diagnostics, report, and the strict aux gate over every runnable core case |
+| `tests/env_differential.rs` | 63 | the environment oracle, one test per compared key group |
+| `tests/rst_proptest.rs` | 17 | the parser never panics on arbitrary input, signatures, annotations, include options; nor do the conf.py reader, the smart-quotes read and Python formatting |
 | `tests/pattern_compatibility_tests.rs` | 10 | hand-written Sphinx 9.1 pattern semantics |
 | `tests/sphinx_doctree_differential.rs` | 5 (+2 ignored) | the Sphinx read-phase oracle on the post-read tree, and the HTML oracle's docutils snippets post-read and resolved |
 | `tests/inventory_roundtrip.rs` | 5 | `objects.inv` reader and writer, byte-exact |
 | `tests/read_state_differential.rs` | 1 (+1 ignored) | the read-state oracle |
+| `tests/sphinx_smartquotes_differential.rs` | 1 | the Sphinx read-phase oracle's smart-quotes variant |
 | `tests/doctree_serde.rs`, `doctree_intern_cap.rs`, `doctree_differential.rs`, `pattern_differential.rs` | 6 | bincode round-trip, interner bound, the docutils and pattern oracles |
 
 The ignored tests are the exhaustive HTML oracle run, its diagnostics helper,
@@ -37,11 +38,14 @@ and the censuses that print each strict table's current rows.
 
 | Oracle | Fixture | Cases | Generator | Consumer |
 |---|---|---|---|---|
-| docutils doctree (parse layer) | `tests/fixtures/doctree_differential.json` | 735 | `tools/gen_doctree_fixture.py` | `tests/doctree_differential.rs` |
-| Sphinx read phase (post-read doctree) | `tests/fixtures/sphinx_doctree_differential.json` | 493 | `tools/gen_sphinx_fixture.py` | `tests/sphinx_doctree_differential.rs` |
+| docutils doctree (parse layer) | `tests/fixtures/doctree_differential.json` | 830 | `tools/gen_doctree_fixture.py` | `tests/doctree_differential.rs` |
+| Sphinx read phase (post-read doctree) | `tests/fixtures/sphinx_doctree_differential.json` | 765 | `tools/gen_sphinx_fixture.py` | `tests/sphinx_doctree_differential.rs` |
+| Sphinx read phase with smart quotes on | `tests/fixtures/sphinx_smartquotes_differential.json` | 114 | `tools/gen_smartquotes_fixture.py --variant` (rerun after appending Sphinx cases) | `tests/sphinx_smartquotes_differential.rs` |
+| docutils smart quotes (`educate_quotes`, `educate_tokens`, quote sets, tag normalization) | `tests/fixtures/smartquotes_units.json`; generated `src/transforms/smartquotes/tables.rs` | 2,292 entries | `tools/gen_smartquotes_fixture.py --units`, `--tables` | `src/transforms/smartquotes/` unit tests |
+| Python formatting (`str.format`, `format_map`, `%`, `int()`, `float()`, float `repr`, `chr`) | `tests/fixtures/pyformat_units.json` | 4,879 entries, CPython 3.12.2 | `tools/gen_pyformat_fixture.py` | `src/pyformat.rs` unit tests |
 | docutils snippets under Sphinx (post-read and dummy-resolved doctrees) | `tests/fixtures/sphinx_docutils_doctree_differential.json` | 734 (the HTML oracle's runnable docutils cases) | `tools/gen_sphinx_fixture.py --corpus html-oracle-docutils` | `tests/sphinx_doctree_differential.rs` |
-| Read state (ids, registries, final position, warnings) | `tests/fixtures/read_state_differential.json` | 99 | `tools/gen_read_state_fixture.py` | `tests/read_state_differential.rs` |
-| Build environment | `tests/fixtures/env_differential.json` | 31 projects, 89 documents, 17 compared keys each | `tools/gen_env_fixture.py` | `tests/env_differential.rs` |
+| Read state (ids, registries, final position, warnings) | `tests/fixtures/read_state_differential.json` | 100 | `tools/gen_read_state_fixture.py` | `tests/read_state_differential.rs` |
+| Build environment | `tests/fixtures/env_differential.json` | 50 projects, 139 documents, 17 compared keys each | `tools/gen_env_fixture.py` | `tests/env_differential.rs` |
 | Pattern matching | `tests/fixtures/pattern_differential.json` | 881 | `tools/gen_pattern_fixture.py` | `tests/pattern_differential.rs` |
 | `objects.inv` | `tests/fixtures/inventories/*.inv` | 12 (4 written by sphinx-build, 8 handcrafted incl. 5 malformed) | `tools/gen_inventory_fixture.py` | `tests/inventory_roundtrip.rs`, `src/intersphinx/tests.rs` |
 | English search terms | `tests/fixtures/search_english.tsv` | 25,000 words | `tools/gen_search_english_fixture.py` | `src/search.rs` unit tests |
@@ -55,14 +59,14 @@ and the censuses that print each strict table's current rows.
 Every known gap is pinned in a strict, self-cleaning table: a listed case
 that stops diverging fails the test, and so does an unlisted case that
 diverges, so the tables are an accurate list of what is left. As of M2 wave
-5a-1:
+5a-2:
 
 | Table | Rows | Owner |
 |---|---|---|
 | `KNOWN_AUX_GAPS` (`tests/html_differential.rs`): warning stream, exit class, `objects.inv`, `searchindex.js` of the 1,261 runnable core HTML-oracle cases | 3 | the HTML writer (5b): three image-scale warning streams |
-| `KNOWN_READ_STATE_GAPS` (`tests/read_state_differential.rs`) | 4 | PR 5a-2's structure directives: one case's pending serials |
+| `KNOWN_READ_STATE_GAPS` (`tests/read_state_differential.rs`) | 0 | — |
 | `KNOWN_POST_READ_GAPS`, `KNOWN_RESOLVED_STANDALONE_GAPS` (`tests/sphinx_doctree_differential.rs`) | 0 | — |
-| `KNOWN_TOC_GAPS`, `KNOWN_STD_GAPS`, `KNOWN_WARNING_GAPS`, `KNOWN_RESOLVED_GAPS` (`tests/env_differential.rs`) | 0 | — |
+| `KNOWN_TOC_GAPS`, `KNOWN_STD_GAPS`, `KNOWN_WARNING_GAPS`, `KNOWN_RESOLVED_GAPS`, `KNOWN_INERT_CONF` (`tests/env_differential.rs`) | 0 | — |
 
 Each table's ignored census test prints its current rows, and
 `exemption_arithmetic_matches_the_documented_numbers` holds the environment
@@ -75,21 +79,27 @@ sphinx-ultra pass. `PYTHONNOUSERSITE=1` is not optional: `uv run` keeps the
 user site-packages on `sys.path`, and a user-site Pygments silently changes
 every `code::` case.
 
+Every generator but the digit tables runs from the locked core profile
+(`uv sync --locked --python 3.12 --project tools/oracle_profiles/core`
+creates it):
+
 ```bash
-PYTHONNOUSERSITE=1 uv run --python 3.12 --with docutils==0.22.4 python tools/gen_doctree_fixture.py
-PYTHONNOUSERSITE=1 uv run --locked --python 3.12 --project tools/oracle_profiles/core python tools/gen_sphinx_fixture.py
-PYTHONNOUSERSITE=1 uv run --locked --python 3.12 --project tools/oracle_profiles/core python tools/gen_sphinx_fixture.py --corpus html-oracle-docutils
-PYTHONNOUSERSITE=1 uv run --locked --python 3.12 --project tools/oracle_profiles/core python tools/gen_read_state_fixture.py
-PYTHONNOUSERSITE=1 uv run --python 3.12 --with 'sphinx==9.1.0' --with 'docutils==0.22.4' python tools/gen_env_fixture.py
-PYTHONNOUSERSITE=1 uv run --python 3.12 --with 'sphinx==9.1.0' --with 'docutils==0.22.4' python tools/gen_inventory_fixture.py
-PYTHONNOUSERSITE=1 uv run --python 3.12 --with 'sphinx>=9.1,<9.2' python tools/gen_pattern_fixture.py
-
-uv sync --locked --python 3.12 --project tools/oracle_profiles/core
-PYTHONNOUSERSITE=1 uv run --locked --python 3.12 --project tools/oracle_profiles/core python tools/gen_search_english_fixture.py
-
+run() { PYTHONNOUSERSITE=1 uv run --locked --python 3.12 --project tools/oracle_profiles/core python "$@"; }
+run tools/gen_doctree_fixture.py
+run tools/gen_sphinx_fixture.py
+run tools/gen_sphinx_fixture.py --corpus html-oracle-docutils
+run tools/gen_smartquotes_fixture.py --variant    # after appending Sphinx cases
+run tools/gen_smartquotes_fixture.py --units
+run tools/gen_smartquotes_fixture.py --tables && cargo fmt --all
+run tools/gen_pyformat_fixture.py
+run tools/gen_read_state_fixture.py
+run tools/gen_env_fixture.py
+run tools/gen_inventory_fixture.py
+run tools/gen_pattern_fixture.py
+run tools/gen_search_english_fixture.py
+run tools/gen_punctuation_tables.py && cargo fmt --all
+run tools/gen_pygments_aliases.py && cargo fmt --all
 PYTHONNOUSERSITE=1 uv run --python 3.12 python tools/gen_digit_tables.py && cargo fmt --all
-PYTHONNOUSERSITE=1 uv run --python 3.12 --with docutils==0.22.4 python tools/gen_punctuation_tables.py && cargo fmt --all
-PYTHONNOUSERSITE=1 uv run --locked --python 3.12 --project tools/oracle_profiles/core python tools/gen_pygments_aliases.py && cargo fmt --all
 ```
 
 Each generator's module docstring is the authoritative command and explains

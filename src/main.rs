@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use sphinx_ultra::diagnostics::{Category, Diagnostic, Location, Severity, WarningFilter};
 use sphinx_ultra::error::ConfigError;
+use sphinx_ultra::rst::SphinxCrash;
 use sphinx_ultra::{analyze_project, BuildConfig, SphinxBuilder};
 
 #[derive(Parser)]
@@ -366,11 +367,28 @@ fn to_stderr(text: &str) {
 
 /// A loaded configuration, the directory it was read from, and the records
 /// Sphinx logs while setting it up: ignored `-D` overrides, then the
-/// `config-inited` checks.
+/// `config-inited` checks, up to a `config-inited` handler that crashes
+/// Sphinx (decision 13), if one does.
 struct Configured {
     config: BuildConfig,
     confdir: PathBuf,
     records: Vec<Diagnostic>,
+    /// The crash that ends the records: of conf.py's `setup(app)`, before
+    /// any ([`BuildConfig::setup_crash`]), or of a `config-inited` handler,
+    /// conf.py's ([`BuildConfig::config_inited_crash`]),
+    /// `convert_source_suffix`'s ([`BuildConfig::source_suffix_config_crash`])
+    /// or `correct_copyright_year`'s.
+    crash: Option<SphinxCrash>,
+    /// The `ConfigError` of a `config-inited` handler, which ends the
+    /// records: `convert_source_suffix`'s
+    /// ([`BuildConfig::check_source_suffix`]).
+    error: Option<anyhow::Error>,
+}
+
+/// `SOURCE_DATE_EPOCH`, when it is set, as Python's `os.getenv` reads it
+/// (a value that is not UTF-8 read lossily).
+fn source_date_epoch() -> Option<String> {
+    std::env::var_os("SOURCE_DATE_EPOCH").map(|value| value.to_string_lossy().into_owned())
 }
 
 /// A configuration-time record: Sphinx logs these with neither a location
@@ -444,37 +462,6 @@ fn configure(args: &RunArgs) -> Result<Configured> {
         BuildConfig::auto_detect(&args.source)?
     };
 
-    // Override config with CLI arguments (config file < -D < dedicated flags).
-    // Ignored overrides are warnings in sphinx-build too — they must count
-    // toward -W and reach the -w file.
-    let mut records = Vec::new();
-    for (key, value) in &args.overrides {
-        if let Some(message) = config.apply_override(key, value)? {
-            records.push(config_record(message));
-        }
-    }
-    for (key, value) in &args.html_defines {
-        config
-            .html_context
-            .insert(key.clone(), serde_json::Value::String(value.clone()));
-    }
-    config.tags.extend(args.tags.iter().cloned());
-    if args.nitpicky {
-        config.nitpicky = true;
-    }
-    if args.doctree_dir.is_some() {
-        config.doctree_dir = args.doctree_dir.clone();
-    }
-    if args.fail_on_warning {
-        config.fail_on_warning = true;
-    }
-
-    // Sphinx type-checks the finished configuration once at `config-inited`,
-    // i.e. after conf.py AND after every override — a rejected value only
-    // warns, and the build continues with it.
-    records.extend(config.validate().into_iter().map(config_record));
-    // ... and checks that a configured logo/favicon exists, also at
-    // `config-inited`, dropping the setting when it does not.
     let confdir = match (&args.config_file, &args.confdir) {
         (Some(config_file), _) => config_file
             .parent()
@@ -487,16 +474,143 @@ fn configure(args: &RunArgs) -> Result<Configured> {
             .unwrap_or_else(|| args.source.clone()),
         (None, None) => args.source.clone(),
     };
+    // Sphinx applies the dotted overrides as it makes its `Config`, before
+    // anything else: one over a `conf.py` value that is no dict crashes it
+    // there, with no record (decision 13).
+    // Then it runs conf.py's `setup(app)` before it logs anything about the
+    // configuration: a statement there it crashes on ends the configuration
+    // with no record, whatever the overrides.
+    if let Some(crash) = config
+        .override_crash(&args.overrides)
+        .or_else(|| config.setup_crash())
+    {
+        return Ok(Configured {
+            config,
+            confdir,
+            records: Vec::new(),
+            crash: Some(crash),
+            error: None,
+        });
+    }
+    // A conf.py `config-inited` handler at the default priority runs after
+    // the override warnings and before every handler of Sphinx's own; one
+    // that crashes Sphinx, unless an override sets the key it adds to, ends
+    // the configuration there. Asked before the overrides, whose
+    // `ConfigError` yields to it.
+    let overridden = |key: &str| {
+        args.overrides
+            .iter()
+            .any(|(overridden, _)| overridden == key)
+    };
+    let inited_crash = config.config_inited_crash(overridden);
+
+    // Override config with CLI arguments (config file < -D < dedicated flags).
+    // Ignored overrides are warnings in sphinx-build too — they must count
+    // toward -W and reach the -w file. An override Sphinx rejects with a
+    // `ConfigError` fails the configuration, but only once Sphinx reads
+    // the value, after the `config-inited` handler that crashes it first
+    // (S/t19b8a/specs/pair_inited_bad_bool.json).
+    // A whole-dict override's warning Sphinx logs where `config-inited` is
+    // emitted, after the unknown-override warnings, in the settings'
+    // registration order, once per setting
+    // (`BuildConfig::whole_dict_override_rank`).
+    let mut records = Vec::new();
+    let mut dict_records = std::collections::BTreeMap::new();
+    for (key, value) in &args.overrides {
+        match config.apply_override(key, value) {
+            Ok(Some(message)) => match config.whole_dict_override_rank(key) {
+                Some(rank) => {
+                    dict_records.insert(rank, message);
+                }
+                None => records.push(config_record(message)),
+            },
+            Ok(None) => {}
+            Err(_) if inited_crash.is_some() => {}
+            Err(error) => return Err(error),
+        }
+    }
+    records.extend(dict_records.into_values().map(config_record));
+    if let Some(crash) = inited_crash {
+        return Ok(Configured {
+            config,
+            confdir,
+            records,
+            crash: Some(crash),
+            error: None,
+        });
+    }
+    // A `conf.py` prolog, epilog or source_suffix this crate could not
+    // evaluate fails the configuration, unless an override replaced it:
+    // Sphinx never reads a value `-D` overrides.
+    config.check_evaluated(!args.sphinx_build_mode)?;
+    for (key, value) in &args.html_defines {
+        config
+            .html_context
+            .insert(key.clone(), BuildConfig::html_define_value(value));
+    }
+    config.tags.extend(args.tags.iter().cloned());
+    if args.nitpicky {
+        config.nitpicky = true;
+    }
+    if args.doctree_dir.is_some() {
+        config.doctree_dir = args.doctree_dir.clone();
+    }
+    if args.fail_on_warning {
+        config.fail_on_warning = true;
+    }
+
+    // The `config-inited` handlers, in Sphinx's order (priority, then
+    // registration), over the finished configuration — after conf.py AND
+    // after every override; a rejected value only warns, and the build
+    // continues with it: `deprecate_source_encoding` (790), then, at 800,
+    // the HTML builder's logo and favicon checks, which drop a missing
+    // file's setting (`sphinx.builders.html` registers them before
+    // `sphinx.config` registers its own), ...
+    records.extend(
+        config
+            .validate_source_encoding()
+            .into_iter()
+            .map(config_record),
+    );
     records.extend(
         config
             .validate_html_logo_and_favicon(&confdir)
             .into_iter()
             .map(config_record),
     );
+    // ... then `convert_source_suffix`, `sphinx.config`'s first at 800,
+    // whose `ConfigError` ends them, or whose crash does ...
+    if let Err(error) = config.check_source_suffix() {
+        return Ok(Configured {
+            config,
+            confdir,
+            records,
+            crash: None,
+            error: Some(error),
+        });
+    }
+    // ... `correct_copyright_year`, which crashes on a `SOURCE_DATE_EPOCH`
+    // `int()` cannot read, ending the records ...
+    let crash = config.source_suffix_config_crash().or_else(|| {
+        source_date_epoch()
+            .as_deref()
+            .and_then(sphinx_ultra::source_date_epoch::source_date_epoch_config_crash)
+    });
+    // ... then the type checks and `check_primary_domain`.
+    if crash.is_none() {
+        records.extend(
+            config
+                .validate_confval_types()
+                .into_iter()
+                .map(config_record),
+        );
+    }
     Ok(Configured {
         config,
         confdir,
         records,
+        crash,
+        error: None,
     })
 }
 
@@ -515,6 +629,8 @@ async fn run_build(args: RunArgs) -> Result<i32> {
         mut config,
         confdir,
         records: config_records,
+        crash: config_crash,
+        error: config_error,
     } = match configure(&args) {
         Ok(configured) => configured,
         Err(error) if sphinx_mode => {
@@ -523,6 +639,20 @@ async fn run_build(args: RunArgs) -> Result<i32> {
         }
         Err(error) => return Err(error),
     };
+
+    // Sphinx reads `SOURCE_DATE_EPOCH` first while it sets its application
+    // up, before it logs anything about the configuration: a value it
+    // cannot read crashes it with no record before the report (decision
+    // 13), in both modes.
+    if let Some(crash) = source_date_epoch()
+        .and_then(|epoch| sphinx_ultra::source_date_epoch::source_date_epoch_import_crash(&epoch))
+    {
+        if !sphinx_mode {
+            stream.open(args.warning_file.as_deref())?;
+        }
+        stream.raw(&crash.report())?;
+        return Ok(2);
+    }
 
     let filter = WarningFilter::from_config(&config);
     stream.show_warning_types = filter.show_warning_types();
@@ -559,6 +689,27 @@ async fn run_build(args: RunArgs) -> Result<i32> {
         } else {
             warn!("{}", record.message);
         }
+    }
+    // A `config-inited` handler's `ConfigError` ends the build after the
+    // records logged before it, with Sphinx's report.
+    if let Some(error) = config_error {
+        if !sphinx_mode {
+            return Err(error);
+        }
+        stream.raw(&config_error_report(&error))?;
+        return Ok(2);
+    }
+    // A `config-inited` handler that crashed Sphinx ends the build after
+    // the records logged before it (decision 13).
+    if let Some(crash) = config_crash {
+        if !sphinx_mode {
+            stream.open(args.warning_file.as_deref())?;
+            for record in &config_records {
+                stream.write_record(record)?;
+            }
+        }
+        stream.raw(&crash.report())?;
+        return Ok(2);
     }
 
     // `config-inited`'s last handler, the one `sphinx.ext.intersphinx`
@@ -604,14 +755,51 @@ async fn run_build(args: RunArgs) -> Result<i32> {
         builder.enable_incremental();
     }
 
+    // Sphinx's read falls back from an `index` root document to `contents`
+    // and stops when it did not find the root document; the native
+    // subcommand builds the documents it has. Sphinx's discovery walks
+    // `_build/` and hidden directories, which the native subcommand's
+    // leaves out.
+    if sphinx_mode {
+        builder.require_root_document();
+        builder.discover_as_sphinx();
+    } else {
+        builder.native_cli();
+    }
+
     let stats = match builder.build().await {
         Ok(stats) => stats,
         // A `ConfigError` raised once the build has started (the intersphinx
-        // inventories' invariants, checked as they load) gets the same
+        // inventories' invariants, checked as they load; a discovered
+        // document of a file type this crate cannot read) gets the same
         // report as one raised while the configuration loads, after the
-        // configuration records, as in Sphinx.
+        // configuration records and the build's so far.
         Err(error) if sphinx_mode && error.downcast_ref::<ConfigError>().is_some() => {
+            for record in &builder.recorded_warnings() {
+                stream.record(record)?;
+            }
             stream.raw(&config_error_report(&error))?;
+            return Ok(2);
+        }
+        // An input that crashes Sphinx 9.1.0 fails the build as Sphinx's
+        // crash does (decision 13), in both modes: the records Sphinx
+        // prints before the crash — the configuration's, then the build's
+        // so far — then a report naming the exception, and exit status 2.
+        // The `SphinxError` Sphinx raises on purpose when its read did not
+        // find the root document ends the build the same way, with a report
+        // that says no crash (`SphinxCrash::deliberate`).
+        Err(error) if error.downcast_ref::<SphinxCrash>().is_some() => {
+            let crash = error.downcast_ref::<SphinxCrash>().expect("matched above");
+            if !sphinx_mode {
+                stream.open(args.warning_file.as_deref())?;
+                for record in &config_records {
+                    stream.write_record(record)?;
+                }
+            }
+            for record in &builder.recorded_warnings() {
+                stream.record(record)?;
+            }
+            stream.raw(&crash.report())?;
             return Ok(2);
         }
         Err(error) => return Err(error),
@@ -658,7 +846,7 @@ async fn run_build(args: RunArgs) -> Result<i32> {
         if sphinx_mode {
             status(&summary);
         } else {
-            eprintln!("{summary}");
+            to_stderr(&format!("{summary}\n"));
         }
         return Ok(1);
     }
@@ -682,7 +870,7 @@ async fn run_build(args: RunArgs) -> Result<i32> {
         if sphinx_mode {
             status(&summary);
         } else {
-            eprintln!("{summary}");
+            to_stderr(&format!("{summary}\n"));
         }
         return Ok(1);
     }
@@ -734,7 +922,7 @@ async fn run_sphinx_build_mode(sb: SphinxBuildCli) -> i32 {
     // make-mode errors "is same as source directory!" / "directory contains
     // source directory!" with exit 1).
     if let Some(reason) = output_overlaps_source(&sb.sourcedir, &sb.outputdir) {
-        eprintln!("Error: {reason}");
+        to_stderr(&format!("Error: {reason}\n"));
         return 1;
     }
 
@@ -753,25 +941,25 @@ async fn run_sphinx_build_mode(sb: SphinxBuildCli) -> i32 {
                 if sb.outputdir.exists() {
                     println!("Removing everything under '{}'...", sb.outputdir.display());
                     if let Err(e) = remove_dir_contents(&sb.outputdir) {
-                        eprintln!("Error: {e:#}");
+                        to_stderr(&format!("Error: {e:#}\n"));
                         return 2;
                     }
                 }
                 return 0;
             }
             other => {
-                eprintln!(
-                    "make-mode target '{other}' is not supported yet — sphinx-ultra supports 'html' and 'clean' only"
-                );
+                to_stderr(&format!(
+                    "make-mode target '{other}' is not supported yet — sphinx-ultra supports 'html' and 'clean' only\n"
+                ));
                 return 2;
             }
         }
     } else {
         if sb.builder != "html" {
-            eprintln!(
-                "builder '{}' is not supported yet — sphinx-ultra supports 'html' only",
+            to_stderr(&format!(
+                "builder '{}' is not supported yet — sphinx-ultra supports 'html' only\n",
                 sb.builder
-            );
+            ));
             return 2;
         }
         (sb.outputdir.clone(), true)
@@ -824,9 +1012,9 @@ async fn run_sphinx_build_mode(sb: SphinxBuildCli) -> i32 {
         Err(e) => {
             // sphinx-build exits 2 on exceptions; -T controls traceback detail.
             if sb.traceback {
-                eprintln!("Error: {e:?}");
+                to_stderr(&format!("Error: {e:?}\n"));
             } else {
-                eprintln!("Error: {e:#}");
+                to_stderr(&format!("Error: {e:#}\n"));
             }
             2
         }

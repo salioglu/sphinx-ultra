@@ -91,7 +91,7 @@ sphinx-ultra supports the same glob patterns as Sphinx:
 
 ## Built-in Exclusions
 
-sphinx-ultra automatically adds these exclusion patterns for common build artifacts and system files:
+The native `build` subcommand adds these exclusion patterns on top of Sphinx's; sphinx-build mode adds none of them and excludes only what Sphinx's `find_files` excludes, so a conf.py without `exclude_patterns = ['_build']` reads sources kept there, as Sphinx does:
 
 ```python
 built_in_excludes = [
@@ -106,7 +106,7 @@ built_in_excludes = [
 ]
 ```
 
-These are added automatically and don't need to be specified in your configuration.
+In sphinx-build mode, list in `exclude_patterns` whatever you want left out, as with Sphinx.
 
 ## Configuration Examples
 
@@ -188,19 +188,33 @@ exclude_patterns:
 - ✅ Pattern priority (exclusions override inclusions)
 - ✅ Default patterns (`include_patterns = ['**']`, `exclude_patterns = []`)
 - ✅ Cross-platform path handling (automatic `/` vs `\` normalization)
-- ✅ Character classes and ranges
+- ✅ Character classes and ranges, read as Python's `re` reads them (escaped
+  members included); toctree `:glob:` patterns follow the same rules
+- ✅ An empty include list: `include_patterns = []` matches no file, so the
+  build discovers no document (in sphinx-build mode the root-document check
+  then stops it, as in Sphinx); the library's
+  `matching::get_matching_files` with an empty include list likewise returns
+  nothing
+- ✅ File names matched in their NFC form, as Sphinx matches them
 - ✅ conf.py parsing and configuration
 
 ### Enhancements in sphinx-ultra
 
 - 🚀 **Faster pattern matching** - Optimized regex compilation with caching
 - 🚀 **Better error handling** - Clear error messages for invalid patterns
-- 🚀 **Built-in excludes** - Automatic exclusion of common artifacts
+- 🚀 **Built-in excludes** - The native `build` subcommand also excludes
+  common artifacts (`_build/`, hidden and VCS directories). sphinx-build mode
+  excludes exactly what Sphinx's `find_files` excludes: `exclude_patterns`,
+  `templates_path`, `html_static_path`, `html_extra_path`, `**/_sources`,
+  `.#*`, `**/.#*` and `*.lproj/**`
 - 🚀 **YAML support** - Native YAML configuration alongside conf.py
 
 ### Behavioral Differences
 
-- **File extension handling**: sphinx-ultra defaults to including `*.rst`, `*.md`, and `*.txt` files when using the default `include_patterns = ['**']`, while Sphinx includes all file types. This is more intuitive for documentation builds.
+- **File extension handling**: none. As in Sphinx, the patterns select files
+  and `source_suffix` (default `.rst`) decides which of them are documents.
+- **A backslash in a file name on Unix**: Sphinx matches the name as it is;
+  sphinx-ultra's patterns see a `/` there.
 
 - **Performance**: sphinx-ultra's pattern matching is significantly faster due to regex compilation caching and optimized file walking.
 

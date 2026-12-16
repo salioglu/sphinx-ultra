@@ -134,9 +134,12 @@ environment; `-a` re-reads everything.
 Exit codes follow sphinx-build: `0` on success (with or without warnings —
 docutils `ERROR` and `CRITICAL` records included, as in Sphinx), `1` on `-W`
 with any warning or record, `2` on usage errors, a missing `conf.py`, an
-unsupported builder, or an invalid configuration. One deliberate difference:
-a document that cannot be read or decoded is a build error here and exits 1,
-where sphinx-build logs an error and still exits 0.
+unsupported builder, an invalid configuration, or an input that crashes
+Sphinx 9.1.0 (sphinx-ultra stops where Sphinx crashes, after the same records,
+and says so). A document that cannot be read is skipped with Sphinx's
+`Ignored unreadable document` warning. One difference: a document that is
+not valid UTF-8 is a build error here and exits 1, where Sphinx 9.1.0 crashes
+with exit 2.
 
 Two kinds of stderr lines are not warnings and never reach `-w` or `-W`: the
 `conf.py` parser's notes about constructs it dropped, and a one-line notice
@@ -172,18 +175,25 @@ Configuration is found in this order: `conf.py`, `sphinx-ultra.yaml`,
 `sphinx-ultra.yml`, `sphinx-ultra.json`, then built-in defaults. `conf.py`
 is **parsed, not executed**: single- and multi-line literals are read,
 anything computed (`os.environ`, function calls, f-strings) is dropped with a
-`conf.py:<line>` warning. The keys the build actually consumes, and the YAML
+`conf.py:<line>` notice, except for `rst_prolog`, `rst_epilog` and
+`source_suffix`, which must be literals (see the troubleshooting entry
+below). Documents are the files whose names end with a `source_suffix`
+(default `.rst`), as in Sphinx. The keys the build actually consumes, and the YAML
 schema, are listed in [configuration.md](configuration.md).
 
 ## Incremental builds and the cache
 
 The cache directory holds a blake3 fingerprint of the configuration, the
 serialized `BuildEnvironment` (`env.bin`), one doctree per document, and the
-intersphinx inventory cache. Any content-bearing configuration change
-invalidates the whole cache; `-W`, `-n` and the order of `html_context`
-entries are deliberately excluded from the fingerprint. Cached documents
-still write their page on every build, so a warm build always produces a
-complete output tree.
+intersphinx inventory cache. Any content-bearing configuration change, and
+`-E`, deletes the cache's own entries (`doctrees/`, `env.bin`,
+`.config-fingerprint` and its `<64 hex digits>.json` entries) once the build's
+set-up succeeded, and keeps the intersphinx inventory cache and every file the
+cache did not write, so a remote inventory is not fetched again before
+`intersphinx_cache_limit` runs out and a shared `-d` directory keeps other
+files; `-W`, `-n` and the order of `html_context` entries are deliberately
+excluded from the fingerprint. Cached documents still write their page on
+every build, so a warm build always produces a complete output tree.
 
 A document that is not re-read prints none of its read-phase warnings again;
 a re-read one prints all of them. Consistency and cross-reference warnings,
@@ -194,7 +204,8 @@ warm `-W` build with a dangling reference fails where Sphinx's passes. A
 `-a`, and cache entries older than `cache_expiration_hours` re-read documents
 Sphinx would keep. Both differences go with the builder work of M2 wave 5c.
 Upgrading to a version with a new cache format makes the next build a cold
-one.
+one, and so does the first build with M2 wave 5a-2, whose configuration
+fingerprint differs for every project.
 
 ## Troubleshooting
 
@@ -217,13 +228,33 @@ Listing an extension has no effect until the extension ABI (M4), so the
 directives and roles an extension provides are unknown, and docutils reports
 each use, as `sphinx-build` would without the extension.
 
-**`Unknown target name` or `Undefined substitution referenced` for a name
-your `rst_epilog` or `rst_prolog` defines.** Neither is applied yet (M2 wave
-5a-2); Sphinx resolves those names. The open divergences are listed in
-[IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md#known-divergences-from-sphinx-910-m2-wave-5a-1).
+**`cannot evaluate rst_epilog (conf.py, line N: ...)`** (exit 2; exit 1 in the
+native subcommand). `conf.py` computes the value (an f-string, a call,
+`.format()`, a change in `setup()`), and sphinx-ultra reads conf.py without
+running it. These three keys change every document, so the value is never
+dropped. Pass the value with `-D rst_epilog=...` (or `-D rst_prolog=...`, `-D
+source_suffix=...`) in sphinx-build mode, or write it as a literal. When the
+message says the override does not replace the value (conf.py changes
+`app.config.rst_epilog` in `setup()`, sets an item of that name on an object
+other than `globals()`, `vars()` or `locals()`, or calls `setattr`), edit
+conf.py: write the value as a top-level literal.
 
-**Markdown pages are empty.** `.md` files are discovered and get a placeholder
-page, but no Markdown structure is parsed yet (MyST is M2 wave 6).
+**`Sphinx 9.1.0 crashes on this input; sphinx-ultra stops the build as it
+does.`** (exit 2). The line starts with the location of the input when the
+crash is in a document (`<path>/index.rst:6: Sphinx 9.1.0 crashes on this
+input; ...`), and the indented line two lines above it names the exception
+Sphinx raises. Sphinx cannot build the project either; fix the input.
+
+**`source_suffix maps '.md' to the file type markdown`** (exit 2; exit 1 in
+the native subcommand). A Markdown document was discovered, and no Markdown
+parser is wired yet (MyST is M2 wave 6); exclude the files, or pass `-D
+source_suffix=.rst` in sphinx-build mode.
+
+**A `.md` or `.txt` file has no page.** Only files whose names end with a
+`source_suffix` are documents, `.rst` by default, as in Sphinx.
+
+The open divergences are listed in
+[IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md#known-divergences-from-sphinx-910-m2-wave-5a-2).
 
 ## Next steps
 

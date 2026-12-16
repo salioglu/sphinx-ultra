@@ -6,9 +6,10 @@ Runs a deterministic corpus of glob patterns and paths through Sphinx's own
 translator in src/matching.rs can be diffed against real Sphinx behavior
 (tests/pattern_differential.rs).
 
-Regenerate with:
+Regenerate with the locked core oracle profile:
 
-    PYTHONNOUSERSITE=1 uv run --python 3.12 --with 'sphinx>=9.1,<9.2' python tools/gen_pattern_fixture.py
+    PYTHONNOUSERSITE=1 uv run --locked --python 3.12 \
+        --project tools/oracle_profiles/core python tools/gen_pattern_fixture.py
 """
 
 import json

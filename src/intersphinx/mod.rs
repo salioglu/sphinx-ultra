@@ -41,8 +41,9 @@ const INVENTORY_FILENAME: &str = "objects.inv";
 /// The on-disk cache directory, relative to the doctree/cache directory
 /// (`app.doctreedir / '__intersphinx_cache__'`, `_load.py:186-190`). Sphinx
 /// documents that "the location of this cache directory must not be relied
-/// upon externally"; ours rides the fingerprint-wiped cache dir, so a
-/// configuration change clears it along with everything else.
+/// upon externally"; ours lives in the cache directory, which a
+/// configuration change and a fresh environment empty of everything but
+/// it, as neither deletes Sphinx's (`crate::cache::BuildCache::clear`).
 pub const CACHE_DIR_NAME: &str = "__intersphinx_cache__";
 
 /// The normalised `intersphinx_mapping`: project name -> (target URI,
@@ -188,7 +189,8 @@ pub fn mapping_config_error(errors: usize) -> String {
     }
 }
 
-/// Python's `repr()` for the JSON shapes a `conf.py` literal can produce.
+/// Python's `repr()` for the JSON shapes a `conf.py` literal can produce,
+/// a number's through [`crate::pyformat::number_str`].
 /// Sequences render as lists — see [`validate_mapping`]'s doc comment for
 /// why a tuple cannot be told apart here.
 fn py_repr_value(value: &JsonValue) -> String {
@@ -196,7 +198,7 @@ fn py_repr_value(value: &JsonValue) -> String {
         JsonValue::Null => "None".to_string(),
         JsonValue::Bool(true) => "True".to_string(),
         JsonValue::Bool(false) => "False".to_string(),
-        JsonValue::Number(n) => n.to_string(),
+        JsonValue::Number(n) => crate::pyformat::number_str(n),
         JsonValue::String(s) => py_repr_str(s),
         JsonValue::Array(items) => {
             let inner: Vec<String> = items.iter().map(py_repr_value).collect();
@@ -282,11 +284,14 @@ pub struct LoadOutcome {
 /// Two things Sphinx's memory cache does that this one cannot:
 ///
 /// 1. **Pruning.** Sphinx drops a cached entry whose project changed target
-///    URI (`_load.py:164-173`), where a disk file keyed by project name alone
-///    would otherwise serve bytes fetched from somewhere else. Covered a
-///    layer up here: changing a target URI changes `intersphinx_mapping`,
-///    changes the configuration fingerprint, and wipes the whole cache
-///    directory this file lives in.
+///    URI (`_load.py:164-173`). Its disk file, keyed by project name alone,
+///    stays, and with no entry in memory for the new target URI Sphinx
+///    reads it while it is not older than `intersphinx_cache_limit`
+///    (`_load.py:264-280`), resolving against the new target URI the bytes
+///    fetched from the old one. This port does the same, because the file
+///    survives the configuration change that the new target URI is
+///    (`crate::cache::BuildCache::config_changed`); its in-memory map
+///    starts empty on every build, so it has nothing to prune.
 /// 2. **Graceful degradation, which is genuinely lost.** In Sphinx the
 ///    previous inventory stays in `env.intersphinx_cache` across builds, so
 ///    when an *expired* remote's refresh fails the old data is still there
@@ -429,7 +434,7 @@ fn fetch_inventory_group(
             if let Some(mtime) = file_mtime(cache_path) {
                 if mtime >= cache_time {
                     match std::fs::read(cache_path)
-                        .map_err(|e| read_failure(&inv_location, &e))
+                        .map_err(|e| read_failure(&inv_location, cache_path, &e))
                         .and_then(|raw| load_inventory(&raw, &link_uri))
                     {
                         Ok(inventory) => {
@@ -459,8 +464,11 @@ fn fetch_inventory_group(
                     }
                 })
         } else {
-            let path = request.srcdir.join(&inv_location);
-            std::fs::read(&path).map_err(|e| read_failure(&inv_location, &e))
+            // `srcdir / inv_location`: pathlib drops `.` components and
+            // repeated separators, and `str()` of the path is what the
+            // error names.
+            let path: PathBuf = request.srcdir.join(&inv_location).components().collect();
+            std::fs::read(&path).map_err(|e| read_failure(&inv_location, &path, &e))
         };
 
         match fetched.and_then(|raw| load_inventory(&raw, &link_uri)) {
@@ -504,13 +512,12 @@ fn load_inventory(raw: &[u8], target_uri: &str) -> Result<Inventory, String> {
     })
 }
 
-/// `_fetch_inventory_file`'s error rewrite (`_load.py:428-435`).
-///
-/// The `%s: %s` halves are Python's exception class *name* and `str(err)`,
-/// which have no exact Rust equivalent; the class name is mapped from the
-/// I/O error kind and the message is Rust's. The first `%r` — the inventory
-/// location, which is what makes the message useful — is exact.
-fn read_failure(inv_location: &str, err: &std::io::Error) -> String {
+/// `_fetch_inventory_file`'s error rewrite (`_load.py:424-436`):
+/// `'intersphinx inventory %r not readable due to %s: %s'` with the
+/// location, the exception's class name and `str(err)` of the failed
+/// `open(path)`. The class name is mapped from the I/O error kind, and
+/// `str(err)` is [`python_open_error`].
+fn read_failure(inv_location: &str, path: &Path, err: &std::io::Error) -> String {
     let class = match err.kind() {
         std::io::ErrorKind::NotFound => "FileNotFoundError",
         std::io::ErrorKind::PermissionDenied => "PermissionError",
@@ -518,9 +525,50 @@ fn read_failure(inv_location: &str, err: &std::io::Error) -> String {
         _ => "OSError",
     };
     format!(
-        "intersphinx inventory {} not readable due to {class}: {err}",
-        py_repr_str(inv_location)
+        "intersphinx inventory {} not readable due to {class}: {}",
+        py_repr_str(inv_location),
+        python_open_error(path, err)
     )
+}
+
+/// `str(err)` of the `OSError` Python's `open(path)` raises:
+/// `[Errno N] <strerror>: <repr of the path>`. The path's repr is the same
+/// code on every platform; on Windows it doubles the separators. An error
+/// with no errno keeps Rust's text.
+fn python_open_error(path: &Path, err: &std::io::Error) -> String {
+    match errno_and_strerror(err) {
+        Some((errno, strerror)) => format!(
+            "[Errno {errno}] {strerror}: {}",
+            py_repr_str(&path.to_string_lossy())
+        ),
+        None => err.to_string(),
+    }
+}
+
+/// The errno and its `strerror` text. On Unix, Rust's OS error is the
+/// errno, and its text is the C library's `strerror` (Python's text) plus
+/// ` (os error N)`.
+#[cfg(unix)]
+fn errno_and_strerror(err: &std::io::Error) -> Option<(i32, String)> {
+    let errno = err.raw_os_error()?;
+    let text = err.to_string();
+    let strerror = text
+        .strip_suffix(&format!(" (os error {errno})"))
+        .unwrap_or(&text);
+    Some((errno, strerror.to_string()))
+}
+
+/// The errno and its `strerror` text. On Windows, Rust's OS error is a
+/// Win32 code; Python's `open` goes through the C runtime, which reports
+/// `ENOENT` for a missing file and `EACCES` for a directory or a denied
+/// file.
+#[cfg(not(unix))]
+fn errno_and_strerror(err: &std::io::Error) -> Option<(i32, String)> {
+    match err.kind() {
+        std::io::ErrorKind::NotFound => Some((2, "No such file or directory".to_string())),
+        std::io::ErrorKind::PermissionDenied => Some((13, "Permission denied".to_string())),
+        _ => None,
+    }
 }
 
 /// `_fetch_inventory_url`'s error rewrite (`_load.py:401-408`). Sphinx
@@ -1100,10 +1148,27 @@ fn element_from_result(
 // 5. The `:external:` role (`_resolve.py:350-533`)
 // ---------------------------------------------------------------------------
 
-/// Sphinx's `primary_domain` default, which is what
-/// `env.current_document.default_domain` holds for a document with no
-/// `.. default-domain::` (`sphinx/config.py`, `primary_domain = 'py'`).
-const DEFAULT_DOMAIN: &str = "py";
+/// The domains an `:external:` role that names no domain searches, in
+/// order (`_resolve.py:426-435`): std alone when the document has no
+/// default domain or its default domain is std, else the default domain,
+/// then std.
+///
+/// `DOMAINS` models py and std only (decision 16 keeps c, cpp, js and rst
+/// out), so any other default domain (`c`, `cpp`, `js`, `rst`, `math`,
+/// ...) is searched as py: a recorded divergence, where Sphinx searches
+/// that domain's roles.
+fn default_domain_candidates(default_domain: Option<&str>) -> Vec<&'static DomainSpec> {
+    let std = domain("std").expect("std is always registered");
+    match default_domain {
+        None | Some("std") => vec![std],
+        Some(name) => {
+            let default = domain(name)
+                .or_else(|| domain("py"))
+                .expect("py is always registered");
+            vec![default, std]
+        }
+    }
+}
 
 /// Whether a role name is one `IntersphinxDispatcher` claims
 /// (`_resolve.py:358-366`). The name is the one the author *wrote*: the
@@ -1167,7 +1232,11 @@ pub enum ExternalRole {
 /// inventories, and is applied at resolution time by
 /// [`external_inventory_missing`] so its warning still wins the race Sphinx
 /// gives it (it is checked first).
-pub fn external_role(name: &str) -> ExternalRole {
+///
+/// `default_domain` is the name of `env.current_document.default_domain`
+/// where the role is written: `primary_domain` until a
+/// `.. default-domain::` changes it, `None` when the document has none.
+pub fn external_role(name: &str, default_domain: Option<&str>) -> ExternalRole {
     let (inventory, suffix) = match inventory_and_name_suffix(name) {
         Ok(parsed) => parsed,
         Err(message) => return ExternalRole::Failed(Diagnostic::external(message)),
@@ -1212,15 +1281,8 @@ pub fn external_role(name: &str) -> ExternalRole {
         };
     }
 
-    // No domain given: try the default domain, then std.
-    let candidates: Vec<&DomainSpec> = if DEFAULT_DOMAIN == "std" {
-        vec![domain("std").expect("std is always registered")]
-    } else {
-        vec![
-            domain(DEFAULT_DOMAIN).expect("the default domain is always registered"),
-            domain("std").expect("std is always registered"),
-        ]
-    };
+    // No domain given: try the document's default domain, then std.
+    let candidates = default_domain_candidates(default_domain);
     for spec in &candidates {
         if spec.has_role(role_name) {
             return ExternalRole::Xref {

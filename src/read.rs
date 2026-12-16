@@ -17,7 +17,7 @@
 //! comparison.
 
 use std::borrow::Cow;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
@@ -26,14 +26,19 @@ use crate::builder::BuilderKind;
 use crate::config::BuildConfig;
 use crate::diagnostics::{Category, Diagnostic, DiagnosticSink, OrderKey};
 use crate::doctree::{Doctree, Node, Uid};
+use crate::env::math as env_math;
 use crate::env::numbers as env_numbers;
 use crate::env::resolve::{NitpickConfig, Resolver};
+use crate::env::std_domain as env_std;
 use crate::env::toctree::{resolve_body_toctrees, ToctreeLocations};
 use crate::env::BuildEnvironment;
 use crate::intersphinx::Intersphinx;
+use crate::pyformat;
 use crate::rst::{LogLocation, ParseOptions, ParseOutput, ReadConfig, RegistryExport};
+use crate::source_date_epoch::{civil_year, holds_in_time_t, struct_tm_holds};
 use crate::transforms::post::{apply_post_transforms, PostTransformConfig};
 use crate::transforms::reporter::{render_records, LogRecord};
+use crate::transforms::smartquotes::{self, SmartQuotesSettings};
 use crate::transforms::state::DocumentState;
 use crate::transforms::tags::Tags;
 use crate::transforms::{Transform, TransformId};
@@ -42,7 +47,8 @@ use crate::transforms::{Transform, TransformId};
 /// resolve pass after it: `trim_doctest_flags`, which
 /// [`resolve_standalone`] takes from here (a build's resolve pass reads its
 /// configuration). Every field holds Sphinx's default unless the
-/// configuration says otherwise ([`Self::from_config`]).
+/// configuration, or the builder the read is for, says otherwise
+/// ([`Self::from_config`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadSettings {
     /// `keep_warnings` (`SP/sphinx/config.py:261`, default `False`): whether
@@ -74,16 +80,27 @@ pub struct ReadSettings {
     /// It is resolved once, when the settings are made ([`build_date`]):
     /// every document of a build reads the same date, and no transform
     /// reads the environment.
-    pub build_date: DateTime<Utc>,
+    pub build_date: BuildDate,
     /// `language` (`SP/sphinx/config.py:230`, default `'en'`): the language
     /// whose variant of an image the image collector prefers
-    /// ([`crate::env::collectors::images`]).
+    /// ([`crate::env::collectors::images`]), and the document's language
+    /// for `SphinxSmartQuotes` (750), the one a block no `language-*`
+    /// class names is educated in ([`crate::transforms::smartquotes`]).
     pub language: String,
     /// `trim_doctest_flags` (`SP/sphinx/config.py:267`, default `True`):
     /// whether the resolve pass's `TrimDoctestFlagsTransform` strips doctest
     /// flags ([`crate::transforms::post`]), which [`resolve_standalone`]
     /// reads here.
     pub trim_doctest_flags: bool,
+    /// What `SphinxSmartQuotes` (750) educates
+    /// ([`crate::transforms::smartquotes`]), in [`Self::language`]; `None`
+    /// when its availability test turns it off for the build:
+    /// `smartquotes`, the builder or the language in
+    /// `smartquotes_excludes`, or a language docutils has no quotes for
+    /// ([`smartquotes::settings_for`], which [`Self::from_config`] runs
+    /// for the language it gives [`Self::language`]). Sphinx's default
+    /// educates `qDe` in English.
+    pub smartquotes: Option<SmartQuotesSettings>,
 }
 
 impl ReadSettings {
@@ -99,52 +116,68 @@ impl ReadSettings {
             build_date: build_date(),
             language: "en".to_string(),
             trim_doctest_flags: true,
+            smartquotes: Some(SmartQuotesSettings::default()),
         }
     }
 
-    /// The read settings of a build configured by `config`, dated as a
-    /// build that starts now ([`build_date`]).
-    pub fn from_config(config: &BuildConfig) -> Self {
+    /// The read settings of a build configured by `config` with the builder
+    /// `builder`, dated as a build that starts now ([`build_date`]). The
+    /// builder decides one thing a read does: whether
+    /// `smartquotes_excludes` turns smart quotes off for it.
+    pub fn from_config(config: &BuildConfig, builder: BuilderKind) -> Self {
+        // Sphinx reads a `language` of `None` as `'en'`
+        // (`SP/sphinx/config.py:573-581`).
+        let language = config.language.clone().unwrap_or_else(|| "en".to_string());
         ReadSettings {
             keep_warnings: config.keep_warnings,
             today: config.today.clone(),
             today_fmt: config.today_fmt.clone(),
             version: config.version.clone().unwrap_or_default(),
             release: config.release.clone().unwrap_or_default(),
-            // Sphinx reads a `language` of `None` as `'en'`
-            // (`SP/sphinx/config.py:573-581`).
-            language: config.language.clone().unwrap_or_else(|| "en".to_string()),
+            smartquotes: smartquotes::settings_for(config, &language, builder.name()),
+            language,
             trim_doctest_flags: config.trim_doctest_flags,
             ..Self::sphinx_defaults()
         }
     }
 }
 
+/// The date `|today|` formats ([`ReadSettings::build_date`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuildDate {
+    /// A date Python's `datetime` holds.
+    Date(DateTime<Utc>),
+    /// The year of a `SOURCE_DATE_EPOCH` that `time.gmtime` reads, outside
+    /// the years 1 to 9999 Python's `datetime` holds: `format_date` raises
+    /// `ValueError: year N is out of range` where `|today|` is substituted,
+    /// which crashes Sphinx 9.1.0 (decision 13).
+    OutOfRange(i64),
+}
+
 /// The date `|today|` formats in a build that starts now
 /// ([`ReadSettings::build_date`]): `SOURCE_DATE_EPOCH`, read as Sphinx's
 /// `format_date` reads it ([`date_of_epoch`]), when it is set, and the
-/// current time otherwise. A value Sphinx cannot read crashes it where
-/// `|today|` is used; that input is not modelled (decision 13), and the
-/// build takes the current time instead.
-fn build_date() -> DateTime<Utc> {
+/// current time otherwise. A value that crashes Sphinx before it reads a
+/// document ([`crate::source_date_epoch::source_date_epoch_import_crash`]) fails a build before
+/// these settings are made; here it is the current time.
+fn build_date() -> BuildDate {
     std::env::var("SOURCE_DATE_EPOCH")
         .ok()
         .and_then(|epoch| date_of_epoch(&epoch))
-        .unwrap_or_else(Utc::now)
+        .unwrap_or_else(|| BuildDate::Date(Utc::now()))
 }
 
 /// `datetime.fromtimestamp(float(epoch), tz=UTC)`
-/// (`SP/sphinx/util/i18n.py:274-276`): the POSIX timestamp `epoch`, which
-/// may have a fraction and surrounding whitespace, its whole seconds taken
-/// toward zero and the fraction rounded half to even to microseconds, a
-/// rounded fraction of a whole second carried into the seconds (CPython's
-/// `_fromtimestamp`). `None` for what `float()` rejects (Python's
-/// underscore-separated digits are not read) and for a date outside
-/// Python's years 1 to 9999.
-fn date_of_epoch(epoch: &str) -> Option<DateTime<Utc>> {
-    use chrono::Datelike;
-    let timestamp: f64 = epoch.trim_matches(crate::utils::py_isspace).parse().ok()?;
-    if !timestamp.is_finite() {
+/// (`SP/sphinx/util/i18n.py:274-276`): the POSIX timestamp `epoch`, read
+/// as Python's `float()` reads it ([`pyformat::float`]), its whole seconds
+/// taken toward zero and the fraction rounded half to even to
+/// microseconds, a rounded fraction of a whole second carried into the
+/// seconds (CPython's `_fromtimestamp`), and a year outside Python's 1 to
+/// 9999 [`BuildDate::OutOfRange`]. `None` for what crashes Sphinx before
+/// the read ([`crate::source_date_epoch::source_date_epoch_import_crash`]).
+fn date_of_epoch(epoch: &str) -> Option<BuildDate> {
+    let timestamp = pyformat::float(epoch).ok()?;
+    if !timestamp.is_finite() || !holds_in_time_t(timestamp) {
         return None;
     }
     let mut seconds = timestamp.trunc();
@@ -156,13 +189,16 @@ fn date_of_epoch(epoch: &str) -> Option<DateTime<Utc>> {
         seconds -= 1.0;
         micros += 1e6;
     }
-    // Both are whole numbers in range here: `seconds` is bounded below
-    // (more than Python's years allow), and `micros` lies in 0..1_000_000.
-    if seconds.abs() >= 1e15 {
+    // Whole numbers in range here: `time_t` holds `seconds`, which is
+    // within a second of the timestamp, and `micros` lies in 0..1_000_000.
+    let year = civil_year(seconds as i64);
+    if !struct_tm_holds(year) {
         return None;
     }
-    DateTime::from_timestamp(seconds as i64, micros as u32 * 1000)
-        .filter(|date| (1..=9999).contains(&date.year()))
+    if !(1..=9999).contains(&year) {
+        return Some(BuildDate::OutOfRange(year));
+    }
+    DateTime::from_timestamp(seconds as i64, micros as u32 * 1000).map(BuildDate::Date)
 }
 
 /// One document's read: the doctree and the docutils document state beside
@@ -192,6 +228,7 @@ impl ReadOutcome {
                 toctrees: Vec::new(),
                 registry: RegistryExport::default(),
                 state: DocumentState::default(),
+                roles_after: crate::rst::roles::RoleTable::default(),
             },
         }
     }
@@ -275,6 +312,7 @@ fn read_document_with(
 /// ([`source_dir_of`]).
 fn log_parse_warnings(output: &mut ParseOutput, parse: &ParseOptions) {
     let srcdir = source_dir_of(parse);
+    let first_suffix = first_source_suffix(&parse.read);
     let sources = &output.doctree.sources;
     let key = |seq| OrderKey {
         priority: 0,
@@ -285,7 +323,7 @@ fn log_parse_warnings(output: &mut ParseOutput, parse: &ParseOptions) {
         .into_iter()
         .map(|warning| LogRecord::Logger {
             key: key(warning.seq),
-            diagnostic: warning.diagnostic(sources, &srcdir, &parse.docname),
+            diagnostic: warning.diagnostic(sources, &srcdir, &parse.docname, first_suffix),
         });
     let toctree = output
         .toctrees
@@ -293,13 +331,37 @@ fn log_parse_warnings(output: &mut ParseOutput, parse: &ParseOptions) {
         .flat_map(|toctree| &toctree.warnings)
         .map(|warning| LogRecord::Logger {
             key: key(warning.seq),
-            diagnostic: warning.diagnostic(sources, &srcdir, &parse.docname),
+            diagnostic: warning.diagnostic(sources, &srcdir),
         });
     let log = &mut output.state.log;
     log.extend(logged.chain(toctree));
     // Every parse record drew its own seq: the stable sort restores the
     // creation order the reporter's records were logged in.
     log.sort_by_key(LogRecord::key);
+}
+
+/// `source_suffix[0]` of the read's configuration, `''` when it names no
+/// suffix: what `doc2path` appends to a name the project has no file for.
+fn first_source_suffix(read: &ReadConfig) -> &str {
+    read.source_suffix.first().map_or("", String::as_str)
+}
+
+/// `env.doc2path(docname)` for a project of one document, `own` read from
+/// `own_path`: `<srcdir>/<docname>` with the suffix of its own file for
+/// its own name, and with `source_suffix[0]` for any other, which it has
+/// no file for (`Project.doc2path`, `SP/sphinx/project.py:114-128`).
+fn standalone_doc2path(
+    docname: &str,
+    own: &str,
+    own_path: &Path,
+    source_dir: &Path,
+    read: &ReadConfig,
+) -> PathBuf {
+    let own_suffix = (docname == own)
+        .then(|| crate::rst::own_suffix(own, &own_path.to_string_lossy()).map(str::to_string))
+        .flatten();
+    let suffix = own_suffix.as_deref().unwrap_or(first_source_suffix(read));
+    source_dir.join(format!("{docname}{suffix}"))
 }
 
 /// The source directory a read's logger locations render against: the
@@ -342,6 +404,12 @@ pub struct MergeInputs<'a> {
 /// record with no source of its own is located at
 /// [`MergeInputs::source_path`]), stable-sorted by key, keys dropped. The
 /// log itself is left in place.
+///
+/// A read that crashed (decision 13, [`DocumentState::crash`]) is not
+/// merged: Sphinx's read of the document stopped where it raised, so the
+/// records are the ones the read logged before the crash, with the
+/// duplicate warnings its parse-time registrations logged before it
+/// ([`duplicates_before_crash`]), and `env` is left as it is.
 pub fn merge_document(
     env: &mut BuildEnvironment,
     docname: &str,
@@ -349,10 +417,118 @@ pub fn merge_document(
     inputs: &MergeInputs<'_>,
     settings: &ReadSettings,
 ) -> Vec<Diagnostic> {
+    if let Some(crash) = &outcome.state().crash {
+        let mut records = outcome.state().log_before_crash();
+        records.extend(duplicates_before_crash(
+            env, docname, outcome, inputs, crash.at,
+        ));
+        return in_key_order(records, &outcome.doctree().sources, inputs.source_path);
+    }
     let merged = crate::transforms::run_merge_transforms(outcome, env, docname, inputs, settings);
     let mut records = outcome.state().log.clone();
     records.extend(merged);
     in_key_order(records, &outcome.doctree().sources, inputs.source_path)
+}
+
+/// The duplicate warnings a crashed read's parse-time registrations
+/// logged before the crash (`crash_at`): Sphinx registers a std object, a
+/// py object, a glossary term or an equation label while the directive
+/// runs, and warns then about a duplicate, so the warnings of the
+/// registrations made before the crash print before its report, among the
+/// parse's records ([`DocumentState::log_before_crash`]). A parse-time
+/// record is keyed `(0, 0, seq)` under the seq the parse drew when it
+/// registered ([`crate::transforms::run_merge_transforms`]), so a crash in
+/// a read transform comes after every registration, and one in the parse
+/// after those that precede it.
+///
+/// The registrations replay as stage M replays them
+/// ([`env_std::collect_parse_time`], [`env_math::process_doc`]), against a
+/// scratch copy of `env`'s std, py and math domains less what an earlier
+/// read of the document left (Sphinx's `env.clear_doc` before the read).
+/// So the other instance of a duplicate is in a document merged before
+/// this one, or earlier in this one, and `env` never sees the crashed
+/// document's objects.
+fn duplicates_before_crash(
+    env: &BuildEnvironment,
+    docname: &str,
+    outcome: &ReadOutcome,
+    inputs: &MergeInputs<'_>,
+    crash_at: OrderKey,
+) -> Vec<LogRecord> {
+    let parse_key = |seq: u32| OrderKey {
+        priority: 0,
+        serial: 0,
+        seq,
+    };
+    let before = |seq: u32| parse_key(seq) < crash_at;
+    /// The records of `records` the parse made before the crash.
+    fn made_before<T: Clone>(
+        records: &[T],
+        seq: impl Fn(&T) -> u32,
+        before: &impl Fn(u32) -> bool,
+    ) -> Vec<T> {
+        records
+            .iter()
+            .filter(|record| before(seq(record)))
+            .cloned()
+            .collect()
+    }
+    let registry = &outcome.output.registry;
+    // Only the four registrations that warn about a duplicate replay:
+    // `..RegistryExport::default()` leaves out `program_options` and
+    // `py_modules`, whose registrations never warn.
+    let registry = RegistryExport {
+        std_objects: made_before(&registry.std_objects, |record| record.seq, &before),
+        py_objects: made_before(&registry.py_objects, |record| record.seq, &before),
+        glossary_terms: made_before(&registry.glossary_terms, |record| record.seq, &before),
+        equations: made_before(&registry.equations, |record| record.seq, &before),
+        ..RegistryExport::default()
+    };
+    let mut scratch = BuildEnvironment {
+        std: env.std.clone(),
+        py: env.py.clone(),
+        math: env.math.clone(),
+        ..BuildEnvironment::default()
+    };
+    scratch.clear_doc(docname);
+
+    let doctree = outcome.doctree();
+    let mut records: Vec<LogRecord> = env_math::process_doc(
+        &mut scratch,
+        docname,
+        &registry.equations,
+        &doctree.sources,
+        inputs.source_dir,
+    )
+    .into_iter()
+    .map(|(seq, diagnostic)| LogRecord::Logger {
+        key: parse_key(seq),
+        diagnostic,
+    })
+    .collect();
+    let mut parse_time = Vec::new();
+    env_std::collect_parse_time(
+        &mut scratch,
+        &env_std::DocumentSource {
+            docname,
+            doctree,
+            registry: &registry,
+            names: &outcome.state().names,
+            path: inputs.source_path,
+            source_dir: inputs.source_dir,
+            label_locations: &HashMap::new(),
+        },
+        &mut parse_time,
+    );
+    records.extend(
+        parse_time
+            .into_iter()
+            .map(|(seq, warning)| LogRecord::Logger {
+                key: parse_key(seq),
+                diagnostic: Diagnostic::from(warning),
+            }),
+    );
+    records
 }
 
 /// A document read on its own, as the oracle harnesses read a snippet.
@@ -412,7 +588,15 @@ fn read_standalone_with(
     let source_path = Path::new(&parse.source_path);
     let source_dir = source_dir_of(parse);
     let diagnostics = if parse.sphinx {
-        let doc2path = |docname: &str| source_dir.join(format!("{docname}.rst"));
+        let doc2path = |docname: &str| {
+            standalone_doc2path(
+                docname,
+                &parse.docname,
+                source_path,
+                &source_dir,
+                &parse.read,
+            )
+        };
         let inputs = MergeInputs {
             source_path,
             source_dir: &source_dir,
@@ -481,6 +665,7 @@ pub fn resolve_standalone(
                 &post_read.sources,
                 &read.source_dir,
                 &read.docname,
+                first_source_suffix(&read.read_config),
                 warning.message.clone(),
                 warning
                     .category
@@ -497,6 +682,7 @@ pub fn resolve_standalone(
         env: &env,
         numfig: false,
         numfig_format: &numfig_format,
+        math: crate::env::math::MathConfig::default(),
         doctree: &load_doctree,
         relative_uri: &|_, _| String::new(),
         intersphinx: &intersphinx,
@@ -523,6 +709,11 @@ pub fn resolve_standalone(
         &mut doctree,
     );
     records.extend(post.records);
+    // A reference that crashes Sphinx ends the write there (decision 13),
+    // as it ends a build's resolve pass; the oracles record no such input.
+    if post.crash.is_some() {
+        return (doctree, records);
+    }
 
     // Then the document's own toctrees, as the builder's resolve pass
     // resolves them. Every entry naming a document was dropped by the
@@ -530,7 +721,15 @@ pub fn resolve_standalone(
     // patterns word: Sphinx's default patterns stand in for the snippets'
     // `exclude_patterns = ['_build']` (`tools/gen_sphinx_fixture.py`,
     // `tools/gen_html_oracle.py`) and change nothing.
-    let doc2path = |docname: &str| read.source_dir.join(format!("{docname}.rst"));
+    let doc2path = |docname: &str| {
+        standalone_doc2path(
+            docname,
+            &read.docname,
+            &read.source_path,
+            &read.source_dir,
+            &read.read_config,
+        )
+    };
     let sources = |docname: &str| (docname == read.docname).then_some(post_read.sources.as_slice());
     let include_patterns = ["**".to_string()];
     let locations = ToctreeLocations {
@@ -605,9 +804,11 @@ mod tests {
     }
 
     /// The read settings follow the configuration, Sphinx's defaults
-    /// otherwise (`config.py:225-230`, `:261`, `:267`); the trace is a test
-    /// switch no configuration sets. The build date is the moment the settings
-    /// were made, so the comparisons carry it over.
+    /// otherwise (`config.py:225-230`, `:261`, `:267`, `:289-295`); the
+    /// trace is a test switch no configuration sets. Smart quotes follow
+    /// the builder too, which `smartquotes_excludes` may name. The build
+    /// date is the moment the settings were made, so the comparisons carry
+    /// it over.
     #[test]
     fn read_settings_follow_the_configuration() {
         let defaults = ReadSettings::sphinx_defaults();
@@ -623,15 +824,19 @@ mod tests {
                 build_date: defaults.build_date,
                 language: "en".to_string(),
                 trim_doctest_flags: true,
+                smartquotes: Some(SmartQuotesSettings::default()),
             }
         );
-        assert_eq!(
-            ReadSettings {
-                build_date: defaults.build_date,
-                ..ReadSettings::from_config(&BuildConfig::default())
-            },
-            defaults
-        );
+        for builder in [BuilderKind::Html, BuilderKind::Dummy] {
+            assert_eq!(
+                ReadSettings {
+                    build_date: defaults.build_date,
+                    ..ReadSettings::from_config(&BuildConfig::default(), builder)
+                },
+                defaults,
+                "{builder:?}"
+            );
+        }
         let config = BuildConfig {
             keep_warnings: true,
             today: "April 1".to_string(),
@@ -640,9 +845,10 @@ mod tests {
             release: Some("1.2.3".to_string()),
             language: Some("de".to_string()),
             trim_doctest_flags: false,
+            smartquotes_action: "qe".to_string(),
             ..BuildConfig::default()
         };
-        let settings = ReadSettings::from_config(&config);
+        let settings = ReadSettings::from_config(&config, BuilderKind::Html);
         assert!(!settings.trim_doctest_flags);
         assert!(settings.keep_warnings);
         assert!(!settings.trace_ids);
@@ -653,27 +859,70 @@ mod tests {
             ("1.2", "1.2.3")
         );
         assert_eq!(settings.language, "de");
+        assert_eq!(
+            settings.smartquotes,
+            Some(SmartQuotesSettings {
+                actions: smartquotes::educate::Actions::parse("qe"),
+                crash: None,
+            })
+        );
         let unset = BuildConfig {
             language: None,
             ..BuildConfig::default()
         };
-        assert_eq!(ReadSettings::from_config(&unset).language, "en");
+        let unset = ReadSettings::from_config(&unset, BuilderKind::Html);
+        assert_eq!(unset.language, "en");
+        assert_eq!(unset.smartquotes, Some(SmartQuotesSettings::default()));
+
+        let off = BuildConfig {
+            smartquotes: false,
+            ..BuildConfig::default()
+        };
+        assert_eq!(
+            ReadSettings::from_config(&off, BuilderKind::Html).smartquotes,
+            None
+        );
+        let excluding_dummy = BuildConfig {
+            smartquotes_excludes: crate::config::SmartquotesExcludes {
+                languages: crate::config::ExcludedNames::default(),
+                builders: crate::config::ExcludedNames::Names(vec!["dummy".to_string()]),
+                not_a_dict: None,
+            },
+            ..BuildConfig::default()
+        };
+        assert_eq!(
+            ReadSettings::from_config(&excluding_dummy, BuilderKind::Dummy).smartquotes,
+            None
+        );
+        assert_eq!(
+            ReadSettings::from_config(&excluding_dummy, BuilderKind::Html).smartquotes,
+            Some(SmartQuotesSettings::default())
+        );
     }
 
     /// `SOURCE_DATE_EPOCH` read as `datetime.fromtimestamp(float(value),
     /// tz=UTC)` (`SP/sphinx/util/i18n.py:274-276`): whole and fractional
-    /// seconds, Python's surrounding whitespace, the fraction rounded half
-    /// to even to microseconds and carried; what Sphinx cannot read is not
-    /// a date.
+    /// seconds, Python's surrounding whitespace and digit groups, the
+    /// fraction rounded half to even to microseconds and carried; a year
+    /// `datetime` does not hold is out of range; what crashes Sphinx before
+    /// the read is not a date.
     //
     // oracle (CPython 3.12): `datetime.fromtimestamp(float(v), tz=UTC)`
     //   for each value below.
     #[test]
     fn source_date_epoch_reads_as_python_does() {
-        let date = |epoch: &str| date_of_epoch(epoch).map(|date| date.to_rfc3339());
+        let date = |epoch: &str| match date_of_epoch(epoch) {
+            Some(BuildDate::Date(date)) => Some(date.to_rfc3339()),
+            Some(BuildDate::OutOfRange(year)) => Some(format!("year {year} is out of range")),
+            None => None,
+        };
         assert_eq!(date("0").as_deref(), Some("1970-01-01T00:00:00+00:00"));
         assert_eq!(
             date(" 1700000000\n").as_deref(),
+            Some("2023-11-14T22:13:20+00:00")
+        );
+        assert_eq!(
+            date("1_700_000_000").as_deref(),
             Some("2023-11-14T22:13:20+00:00")
         );
         assert_eq!(
@@ -681,6 +930,7 @@ mod tests {
             Some("2023-11-14T22:13:20.250+00:00")
         );
         assert_eq!(date("1.7e9").as_deref(), Some("2023-11-14T22:13:20+00:00"));
+        assert_eq!(date("1e1_0").as_deref(), Some("2286-11-20T17:46:40+00:00"));
         assert_eq!(
             date("1699999999.9999996").as_deref(),
             Some("2023-11-14T22:13:20+00:00")
@@ -689,7 +939,74 @@ mod tests {
             date("-1.5").as_deref(),
             Some("1969-12-31T23:59:58.500+00:00")
         );
-        for unreadable in ["", "soon", "inf", "nan", "1e300", "1e12"] {
+        assert_eq!(
+            date("253402300799").as_deref(),
+            Some("9999-12-31T23:59:59+00:00")
+        );
+        // `float()` makes the text ASCII first: a decimal digit of any
+        // script is its ASCII digit (ARABIC-INDIC, FULLWIDTH, mixed and
+        // grouped), and any whitespace past ASCII a space; it then strips
+        // ASCII whitespace, which `\v` and `\f` are and the C0 separators
+        // `\x1c`-`\x1f` are not.
+        for epoch in [
+            "\u{661}\u{667}\u{660}\u{660}\u{660}\u{660}\u{660}\u{660}\u{660}\u{660}",
+            "\u{ff11}\u{ff17}\u{ff10}\u{ff10}\u{ff10}\u{ff10}\u{ff10}\u{ff10}\u{ff10}\u{ff10}",
+            "1\u{667}00000000",
+            "\u{661}_\u{667}\u{660}\u{660}_\u{660}\u{660}\u{660}_\u{660}\u{660}\u{660}",
+            "\u{a0}1700000000\u{3000}",
+            "\u{85}1700000000\u{2028}",
+            "\x0b1700000000\x0c",
+        ] {
+            assert_eq!(
+                date(epoch).as_deref(),
+                Some("2023-11-14T22:13:20+00:00"),
+                "{epoch:?}"
+            );
+        }
+        assert_eq!(
+            date("\u{661}.\u{665}").as_deref(),
+            Some("1970-01-01T00:00:01.500+00:00")
+        );
+        // Any number of digits, past `int()`'s limit of 4,300.
+        assert_eq!(
+            date(&format!("{}1", "0".repeat(4300))).as_deref(),
+            Some("1970-01-01T00:00:01+00:00")
+        );
+        for (epoch, year) in [
+            ("253402300800", 10_000),
+            ("300000000000", 11_476),
+            (
+                "\u{663}\u{660}\u{660}\u{660}\u{660}\u{660}\
+                 \u{660}\u{660}\u{660}\u{660}\u{660}\u{660}",
+                11_476,
+            ),
+            ("1e12", 33_658),
+            ("-62135596801", 0),
+            ("-99999999999", -1_199),
+            ("-6.77680406097408e+16", -2_147_481_748),
+        ] {
+            assert_eq!(
+                date(epoch),
+                Some(format!("year {year} is out of range")),
+                "{epoch:?}"
+            );
+        }
+        for unreadable in [
+            "",
+            "soon",
+            "1__0",
+            "1_.5",
+            "inf",
+            "nan",
+            "1e300",
+            "1e17",
+            "\x1c1700000000",
+            "1700000000\x1f",
+            "\u{b2}",
+            "\u{661}\u{66b}\u{665}",
+            "\u{661}__\u{660}",
+            "\u{ff49}\u{ff4e}\u{ff46}",
+        ] {
             assert_eq!(date(unreadable), None, "{unreadable:?}");
         }
     }
@@ -1031,6 +1348,62 @@ mod tests {
                 "<SRCDIR>/index.rst:5: ERROR: Unknown target name: \"x\". [docutils]",
             ]
         );
+    }
+
+    /// A crashed read is not merged, but the duplicate warnings its
+    /// parse-time registrations logged before the crash are among its
+    /// records ([`duplicates_before_crash`]): the other instance is a
+    /// document merged before it (`a`'s `x`), never what an earlier read of
+    /// the document itself left (`b`'s own `y`, which Sphinx's
+    /// `env.clear_doc` drops before the read), and the registration after
+    /// the crash (`z`) warns about nothing. The environment is left as it
+    /// was. Probed on Sphinx 9.1.0 over a project of these two documents
+    /// (`scratch/t19b4b/spec_std_parse_j1.json` is the same shape).
+    #[test]
+    fn a_crashed_read_replays_its_duplicates_into_no_environment() {
+        let settings = ReadSettings::sphinx_defaults();
+        let doc2path = |docname: &str| PathBuf::from(format!("<SRCDIR>/{docname}.rst"));
+        let options = |docname: &str| ParseOptions {
+            source_path: format!("<SRCDIR>/{docname}.rst"),
+            docname: docname.to_string(),
+            ..sphinx_options()
+        };
+        let mut env = BuildEnvironment::default();
+        let a_path = PathBuf::from("<SRCDIR>/a.rst");
+        let mut a = read_document(".. envvar:: x\n", &options("a"), &settings);
+        merge_document(
+            &mut env,
+            "a",
+            &mut a,
+            &merge_inputs(&a_path, &doc2path),
+            &settings,
+        );
+        assert_eq!(env.std.note_object("envvar", "y", "b", "envvar-y"), None);
+        let before = env.clone();
+
+        let b_path = PathBuf::from("<SRCDIR>/b.rst");
+        let mut b = read_document(
+            ".. envvar:: x\n\n.. envvar:: y\n\nPress :guilabel:`a&`.\n\n.. envvar:: z\n\n\
+             .. envvar:: z\n",
+            &options("b"),
+            &settings,
+        );
+        assert!(b.state().crash.is_some());
+        let rendered: Vec<String> = merge_document(
+            &mut env,
+            "b",
+            &mut b,
+            &merge_inputs(&b_path, &doc2path),
+            &settings,
+        )
+        .iter()
+        .map(|diagnostic| diagnostic.render(true))
+        .collect();
+        assert_eq!(
+            rendered,
+            ["<SRCDIR>/b.rst:1: WARNING: duplicate envvar description of x, other instance in a"]
+        );
+        assert!(env == before, "a crashed read changes no environment");
     }
 
     /// A line-less record — AnonymousHyperlinks' (440) mismatch — of a
