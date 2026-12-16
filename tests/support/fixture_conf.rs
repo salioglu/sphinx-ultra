@@ -25,12 +25,11 @@ use sphinx_ultra::py::PySigConfig;
 use sphinx_ultra::rst::{ParseOptions, ReadConfig};
 
 /// The conf keys of the snippet corpus that only the HTML writer reads: accepted, mapped onto nothing.
-const WRITE_ONLY_CONF_KEYS: [&str; 16] = [
+const WRITE_ONLY_CONF_KEYS: [&str; 15] = [
     "copyright",
     "highlight_options",
     "html_baseurl",
     "html_codeblock_linenos_style",
-    "html_compact_lists",
     "html_favicon",
     "html_logo",
     "html_permalinks",
@@ -43,8 +42,8 @@ const WRITE_ONLY_CONF_KEYS: [&str; 16] = [
     "html_title",
     "pygments_style",
 ];
-/// The conf keys `ReadSettings::from_config` reads from `BuildConfig::conf_values`. Empty until 5b-T1d.
-const READ_SETTINGS_CONF_KEYS: &[&str] = &[];
+/// The conf keys `ReadSettings::from_config` reads from `BuildConfig::conf_values`.
+const READ_SETTINGS_CONF_KEYS: &[&str] = &["html_compact_lists"];
 
 /// The entries of `conf` whose key is in READ_SETTINGS_CONF_KEYS.
 pub fn snippet_conf_values(
@@ -58,9 +57,7 @@ pub fn snippet_conf_values(
 
 /// Cases of sphinx_doctree_differential.json whose read is not Sphinx's yet: (case, "<cause>: <owner>").
 #[rustfmt::skip]
-pub const KNOWN_SNIPPET_READ_GAPS: &[(&str, &str)] = &[
-    ("sx_writer.compact_lists_off_refonly", "RefOnlyBulletListTransform inert: 5b-T1d"),
-];
+pub const KNOWN_SNIPPET_READ_GAPS: &[(&str, &str)] = &[];
 
 /// The parse options of a snippet case whose `conf` is `conf`, or the
 /// error naming the first key (or value shape) no mapper understands and

@@ -245,6 +245,7 @@ impl TransformId {
             TransformId::ApplySourceWorkaround => &sphinx::ApplySourceWorkaround,
             TransformId::PreserveTranslatableMessages => &sphinx::PreserveTranslatableMessages,
             TransformId::TranslationProgressTotaliser => &sphinx::TranslationProgressTotaliser,
+            TransformId::RefOnlyBulletListTransform => &sphinx::RefOnlyBulletListTransform,
             TransformId::DefaultSubstitutions => &sphinx::DefaultSubstitutions,
             TransformId::MoveModuleTargets => &sphinx::MoveModuleTargets,
             TransformId::HandleCodeBlocks => &sphinx::HandleCodeBlocks,
@@ -280,14 +281,12 @@ impl TransformId {
 
             // Inert with `extensions = []` and Sphinx's defaults ([TW §2.2]):
             // no message catalogs or gettext builder (010-019, 020, 880-041,
-            // 950, 999-038), `html_compact_lists` on (100), no 4-tuple
-            // index entries (210-026), `doctitle_xform` and
-            // `sectsubtitle_xform` off (320, 350), no `strip_comments`
-            // (740), no header or footer (820), `validate` off (835), and
-            // nothing to expose (840).
+            // 950, 999-038), no 4-tuple index entries (210-026),
+            // `doctitle_xform` and `sectsubtitle_xform` off (320, 350), no
+            // `strip_comments` (740), no header or footer (820), `validate`
+            // off (835), and nothing to expose (840).
             TransformId::ExtraTranslatableNodes
             | TransformId::Locale
-            | TransformId::RefOnlyBulletListTransform
             | TransformId::AutoIndexUpgrader
             | TransformId::DocTitle
             | TransformId::SectionSubTitle

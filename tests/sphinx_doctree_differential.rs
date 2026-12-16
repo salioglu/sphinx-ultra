@@ -178,9 +178,27 @@ fn write_only_conf_keys_are_accepted_and_steer_no_read() {
     let parse = support::fixture_conf::snippet_parse_options(&conf).unwrap();
     let plain = support::fixture_conf::snippet_parse_options(&BTreeMap::new()).unwrap();
     assert_eq!((&parse.py, &parse.read), (&plain.py, &plain.read));
-    assert!(support::fixture_conf::snippet_conf_values(&conf).is_empty());
+    assert_eq!(
+        support::fixture_conf::snippet_conf_values(&conf),
+        BTreeMap::from([("html_compact_lists".to_string(), serde_json::json!(false))])
+    );
     let unknown = BTreeMap::from([("html_no_such_key".to_string(), serde_json::json!(1))]);
     assert!(support::fixture_conf::snippet_parse_options(&unknown).is_err());
+}
+
+/// `html_compact_lists`, the one conf key the read settings take from the
+/// build configuration (`RefOnlyBulletListTransform`, 100-033), reaches
+/// them through [`read_settings_of`] as a build hands it over: `False` as
+/// the case's `conf` sets it, Sphinx's default `True` when it is absent.
+#[test]
+fn html_compact_lists_reaches_the_read_settings() {
+    let settings = FixtureSettings {
+        keep_warnings: true,
+        smartquotes: false,
+    };
+    let off = BTreeMap::from([("html_compact_lists".to_string(), serde_json::json!(false))]);
+    assert!(!read_settings_of(&settings, &off).html_compact_lists);
+    assert!(read_settings_of(&settings, &BTreeMap::new()).html_compact_lists);
 }
 
 #[test]
@@ -208,21 +226,6 @@ fn the_owner_list_holds_the_5b_tasks_in_plan_order() {
     assert!(at("5b-T29") < at("5b-T30b") && at("5b-T39") < at("5b-T41"));
     assert_eq!(&owners[owners.len() - 2..], ["5c", "post-5b (lexers)"]);
     assert_eq!(owners.iter().collect::<BTreeSet<_>>().len(), owners.len());
-}
-
-#[test]
-fn snippet_gap_rows_name_a_cause_and_t1c_or_t1d() {
-    for (case, reason) in support::fixture_conf::KNOWN_SNIPPET_READ_GAPS {
-        let (cause, owner) = reason
-            .rsplit_once(": ")
-            .unwrap_or_else(|| panic!("{case}: {reason:?}"));
-        assert!(!cause.is_empty(), "{case}");
-        assert!(matches!(owner, "5b-T1c" | "5b-T1d"), "{case}: {owner}");
-        assert!(
-            support::read_gaps::OWNERS.contains(&owner),
-            "{case}: {owner}"
-        );
-    }
 }
 
 /// The read settings of a build whose configuration sets `keep_warnings`

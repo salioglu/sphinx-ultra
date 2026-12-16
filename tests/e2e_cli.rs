@@ -6744,6 +6744,46 @@ WARNING: logo file 'missing.png' does not exist
     }
 }
 
+/// Decision 13, C8 row 21: under `html_compact_lists = False`, a bullet
+/// list of single references whose item opens with a node that has no
+/// children (here a `target`) crashes Sphinx 9.1.0 in
+/// `RefOnlyBulletListTransform` (100-033): `para[0]` raises `IndexError:
+/// list index out of range` (`SP/sphinx/transforms/compact_bullet_list.py:81`).
+/// The report comes at row 100-033 of the document's read, after the
+/// parse's records (none here) and before any later transform's, at the
+/// item's line. Under the default the transform returns at once and the
+/// same project builds cleanly. Probed on Sphinx 9.1.0 (exit 2, nothing
+/// printed before the crash; exit 0 and an empty stream without the line):
+/// `S5b/t1d/e2e_crash.out`, `S5b/t1d/e2e_default.out`.
+#[test]
+fn a_refonly_list_item_that_opens_with_an_empty_node_crashes_as_sphinx_does() {
+    let index = (
+        "index.rst",
+        "Title\n=====\n\n* .. _tgt:\n\n  :ref:`genindex`\n",
+    );
+    assert_eq!(
+        crash_stream(
+            "5b-t1d-refonly-empty-first-child",
+            &[
+                ("conf.py", "project = 'Temp'\nhtml_compact_lists = False\n"),
+                index,
+            ],
+            &[],
+            &[],
+        ),
+        crash_report(
+            None,
+            "IndexError: list index out of range",
+            Some("<SRCDIR>/index.rst:4")
+        )
+    );
+    let test = "5b-t1d-refonly-empty-first-child-default";
+    let src = temp_source(test, &[("conf.py", "project = 'Temp'\n"), index]);
+    let (result, written) = warning_stream(&src, &out_dir(test), &[]);
+    assert!(result.status.success(), "stderr: {}", stderr_of(&result));
+    assert_eq!(written, "");
+}
+
 /// The project of [`a_crash_prints_the_parse_time_duplicates_before_it`]:
 /// `a` registers `x` with `register`; `b` logs a reporter record,
 /// registers `x` again (the other instance is in `a`, merged before it),

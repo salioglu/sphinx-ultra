@@ -101,6 +101,12 @@ pub struct ReadSettings {
     /// for the language it gives [`Self::language`]). Sphinx's default
     /// educates `qDe` in English.
     pub smartquotes: Option<SmartQuotesSettings>,
+    /// `html_compact_lists` (`SP/sphinx/builders/html/__init__.py:1513`,
+    /// a `bool`, default `True`): when false, `RefOnlyBulletListTransform`
+    /// (100-033) gives the items of a bullet list of single references
+    /// `compact_paragraph`s ([`crate::transforms::sphinx::RefOnlyBulletListTransform`]);
+    /// when true it returns at once (`compact_bullet_list.py:64`).
+    pub html_compact_lists: bool,
 }
 
 impl ReadSettings {
@@ -117,6 +123,7 @@ impl ReadSettings {
             language: "en".to_string(),
             trim_doctest_flags: true,
             smartquotes: Some(SmartQuotesSettings::default()),
+            html_compact_lists: true,
         }
     }
 
@@ -137,8 +144,26 @@ impl ReadSettings {
             smartquotes: smartquotes::settings_for(config, &language, builder.name()),
             language,
             trim_doctest_flags: config.trim_doctest_flags,
+            html_compact_lists: config
+                .conf_values
+                .get("html_compact_lists")
+                .is_none_or(conf_truthy),
             ..Self::sphinx_defaults()
         }
+    }
+}
+
+/// Python's `bool(value)` of a value `conf.py` assigned, as
+/// [`BuildConfig::conf_values`] holds it: `False`, `None`, a zero, and an
+/// empty string, list or dict are false; everything else is true.
+fn conf_truthy(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Null => false,
+        serde_json::Value::Bool(value) => *value,
+        serde_json::Value::Number(number) => number.as_f64().is_some_and(|number| number != 0.0),
+        serde_json::Value::String(text) => !text.is_empty(),
+        serde_json::Value::Array(items) => !items.is_empty(),
+        serde_json::Value::Object(entries) => !entries.is_empty(),
     }
 }
 
@@ -826,6 +851,7 @@ mod tests {
                 language: "en".to_string(),
                 trim_doctest_flags: true,
                 smartquotes: Some(SmartQuotesSettings::default()),
+                html_compact_lists: true,
             }
         );
         for builder in [BuilderKind::Html, BuilderKind::Dummy] {
@@ -899,6 +925,46 @@ mod tests {
             ReadSettings::from_config(&excluding_dummy, BuilderKind::Html).smartquotes,
             Some(SmartQuotesSettings::default())
         );
+    }
+
+    /// `html_compact_lists` is Sphinx's `bool` config value, default `True`
+    /// (`SP/sphinx/builders/html/__init__.py:1513`), which
+    /// `RefOnlyBulletListTransform` tests as `if
+    /// self.config.html_compact_lists` (`compact_bullet_list.py:64`):
+    /// Python's truth of the value `conf.py` assigned, `True` when it
+    /// assigned none.
+    #[test]
+    fn html_compact_lists_follows_python_truth() {
+        let compact = |value: Option<serde_json::Value>| {
+            let config = BuildConfig {
+                conf_values: value
+                    .map(|value| ("html_compact_lists".to_string(), value))
+                    .into_iter()
+                    .collect(),
+                ..BuildConfig::default()
+            };
+            ReadSettings::from_config(&config, BuilderKind::Dummy).html_compact_lists
+        };
+        assert!(compact(None));
+        for falsy in [
+            serde_json::json!(false),
+            serde_json::json!(null),
+            serde_json::json!(0),
+            serde_json::json!(0.0),
+            serde_json::json!(""),
+            serde_json::json!([]),
+            serde_json::json!({}),
+        ] {
+            assert!(!compact(Some(falsy.clone())), "{falsy}");
+        }
+        for truthy in [
+            serde_json::json!(true),
+            serde_json::json!(1),
+            serde_json::json!("no"),
+            serde_json::json!([0]),
+        ] {
+            assert!(compact(Some(truthy.clone())), "{truthy}");
+        }
     }
 
     /// `SOURCE_DATE_EPOCH` read as `datetime.fromtimestamp(float(value),
