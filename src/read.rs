@@ -32,6 +32,7 @@ use crate::env::resolve::{NitpickConfig, Resolver};
 use crate::env::std_domain as env_std;
 use crate::env::toctree::{resolve_body_toctrees, ToctreeLocations};
 use crate::env::BuildEnvironment;
+use crate::html::uri::UriPolicy;
 use crate::intersphinx::Intersphinx;
 use crate::pyformat;
 use crate::rst::{LogLocation, ParseOptions, ParseOutput, ReadConfig, RegistryExport};
@@ -656,7 +657,7 @@ fn read_standalone_with(
 /// then figure numbers, over a copy of the read's environment (stage M is
 /// never re-run); then the post-transforms over a copy of the post-read
 /// doctree, in priority order ([`apply_post_transforms`]): the references
-/// resolved against that environment with the dummy builder's `''` URIs,
+/// resolved against that environment with `kind`'s URIs,
 /// the numbering settings the snippets' `conf.py` leaves at Sphinx's
 /// defaults (`numfig = False`, `numfig_secnum_depth = 1`, the default
 /// `numfig_format`) and no intersphinx, and the `only` nodes evaluated
@@ -704,13 +705,14 @@ pub fn resolve_standalone(
 
     let numfig_format = crate::config::default_numfig_format();
     let intersphinx = Intersphinx::default();
+    let uris = UriPolicy::new(kind);
     let resolver = Resolver {
         env: &env,
         numfig: false,
         numfig_format: &numfig_format,
         math: crate::env::math::MathConfig::default(),
         doctree: &load_doctree,
-        relative_uri: &|_, _| String::new(),
+        relative_uri: &|from, to| uris.relative_uri(from, to),
         intersphinx: &intersphinx,
     };
     let nitpick = NitpickConfig {
@@ -770,7 +772,7 @@ pub fn resolve_standalone(
         &env,
         &read.docname,
         &mut doctree,
-        &|_, _| String::new(),
+        &|from, to| uris.relative_uri(from, to),
         &tags,
         &locations,
         &mut sink,
@@ -1613,6 +1615,56 @@ mod tests {
                 "        <compound classes=\"toctree-wrapper\">\n",
             )
         );
+    }
+
+    /// A standalone read has one document, so its resolve pass writes no
+    /// cross-document URI and the builder kind changes nothing: the `:ref:`
+    /// to a target of the same document is a `refid`, and the toctree's
+    /// `self` entry is `refuri=""` (`get_relative_uri` of the document to
+    /// itself is `''` under both kinds). Probed on Sphinx 9.1.0 with the
+    /// snippet oracle's `conf.py` under `-b html` and `-b dummy`
+    /// (`S5b/t4/standalone_self_ref.out`).
+    #[test]
+    fn resolve_standalone_resolves_a_self_reference_under_both_kinds() {
+        let source = ".. _target:\n\nRoot\n====\n\nSee :ref:`target`.\n\n.. toctree::\n\n   self\n";
+        let parse = ParseOptions {
+            docname: "index".to_string(),
+            found_docs: Some(std::sync::Arc::new(
+                ["index".to_string()].into_iter().collect(),
+            )),
+            ..sphinx_options()
+        };
+        let settings = ReadSettings::sphinx_defaults();
+        let read = read_standalone(source, &parse, &settings);
+        assert_eq!(read.diagnostics, Vec::<Diagnostic>::new());
+        for kind in [BuilderKind::Html, BuilderKind::Dummy] {
+            let (doctree, records) = resolve_standalone(&read, &settings, kind);
+            assert_eq!(records, Vec::<Diagnostic>::new(), "{kind:?}");
+            assert_eq!(
+                doctree.root.pformat(),
+                concat!(
+                    "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+                    "    <target refid=\"target\">\n",
+                    "    <section ids=\"root target\" names=\"root target\">\n",
+                    "        <title>\n",
+                    "            Root\n",
+                    "        <paragraph>\n",
+                    "            See \n",
+                    "            <reference internal=\"1\" refid=\"target\">\n",
+                    "                <inline classes=\"std std-ref\">\n",
+                    "                    Root\n",
+                    "            .\n",
+                    "        <compound classes=\"toctree-wrapper\">\n",
+                    "            <compact_paragraph classes=\"current\" iscurrent=\"1\" toctree=\"1\">\n",
+                    "                <bullet_list classes=\"current\" iscurrent=\"1\">\n",
+                    "                    <list_item classes=\"toctree-l1 current\" iscurrent=\"1\">\n",
+                    "                        <compact_paragraph classes=\"toctree-l1 current\" iscurrent=\"1\">\n",
+                    "                            <reference anchorname=\"\" classes=\"current\" internal=\"1\" iscurrent=\"1\" refuri=\"\">\n",
+                    "                                Root\n",
+                ),
+                "{kind:?}"
+            );
+        }
     }
 
     /// A transform that allocates an id for a message it never inserts,

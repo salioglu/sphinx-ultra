@@ -33,6 +33,7 @@ pub mod document;
 pub mod env;
 pub mod error;
 pub mod extensions;
+pub(crate) mod html;
 pub mod intersphinx;
 pub mod inventory;
 pub mod matching;

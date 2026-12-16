@@ -23,6 +23,7 @@ use crate::env::toctree::ConsistencyLevel;
 use crate::env::BuildEnvironment;
 use crate::error::{BuildErrorReport, BuildWarning, ErrorType, WarningType};
 use crate::extensions::{ExtensionLoader, SphinxApp};
+use crate::html::uri::UriPolicy;
 use crate::intersphinx::{self, HttpConfig, Intersphinx, LoadRequest, UreqFetcher};
 use crate::inventory::InventoryFile;
 use crate::matching;
@@ -137,10 +138,10 @@ fn path_stabilize(path: &Path) -> String {
         .collect()
 }
 
-/// The Sphinx builder a build's resolve pass stands for. In wave 5a it
-/// only picks the tags `.. only::` is evaluated against ([`Self::tags`],
-/// decision 12): every resolve pass gives the dummy builder's `''` URIs,
-/// until 5b adds `DirHtml` and the URI policy.
+/// The Sphinx builder a build's resolve pass stands for. It picks the
+/// tags `.. only::` is evaluated against ([`Self::tags`], decision 12) and
+/// the URIs the resolve pass writes: `<quoted docname>.html` for `Html`,
+/// `''` for `Dummy`. `DirHtml` is wave 5c's.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum BuilderKind {
     /// `-b html`, `StandaloneHTMLBuilder`: the CLI's builder.
@@ -2411,11 +2412,11 @@ impl SphinxBuilder {
     /// (see `tools/gen_env_fixture.py`), which is why this runs last and
     /// unconditionally rather than from the writer.
     fn genindex_phase(&self, env: &BuildEnvironment, sources: &HashMap<&str, &Path>) {
-        // The oracle's dummy builder answers `get_relative_uri('genindex',
-        // docname)` with `''` for every document, making each target a bare
-        // `#<target_id>` — the same honest answer [`Self::xref_phase`] gives
-        // until the HTML writer supplies its own uri scheme.
-        let rel_uri = |_docname: &str| Some(String::new());
+        // `get_relative_uri('genindex', docname)` follows the builder kind:
+        // `<docname>.html` relative to `genindex.html` under `Html`, and
+        // `''` under `Dummy`, which makes each target a bare `#<target_id>`.
+        let uris = UriPolicy::new(self.builder_kind);
+        let rel_uri = |docname: &str| Some(uris.relative_uri("genindex", docname));
         let mut messages = Vec::new();
         let groups = env_genindex::create_index(env, &rel_uri, &mut messages);
         // Sphinx assembles the index while finishing the build
@@ -2477,11 +2478,10 @@ impl SphinxBuilder {
                 None => self.load_doctree(docname).map(Cow::Owned),
             }
         };
-        // The oracle builds with sphinx's dummy builder, whose
-        // `get_target_uri` is `''`; nothing consumes a resolved doctree's
-        // URIs yet (the write phase renders from `Document.html`), so this
-        // is the one honest answer until the HTML writer supplies its own.
-        let relative_uri = |_from: &str, _to: &str| String::new();
+        // `get_relative_uri(from, to)` follows the builder kind: Sphinx's
+        // html URIs under `Html`, the dummy builder's `''` under `Dummy`.
+        let uris = UriPolicy::new(self.builder_kind);
+        let relative_uri = |from: &str, to: &str| uris.relative_uri(from, to);
         let resolver = env_resolve::Resolver {
             env,
             numfig: self.config.numfig,
@@ -2819,8 +2819,11 @@ impl SphinxBuilder {
             &self.config.project,
             self.config.version.as_deref().unwrap_or(""),
             &domains,
-            // `StandaloneHTMLBuilder.get_target_uri`: `quote(docname) + link_suffix`.
-            |docname| format!("{}.html", utils::quote_url_path(docname)),
+            // `get_target_uri(docname)` under the builder kind.
+            {
+                let uris = UriPolicy::new(self.builder_kind);
+                move |docname: &str| uris.target_uri(docname)
+            },
         )
         .await
     }
