@@ -2473,7 +2473,10 @@ fn html_oracle_aux_gate() {
 /// It reads the aux gate's builds (`gate_cases`); every output path belongs to exactly one of
 /// the two gates (`page_component_of`). A non-built case is in the aux gate alone.
 #[test]
-#[ignore = "5b-T2b: the census table lands with the gate"]
+#[cfg_attr(
+    windows,
+    ignore = "oracle references are POSIX-spelled; Windows paths use backslashes"
+)]
 fn html_oracle_page_gate() {
     let rows = parse_page_gaps(PAGE_GAPS)
         .unwrap_or_else(|error| panic!("tests/html_page_gaps.tsv: {error}"));
@@ -2715,6 +2718,97 @@ fn html_oracle_aux_census() {
     assert_eq!(
         unexplained_rows, 0,
         "rows with a `?` family need a family the census does not know"
+    );
+}
+
+/// Writes the page gate's table to target/html-oracle/page-census.tsv (P9): one row per
+/// mismatching `(case_key, component)` of a built core case, its owner and features by
+/// `page_census` (a finding of two components joins both rows). It prints the row count, the
+/// rows per component and owner, the rows per owner and one `?` line per difference no rule
+/// explains, then fails if there is one. tests/html_page_gaps.tsv is a copy of its output:
+///
+/// `cargo test --locked --test html_differential html_oracle_page_census -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn html_oracle_page_census() {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let profile_root = manifest_dir
+        .join("tests")
+        .join("fixtures")
+        .join("html_oracle")
+        .join("core");
+    let mut rows = BTreeMap::<(String, PageComponent), PageCensus>::new();
+    for gate_case in gate_cases() {
+        if gate_case.page.is_empty() {
+            continue;
+        }
+        let inputs =
+            census_inputs(&gate_case.case, &profile_root).unwrap_or_else(|error| panic!("{error}"));
+        let mut by_component = BTreeMap::<PageComponent, Vec<&PageFinding>>::new();
+        for finding in &gate_case.page {
+            for &component in finding.components {
+                by_component.entry(component).or_default().push(finding);
+            }
+        }
+        for (component, findings) in by_component {
+            rows.insert(
+                (case_key(&gate_case.case), component),
+                page_census(component, &findings, &inputs),
+            );
+        }
+    }
+
+    let mut table = format!("{PAGE_GAPS_HEADER}\n");
+    // An unexplained row's owner "?" sorts after every name of GAP_OWNERS.
+    let rank = |owner: &str| {
+        GAP_OWNERS
+            .iter()
+            .position(|known| *known == owner)
+            .unwrap_or(GAP_OWNERS.len())
+    };
+    let mut per_component = BTreeMap::<(PageComponent, usize), (&str, usize)>::new();
+    let mut per_owner = BTreeMap::<usize, (&str, usize)>::new();
+    let mut unexplained = Vec::new();
+    for ((case, component), census) in &rows {
+        let owner = census.owner();
+        table.push_str(&format!(
+            "{case}\t{}\t{owner}\t{}\n",
+            component.name(),
+            census.features()
+        ));
+        per_component
+            .entry((*component, rank(owner)))
+            .or_insert((owner, 0))
+            .1 += 1;
+        per_owner.entry(rank(owner)).or_insert((owner, 0)).1 += 1;
+        for note in &census.unexplained {
+            unexplained.push(format!("? {case} {}: {note}", component.name()));
+        }
+    }
+    let path = manifest_dir
+        .join("target")
+        .join("html-oracle")
+        .join("page-census.tsv");
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .unwrap_or_else(|error| panic!("create {}: {error}", parent.display()));
+    }
+    fs::write(&path, &table).unwrap_or_else(|error| panic!("write {}: {error}", path.display()));
+
+    println!("rows: {}", rows.len());
+    for ((component, _), (owner, count)) in &per_component {
+        println!("{} {owner} {count}", component.name());
+    }
+    for (owner, count) in per_owner.values() {
+        println!("owner {owner} {count}");
+    }
+    for line in &unexplained {
+        println!("{line}");
+    }
+    assert!(
+        unexplained.is_empty(),
+        "{} differences no census rule explains; the controller rules their tag and owner",
+        unexplained.len()
     );
 }
 
@@ -3219,13 +3313,6 @@ fn only_project_lines_differ(expected: &str, actual: &str) -> bool {
         })
 }
 
-/// The causes of a `searchindex.js` mismatch [TW A18, BASE §2.9]. The ones
-/// the census knew are fixed: a section anchor the label PropagateTargets
-/// moves onto it (`SI:propagate-targets`) and a reference the 440, 460 or
-/// 850 transforms keep as its raw source (`SI:word_`) since T10, a
-/// substitution reference indexed by its name (`SI:substitutions`) and a
-/// footnote reference kept as its raw source (`SI:footnote-refs`) since
-/// T11: every mismatch is now unexplained.
 /// The reference-crash cases the aux gate runs since 5b-T2a, by the ledger's `exception_type`:
 /// the task that models each crash (C8 rows 1 and 3).
 const REFERENCE_CRASH_FIXES: &[(&str, GapFix)] = &[
@@ -3255,6 +3342,13 @@ fn reference_crash_census(case: &CaseRecord) -> GapCensus {
     }
 }
 
+/// The causes of a `searchindex.js` mismatch [TW A18, BASE §2.9]. The ones
+/// the census knew are fixed: a section anchor the label PropagateTargets
+/// moves onto it (`SI:propagate-targets`) and a reference the 440, 460 or
+/// 850 transforms keep as its raw source (`SI:word_`) since T10, a
+/// substitution reference indexed by its name (`SI:substitutions`) and a
+/// footnote reference kept as its raw source (`SI:footnote-refs`) since
+/// T11: every mismatch is now unexplained.
 fn searchindex_census(diagnostics: &[Diagnostic]) -> GapCensus {
     GapCensus::unattributed(diagnostics.iter().map(|diagnostic| {
         format!(
@@ -3262,6 +3356,383 @@ fn searchindex_census(diagnostics: &[Diagnostic]) -> GapCensus {
             diagnostic.category, diagnostic.detail, diagnostic.expected, diagnostic.actual
         )
     }))
+}
+
+/// The 15 files of alabaster's static set; basic's 12 are among them ([GF §2.2]).
+const THEME_STATIC_FILES: [&str; 15] = [
+    "alabaster.css",
+    "base-stemmer.js",
+    "basic.css",
+    "custom.css",
+    "doctools.js",
+    "documentation_options.js",
+    "english-stemmer.js",
+    "file.png",
+    "github-banner.svg",
+    "language_data.js",
+    "minus.png",
+    "plus.png",
+    "pygments.css",
+    "searchtools.js",
+    "sphinx_highlight.js",
+];
+
+/// (tag, pattern over CensusInputs.body, owner). From S5b/scout/translators/cover.py, in this
+/// design's task order.
+const BODY_FEATURES: &[(&str, &str, &str)] = &[
+    (
+        "lists",
+        r#"<ul|<ol|<dl class="simple[^"]*">|<dl>|<dl class="[^"]*details|field-list|option-list|line-block|<blockquote"#,
+        "5b-T19",
+    ),
+    (
+        "containers",
+        r#"class="[^"]*admonition|<aside class="[^"]*(?:topic|sidebar)|<nav class="[^"]*contents|class="topic |class="[^"]*rubric|class="[^"]*(?:compound|docutils container)"|toctree-wrapper|class="version(?:added|changed|removed)"|class="deprecated"|class="[^"]*glossary|<pre>\n|class="centered"|<table class="hlist"|<pre class="[^"]*literal-block"#,
+        "5b-T20",
+    ),
+    (
+        "signatures",
+        r#"sig sig-object|<dl class="describe"|<dl class="[a-z]+ [a-z:_-]+">\n<dt class="sig"#,
+        "5b-T21",
+    ),
+    ("tables", r#"<table class="[^"]*docutils"#, "5b-T22"),
+    (
+        "footnotes",
+        r#"footnote-list|class="footnote-reference|footnote brackets|citation-list|class="citation"#,
+        "5b-T23",
+    ),
+    ("math", r#"class="[^"]*math notranslate"#, "5b-T24"),
+    ("images", r#"<img |<video |<object |<figure"#, "5b-T25a"),
+    ("messages", r#"system-message"#, "5b-T25c"),
+    (
+        "numbering",
+        r#"section-number|caption-number|reference download"#,
+        "5b-T26",
+    ),
+    ("code-inline", r#"<code class="[^"]*highlight-"#, "5b-T38"),
+];
+
+/// The language of a highlighted block's wrapper: `<div class="[doctest ]highlight-<language>
+/// notranslate">`.
+const HIGHLIGHT_WRAPPER: &str = r#"<div class="(?:[^" ]+ )*?highlight-([^" ]+)"#;
+
+/// (language, tag, owner): the seam's plain-text stub (T30a, reached from T20), the ported
+/// lexers, and O3's block.
+const HIGHLIGHT_LANGUAGES: &[(&str, &str, &str)] = &[
+    ("text", "code-plain", "5b-T20"),
+    ("none", "code-plain", "5b-T20"),
+    ("default", "code", "5b-T38"),
+    ("python", "code", "5b-T38"),
+    ("python3", "code", "5b-T38"),
+    ("py", "code", "5b-T38"),
+    ("pycon", "code", "5b-T38"),
+    ("pytb", "code", "5b-T38"),
+    ("c", "code", "5b-T38"),
+    ("ruby", "lexer:ruby", "post-5b (lexers)"),
+];
+
+/// (tag, pattern over CensusInputs.chrome, owner).
+const CHROME_FEATURES: &[(&str, &str, &str)] = &[
+    ("mathjax", r#"(?i)<script[^>]*mathjax"#, "5b-T24"),
+    // Two hashes: the pattern holds `"#`. The page's own entry of `{{ toc }}` (basic's
+    // localtoc.html).
+    (
+        "local-toc",
+        r##"<li><a class="reference internal" href="#"##,
+        "5b-T27",
+    ),
+    // A toctree() item; alabaster's `extra_nav_links` items have the class and no `reference`
+    // link.
+    (
+        "sidebar-toctree",
+        r#"<li class="toctree-l\d[^"]*"><a class="[^"]*reference"#,
+        "5b-T28",
+    ),
+    ("relations", r#"<link rel="(?:next|prev)""#, "5b-T28"),
+];
+
+/// (tag, pattern over CensusInputs.index_pages, owner).
+const INDEX_FEATURES: &[(&str, &str, &str)] = &[(
+    "sidebar-toctree",
+    r#"<li class="toctree-l\d[^"]*"><a class="[^"]*reference"#,
+    "5b-T28",
+)];
+
+/// (tag, multi-line pattern over CensusInputs.conf_py, whether the feature needs a match or
+/// its absence, owner): the causes of a `.buildinfo` difference ([GF §5.3]).
+const BUILDINFO_CONF_FEATURES: &[(&str, &str, bool, &str)] = &[
+    (
+        "buildinfo:project-default",
+        r"(?m)^project\s*=",
+        false,
+        "5b-T10b",
+    ),
+    (
+        "buildinfo:validated-paths",
+        r"(?m)^html_(?:static|extra)_path\s*=",
+        true,
+        "5b-T12c",
+    ),
+    (
+        "buildinfo:copyright",
+        r"(?m)^(?:project_)?copyright\s*=",
+        true,
+        "5b-T10c",
+    ),
+];
+
+/// What the census reads of one built case besides its findings.
+#[derive(Debug, Default)]
+struct CensusInputs {
+    /// The case's input conf.py; "" when it has none.
+    conf_py: String,
+    /// The reference's `_static/` logical paths.
+    static_paths: Vec<String>,
+    /// The body regions of the reference's document pages, joined with "\n".
+    body: String,
+    /// Their chrome regions, joined with "\n".
+    chrome: String,
+    /// The reference's index pages, joined with "\n".
+    index_pages: String,
+}
+
+/// What the page census learned about one `(case, component)` row: the features of the
+/// reference its differences need, each a tag and the task that renders it.
+#[derive(Debug, Default)]
+struct PageCensus {
+    features: BTreeSet<GapFix>,
+    /// Differences no rule explains.
+    unexplained: Vec<String>,
+}
+
+impl PageCensus {
+    /// The feature owner that comes last in GAP_OWNERS; "?" when a difference is unexplained
+    /// or no feature was found.
+    fn owner(&self) -> &'static str {
+        let owner = self
+            .features
+            .iter()
+            .map(|feature| feature.owner)
+            .max_by_key(|owner| {
+                GAP_OWNERS
+                    .iter()
+                    .position(|known| known == owner)
+                    .unwrap_or_else(|| panic!("unknown gap owner {owner:?}"))
+            });
+        match owner {
+            Some(owner) if self.unexplained.is_empty() => owner,
+            _ => "?",
+        }
+    }
+
+    /// The tags, sorted, joined with ","; a final "?" when a difference is unexplained.
+    fn features(&self) -> String {
+        let mut tags = self
+            .features
+            .iter()
+            .map(|feature| feature.family)
+            .collect::<Vec<_>>();
+        tags.sort_unstable();
+        tags.dedup();
+        if !self.unexplained.is_empty() {
+            tags.push("?");
+        }
+        tags.join(",")
+    }
+}
+
+/// A feature table with its patterns compiled.
+fn compiled_features(table: &[(&'static str, &str, &'static str)]) -> Vec<(GapFix, Regex)> {
+    table
+        .iter()
+        .map(|&(tag, pattern, owner)| {
+            let pattern =
+                Regex::new(pattern).unwrap_or_else(|error| panic!("pattern of {tag}: {error}"));
+            (gap_fix(tag, owner), pattern)
+        })
+        .collect()
+}
+
+/// The features of `table` whose pattern matches `text`.
+fn matching_features<'a>(
+    table: &'a [(GapFix, Regex)],
+    text: &'a str,
+) -> impl Iterator<Item = GapFix> + 'a {
+    table
+        .iter()
+        .filter(move |(_, pattern)| pattern.is_match(text))
+        .map(|(feature, _)| *feature)
+}
+
+/// The census of one page-gate row: the features of the reference that the row's component
+/// needs, by the rules of T2b (the feature tables above). A finding of `Media` or `Other` no
+/// rule names, a highlight language `HIGHLIGHT_LANGUAGES` lacks and a `.buildinfo` difference
+/// without a conf feature are unexplained.
+fn page_census(
+    component: PageComponent,
+    findings: &[&PageFinding],
+    inputs: &CensusInputs,
+) -> PageCensus {
+    static BODY: LazyLock<Vec<(GapFix, Regex)>> =
+        LazyLock::new(|| compiled_features(BODY_FEATURES));
+    static WRAPPER: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(HIGHLIGHT_WRAPPER).expect("valid pattern"));
+    static CHROME: LazyLock<Vec<(GapFix, Regex)>> =
+        LazyLock::new(|| compiled_features(CHROME_FEATURES));
+    static INDEX: LazyLock<Vec<(GapFix, Regex)>> =
+        LazyLock::new(|| compiled_features(INDEX_FEATURES));
+    static BUILDINFO: LazyLock<Vec<(GapFix, Regex, bool)>> = LazyLock::new(|| {
+        BUILDINFO_CONF_FEATURES
+            .iter()
+            .map(|&(tag, pattern, matches, owner)| {
+                let pattern = Regex::new(pattern).expect("valid pattern");
+                (gap_fix(tag, owner), pattern, matches)
+            })
+            .collect()
+    });
+
+    let mut census = PageCensus::default();
+    match component {
+        PageComponent::Body => {
+            census.features.insert(gap_fix("page", "5b-T18b"));
+            census
+                .features
+                .extend(matching_features(&BODY, &inputs.body));
+            let languages = WRAPPER
+                .captures_iter(&inputs.body)
+                .map(|captures| captures.get(1).expect("one group").as_str())
+                .collect::<BTreeSet<_>>();
+            for language in languages {
+                match HIGHLIGHT_LANGUAGES
+                    .iter()
+                    .find(|(known, _, _)| *known == language)
+                {
+                    Some(&(_, tag, owner)) => {
+                        census.features.insert(gap_fix(tag, owner));
+                    }
+                    None => census
+                        .unexplained
+                        .push(format!("highlight language {language}")),
+                }
+            }
+        }
+        PageComponent::Chrome => {
+            census.features.insert(gap_fix("page", "5b-T18b"));
+            census
+                .features
+                .extend(matching_features(&CHROME, &inputs.chrome));
+        }
+        PageComponent::IndexPages => {
+            census.features.insert(gap_fix("index-pages", "5b-T17"));
+            census
+                .features
+                .extend(matching_features(&INDEX, &inputs.index_pages));
+        }
+        PageComponent::Static => {
+            census.features.insert(gap_fix("theme-static", "5b-T12b2"));
+            let theme_file = |path: &str| {
+                path.strip_prefix("_static/")
+                    .is_some_and(|name| THEME_STATIC_FILES.contains(&name))
+            };
+            if inputs.static_paths.iter().any(|path| !theme_file(path)) {
+                census.features.insert(gap_fix("project-static", "5b-T12c"));
+            }
+        }
+        PageComponent::Sources => {
+            census.features.insert(gap_fix("sources", "5b-T18b"));
+        }
+        PageComponent::Media => {
+            for finding in findings {
+                if finding.path.starts_with("_images/") {
+                    census.features.insert(gap_fix("images", "5b-T25a"));
+                } else if finding.path.starts_with("_downloads/") {
+                    census.features.insert(gap_fix("downloads", "5b-T26"));
+                } else {
+                    census
+                        .unexplained
+                        .push(format!("{} {}", finding.category, finding.path));
+                }
+            }
+        }
+        PageComponent::Other => {
+            for finding in findings {
+                if finding.path == ".buildinfo" {
+                    let causes = BUILDINFO
+                        .iter()
+                        .filter(|(_, pattern, matches)| {
+                            pattern.is_match(&inputs.conf_py) == *matches
+                        })
+                        .map(|(feature, _, _)| *feature)
+                        .collect::<Vec<_>>();
+                    if causes.is_empty() {
+                        census
+                            .unexplained
+                            .push(".buildinfo differs and no rule names the cause".to_string());
+                    }
+                    census.features.extend(causes);
+                } else if finding.category == "unexpected-file"
+                    && finding.path.starts_with("_templates/")
+                {
+                    // M1's `copy_static_assets` copies the project's templates.
+                    census
+                        .features
+                        .insert(gap_fix("m1-templates-copy", "5b-T3"));
+                } else if finding.category == "missing-file" {
+                    census.features.insert(gap_fix("extra-path", "5b-T12c"));
+                } else {
+                    census
+                        .unexplained
+                        .push(format!("{} {}", finding.category, finding.path));
+                }
+            }
+        }
+    }
+    census
+}
+
+/// What `page_census` reads of a built case's reference: its input conf.py, its `_static/`
+/// paths, the body and chrome regions of its document pages and its index pages. A document
+/// page without Sphinx's body element is an error naming the case and the page.
+fn census_inputs(case: &CaseRecord, profile_root: &Path) -> Result<CensusInputs, String> {
+    let conf_py = match case
+        .input_files
+        .iter()
+        .find(|record| record.logical_path == "conf.py")
+    {
+        Some(record) => String::from_utf8_lossy(&read_record(record, profile_root)?).into_owned(),
+        None => String::new(),
+    };
+    let static_paths = case
+        .files
+        .iter()
+        .filter(|record| record.logical_path.starts_with("_static/"))
+        .map(|record| record.logical_path.clone())
+        .collect();
+    let (mut body, mut chrome, mut index_pages) = (Vec::new(), Vec::new(), Vec::new());
+    for record in &case.files {
+        let path = record.logical_path.as_str();
+        if INDEX_PAGE_PATHS.contains(&path) {
+            index_pages
+                .push(String::from_utf8_lossy(&read_record(record, profile_root)?).into_owned());
+        } else if is_document_page(path) {
+            let page = String::from_utf8_lossy(&read_record(record, profile_root)?).into_owned();
+            let (page_body, page_chrome) = reference_html_regions(&page).ok_or_else(|| {
+                format!(
+                    "{}: the reference page {path} has no body element to split at",
+                    case_key(case)
+                )
+            })?;
+            body.push(page_body);
+            chrome.push(page_chrome);
+        }
+    }
+    Ok(CensusInputs {
+        conf_py,
+        static_paths,
+        body: body.join("\n"),
+        chrome: chrome.join("\n"),
+        index_pages: index_pages.join("\n"),
+    })
 }
 
 /// The verdict of a strict gate: the observed `(case_key, component)`
@@ -3713,6 +4184,208 @@ fn reference_crash_census_names_the_task_that_models_the_crash() {
     let unknown = reference_crash_census(&crash_case("builtins.ValueError"));
     assert!(unknown.fixes.is_empty());
     assert_eq!(unknown.unexplained, ["reference crash builtins.ValueError"]);
+}
+
+#[test]
+fn page_census_gives_each_row_to_its_last_task() {
+    use PageComponent::*;
+    let finding = |category: &str, path: &str| -> PageFinding {
+        let findings = page_findings(&[aux_diagnostic(category, path)]);
+        let [finding] = &findings[..] else {
+            panic!("one finding for {category} {path}, not {findings:?}");
+        };
+        finding.clone()
+    };
+    let page = finding("html-body-fallback", "index.html");
+    let genindex = finding("missing-file", "genindex.html");
+    let sources = finding("missing-file", "_sources/index.rst.txt");
+    let basic_css = finding("missing-file", "_static/basic.css");
+    let image = finding("missing-file", "_images/dot.png");
+    let download = finding("missing-file", "_downloads/0f1e2d3c/data.csv");
+    let buildinfo = finding("bytes-value", ".buildinfo");
+    let robots = finding("missing-file", "robots.txt");
+    let layout = finding("unexpected-file", "_templates/layout.html");
+    let stray = finding("unexpected-file", "stray.bin");
+    let body = |body: &str| CensusInputs {
+        body: body.to_string(),
+        ..CensusInputs::default()
+    };
+    let chrome = |chrome: &str| CensusInputs {
+        chrome: chrome.to_string(),
+        ..CensusInputs::default()
+    };
+    let index_pages = |index_pages: &str| CensusInputs {
+        index_pages: index_pages.to_string(),
+        ..CensusInputs::default()
+    };
+    let static_paths = |paths: &[&str]| CensusInputs {
+        static_paths: paths.iter().map(|path| path.to_string()).collect(),
+        ..CensusInputs::default()
+    };
+    let conf_py = |conf_py: &str| CensusInputs {
+        conf_py: conf_py.to_string(),
+        ..CensusInputs::default()
+    };
+    let none = CensusInputs::default;
+    let rows: Vec<(PageComponent, Vec<&PageFinding>, CensusInputs, &str, &str)> = vec![
+        (Body, vec![&page], body("<p>x</p>"), "5b-T18b", "page"),
+        (
+            Body,
+            vec![&page],
+            body("<ul class=\"simple\">"),
+            "5b-T19",
+            "lists,page",
+        ),
+        (
+            Body,
+            vec![&page],
+            body("<div class=\"highlight-text notranslate\">"),
+            "5b-T20",
+            "code-plain,page",
+        ),
+        (
+            Body,
+            vec![&page],
+            body("<div class=\"doctest highlight-default notranslate\">"),
+            "5b-T38",
+            "code,page",
+        ),
+        (
+            Body,
+            vec![&page],
+            body(
+                "<table class=\"docutils align-default\">\n\
+                 <div class=\"highlight-ruby notranslate\">",
+            ),
+            "post-5b (lexers)",
+            "lexer:ruby,page,tables",
+        ),
+        (
+            Body,
+            vec![&page],
+            body("<div class=\"highlight-rest notranslate\">"),
+            "?",
+            "page,?",
+        ),
+        (Chrome, vec![&page], chrome("<p>x</p>"), "5b-T18b", "page"),
+        (
+            Chrome,
+            vec![&page],
+            chrome(
+                "<script defer=\"defer\" \
+                 src=\"https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js\"></script>",
+            ),
+            "5b-T24",
+            "mathjax,page",
+        ),
+        (
+            Chrome,
+            vec![&page],
+            chrome("<li><a class=\"reference internal\" href=\"#\">T</a>"),
+            "5b-T27",
+            "local-toc,page",
+        ),
+        (
+            Chrome,
+            vec![&page],
+            chrome("<link rel=\"next\" title=\"B\" href=\"b.html\" />"),
+            "5b-T28",
+            "page,relations",
+        ),
+        // alabaster's `extra_nav_links`: the class, no `reference` link.
+        (
+            Chrome,
+            vec![&page],
+            chrome("<li class=\"toctree-l1\"><a href=\"https://example.org\">x</a></li>"),
+            "5b-T18b",
+            "page",
+        ),
+        (
+            IndexPages,
+            vec![&genindex],
+            index_pages("<h1>Index</h1>"),
+            "5b-T17",
+            "index-pages",
+        ),
+        (
+            IndexPages,
+            vec![&genindex],
+            index_pages(
+                "<li class=\"toctree-l1 current\">\
+                 <a class=\"current reference internal\" href=\"#\">A</a>",
+            ),
+            "5b-T28",
+            "index-pages,sidebar-toctree",
+        ),
+        (
+            Static,
+            vec![&basic_css],
+            static_paths(&["_static/basic.css", "_static/pygments.css"]),
+            "5b-T12b2",
+            "theme-static",
+        ),
+        (
+            Static,
+            vec![&basic_css],
+            static_paths(&["_static/basic.css", "_static/logo.png"]),
+            "5b-T12c",
+            "project-static,theme-static",
+        ),
+        (Sources, vec![&sources], none(), "5b-T18b", "sources"),
+        (Media, vec![&image], none(), "5b-T25a", "images"),
+        (
+            Media,
+            vec![&image, &download],
+            none(),
+            "5b-T26",
+            "downloads,images",
+        ),
+        (
+            Other,
+            vec![&buildinfo],
+            conf_py(""),
+            "5b-T10b",
+            "buildinfo:project-default",
+        ),
+        (
+            Other,
+            vec![&buildinfo],
+            conf_py("project = 'L'\ncopyright = '2001-%Y, The Authors'\n"),
+            "5b-T10c",
+            "buildinfo:copyright",
+        ),
+        (
+            Other,
+            vec![&buildinfo, &robots],
+            conf_py(
+                "project = 'S'\nhtml_static_path = ['_static']\nhtml_extra_path = ['_extra']\n",
+            ),
+            "5b-T12c",
+            "buildinfo:validated-paths,extra-path",
+        ),
+        (
+            Other,
+            vec![&buildinfo],
+            conf_py("project = 'P'\n"),
+            "?",
+            "?",
+        ),
+        (Other, vec![&layout], none(), "5b-T3", "m1-templates-copy"),
+        (Other, vec![&stray], none(), "?", "?"),
+    ];
+    for (component, findings, inputs, owner, features) in rows {
+        let census = page_census(component, &findings, &inputs);
+        assert_eq!(
+            (census.owner(), census.features().as_str()),
+            (owner, features),
+            "{} {:?} {inputs:?}",
+            component.name(),
+            findings
+                .iter()
+                .map(|finding| format!("{} {}", finding.category, finding.path))
+                .collect::<Vec<_>>()
+        );
+    }
 }
 
 #[test]
