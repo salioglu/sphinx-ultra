@@ -78,8 +78,9 @@ html-escape = "0.2"
 # Compression (objects.inv inventory format)
 flate2 = "1.0"
 
-# Template engine ("loader" enables owned template storage in the Environment)
-minijinja = { version = "2.12", features = ["loader"] }
+# Template engine ("loader" enables owned template storage in the Environment;
+# "preserve_order" keeps a map in insertion order, as a Python dict)
+minijinja = { version = "~2.24", features = ["loader", "preserve_order"] }
 
 # Binary serialization (cached doctree round-trip)
 bincode = { version = "2", features = ["serde"] }

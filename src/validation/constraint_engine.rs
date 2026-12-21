@@ -3,7 +3,7 @@
 //! This module provides the core constraint validation engine that processes
 //! validation rules against content items, inspired by sphinx-needs constraint system.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use minijinja::Environment;
 
@@ -221,7 +221,9 @@ impl ConstraintEngine {
 
     /// Create template context from content item
     fn create_template_context(&self, item: &ContentItem) -> minijinja::Value {
-        let mut item_data = HashMap::new();
+        // Sorted: a template that iterates the item prints the same order in
+        // every run.
+        let mut item_data = BTreeMap::new();
 
         // Add basic fields
         item_data.insert("id".to_string(), item.id.clone().into());
@@ -268,7 +270,7 @@ impl ConstraintEngine {
             FieldValue::Object(obj) => obj
                 .iter()
                 .map(|(k, v)| (k.clone(), Self::field_value_to_minijinja_value(v)))
-                .collect::<HashMap<String, minijinja::Value>>()
+                .collect::<BTreeMap<String, minijinja::Value>>()
                 .into(),
         }
     }
@@ -333,6 +335,8 @@ impl Default for ConstraintEngine {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::*;
     use crate::validation::{ItemLocation, ValidationSeverity};
 
@@ -403,5 +407,40 @@ mod tests {
         assert!(context.get_attr("title").is_ok());
         assert!(context.get_attr("status").is_ok());
         assert!(context.get_attr("priority").is_ok());
+    }
+
+    /// A template that iterates the item, or an object in it, sees the keys
+    /// in the same order in every run.
+    #[test]
+    fn template_context_iterates_in_sorted_key_order() {
+        let mut item = create_test_item();
+        let object = ["zeta", "alpha", "mid"].map(|key| {
+            (
+                key.to_string(),
+                crate::validation::FieldValue::String(key.to_string()),
+            )
+        });
+        item.metadata.insert(
+            "obj".to_string(),
+            crate::validation::FieldValue::Object(object.into()),
+        );
+        let keys = |value: &minijinja::Value| -> Vec<String> {
+            value
+                .try_iter()
+                .unwrap()
+                .map(|key| key.to_string())
+                .collect()
+        };
+
+        let context = ConstraintEngine::new().create_template_context(&item);
+
+        assert_eq!(
+            keys(&context),
+            ["content", "docname", "id", "lineno", "obj", "priority", "status", "title"]
+        );
+        assert_eq!(
+            keys(&context.get_attr("obj").unwrap()),
+            ["alpha", "mid", "zeta"]
+        );
     }
 }
