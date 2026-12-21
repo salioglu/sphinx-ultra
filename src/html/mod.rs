@@ -3,5 +3,6 @@
 //! against Sphinx 9.1.0.
 
 pub(crate) mod entities;
+pub(crate) mod jinja;
 pub(crate) mod pytext;
 pub(crate) mod uri;

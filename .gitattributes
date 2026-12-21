@@ -41,3 +41,9 @@ tests/fixtures/html_oracle/** -text linguist-generated=true
 # may touch them, so the hashes are of the checkout's bytes on every
 # platform. `linguist-vendored` keeps them out of the language statistics.
 vendor/** -text linguist-vendored
+
+# The goldens of the five vendored templates that preprocessing rewrites and
+# its unit rows (wave 5b T7) are compared byte for byte by
+# src/html/jinja/preprocess.rs, against templates whose own bytes no checkout
+# converts: a CRLF here would be a difference no template has.
+tests/fixtures/jinja_preprocess/** -text
