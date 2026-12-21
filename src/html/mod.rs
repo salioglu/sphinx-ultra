@@ -5,4 +5,5 @@
 pub(crate) mod entities;
 pub(crate) mod jinja;
 pub(crate) mod pytext;
+pub(crate) mod theme;
 pub(crate) mod uri;
