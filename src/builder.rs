@@ -32,7 +32,7 @@ use crate::rst::SphinxCrash;
 use crate::transforms::post;
 use crate::transforms::tags::Tags;
 use crate::utils;
-use crate::utils::py_repr_str;
+use crate::utils::{md5_hex, py_repr_str};
 
 /// Subdirectory of the cache dir holding one bincode doctree per document.
 /// It lives inside the `.config-fingerprint`-governed cache directory, so a
@@ -669,11 +669,6 @@ fn make_filename(name: &str) -> String {
     } else {
         filename
     }
-}
-
-fn md5_hex(input: &str) -> String {
-    use md5::{Digest, Md5};
-    format!("{:x}", Md5::digest(input.as_bytes()))
 }
 
 /// What one discovery found ([`SphinxBuilder::discover`]): the documents,

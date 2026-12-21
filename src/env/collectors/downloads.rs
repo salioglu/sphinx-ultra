@@ -4,7 +4,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use md5::{Digest, Md5};
 use serde::{Deserialize, Serialize};
 
 use super::{in_srcdir, is_readable};
@@ -12,7 +11,7 @@ use crate::diagnostics::Category;
 use crate::doctree::{kinds, AttrValue};
 use crate::env::BuildEnvironment;
 use crate::transforms::TransformCx;
-use crate::utils::{relative_path_walk_up, relfn2path_io, resolve_path};
+use crate::utils::{md5_hex, relative_path_walk_up, relfn2path_io, resolve_path};
 
 /// Sphinx's `DownloadFiles` (`SP/sphinx/util/_files.py:64-100`), the type
 /// of `env.dlfiles`: each file a document offers for download, by its path
@@ -35,7 +34,7 @@ impl DownloadFiles {
             return destination.clone();
         }
         let name = file.rsplit('/').next().unwrap_or(file);
-        let destination = format!("{:x}/{name}", Md5::digest(file.as_bytes()));
+        let destination = format!("{}/{name}", md5_hex(file));
         self.files.insert(
             file.to_string(),
             (BTreeSet::from([docname.to_string()]), destination.clone()),
