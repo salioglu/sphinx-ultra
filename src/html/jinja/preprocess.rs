@@ -1262,20 +1262,24 @@ mod tests {
     /// minijinja ignores `without context` and prints `a[3]b`.
     #[test]
     fn include_without_context_renders_as_jinja2() {
-        let mut env = minijinja::Environment::new();
-        env.add_template_owned("i", "[{{ n }}]").unwrap();
-        env.add_function(
-            "_sphinx_include_without_context",
-            |state: &minijinja::State, name: String| state.env().get_template(&name)?.render(()),
-        );
-        let text = preprocess("a{% include \"i\" without context %}b", &[])
-            .unwrap()
-            .text;
-        assert_eq!(
-            env.render_str(&text, minijinja::context! { n => 3 })
-                .unwrap(),
-            "a[]b"
-        );
+        use crate::html::jinja::{CompatEnv, TemplateSource, TemplateText};
+
+        struct Included;
+        impl TemplateSource for Included {
+            fn load(&self, name: &str) -> Result<Option<TemplateText>, String> {
+                Ok((name == "i").then(|| TemplateText {
+                    text: "[{{ n }}]".to_string(),
+                    block_macros: Vec::new(),
+                }))
+            }
+        }
+        let rendered = CompatEnv::new(std::sync::Arc::new(Included))
+            .render_string(
+                "a{% include \"i\" without context %}b",
+                minijinja::context! { n => 3 },
+            )
+            .unwrap();
+        assert_eq!(rendered.text, "a[]b");
     }
 
     /// A tag Jinja2 rejects for its own syntax passes the rewrites unchanged,

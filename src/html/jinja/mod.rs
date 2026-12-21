@@ -2,5 +2,849 @@
 
 //! The template layer: Sphinx's Jinja2 templates, the vendored themes' and
 //! the user's, rendered by minijinja.
+//!
+//! [`CompatEnv`] is the environment Sphinx builds (`sphinx/jinja2glue.py`,
+//! `BuiltinTemplateLoader.init`). A template it cannot render as Jinja2 does
+//! ends in a [`TemplateError`] that names the template, the line and the
+//! construct; `tests/fixtures/jinja_compat.json` holds what each construct
+//! does.
 
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+use std::fmt;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use minijinja::{AutoEscape, Environment, Error, ErrorKind, Value};
+
+use crate::html::pytext::markupsafe_escape;
+use crate::utils::py_repr_str;
+use globals::py_str_value;
+use preprocess::{block_macro_names, Finding, SHARED_CONSTRUCTS};
+
+pub(crate) mod filters;
+pub(crate) mod globals;
 pub(crate) mod preprocess;
+
+/// Where a [`CompatEnv`] finds its templates.
+pub(crate) trait TemplateSource: Send + Sync {
+    /// The template as Jinja2's loader finds it (a leading `!` is part of
+    /// the name), before any rewrite. `Ok(None)`: not found. `Err`: found,
+    /// but unreadable or not UTF-8, with what is wrong.
+    fn load(&self, name: &str) -> Result<Option<TemplateText>, String>;
+}
+
+pub(crate) struct TemplateText {
+    pub(crate) text: String,
+    /// The block-holding macros of the templates this one extends, as far
+    /// as their `{% extends %}` names are literals.
+    pub(crate) block_macros: Vec<String>,
+}
+
+/// Sphinx's Jinja2 environment over a [`TemplateSource`]. A template is
+/// loaded, preprocessed and compiled by the first render that needs it.
+pub(crate) struct CompatEnv {
+    env: Environment<'static>,
+    /// The macros that became blocks in the templates loaded so far.
+    block_names: Arc<BlockNames>,
+}
+
+type BlockNames = Mutex<BTreeSet<String>>;
+
+#[derive(Debug)]
+pub(crate) struct Rendered {
+    pub(crate) text: String,
+    /// The messages of `warning()` in call order, prefixed as Sphinx prefixes
+    /// them where the context holds a `pagename`
+    /// (`sphinx/jinja2glue.py:110-117`).
+    pub(crate) warnings: Vec<String>,
+    /// One text for each construct that renders with a documented difference,
+    /// from the templates this render was the first to load.
+    pub(crate) notices: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TemplateFailure {
+    /// The static analysis or a guard refuses what Jinja2 renders.
+    Rejected,
+    /// The template fails when it runs, and Jinja2 renders it.
+    LayerOnly,
+    /// Jinja2 fails too.
+    Shared,
+}
+
+/// Why a template has no text.
+#[derive(Debug, Clone)]
+pub(crate) struct TemplateError {
+    pub(crate) kind: TemplateFailure,
+    pub(crate) template: String,
+    pub(crate) line: Option<usize>,
+    pub(crate) construct: String,
+    pub(crate) detail: String,
+}
+
+impl TemplateError {
+    pub(crate) fn message(&self) -> String {
+        let mut message = format!(
+            "sphinx-ultra cannot render template {}",
+            py_repr_str(&self.template)
+        );
+        if let Some(line) = self.line {
+            message.push_str(&format!(" (line {line})"));
+        }
+        message.push_str(&format!(": {}", self.construct));
+        if !self.detail.is_empty() {
+            message.push_str(&format!(": {}", self.detail));
+        }
+        message
+    }
+}
+
+pub(crate) const UNREACHABLE_BLOCK: &str =
+    "block-holding macro called from a macro or an included template";
+pub(crate) const PYTHON_METHOD_OR_OPERATOR: &str = "Python method or operator";
+pub(crate) const JINJA2_ONLY: &str = "Jinja2 feature minijinja lacks";
+pub(crate) const TEMPLATE_SYNTAX: &str = "template syntax";
+pub(crate) const MISSING_TEMPLATE: &str = "missing template";
+pub(crate) const UNREADABLE_TEMPLATE: &str = "unreadable template";
+pub(crate) const UNDEFINED_NAME: &str = "undefined name";
+pub(crate) const RENDER_FAILURE: &str = "render failure";
+
+/// The filters of Jinja2 3.1.6 that minijinja does not have.
+const JINJA2_ONLY_FILTERS: [&str; 11] = [
+    "center",
+    "filesizeformat",
+    "forceescape",
+    "random",
+    "tojson",
+    "truncate",
+    "urlencode",
+    "urlize",
+    "wordcount",
+    "wordwrap",
+    "xmlattr",
+];
+const JINJA2_ONLY_TESTS: [&str; 1] = ["callable"];
+const JINJA2_ONLY_FUNCTIONS: [&str; 3] = ["cycler", "joiner", "lipsum"];
+
+/// A failure this layer raises itself: the source of the minijinja error
+/// that carries it through the engine.
+#[derive(Debug, Clone)]
+struct LayerFailure {
+    kind: TemplateFailure,
+    construct: &'static str,
+    detail: String,
+    /// The template and line at fault, for a failure to load a template.
+    /// Without it the failure is where the engine was.
+    at: Option<(String, Option<usize>)>,
+}
+
+impl fmt::Display for LayerFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.construct)
+    }
+}
+
+impl std::error::Error for LayerFailure {}
+
+impl From<LayerFailure> for Error {
+    fn from(failure: LayerFailure) -> Error {
+        Error::new(ErrorKind::InvalidOperation, failure.construct).with_source(failure)
+    }
+}
+
+/// The error a filter or a global of this layer returns to fail as `kind`,
+/// at the tag that runs.
+fn failure(kind: TemplateFailure, construct: &'static str, detail: impl Into<String>) -> Error {
+    LayerFailure {
+        kind,
+        construct,
+        detail: detail.into(),
+        at: None,
+    }
+    .into()
+}
+
+/// What the current render of this thread has collected. minijinja gives the
+/// loader no render state, and a render never leaves its thread.
+#[derive(Default)]
+struct Collected {
+    warnings: Vec<String>,
+    notices: Vec<String>,
+    /// The includes without context that are open.
+    include_depth: usize,
+}
+
+thread_local! {
+    static COLLECTED: RefCell<Collected> = RefCell::default();
+}
+
+impl CompatEnv {
+    pub(crate) fn new(source: Arc<dyn TemplateSource>) -> CompatEnv {
+        let block_names = Arc::new(BlockNames::default());
+        let mut env = Environment::new();
+        env.set_auto_escape_callback(|_| AutoEscape::None);
+        env.set_formatter(|out, state, value| {
+            let mut text = py_str_value(value);
+            if state.auto_escape() != AutoEscape::None && !value.is_safe() {
+                text = markupsafe_escape(&text);
+            }
+            Ok(out.write_str(&text)?)
+        });
+        filters::register(&mut env);
+        globals::register(&mut env);
+        let names = Arc::clone(&block_names);
+        env.set_loader(move |name| match source.load(name) {
+            Ok(Some(template)) => {
+                prepare(name, &template.text, &template.block_macros, &names).map(Some)
+            }
+            Ok(None) => Ok(None),
+            Err(detail) => Err(LayerFailure {
+                kind: TemplateFailure::Shared,
+                construct: UNREADABLE_TEMPLATE,
+                detail,
+                at: Some((name.to_string(), None)),
+            }
+            .into()),
+        });
+        CompatEnv { env, block_names }
+    }
+
+    pub(crate) fn render(&self, template: &str, context: Value) -> Result<Rendered, TemplateError> {
+        self.collect(template, || {
+            self.env.get_template(template)?.render(context)
+        })
+    }
+
+    /// Renders `source` itself, under the name `<string>`.
+    pub(crate) fn render_string(
+        &self,
+        source: &str,
+        context: Value,
+    ) -> Result<Rendered, TemplateError> {
+        const NAME: &str = "<string>";
+        self.collect(NAME, || {
+            let text = prepare(NAME, source, &[], &self.block_names)?;
+            self.env.render_named_str(NAME, &text, context)
+        })
+    }
+
+    fn collect(
+        &self,
+        template: &str,
+        render: impl FnOnce() -> Result<String, Error>,
+    ) -> Result<Rendered, TemplateError> {
+        // A function of the context may render with another environment.
+        let outer = COLLECTED.take();
+        let result = render();
+        let collected = COLLECTED.replace(outer);
+        match result {
+            Ok(text) => Ok(Rendered {
+                text,
+                warnings: collected.warnings,
+                notices: collected.notices,
+            }),
+            Err(error) => Err(self.report(template, &error)),
+        }
+    }
+
+    /// The report of a failed render of `template`. An error of an included
+    /// template, of a block or of a macro has the error around it as its
+    /// outer one: the innermost says what failed, and the innermost that
+    /// names a template says where.
+    fn report(&self, template: &str, error: &Error) -> TemplateError {
+        let mut innermost = error;
+        let mut place = (template, None);
+        let mut raised = None;
+        let mut next: Option<&(dyn std::error::Error + 'static)> = Some(error);
+        while let Some(current) = next {
+            if let Some(error) = current.downcast_ref::<Error>() {
+                innermost = error;
+                if let Some(name) = error.name() {
+                    place = (name, error.line());
+                }
+            } else if let Some(failure) = current.downcast_ref::<LayerFailure>() {
+                raised = Some(failure);
+                if let Some((name, line)) = &failure.at {
+                    place = (name, *line);
+                }
+            }
+            next = current.source();
+        }
+        let (kind, construct, detail) = match raised {
+            Some(failure) => (
+                failure.kind.clone(),
+                failure.construct,
+                failure.detail.clone(),
+            ),
+            None => {
+                let (kind, construct) = self.classify(innermost);
+                let detail = match innermost.detail() {
+                    // The template calls the block by its macro's name.
+                    Some(detail) => detail.replace("'__m_", "'"),
+                    None => innermost.kind().to_string(),
+                };
+                (kind, construct, detail)
+            }
+        };
+        TemplateError {
+            kind,
+            template: place.0.to_string(),
+            line: place.1,
+            construct: construct.to_string(),
+            detail,
+        }
+    }
+
+    /// Kind and construct of an error minijinja raised.
+    fn classify(&self, error: &Error) -> (TemplateFailure, &'static str) {
+        use TemplateFailure::{LayerOnly, Shared};
+
+        let name = unknown_name(error.detail().unwrap_or_default());
+        let missing = |names: &[&str]| {
+            if names.contains(&name) {
+                (LayerOnly, JINJA2_ONLY)
+            } else {
+                (Shared, UNDEFINED_NAME)
+            }
+        };
+        match error.kind() {
+            ErrorKind::TemplateNotFound => (Shared, MISSING_TEMPLATE),
+            ErrorKind::SyntaxError => (Shared, TEMPLATE_SYNTAX),
+            ErrorKind::UnknownBlock => (LayerOnly, UNREACHABLE_BLOCK),
+            ErrorKind::UnknownFunction if lock(&self.block_names).contains(name) => {
+                (LayerOnly, UNREACHABLE_BLOCK)
+            }
+            ErrorKind::UnknownMethod | ErrorKind::InvalidOperation => {
+                (LayerOnly, PYTHON_METHOD_OR_OPERATOR)
+            }
+            ErrorKind::TooManyArguments | ErrorKind::MissingArgument => (LayerOnly, JINJA2_ONLY),
+            ErrorKind::UnknownFilter => missing(&JINJA2_ONLY_FILTERS),
+            ErrorKind::UnknownTest => missing(&JINJA2_ONLY_TESTS),
+            ErrorKind::UnknownFunction => missing(&JINJA2_ONLY_FUNCTIONS),
+            ErrorKind::UndefinedError => (Shared, UNDEFINED_NAME),
+            _ => (Shared, RENDER_FAILURE),
+        }
+    }
+}
+
+/// The name in a detail of minijinja: `filter NAME is unknown`, `test NAME
+/// is unknown` or, for a function, `NAME is unknown`.
+fn unknown_name(detail: &str) -> &str {
+    let name = detail.strip_suffix(" is unknown").unwrap_or_default();
+    name.strip_prefix("filter ")
+        .or_else(|| name.strip_prefix("test "))
+        .unwrap_or(name)
+}
+
+/// The names are whole after any panic, so a poisoned lock is no obstacle.
+fn lock(names: &BlockNames) -> std::sync::MutexGuard<'_, BTreeSet<String>> {
+    names.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The text minijinja compiles for the template `name`. Its notices go to
+/// the current render, the names of its macros that became blocks to
+/// `block_names`.
+fn prepare(
+    name: &str,
+    source: &str,
+    block_macros: &[String],
+    block_names: &BlockNames,
+) -> Result<String, Error> {
+    let preprocessed = preprocess::preprocess(source, block_macros).map_err(|finding| {
+        let shared = SHARED_CONSTRUCTS.contains(&finding.construct);
+        LayerFailure {
+            kind: if shared {
+                TemplateFailure::Shared
+            } else {
+                TemplateFailure::Rejected
+            },
+            construct: finding.construct,
+            detail: finding.detail,
+            at: Some((name.to_string(), Some(finding.line))),
+        }
+    })?;
+    lock(block_names).extend(block_macro_names(source));
+    let notices = preprocessed
+        .notices
+        .iter()
+        .map(|finding| notice(name, finding));
+    COLLECTED.with_borrow_mut(|collected| collected.notices.extend(notices));
+    Ok(preprocessed.text)
+}
+
+/// The text of the one construct that is reported and not rejected.
+fn notice(template: &str, finding: &Finding) -> String {
+    format!(
+        "template {}, line {}: {}: macros of the imported template see the caller's context in \
+         sphinx-ultra and not in Sphinx",
+        py_repr_str(template),
+        finding.line,
+        finding.construct
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use serde_json::Value as Json;
+
+    use super::globals::{markup, to_value};
+    use super::preprocess::{extends_target, Extends, DO_STATEMENT};
+    use super::*;
+    use crate::html::pytext::PyLiteral;
+
+    /// The cases of the fixture that print another text than Jinja2: case,
+    /// row of the design's table of template constructs, the text
+    /// sphinx-ultra prints. Only shrinks.
+    const DOCUMENTED_DIVERGENCES: &[(&str, &str, &str)] = &[
+        ("g5_m2b_base", "16", "\n<body>\n<ul>\n  <li>base x v=macro-local p= delim= > n=1</li>\n</ul>\n<ul>\n  <li>base x v=macro-local p= delim= > n=2</li>\n</ul>\n</body>"),
+        ("g5_m2b_child", "16", "\n<body>\n<ul>\n  <li>child x v=macro-local p= delim= > n=1</li>[\n  <li>base x v=macro-local p= delim= > n=2</li>]\n</ul>\n<ul>\n  <li>child x v=macro-local p= delim= > n=3</li>[\n  <li>base x v=macro-local p= delim= > n=4</li>]\n</ul>\n</body>"),
+        ("B_block_unscoped_in_for", "16", "[b][a][c]"),
+        ("B_block_sees_outer_set", "16", "[L]"),
+        ("D_filter_attr", "19", "1"),
+        ("D_filter_dictsort", "10", "[['alpha', 2], ['zeta', 1]]"),
+        ("D_filter_items", "10", "[['zeta', 1], ['alpha', 2]]"),
+        ("D_filter_groupby", "10", "[['a', [{'k': 'a', 'v': 1}, {'k': 'a', 'v': 3}]], ['b', [{'k': 'b', 'v': 2}]]]"),
+        ("F_tuple_literal", "25", "[1, 2]"),
+        ("F_tuple_single", "25", "[1]"),
+        ("d26_plural_count_twice", "26", "2 item|3"),
+        ("d27_block_in_toplevel_with", "27", "<v>"),
+        ("d27_block_in_toplevel_filter", "27", "<v>"),
+        ("d28_import_block_macro_truth", "28", ""),
+        ("B_import_sees_context_default", "15", "<3>"),
+        ("n15_from_import", "15", "<3>"),
+    ];
+
+    #[derive(serde::Deserialize)]
+    struct Fixture {
+        header: Header,
+        cases: Vec<Case>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Header {
+        jinja2: String,
+        markupsafe: String,
+        sphinx: String,
+        cases: usize,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Case {
+        name: String,
+        templates: BTreeMap<String, String>,
+        entry: String,
+        context: Json,
+        jinja2: Jinja2,
+        expect: String,
+        at: Option<At>,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "lowercase")]
+    enum Jinja2 {
+        Ok(String),
+        Err(String),
+    }
+
+    #[derive(serde::Deserialize)]
+    struct At {
+        template: String,
+        line: usize,
+        construct: String,
+    }
+
+    fn fixture() -> Fixture {
+        serde_json::from_str(include_str!("../../../tests/fixtures/jinja_compat.json")).unwrap()
+    }
+
+    /// Templates in memory, with the names that were loaded.
+    #[derive(Default)]
+    struct Templates {
+        texts: BTreeMap<String, String>,
+        loads: Mutex<Vec<String>>,
+    }
+
+    impl TemplateSource for Templates {
+        fn load(&self, name: &str) -> Result<Option<TemplateText>, String> {
+            self.loads.lock().unwrap().push(name.to_string());
+            if name == "bad" {
+                return Err("invalid utf-8".to_string());
+            }
+            Ok(self.texts.get(name).map(|text| TemplateText {
+                text: text.clone(),
+                block_macros: self.inherited_block_macros(text),
+            }))
+        }
+    }
+
+    impl Templates {
+        fn inherited_block_macros(&self, text: &str) -> Vec<String> {
+            let Extends::Literal(parent) = extends_target(text) else {
+                return Vec::new();
+            };
+            let Some(parent) = self.texts.get(&parent) else {
+                return Vec::new();
+            };
+            let mut names = block_macro_names(parent);
+            names.extend(self.inherited_block_macros(parent));
+            names
+        }
+    }
+
+    fn templates(texts: &[(&str, &str)]) -> Arc<Templates> {
+        let texts = texts
+            .iter()
+            .map(|&(name, text)| (name.to_string(), text.to_string()))
+            .collect();
+        Arc::new(Templates {
+            texts,
+            ..Templates::default()
+        })
+    }
+
+    impl Case {
+        fn env(&self) -> CompatEnv {
+            CompatEnv::new(Arc::new(Templates {
+                texts: self.templates.clone(),
+                ..Templates::default()
+            }))
+        }
+
+        /// The context, with a `tick()` that counts its calls from 1.
+        fn context(&self) -> Value {
+            let calls = AtomicUsize::new(0);
+            let tick = Value::from_function(move || calls.fetch_add(1, Ordering::Relaxed) + 1);
+            let items = self.context["items"].as_array().unwrap();
+            items
+                .iter()
+                .map(|item| {
+                    let value = &item[1];
+                    let value = if value["__py__"] == "markup" {
+                        markup(value["text"].as_str().unwrap().to_string())
+                    } else {
+                        to_value(&PyLiteral::from_py_json(value).unwrap())
+                    };
+                    (item[0].as_str().unwrap().to_string(), value)
+                })
+                .chain([("tick".to_string(), tick)])
+                .collect()
+        }
+
+        fn matches(&self, actual: &Result<Rendered, TemplateError>) -> bool {
+            let (class, row) = self
+                .expect
+                .split_once(':')
+                .unwrap_or((self.expect.as_str(), ""));
+            let kind = match class {
+                "same" => {
+                    return matches!((actual, &self.jinja2), (Ok(actual), Jinja2::Ok(text))
+                        if actual.text == *text);
+                }
+                "error" => return actual.is_err() && matches!(self.jinja2, Jinja2::Err(_)),
+                "D" | "N" => {
+                    let documented = DOCUMENTED_DIVERGENCES
+                        .iter()
+                        .find(|(name, ..)| *name == self.name);
+                    return matches!((actual, documented, &self.jinja2),
+                        (Ok(actual), Some((_, documented_row, text)), Jinja2::Ok(jinja2))
+                            if row == *documented_row
+                                && actual.text == *text
+                                && text != jinja2
+                                && (class == "D" || actual.notices.len() == 1));
+                }
+                "X" if ["12", "13"].contains(&row) => TemplateFailure::Shared,
+                "X" => TemplateFailure::Rejected,
+                "E" => TemplateFailure::LayerOnly,
+                _ => panic!("{}: unknown class {}", self.name, self.expect),
+            };
+            let at = self.at.as_ref().unwrap();
+            matches!(actual, Err(error)
+                if error.kind == kind
+                    && error.template == at.template
+                    && error.line == Some(at.line)
+                    && error.construct == at.construct)
+        }
+    }
+
+    #[test]
+    fn jinja_compat_matches_jinja2() {
+        let fixture = fixture();
+        let header = &fixture.header;
+        assert_eq!(
+            [&header.jinja2, &header.markupsafe, &header.sphinx],
+            ["3.1.6", "3.0.3", "9.1.0"]
+        );
+        assert_eq!(fixture.cases.len(), header.cases);
+        assert_eq!(header.cases, 398);
+
+        let mut mismatches = Vec::new();
+        let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+        for case in &fixture.cases {
+            let actual = case.env().render(&case.entry, case.context());
+            if !case.matches(&actual) {
+                let expected = match &case.jinja2 {
+                    Jinja2::Ok(text) => format!("{text:?}"),
+                    Jinja2::Err(error) => error.clone(),
+                };
+                mismatches.push(format!(
+                    "{}: expected {}, Jinja2 {expected}, actual {actual:?}",
+                    case.name, case.expect
+                ));
+            }
+            let class = case.expect.split(':').next().unwrap();
+            *counts.entry(class).or_default() += 1;
+        }
+        println!("cases per class: {counts:?}");
+        assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+
+        let documented: BTreeSet<_> = DOCUMENTED_DIVERGENCES
+            .iter()
+            .map(|(name, ..)| *name)
+            .collect();
+        let divergent: BTreeSet<_> = fixture
+            .cases
+            .iter()
+            .filter(|case| case.expect.starts_with(['D', 'N']))
+            .map(|case| case.name.as_str())
+            .collect();
+        assert_eq!(documented, divergent);
+        assert_eq!(documented.len(), DOCUMENTED_DIVERGENCES.len());
+    }
+
+    #[test]
+    fn warning_calls_are_collected_with_the_page_prefix() {
+        let env = CompatEnv::new(templates(&[]));
+        let source = "a{{ warning('careful') }}b{{ warning('again') }}";
+
+        let page = minijinja::context! { pagename => "guide/intro", file_suffix => ".html" };
+        let rendered = env.render_string(source, page).unwrap();
+        assert_eq!(rendered.text, "ab");
+        assert_eq!(
+            rendered.warnings,
+            [
+                "in rendering guide/intro.html: careful",
+                "in rendering guide/intro.html: again"
+            ]
+        );
+
+        let rendered = env.render_string(source, minijinja::context! {}).unwrap();
+        assert_eq!(rendered.warnings, ["careful", "again"]);
+
+        let error = env
+            .render_string("{{ warning('x %s', 1) }}", minijinja::context! {})
+            .unwrap_err();
+        assert_eq!(error.kind, TemplateFailure::LayerOnly);
+    }
+
+    #[test]
+    fn notices_are_reported_once_per_template() {
+        let fixture = fixture();
+        let case = fixture
+            .cases
+            .iter()
+            .find(|case| case.name == "B_import_sees_context_default")
+            .unwrap();
+        let env = case.env();
+        let notices = || env.render(&case.entry, case.context()).unwrap().notices;
+        assert_eq!(
+            notices(),
+            [
+                "template 't', line 1: import without context: macros of the imported template \
+                 see the caller's context in sphinx-ultra and not in Sphinx"
+            ]
+        );
+        assert_eq!(notices(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn templates_compile_on_first_use() {
+        let source = templates(&[("a", "[{% include \"b\" %}]"), ("b", "B"), ("c", "C")]);
+        let env = CompatEnv::new(source.clone());
+        let loads = || source.loads.lock().unwrap().clone();
+        assert_eq!(loads(), Vec::<String>::new());
+        for _ in 0..2 {
+            let rendered = env.render("a", minijinja::context! {}).unwrap();
+            assert_eq!(rendered.text, "[B]");
+            assert_eq!(loads(), ["a", "b"]);
+        }
+    }
+
+    #[test]
+    fn render_string_preprocesses_its_source() {
+        let env = CompatEnv::new(templates(&[]));
+        let rendered = env.render_string("{% trans %}x{% endtrans %}", minijinja::context! {});
+        assert_eq!(rendered.unwrap().text, "x");
+
+        let error = env
+            .render_string("{% do f() %}", minijinja::context! {})
+            .unwrap_err();
+        assert_eq!(error.kind, TemplateFailure::Shared);
+        assert_eq!(error.construct, DO_STATEMENT);
+        assert_eq!(error.template, "<string>");
+        assert_eq!(error.line, Some(1));
+    }
+
+    #[test]
+    fn accesskey_state_is_per_render() {
+        let fixture = fixture();
+        let case = fixture
+            .cases
+            .iter()
+            .find(|case| case.name == "s_accesskey")
+            .unwrap();
+        let env = case.env();
+        for _ in 0..2 {
+            assert_eq!(
+                env.render(&case.entry, case.context()).unwrap().text,
+                "accesskey=\"I\"|||accesskey=\"N\"|"
+            );
+        }
+    }
+
+    #[test]
+    fn unreadable_template_is_a_shared_failure() {
+        let env = CompatEnv::new(templates(&[("t", "\n{% include \"bad\" %}")]));
+        for entry in ["bad", "t"] {
+            let error = env.render(entry, minijinja::context! {}).unwrap_err();
+            assert_eq!(error.kind, TemplateFailure::Shared);
+            assert_eq!(error.construct, UNREADABLE_TEMPLATE);
+            assert_eq!(error.template, "bad");
+            assert_eq!(error.detail, "invalid utf-8");
+        }
+
+        let error = env.render("absent", minijinja::context! {}).unwrap_err();
+        assert_eq!(error.kind, TemplateFailure::Shared);
+        assert_eq!(error.construct, MISSING_TEMPLATE);
+        assert_eq!(error.template, "absent");
+    }
+
+    #[test]
+    fn template_error_message_names_the_template_line_and_construct() {
+        let mut error = TemplateError {
+            kind: TemplateFailure::Rejected,
+            template: "base.html".to_string(),
+            line: Some(2),
+            construct: "block in a macro with arguments".to_string(),
+            detail: "macro bar".to_string(),
+        };
+        assert_eq!(
+            error.message(),
+            "sphinx-ultra cannot render template 'base.html' (line 2): block in a macro with \
+             arguments: macro bar"
+        );
+        error.line = None;
+        error.detail.clear();
+        assert_eq!(
+            error.message(),
+            "sphinx-ultra cannot render template 'base.html': block in a macro with arguments"
+        );
+    }
+
+    /// `unknown_name` reads these.
+    #[test]
+    fn minijinja_error_details_keep_their_shape() {
+        for (source, detail) in [
+            ("{{ 1|nope }}", "filter nope is unknown"),
+            ("{{ 1 is nope }}", "test nope is unknown"),
+            ("{{ nope() }}", "nope is unknown"),
+        ] {
+            let error = Environment::new().render_str(source, ()).unwrap_err();
+            assert_eq!(error.detail(), Some(detail));
+            assert_eq!(unknown_name(detail), "nope");
+        }
+    }
+
+    #[test]
+    fn to_value_keeps_order_and_marks_tuples() {
+        let text = |text: &str| PyLiteral::Str(text.to_string());
+        let dict = [("zeta", 1), ("alpha", 2)]
+            .map(|(key, value)| (key.to_string(), PyLiteral::Int(value)));
+        for (literal, expected) in [
+            (PyLiteral::Dict(dict.into()), "{'zeta': 1, 'alpha': 2}"),
+            (
+                PyLiteral::Tuple(vec![text("2019, First"), text("2020, Second")]),
+                "('2019, First', '2020, Second')",
+            ),
+            (PyLiteral::Tuple(vec![text("only")]), "('only',)"),
+            (PyLiteral::Tuple(Vec::new()), "()"),
+            (
+                PyLiteral::List(vec![
+                    PyLiteral::None,
+                    PyLiteral::Bool(true),
+                    PyLiteral::Bool(false),
+                    PyLiteral::Int(1),
+                    text("a"),
+                ]),
+                "[None, True, False, 1, 'a']",
+            ),
+            (PyLiteral::Float(1e16), "1e+16"),
+            (PyLiteral::Float(1e-5), "1e-05"),
+            (PyLiteral::Float(100.0), "100.0"),
+        ] {
+            assert_eq!(py_str_value(&to_value(&literal)), expected);
+        }
+    }
+
+    /// What Jinja2 prints where the fixture has no case: `{% trans %}` and an
+    /// include in an autoescape region, and an imported module, which is no
+    /// dict although minijinja makes a map of it.
+    #[test]
+    fn autoescape_regions_and_modules_render_as_jinja2() {
+        let env = CompatEnv::new(templates(&[
+            ("i", "<i>[{{ n }}]</i>"),
+            ("m", "body{% macro items() %}M{% endmacro %}"),
+        ]));
+        for (source, expected) in [
+            (
+                "{% autoescape true %}{% trans %}<b>{{ s }}</b>{% endtrans %}{% endautoescape %}",
+                "<b>&lt;</b>",
+            ),
+            (
+                "{% autoescape true %}{% include 'i' without context %}{% endautoescape %}",
+                "<i>[]</i>",
+            ),
+            (
+                "{% import 'm' as m with context %}{{ m }}|{{ m.items() }}|{{ m is sequence }}",
+                "body|M|False",
+            ),
+        ] {
+            let rendered = env.render_string(source, minijinja::context! { s => "<", n => 3 });
+            assert_eq!(rendered.unwrap().text, expected, "{source}");
+        }
+    }
+
+    /// Jinja2 fails on each of these too.
+    #[test]
+    fn failures_raised_by_the_layer_name_their_construct() {
+        let env = CompatEnv::new(templates(&[("t", "\n{% include 't' without context %}")]));
+        for (source, line, detail) in [
+            ("\n{{ none|toint }}", 2, "toint filter of None"),
+            (
+                "{% trans n=1 %}5% done{% endtrans %}",
+                1,
+                "no format for the % before ' done'",
+            ),
+            (
+                "{% include 't' without context %}",
+                2,
+                "too many includes in each other",
+            ),
+        ] {
+            let error = env
+                .render_string(source, minijinja::context! {})
+                .unwrap_err();
+            assert_eq!(error.kind, TemplateFailure::Shared, "{source}");
+            assert_eq!(error.construct, RENDER_FAILURE);
+            assert_eq!((error.line, error.detail.as_str()), (Some(line), detail));
+        }
+    }
+
+    #[test]
+    fn compat_env_is_send_and_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<CompatEnv>();
+    }
+}
