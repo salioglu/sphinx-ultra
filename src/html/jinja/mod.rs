@@ -609,7 +609,7 @@ mod tests {
             ["3.1.6", "3.0.3", "9.1.0"]
         );
         assert_eq!(fixture.cases.len(), header.cases);
-        assert_eq!(header.cases, 455);
+        assert_eq!(header.cases, 458);
 
         let mut mismatches = Vec::new();
         let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
@@ -825,6 +825,15 @@ mod tests {
             (PyLiteral::Float(1e16), "1e+16"),
             (PyLiteral::Float(1e-5), "1e-05"),
             (PyLiteral::Float(100.0), "100.0"),
+            // An int outside `i64`, up to the last one minijinja holds.
+            (
+                PyLiteral::List(vec![
+                    PyLiteral::BigInt(i128::MIN.to_string()),
+                    PyLiteral::BigInt(u128::MAX.to_string()),
+                ]),
+                "[-170141183460469231731687303715884105728, \
+                 340282366920938463463374607431768211455]",
+            ),
         ] {
             assert_eq!(py_str_value(&to_value(&literal)), expected);
         }

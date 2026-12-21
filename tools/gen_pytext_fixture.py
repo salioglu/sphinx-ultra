@@ -20,7 +20,8 @@ row. The fixture's sections:
   themselves and an array for a `list`; a tuple, a dict (its items in order)
   and a float are `{"__py__": "tuple", "items": [...]}`,
   `{"__py__": "dict", "items": [[key, value], ...]}` and
-  `{"__py__": "float", "repr": "..."}`.
+  `{"__py__": "float", "repr": "..."}`, and an integer outside the 64-bit
+  signed range is `{"__py__": "int", "digits": "..."}`.
 
 Two kinds of input are refused, because the port knowingly differs there: a
 decimal character reference of more than 4,300 digits, for which CPython's
@@ -82,6 +83,8 @@ VALUES = [
     "\x7f\u00a0\u2028", [], [1], [1, "a", None, True, 1.0], (), (1,), ("a",), (1, 2), {}, {"k": "v"},
     {"b": 1, "a": 2}, {"k": "it's"}, [[], (), {}], {"t": (1,), "l": ["x"], "d": {"n": None}},
     ["2012, A", "2013, B"], ("2012, A", "2013, B"), [0.1, 1e16], {"": ""}, -(2**63),
+    # Integers outside the 64-bit signed range.
+    2**63, -(2**63) - 1, [2**63], (123456789012345678901234567890,), {"n": -(2**63) - 1},
 ]
 
 
@@ -96,6 +99,8 @@ def text_rows(inputs, call):
 
 
 def py_json(value):
+    if type(value) is int and not -(2**63) <= value < 2**63:
+        return {"__py__": "int", "digits": str(value)}
     if value is None or isinstance(value, (bool, int)):
         return value
     if isinstance(value, str):

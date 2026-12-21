@@ -476,12 +476,19 @@ fn configure(args: &RunArgs) -> Result<Configured> {
     };
     // Sphinx applies the dotted overrides as it makes its `Config`, before
     // anything else: one over a `conf.py` value that is no dict crashes it
-    // there, with no record (decision 13).
+    // there, with no record (decision 13). An `-A name=value` is the dotted
+    // override `html_context.name`, applied after every `-D` whatever the
+    // command line's order.
     // Then it runs conf.py's `setup(app)` before it logs anything about the
     // configuration: a statement there it crashes on ends the configuration
     // with no record, whatever the overrides.
+    let html_defines = args
+        .html_defines
+        .iter()
+        .map(|(name, value)| (format!("html_context.{name}"), value.clone()));
+    let overrides: Vec<_> = args.overrides.iter().cloned().chain(html_defines).collect();
     if let Some(crash) = config
-        .override_crash(&args.overrides)
+        .override_crash(&overrides)
         .or_else(|| config.setup_crash())
     {
         return Ok(Configured {
@@ -544,9 +551,7 @@ fn configure(args: &RunArgs) -> Result<Configured> {
     // Sphinx never reads a value `-D` overrides.
     config.check_evaluated(!args.sphinx_build_mode)?;
     for (key, value) in &args.html_defines {
-        config
-            .html_context
-            .insert(key.clone(), BuildConfig::html_define_value(value));
+        config.define_html_context(key, value);
     }
     config.tags.extend(args.tags.iter().cloned());
     if args.nitpicky {

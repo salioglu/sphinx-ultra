@@ -1,0 +1,369 @@
+{
+ "header": {
+  "sphinx": "9.1.0",
+  "python": "3.12.2",
+  "local_year": 2030
+ },
+ "literals": [
+  {
+   "src": "{'b': 1, 'a': 2}",
+   "value": {
+    "__py__": "dict",
+    "items": [
+     [
+      "b",
+      1
+     ],
+     [
+      "a",
+      2
+     ]
+    ]
+   }
+  },
+  {
+   "src": "{'zeta': 1, 'alpha': {'y': 1, 'x': 2}, 'beta': [3, 2, 1]}",
+   "value": {
+    "__py__": "dict",
+    "items": [
+     [
+      "zeta",
+      1
+     ],
+     [
+      "alpha",
+      {
+       "__py__": "dict",
+       "items": [
+        [
+         "y",
+         1
+        ],
+        [
+         "x",
+         2
+        ]
+       ]
+      }
+     ],
+     [
+      "beta",
+      [
+       3,
+       2,
+       1
+      ]
+     ]
+    ]
+   }
+  },
+  {
+   "src": "{'a': 1, 'b': 2, 'a': 3}",
+   "value": {
+    "__py__": "dict",
+    "items": [
+     [
+      "a",
+      3
+     ],
+     [
+      "b",
+      2
+     ]
+    ]
+   }
+  },
+  {
+   "src": "('2019, First Author', '2020-2021, Second Author')",
+   "value": {
+    "__py__": "tuple",
+    "items": [
+     "2019, First Author",
+     "2020-2021, Second Author"
+    ]
+   }
+  },
+  {
+   "src": "['2019, First Author', '2020-2021, Second Author']",
+   "value": [
+    "2019, First Author",
+    "2020-2021, Second Author"
+   ]
+  },
+  {
+   "src": "('only',)",
+   "value": {
+    "__py__": "tuple",
+    "items": [
+     "only"
+    ]
+   }
+  },
+  {
+   "src": "('grouped')",
+   "value": "grouped"
+  },
+  {
+   "src": "()",
+   "value": {
+    "__py__": "tuple",
+    "items": []
+   }
+  },
+  {
+   "src": "[]",
+   "value": []
+  },
+  {
+   "src": "{}",
+   "value": {
+    "__py__": "dict",
+    "items": []
+   }
+  },
+  {
+   "src": "[(None, {'body': 'var x = 1;'}), ('a.js', {'defer': 'defer', 'async': None})]",
+   "value": [
+    {
+     "__py__": "tuple",
+     "items": [
+      null,
+      {
+       "__py__": "dict",
+       "items": [
+        [
+         "body",
+         "var x = 1;"
+        ]
+       ]
+      }
+     ]
+    },
+    {
+     "__py__": "tuple",
+     "items": [
+      "a.js",
+      {
+       "__py__": "dict",
+       "items": [
+        [
+         "defer",
+         "defer"
+        ],
+        [
+         "async",
+         null
+        ]
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "src": "[('print.css', {'media': 'print', 'priority': 100}), 'site.css']",
+   "value": [
+    {
+     "__py__": "tuple",
+     "items": [
+      "print.css",
+      {
+       "__py__": "dict",
+       "items": [
+        [
+         "media",
+         "print"
+        ],
+        [
+         "priority",
+         100
+        ]
+       ]
+      }
+     ]
+    },
+    "site.css"
+   ]
+  },
+  {
+   "src": "{'flag': True, 'off': False, 'none': None, 'n': 3, 'neg': -7, 'f': 1.5, 'e': 1e16, 'small': 0.00001}",
+   "value": {
+    "__py__": "dict",
+    "items": [
+     [
+      "flag",
+      true
+     ],
+     [
+      "off",
+      false
+     ],
+     [
+      "none",
+      null
+     ],
+     [
+      "n",
+      3
+     ],
+     [
+      "neg",
+      -7
+     ],
+     [
+      "f",
+      {
+       "__py__": "float",
+       "repr": "1.5"
+      }
+     ],
+     [
+      "e",
+      {
+       "__py__": "float",
+       "repr": "1e+16"
+      }
+     ],
+     [
+      "small",
+      {
+       "__py__": "float",
+       "repr": "1e-05"
+      }
+     ]
+    ]
+   }
+  },
+  {
+   "src": "{'nosidebar': True, 'page_width': '940px', 'sidebar_width': 220}",
+   "value": {
+    "__py__": "dict",
+    "items": [
+     [
+      "nosidebar",
+      true
+     ],
+     [
+      "page_width",
+      "940px"
+     ],
+     [
+      "sidebar_width",
+      220
+     ]
+    ]
+   }
+  },
+  {
+   "src": "{'**': ['about.html', 'navigation.html'], 'index': []}",
+   "value": {
+    "__py__": "dict",
+    "items": [
+     [
+      "**",
+      [
+       "about.html",
+       "navigation.html"
+      ]
+     ],
+     [
+      "index",
+      []
+     ]
+    ]
+   }
+  },
+  {
+   "src": "{'tex': {'macros': {'RR': 'R'}}, 'b': [1, 2.5, True, None]}",
+   "value": {
+    "__py__": "dict",
+    "items": [
+     [
+      "tex",
+      {
+       "__py__": "dict",
+       "items": [
+        [
+         "macros",
+         {
+          "__py__": "dict",
+          "items": [
+           [
+            "RR",
+            "R"
+           ]
+          ]
+         }
+        ]
+       ]
+      }
+     ],
+     [
+      "b",
+      [
+       1,
+       {
+        "__py__": "float",
+        "repr": "2.5"
+       },
+       true,
+       null
+      ]
+     ]
+    ]
+   }
+  },
+  {
+   "src": "'2001-%Y, The Authors'",
+   "value": "2001-%Y, The Authors"
+  },
+  {
+   "src": "'a' 'b'",
+   "value": "ab"
+  },
+  {
+   "src": "{'k': ('t', ['l', ('n',)])}",
+   "value": {
+    "__py__": "dict",
+    "items": [
+     [
+      "k",
+      {
+       "__py__": "tuple",
+       "items": [
+        "t",
+        [
+         "l",
+         {
+          "__py__": "tuple",
+          "items": [
+           "n"
+          ]
+         }
+        ]
+       ]
+      }
+     ]
+    ]
+   }
+  },
+  {
+   "src": "[\n    'x',\n    'y',\n]",
+   "value": [
+    "x",
+    "y"
+   ]
+  },
+  {
+   "src": "1_000",
+   "value": 1000
+  },
+  {
+   "src": "-0.0",
+   "value": {
+    "__py__": "float",
+    "repr": "-0.0"
+   }
+  }
+ ]
+}

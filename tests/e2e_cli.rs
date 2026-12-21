@@ -9128,9 +9128,8 @@ fn a_dotted_html_context_override_hashes_the_text_given() {
 /// `html_context` as `int(value)` where Python's `int()` reads it (leading
 /// zeros, underscores, a sign, surrounding whitespace, decimal digits of
 /// any script), and the `str` otherwise (`SP/sphinx/cmd/build.py:379-387`),
-/// so `.buildinfo` hashes the int. An int past what a JSON number holds is
-/// kept as the `str` of its canonical digits, which Sphinx's hash reads
-/// alike. The hashes are the ones Sphinx 9.1.0 writes for the same
+/// so `.buildinfo` hashes the int. An int outside `i64` is hashed as the
+/// `str` of its canonical digits, which Sphinx's hash reads alike. The hashes are the ones Sphinx 9.1.0 writes for the same
 /// `conf.py` and command line (S/t19b8a/a_hash_probe.py, outputs in
 /// S/t19b8a/a_hash_probe.sphinx.out). Sphinx-build mode only: the native
 /// subcommand has no `-A`.
@@ -9187,8 +9186,7 @@ fn html_define_values_read_through_int() {
             &["x="][..],
             "facb2a529db0d42b53d6cb5231fa773c",
         ),
-        // The JSON-number boundaries: `i64::MIN`, `u64::MAX` and a
-        // negative int (S/t19b8a/out/a_hash_probe.sphinx.out).
+        // The boundaries `i64::MIN` and `u64::MAX`, and a negative int (S/t19b8a/out/a_hash_probe.sphinx.out).
         (
             "t19b8b-a-i64-min",
             &["x=-9223372036854775808"][..],
@@ -9326,6 +9324,44 @@ fn a_dotted_override_hashes_as_sphinx_does() {
         let (result, _, out) = sphinx_build_warnings(test, &src, &extra);
         assert!(result.status.success(), "{test}: {}", stderr_of(&result));
         assert_eq!(buildinfo_config_hash(&out), hash, "{test}");
+    }
+}
+
+/// An `-A name=value` is the dotted override `html_context.<name>`: over a
+/// `conf.py` `html_context` that is no dict it crashes Sphinx 9.1.0 as a
+/// dotted `-D` does, before any record, and after every `-D`, whatever the
+/// command line's order. Probed (`t10a/a_over_list_context.out`).
+#[test]
+fn an_a_option_over_a_list_html_context_crashes_as_sphinx_does() {
+    let list = "TypeError: list indices must be integers or slices, not str";
+    let text = "TypeError: 'str' object does not support item assignment";
+    let context = "project = 'Fixture'\nhtml_context = [1]\n";
+    let with_copyright = format!("{context}copyright = 'x'\n");
+    for (test, conf, extra, exception) in [
+        ("t10a-a-list", context, &["-A", "a=b"][..], list),
+        (
+            "t10a-a-list-unknown-key",
+            context,
+            &["-D", "nope=1", "-A", "a=b"][..],
+            list,
+        ),
+        (
+            "t10a-a-list-after-d",
+            with_copyright.as_str(),
+            &["-A", "a=b", "-D", "copyright.x=1"][..],
+            text,
+        ),
+    ] {
+        assert_eq!(
+            crash_stream(
+                test,
+                &[("conf.py", conf), ("index.rst", "Title\n=====\n")],
+                &[],
+                extra
+            ),
+            crash_report(None, exception, None),
+            "{test}"
+        );
     }
 }
 

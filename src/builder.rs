@@ -23,6 +23,7 @@ use crate::env::toctree::ConsistencyLevel;
 use crate::env::BuildEnvironment;
 use crate::error::{BuildErrorReport, BuildWarning, ErrorType, WarningType};
 use crate::extensions::{ExtensionLoader, SphinxApp};
+use crate::html::pytext::PyLiteral;
 use crate::html::uri::UriPolicy;
 use crate::intersphinx::{self, HttpConfig, Intersphinx, LoadRequest, UreqFetcher};
 use crate::inventory::InventoryFile;
@@ -633,15 +634,22 @@ fn sphinx_html_config(config: &BuildConfig) -> StableValue {
 /// `convert_html_css_files`/`convert_html_js_files` (`builders/html`,
 /// `config-inited`): a bare filename becomes `(filename, {})`, a
 /// `(filename, attrs)` pair stays, and anything else is dropped with a
-/// warning.
+/// warning: an int too, which outside `i64` only its literal tells from a
+/// filename.
 fn html_asset_files(config: &BuildConfig, key: &str) -> StableValue {
     let Some(serde_json::Value::Array(entries)) = config.conf_values.get(key) else {
         return StableValue::List(Vec::new());
     };
+    let literals = match config.conf_literals.get(key) {
+        Some(PyLiteral::List(items) | PyLiteral::Tuple(items)) => items.as_slice(),
+        _ => &[],
+    };
     StableValue::List(
         entries
             .iter()
-            .filter_map(|entry| match entry {
+            .enumerate()
+            .filter(|(index, _)| !matches!(literals.get(*index), Some(PyLiteral::BigInt(_))))
+            .filter_map(|(_, entry)| match entry {
                 serde_json::Value::String(filename) => Some(StableValue::Tuple(vec![
                     StableValue::String(filename.clone()),
                     stable_dict([]),
@@ -4732,6 +4740,20 @@ mod tests {
                  html_show_sphinx = False\nhtml_copy_source = False\n\
                  copyright = '2026, Me'\nversion = '1.2'\nrelease = '1.2.3'\n",
                 "5b84a1185cee8c88c692fc47d88b91dc",
+            ),
+            // An int outside `i64`: Sphinx hashes its `str()`, and drops one
+            // that stands for a file.
+            (
+                "project = 'Fixture'\nhtml_context = {'n': 123456789012345678901234567890}\n",
+                "0b2447b290f8d709dd9b2ef583c1b296",
+            ),
+            (
+                "project = 'Fixture'\nhtml_css_files = [9223372036854775808]\n",
+                "bc9d5af5c9b6d45a25e31a5ff598283a",
+            ),
+            (
+                "project = 'Fixture'\nhtml_js_files = [9223372036854775808]\n",
+                "bc9d5af5c9b6d45a25e31a5ff598283a",
             ),
         ];
         let dir = tempfile::tempdir().unwrap();

@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::config::BuildConfig;
+use crate::html::pytext::PyLiteral;
 // Python 3.12's keywords (`keyword.kwlist`), which no assignment binds:
 // before a colon, one starts a compound statement's one-line body
 // (`else: x = 1`), not an annotated assignment.
@@ -34,6 +35,10 @@ pub struct PythonConfigParser {
     /// key, does not keep: `source_suffix`'s first key is data
     /// ([`crate::config::SourceSuffix`]).
     dict_key_orders: HashMap<String, Vec<String>>,
+    /// For a key of [`ORDERED_KEYS`], and `project_copyright`, that the
+    /// namespace holds: the literal with its order and its types, unless
+    /// [`parse_python_literal_ordered`] rejects it.
+    ordered_literals: BTreeMap<String, PyLiteral>,
     /// The names whose latest binding is a top-level dict literal this
     /// reader evaluated, and no statement since has named
     /// ([`Self::plain_dict_item`]).
@@ -100,6 +105,22 @@ pub const DISCOVERY_KEYS: [&str; 5] = [
     "templates_path",
     "html_static_path",
     "html_extra_path",
+];
+
+/// The keys whose value the HTML builder reads with its dict order and its
+/// Python types, which [`BuildConfig::conf_values`] does not keep
+/// ([`BuildConfig::conf_literals`]).
+pub(crate) const ORDERED_KEYS: [&str; 10] = [
+    "html_theme_options",
+    "html_sidebars",
+    "html_context",
+    "copyright",
+    "html_css_files",
+    "html_js_files",
+    "highlight_options",
+    "mathjax_options",
+    "mathjax3_config",
+    "mathjax4_config",
 ];
 
 /// A conf.py construct that could not be parsed and was dropped.
@@ -490,6 +511,11 @@ pub struct ConfPyConfig {
     /// typed fields above are extracted from. Carried into
     /// [`BuildConfig::conf_values`].
     pub raw_values: BTreeMap<String, serde_json::Value>,
+
+    /// The ordered literal of each key of `ORDERED_KEYS`, and of
+    /// `project_copyright`, that `raw_values` holds, where the ordered
+    /// reader reads it. Carried into [`BuildConfig::conf_literals`].
+    pub raw_literals: BTreeMap<String, PyLiteral>,
 }
 
 impl PythonConfigParser {
@@ -501,6 +527,7 @@ impl PythonConfigParser {
             unevaluable: Vec::new(),
             literal_types: HashMap::new(),
             dict_key_orders: HashMap::new(),
+            ordered_literals: BTreeMap::new(),
             plain_dicts: HashSet::new(),
             rebindable: HashSet::new(),
             namespace_reached: false,
@@ -716,6 +743,14 @@ impl PythonConfigParser {
                             Some(order) => self.dict_key_orders.insert(name.to_string(), order),
                             None => self.dict_key_orders.remove(name),
                         };
+                        if name == "project_copyright" || ORDERED_KEYS.contains(&name) {
+                            match parse_python_literal_ordered(value_src) {
+                                Ok(literal) => {
+                                    self.ordered_literals.insert(name.to_string(), literal)
+                                }
+                                Err(_) => self.ordered_literals.remove(name),
+                            };
+                        }
                         self.conf_namespace.insert(name.to_string(), value);
                         self.literal_types.insert(name.to_string(), type_name);
                     }
@@ -1423,6 +1458,7 @@ impl PythonConfigParser {
             .iter()
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect();
+        config.raw_literals = self.ordered_literals.clone();
 
         Ok(config)
     }
@@ -3496,9 +3532,9 @@ pub(crate) fn parse_python_literal(src: &str) -> std::result::Result<serde_json:
     parse_python_literal_typed(src).map(|(value, _)| value)
 }
 
-/// Recursive-descent parser for Python literals → JSON values, with the
-/// value's Python type (`type(value).__name__`): `str` or `bytes` for a
-/// string literal, `tuple` or `list` for an array, and so on.
+/// The Python literal `src` as a JSON value, with the value's Python type
+/// (`type(value).__name__`): `str` or `bytes` for a string literal, `tuple`
+/// or `list` for an array, and so on.
 /// Supports: strings (CPython 3.12's escapes, implicit adjacent
 /// concatenation, triple quotes; a `bytes` literal reads as the `str` its
 /// bytes are the Latin-1 code points of), ints/floats, True/False/None,
@@ -3508,23 +3544,47 @@ pub(crate) fn parse_python_literal_typed(
     src: &str,
 ) -> std::result::Result<(serde_json::Value, &'static str), String> {
     let mut p = PyLiteralParser::new(src);
-    let value = p.parse_value()?;
-    p.skip_ws();
-    if p.pos < p.chars.len() {
-        return Err("trailing expression".to_string());
+    let literal = p.parse_literal()?;
+    Ok((typed_json(&literal), p.type_name))
+}
+
+/// The Python literal `src` with the order of its dicts and its types: what
+/// [`parse_python_literal_typed`] accepts, with the same error text, but
+/// for three values. An int outside `i64`, a float there, is
+/// [`PyLiteral::BigInt`]; a `bytes` anywhere is an error, as `PyLiteral`
+/// has none; and a float literal no float holds has an error of its own.
+pub(crate) fn parse_python_literal_ordered(src: &str) -> std::result::Result<PyLiteral, String> {
+    let mut p = PyLiteralParser::new(src);
+    match p.parse_literal() {
+        Err(_) if p.non_finite => Err("a non-finite float".to_string()),
+        Ok(_) if p.has_bytes => Err("a bytes literal".to_string()),
+        parsed => parsed,
     }
-    Ok((value, p.type_name))
+}
+
+/// The JSON value [`parse_python_literal_typed`] gives a literal: an int
+/// outside `i64` is a float.
+fn typed_json(literal: &PyLiteral) -> serde_json::Value {
+    match literal {
+        PyLiteral::BigInt(digits) => digits
+            .parse::<f64>()
+            .map_or(serde_json::Value::Null, serde_json::Value::from),
+        PyLiteral::List(items) | PyLiteral::Tuple(items) => items.iter().map(typed_json).collect(),
+        PyLiteral::Dict(items) => items
+            .iter()
+            .map(|(key, value)| (key.clone(), typed_json(value)))
+            .collect(),
+        _ => literal.to_json(),
+    }
 }
 
 /// The keys of the dict literal `src`, in the order it writes them, each
 /// once; `None` when `src` is no dict literal this reader evaluates.
 fn python_dict_key_order(src: &str) -> Option<Vec<String>> {
-    let mut p = PyLiteralParser::new(src);
-    let value = p.parse_value().ok()?;
-    p.skip_ws();
-    (p.pos == p.chars.len() && value.is_object())
-        .then_some(p.outer_dict_keys)
-        .flatten()
+    match PyLiteralParser::new(src).parse_literal() {
+        Ok(PyLiteral::Dict(items)) => Some(items.into_iter().map(|(key, _)| key).collect()),
+        _ => None,
+    }
 }
 
 /// Python's truth value of a literal: false for `None`, `False`, a zero,
@@ -3549,12 +3609,11 @@ struct PyLiteralParser {
     /// The Python type of the value parsed last: once the parse is done,
     /// the whole value's.
     type_name: &'static str,
-    /// How many dicts the parse is inside of.
-    dict_depth: usize,
-    /// The keys of the last outermost dict the parse closed, each once, in
-    /// the order the literal first wrote them (Python keeps a repeated
-    /// key where it first stood).
-    outer_dict_keys: Option<Vec<String>>,
+    /// Whether the parse has read a `bytes` literal, which it gives as the
+    /// `str` its bytes are the Latin-1 code points of.
+    has_bytes: bool,
+    /// Whether the parse failed on a float literal whose value is infinite.
+    non_finite: bool,
     /// How many parentheses, brackets and braces the parse is inside of
     /// ([`MAX_LITERAL_NESTING`]).
     nesting: usize,
@@ -3586,8 +3645,8 @@ impl PyLiteralParser {
             pos: 0,
             saw_comma: false,
             type_name: "NoneType",
-            dict_depth: 0,
-            outer_dict_keys: None,
+            has_bytes: false,
+            non_finite: false,
             nesting: 0,
         }
     }
@@ -3617,7 +3676,17 @@ impl PyLiteralParser {
         }
     }
 
-    fn parse_value(&mut self) -> std::result::Result<serde_json::Value, String> {
+    /// The one value the whole source is.
+    fn parse_literal(&mut self) -> std::result::Result<PyLiteral, String> {
+        let value = self.parse_value()?;
+        self.skip_ws();
+        if self.pos < self.chars.len() {
+            return Err("trailing expression".to_string());
+        }
+        Ok(value)
+    }
+
+    fn parse_value(&mut self) -> std::result::Result<PyLiteral, String> {
         self.skip_ws();
         if let Some(kind) = self.string_prefix() {
             let mut s = self.parse_string(kind)?;
@@ -3632,28 +3701,24 @@ impl PyLiteralParser {
                 s.push_str(&self.parse_string(next)?);
             }
             self.type_name = if kind.bytes { "bytes" } else { "str" };
-            return Ok(serde_json::Value::String(s));
+            self.has_bytes |= kind.bytes;
+            return Ok(PyLiteral::Str(s));
         }
         let value = match self.peek() {
             Some('[') => {
-                let value = self.nested(|p| p.parse_sequence('[', ']'));
+                let items = self.nested(|p| p.parse_sequence('[', ']'))?;
                 self.type_name = "list";
-                value
+                Ok(PyLiteral::List(items))
             }
             Some('(') => {
                 // Python: `(x)` is grouping, `(x,)` / `(x, y)` is a tuple.
-                // Either way an array (or the inner value) serves config
-                // needs; the type is the inner value's, or `tuple`.
-                let value = self.nested(|p| p.parse_sequence('(', ')'))?;
-                match value {
-                    serde_json::Value::Array(items) if items.len() == 1 && !self.saw_comma => {
-                        return Ok(items.into_iter().next().unwrap());
-                    }
-                    other => {
-                        self.type_name = "tuple";
-                        Ok(other)
-                    }
+                // The type is the inner value's, or `tuple`.
+                let mut items = self.nested(|p| p.parse_sequence('(', ')'))?;
+                if items.len() == 1 && !self.saw_comma {
+                    return Ok(items.remove(0));
                 }
+                self.type_name = "tuple";
+                Ok(PyLiteral::Tuple(items))
             }
             Some('{') => {
                 let value = self.nested(Self::parse_dict);
@@ -3665,11 +3730,11 @@ impl PyLiteralParser {
             }
             Some(_) => {
                 if self.eat_keyword("True") {
-                    Ok(serde_json::Value::Bool(true))
+                    Ok(PyLiteral::Bool(true))
                 } else if self.eat_keyword("False") {
-                    Ok(serde_json::Value::Bool(false))
+                    Ok(PyLiteral::Bool(false))
                 } else if self.eat_keyword("None") {
-                    Ok(serde_json::Value::Null)
+                    Ok(PyLiteral::None)
                 } else {
                     Err("unsupported expression".to_string())
                 }
@@ -3678,9 +3743,9 @@ impl PyLiteralParser {
         }?;
         if !matches!(
             value,
-            serde_json::Value::Array(_) | serde_json::Value::Object(_)
+            PyLiteral::List(_) | PyLiteral::Tuple(_) | PyLiteral::Dict(_)
         ) {
-            self.type_name = python_type_name(&value);
+            self.type_name = python_type_name(&typed_json(&value));
         }
         Ok(value)
     }
@@ -3905,7 +3970,7 @@ impl PyLiteralParser {
     /// the run at their letter, and a sign spelled apart from the literal or
     /// twice ends it before the digits, so each of those stays an
     /// unsupported value.
-    fn parse_number(&mut self) -> std::result::Result<serde_json::Value, String> {
+    fn parse_number(&mut self) -> std::result::Result<PyLiteral, String> {
         let start = self.pos;
         if matches!(self.peek(), Some('-') | Some('+')) {
             self.pos += 1;
@@ -3930,13 +3995,16 @@ impl PyLiteralParser {
             .filter(|c| **c != '_')
             .collect();
         if let Ok(i) = text.parse::<i64>() {
-            return Ok(serde_json::Value::Number(i.into()));
+            return Ok(PyLiteral::Int(i));
         }
-        if let Ok(f) = text.parse::<f64>() {
-            if let Some(n) = serde_json::Number::from_f64(f) {
-                return Ok(serde_json::Value::Number(n));
-            }
+        let is_float = text.contains(['.', 'e', 'E']);
+        if let Some(f) = text.parse::<f64>().ok().filter(|f| f.is_finite()) {
+            return Ok(match is_float {
+                true => PyLiteral::Float(f),
+                false => PyLiteral::BigInt(text.trim_start_matches('+').to_string()),
+            });
         }
+        self.non_finite = is_float;
         Err(format!("invalid number '{text}'"))
     }
 
@@ -3944,7 +4012,7 @@ impl PyLiteralParser {
         &mut self,
         open: char,
         close: char,
-    ) -> std::result::Result<serde_json::Value, String> {
+    ) -> std::result::Result<Vec<PyLiteral>, String> {
         debug_assert_eq!(self.peek(), Some(open));
         self.pos += 1;
         self.saw_comma = false;
@@ -3955,7 +4023,7 @@ impl PyLiteralParser {
             if self.peek() == Some(close) {
                 self.pos += 1;
                 self.saw_comma = saw_comma;
-                return Ok(serde_json::Value::Array(items));
+                return Ok(items);
             }
             items.push(self.parse_value()?);
             self.skip_ws();
@@ -3970,28 +4038,22 @@ impl PyLiteralParser {
         }
     }
 
-    fn parse_dict(&mut self) -> std::result::Result<serde_json::Value, String> {
+    fn parse_dict(&mut self) -> std::result::Result<PyLiteral, String> {
         debug_assert_eq!(self.peek(), Some('{'));
         self.pos += 1;
-        self.dict_depth += 1;
-        let mut map = serde_json::Map::new();
-        // The keys in the order the literal first wrote them, and the same
-        // keys as a set, so a repeated key is found without a scan.
-        let mut keys: Vec<String> = Vec::new();
-        let mut seen: HashSet<String> = HashSet::new();
+        // Python keeps a repeated key where it first stood, with the last
+        // value; the places by key, so that one is found without a scan.
+        let mut items: Vec<(String, PyLiteral)> = Vec::new();
+        let mut places: HashMap<String, usize> = HashMap::new();
         loop {
             self.skip_ws();
             if self.peek() == Some('}') {
                 self.pos += 1;
-                self.dict_depth -= 1;
-                if self.dict_depth == 0 {
-                    self.outer_dict_keys = Some(keys);
-                }
-                return Ok(serde_json::Value::Object(map));
+                return Ok(PyLiteral::Dict(items));
             }
             let key = match self.parse_value()? {
-                serde_json::Value::String(s) => s,
-                other => return Err(format!("non-string dict key {other}")),
+                PyLiteral::Str(s) => s,
+                other => return Err(format!("non-string dict key {}", typed_json(&other))),
             };
             self.skip_ws();
             if self.peek() != Some(':') {
@@ -3999,10 +4061,13 @@ impl PyLiteralParser {
             }
             self.pos += 1;
             let value = self.parse_value()?;
-            if seen.insert(key.clone()) {
-                keys.push(key.clone());
+            match places.get(&key) {
+                Some(&place) => items[place].1 = value,
+                None => {
+                    places.insert(key.clone(), items.len());
+                    items.push((key, value));
+                }
             }
-            map.insert(key, value);
             self.skip_ws();
             match self.peek() {
                 Some(',') => {
@@ -4161,6 +4226,7 @@ impl Default for ConfPyConfig {
             gettext_additional_targets: Vec::new(),
             custom_configs: HashMap::new(),
             raw_values: BTreeMap::new(),
+            raw_literals: BTreeMap::new(),
         }
     }
 }
@@ -4407,6 +4473,22 @@ impl ConfPyConfig {
         }
 
         config.conf_values = self.raw_values.clone();
+        for (name, literal) in &self.raw_literals {
+            if let Some(key) = config.literal_key(name) {
+                config.conf_values.insert(name.clone(), literal.to_json());
+                config
+                    .conf_literals
+                    .insert(key.to_string(), literal.clone());
+            }
+        }
+        // The `.buildinfo` hash reads the typed field, which so holds an
+        // int outside `i64` as `conf_values` does.
+        if let Some(PyLiteral::Dict(items)) = config.conf_literals.get("html_context") {
+            config.html_context = items
+                .iter()
+                .map(|(key, value)| (key.clone(), value.to_json()))
+                .collect();
+        }
 
         Ok(config)
     }
@@ -4415,6 +4497,10 @@ impl ConfPyConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{
+        assert_in_step,
+        test_literals::{big, d, i, l, s, t},
+    };
 
     fn parse(content: &str) -> PythonConfigParser {
         let mut parser = PythonConfigParser::new().unwrap();
@@ -9055,5 +9141,200 @@ e = 'esc\n'
                 ("templates_path", "str"),
             ]
         );
+    }
+
+    /// The rows of the `literals` section of
+    /// `tests/fixtures/html_config_units.json`
+    /// (`tools/gen_html_config_fixture.py`): each source and the value
+    /// CPython's `ast.literal_eval` gives it.
+    fn literal_rows() -> Vec<(String, PyLiteral)> {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/html_config_units.json")).unwrap();
+        let rows = fixture["literals"].as_array().unwrap();
+        assert_eq!(rows.len(), 22);
+        rows.iter()
+            .map(|row| {
+                let src = row["src"].as_str().unwrap().to_string();
+                (src, PyLiteral::from_py_json(&row["value"]).unwrap())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn ordered_literals_match_python() {
+        for (src, value) in literal_rows() {
+            assert_eq!(parse_python_literal_ordered(&src), Ok(value), "{src}");
+        }
+    }
+
+    #[test]
+    fn ordered_reader_agrees_with_the_typed_reader() {
+        for (src, _) in literal_rows() {
+            assert_eq!(
+                parse_python_literal_ordered(&src).unwrap().to_json(),
+                parse_python_literal_typed(&src).unwrap().0,
+                "{src}"
+            );
+        }
+    }
+
+    /// The order of a dict's keys, the types JSON does not tell apart, and
+    /// the three values the typed reader reads otherwise.
+    #[test]
+    fn ordered_reader_unit_rows() {
+        let bytes = || Err("a bytes literal".to_string());
+        let non_finite = || Err("a non-finite float".to_string());
+        let rows = [
+            ("{'b': 1, 'a': 2}", Ok(d([("b", i(1)), ("a", i(2))]))),
+            // The first position, the last value.
+            (
+                "{'a': 1, 'b': 2, 'a': 3}",
+                Ok(d([("a", i(3)), ("b", i(2))])),
+            ),
+            ("('x',)", Ok(t([s("x")]))),
+            ("('x')", Ok(s("x"))),
+            ("['x']", Ok(l([s("x")]))),
+            (
+                "(None, {'body': 'b'})",
+                Ok(t([PyLiteral::None, d([("body", s("b"))])])),
+            ),
+            ("9223372036854775807", Ok(i(i64::MAX))),
+            ("-9223372036854775808", Ok(i(i64::MIN))),
+            (
+                "123456789012345678901234567890",
+                Ok(big("123456789012345678901234567890")),
+            ),
+            ("-9223372036854775809", Ok(big("-9223372036854775809"))),
+            (
+                "[+9_223_372_036_854_775_808]",
+                Ok(l([big("9223372036854775808")])),
+            ),
+            ("'9223372036854775808'", Ok(s("9223372036854775808"))),
+            ("+1_0", Ok(i(10))),
+            ("b'x'", bytes()),
+            ("{'a': b'x'}", bytes()),
+            ("{b'a': 'x'}", bytes()),
+            ("{'a': b'x', 'a': 1}", bytes()),
+            ("1e999", non_finite()),
+            ("{'a': [-1e999]}", non_finite()),
+            ("f'{x}'", Err("unsupported expression".to_string())),
+        ];
+        for (src, expected) in rows {
+            assert_eq!(parse_python_literal_ordered(src), expected, "{src}");
+        }
+
+        // Every other error has the typed reader's text, that of an int no
+        // float holds included.
+        let too_long = "9".repeat(400);
+        for src in [
+            "{1: 'a'}",
+            "{9223372036854775808: 'a'}",
+            "{('a', 1): 'b'}",
+            "[1",
+            "1 2",
+            "'a' b'b'",
+            "",
+            "1__0",
+            &too_long,
+        ] {
+            assert_eq!(
+                parse_python_literal_ordered(src).unwrap_err(),
+                parse_python_literal_typed(src).unwrap_err(),
+                "{src}"
+            );
+        }
+    }
+
+    fn build(content: &str) -> BuildConfig {
+        parse(content)
+            .extract_configuration()
+            .unwrap()
+            .to_build_config()
+            .unwrap()
+    }
+
+    #[test]
+    fn conf_py_fills_the_ordered_side_field() {
+        let config = build(
+            "html_theme_options = {'page_width': '940px', 'nosidebar': True}\n\
+             html_sidebars = {'**': ['b.html', 'a.html'], 'index': []}\n\
+             html_context = {'zeta': 1, 'alpha': (1, 2)}\n\
+             copyright = ('2019, A', '2020, B')\n\
+             html_css_files = ['site.css', ('print.css', {'media': 'print'})]\n\
+             html_js_files = [(None, {'body': 'x'})]\n\
+             highlight_options = {'stripnl': False}\n\
+             mathjax_options = {'defer': 'defer'}\n\
+             mathjax3_config = {'tex': {'b': 1, 'a': 2}}\n\
+             mathjax4_config = {'z': 1, 'a': 2}\n\
+             html_title = 'not ordered'\n",
+        );
+        let mut ordered = ORDERED_KEYS;
+        ordered.sort_unstable();
+        assert_eq!(
+            config
+                .conf_literals
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ordered
+        );
+        assert_eq!(
+            config.conf_literals["copyright"],
+            t([s("2019, A"), s("2020, B")])
+        );
+        assert_eq!(
+            config.conf_literals["html_context"],
+            d([("zeta", i(1)), ("alpha", t([i(1), i(2)]))])
+        );
+        assert_in_step(&config);
+
+        // `project_copyright` wins over `copyright`, whichever comes last.
+        for (content, expected) in [
+            ("project_copyright = ('p',)\n", t([s("p")])),
+            ("copyright = 'A'\nproject_copyright = ['B']\n", l([s("B")])),
+            ("project_copyright = ['B']\ncopyright = 'A'\n", l([s("B")])),
+        ] {
+            let config = build(content);
+            assert_eq!(config.conf_literals["copyright"], expected, "{content}");
+            assert!(!config.conf_literals.contains_key("project_copyright"));
+            assert_in_step(&config);
+        }
+
+        // An int outside `i64` is its digits in `conf_values` and in the
+        // typed `html_context`.
+        let digits = "123456789012345678901234567890";
+        let config = build(&format!("html_context = {{'n': {digits}}}\n"));
+        assert_eq!(
+            config.conf_literals["html_context"],
+            d([("n", big(digits))])
+        );
+        assert_eq!(
+            config.conf_values["html_context"]["n"],
+            serde_json::json!(digits)
+        );
+        assert_eq!(config.html_context["n"], serde_json::json!(digits));
+        assert_in_step(&config);
+
+        // A value the ordered reader rejects stays out, and `conf_values`
+        // keeps the typed reader's.
+        let config = build("html_context = {'a': b'x'}\n");
+        assert!(!config.conf_literals.contains_key("html_context"));
+        assert_eq!(
+            config.conf_values["html_context"],
+            serde_json::json!({"a": "x"})
+        );
+        let config = build("copyright = 'A'\nproject_copyright = b'B'\n");
+        assert!(!config.conf_literals.contains_key("copyright"));
+        assert!(!build("html_context = {'a': 1e999}\n")
+            .conf_literals
+            .contains_key("html_context"));
+
+        // The last assignment of a name is the one that stands; one the
+        // reader cannot evaluate leaves the value before it.
+        let config = build("html_context = {'b': 1}\nhtml_context = {'a': b'x'}\n");
+        assert!(!config.conf_literals.contains_key("html_context"));
+        let config = build("html_context = {'b': 1}\nhtml_context = f()\n");
+        assert_eq!(config.conf_literals["html_context"], d([("b", i(1))]));
+        assert_in_step(&config);
     }
 }

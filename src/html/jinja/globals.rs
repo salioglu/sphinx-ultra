@@ -20,6 +20,7 @@ pub(crate) fn to_value(literal: &PyLiteral) -> Value {
         PyLiteral::None => Value::from(()),
         PyLiteral::Bool(value) => Value::from(*value),
         PyLiteral::Int(value) => Value::from(*value),
+        PyLiteral::BigInt(digits) => big_int(digits),
         PyLiteral::Float(value) => Value::from(*value),
         PyLiteral::Str(text) => Value::from(text.as_str()),
         PyLiteral::List(items) => items.iter().map(to_value).collect(),
@@ -29,6 +30,17 @@ pub(crate) fn to_value(literal: &PyLiteral) -> Value {
             .map(|(key, value)| (key.as_str(), to_value(value)))
             .collect(),
     }
+}
+
+/// An `int` outside `i64`. minijinja holds none outside `i128` and `u128`:
+/// such a one is the string of its digits, which prints as the `int` does
+/// except inside a container, where it is quoted.
+fn big_int(digits: &str) -> Value {
+    digits
+        .parse::<i128>()
+        .map(Value::from)
+        .or_else(|_| digits.parse::<u128>().map(Value::from))
+        .unwrap_or_else(|_| Value::from(digits))
 }
 
 /// A Python tuple.

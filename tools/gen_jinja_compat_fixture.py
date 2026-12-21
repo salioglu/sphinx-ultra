@@ -758,6 +758,10 @@ CONTROLLER_CASES = [
     # Escapes in a string literal.
     ('d38_escaped_slash', {'t': r'{{ "<\/script>" }}'}),
     ('d38_escaped_bell', {'t': r"{{ '\a' }}"}),
+    # An integer outside the 64-bit signed range.
+    ('s_big_int', {'t': '{{ n }}'}, {'n': 2**63}),
+    ('s_big_int_in_list', {'t': '{{ [n] }}'}, {'n': 2**63}),
+    ('s_big_int_is_number', {'t': '{{ n is number }}'}, {'n': 2**63}),
 ]
 for name, templates, *context in CONTROLLER_CASES:
     add_case(name, templates, next(iter(templates)), *(context or [{}]))
@@ -845,6 +849,8 @@ SHARED_ROWS = ("X:12", "X:13")
 
 
 def py_json(value):
+    if type(value) is int and not -(2**63) <= value < 2**63:
+        return {"__py__": "int", "digits": str(value)}
     if value is None or isinstance(value, (bool, int)):
         return value
     if isinstance(value, Markup):

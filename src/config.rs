@@ -2,7 +2,8 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-use crate::python_config::PythonConfigParser;
+use crate::html::pytext::PyLiteral;
+use crate::python_config::{PythonConfigParser, ORDERED_KEYS};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -174,6 +175,20 @@ pub struct BuildConfig {
     /// [`crate::builder::sphinx_build_info_contents`] tells the two apart,
     /// and hashes a key the typed fields don't model at all.
     pub conf_values: std::collections::BTreeMap<String, serde_json::Value>,
+
+    /// The value of ten keys the HTML builder reads (`html_theme_options`,
+    /// `html_sidebars`, `html_context`, `copyright`, `html_css_files`,
+    /// `html_js_files`, `highlight_options`, `mathjax_options`,
+    /// `mathjax3_config`, `mathjax4_config`), as `conf.py`, a `-D` or an
+    /// `-A` set it, with the order of its dicts and its Python types.
+    /// [`Self::conf_values`] holds the JSON form of each, under the same
+    /// key; `project_copyright`, when it is set, is `copyright`'s value here
+    /// and has no entry of its own. A `conf.py` value that holds a `bytes`
+    /// is absent, unless a dotted override added an entry to it: it is then
+    /// read from its JSON form, the `bytes` as a `str`.
+    ///
+    /// Ordered for the reason [`Self::html_context`] is.
+    pub conf_literals: std::collections::BTreeMap<String, PyLiteral>,
 
     /// Run directive/role validation during the build
     pub validate_directives: bool,
@@ -1183,6 +1198,7 @@ impl Default for BuildConfig {
             doctree_dir: None,
             html_context: std::collections::BTreeMap::new(),
             conf_values: std::collections::BTreeMap::new(),
+            conf_literals: std::collections::BTreeMap::new(),
             validate_directives: true,
             suppress_warnings: Vec::new(),
             show_warning_types: true,
@@ -1683,20 +1699,22 @@ impl BuildConfig {
     /// the int where Python's `int()` reads `value` ([`crate::pyformat::int`]:
     /// leading zeros, underscores between digits, a sign, surrounding
     /// whitespace, decimal digits of any script), the `str` as given
-    /// otherwise. An int no JSON number holds, past `i64` and `u64`, stays
-    /// a `str`, of its canonical digits, which Sphinx's `.buildinfo` hash
-    /// reads as it reads the int (its `str()`): a narrow divergence, which
-    /// only a template comparing the value as a number could see.
+    /// otherwise. An int outside `i64` is the `str` of its canonical digits,
+    /// which Sphinx's `.buildinfo` hash reads as it reads the int (its
+    /// `str()`); [`Self::conf_literals`] holds it as the int it is.
     pub fn html_define_value(value: &str) -> serde_json::Value {
-        let Ok((negative, digits)) = crate::pyformat::int(value) else {
-            return serde_json::Value::String(value.to_string());
-        };
-        let canonical = format!("{}{digits}", if negative { "-" } else { "" });
-        canonical
-            .parse::<i64>()
-            .map(serde_json::Value::from)
-            .or_else(|_| canonical.parse::<u64>().map(serde_json::Value::from))
-            .unwrap_or(serde_json::Value::String(canonical))
+        html_define_literal(value).to_json()
+    }
+
+    /// `-A name=value`: Sphinx's dotted override `html_context.<name>`
+    /// (`SP/sphinx/cmd/build.py:379-387`), whose value is an int where
+    /// `int()` reads it ([`Self::html_define_value`]). Over an `html_context`
+    /// that is no dict Sphinx crashes: ask [`Self::override_crash`] first.
+    pub fn define_html_context(&mut self, name: &str, value: &str) {
+        let literal = html_define_literal(value);
+        self.html_context
+            .insert(name.to_string(), literal.to_json());
+        self.set_conf_entry("html_context", name, literal);
     }
 
     /// Apply a `-D key=value` override (sphinx-build semantics): the value is
@@ -1929,14 +1947,7 @@ impl BuildConfig {
             }
             return;
         }
-        let started = !self.conf_values.contains_key(name);
-        if let Value::Object(raw) = self
-            .conf_values
-            .entry(name.to_string())
-            .or_insert_with(|| Value::Object(Map::new()))
-        {
-            raw.insert(entry.to_string(), Value::String(value.to_string()));
-        }
+        let started = self.set_conf_entry(name, entry, PyLiteral::Str(value.to_string()));
         match name {
             "html_context" => {
                 self.html_context
@@ -1964,6 +1975,53 @@ impl BuildConfig {
         }
     }
 
+    /// `raw_config.setdefault(name, {})[entry] = value` over
+    /// [`Self::conf_values`] and [`Self::conf_literals`]: whether it made
+    /// the dict. A value that is no dict stays as it is.
+    fn set_conf_entry(&mut self, name: &str, entry: &str, value: PyLiteral) -> bool {
+        use serde_json::{Map, Value};
+        let started = !self.conf_values.contains_key(name);
+        let held = self
+            .conf_values
+            .entry(name.to_string())
+            .or_insert_with(|| Value::Object(Map::new()));
+        let Value::Object(raw) = held else {
+            return started;
+        };
+        raw.insert(entry.to_string(), value.to_json());
+        let Some(key) = self.literal_key(name) else {
+            return started;
+        };
+        // `copyright`'s literal is not the dict a new `project_copyright`
+        // starts.
+        let mut literal = match self.conf_literals.remove(key) {
+            Some(literal @ PyLiteral::Dict(_)) if !started => literal,
+            _ => literal_of_json(&self.conf_values[name]),
+        };
+        if let PyLiteral::Dict(items) = &mut literal {
+            match items.iter_mut().find(|(held, _)| held == entry) {
+                Some((_, held)) => *held = value,
+                None => items.push((entry.to_string(), value)),
+            }
+        }
+        self.conf_literals.insert(key.to_string(), literal);
+        started
+    }
+
+    /// The key of [`Self::conf_literals`] that holds the value
+    /// [`Self::conf_values`] has under `name`, if one does: `copyright` for
+    /// `project_copyright`, and for `copyright` unless `project_copyright`
+    /// is set, whose value wins in Sphinx whatever sets either
+    /// (`Config.__setattr__`, `SP/sphinx/config.py:434-439`; probe
+    /// `config_probe.out`, section 1).
+    pub(crate) fn literal_key(&self, name: &str) -> Option<&'static str> {
+        match name {
+            "project_copyright" => Some("copyright"),
+            "copyright" if self.conf_values.contains_key("project_copyright") => None,
+            _ => ORDERED_KEYS.into_iter().find(|key| *key == name),
+        }
+    }
+
     /// A `-D smartquotes_excludes.<entry>=<value>` override's typed half
     /// ([`Self::override_entry`]): the value is the string as given, so it
     /// is not split, and `in` searches it ([`ExcludedNames::Text`]). When
@@ -1987,18 +2045,24 @@ impl BuildConfig {
     /// (`raw_config.setdefault(name, {})[entry] = value`,
     /// `SP/sphinx/config.py:309-312`): a list's `__setitem__` wants an
     /// index, any other type has none (probe `S/t19b8b/out/dotted.out`).
-    /// The literal's type is its JSON form's, a tuple's read from
-    /// [`Self::discovery_types`] for the discovery keys and as a list
-    /// otherwise.
+    /// The literal's type is its JSON form's, but for a tuple of a
+    /// discovery key ([`Self::discovery_types`]) and a tuple or an int
+    /// outside `i64` of a key [`Self::conf_literals`] holds; a tuple of any
+    /// other key reads as a list.
     fn entry_override_crash(&self, name: &str) -> Option<crate::rst::SphinxCrash> {
         // Not a whole override's value, which Sphinx keeps apart: the raw
         // value beneath it ([`Self::raw_under_overrides`]).
-        let value = match self.raw_under_overrides.get(name) {
-            Some(raw) => raw.as_ref()?,
-            None => self.conf_values.get(name)?,
+        let (value, literal) = match self.raw_under_overrides.get(name) {
+            Some(raw) => (raw.as_ref()?, None),
+            None => (
+                self.conf_values.get(name)?,
+                self.literal_key(name)
+                    .and_then(|key| self.conf_literals.get(key)),
+            ),
         };
-        let type_name = match self.discovery_types.get(name) {
-            Some(&"tuple") => "tuple",
+        let type_name = match (literal, self.discovery_types.get(name)) {
+            (Some(PyLiteral::Tuple(_)), _) | (_, Some(&"tuple")) => "tuple",
+            (Some(PyLiteral::BigInt(_)), _) => "int",
             _ => crate::python_config::python_type_name(value),
         };
         let message = match type_name {
@@ -2112,8 +2176,13 @@ impl BuildConfig {
     /// `.buildinfo` hash, which reads it over `conf.py`'s as Sphinx's
     /// `Config.__getattr__` does; the raw value it replaces there, kept
     /// the first time, goes to [`Self::raw_under_overrides`].
+    /// [`Self::conf_literals`] follows.
     fn set_override_conf_value(&mut self, key: &str, value: serde_json::Value) {
+        let literal = literal_of_json(&value);
         let raw = self.conf_values.insert(key.to_string(), value);
+        if let Some(key) = self.literal_key(key) {
+            self.conf_literals.insert(key.to_string(), literal);
+        }
         self.raw_under_overrides
             .entry(key.to_string())
             .or_insert(raw);
@@ -2132,6 +2201,94 @@ impl BuildConfig {
         Ok(())
     }
 }
+
+/// The value of an `-A name=value` ([`BuildConfig::html_define_value`]).
+fn html_define_literal(value: &str) -> PyLiteral {
+    let Ok((negative, digits)) = crate::pyformat::int(value) else {
+        return PyLiteral::Str(value.to_string());
+    };
+    let canonical = format!("{}{digits}", if negative { "-" } else { "" });
+    canonical
+        .parse()
+        .map_or(PyLiteral::BigInt(canonical), PyLiteral::Int)
+}
+
+/// A JSON value as a Python literal: an array is a list, an object a dict in
+/// the object's order (the sorted one), an integer outside `i64` a
+/// [`PyLiteral::BigInt`].
+pub(crate) fn literal_of_json(value: &serde_json::Value) -> PyLiteral {
+    use serde_json::Value;
+    match value {
+        Value::Null => PyLiteral::None,
+        Value::Bool(value) => PyLiteral::Bool(*value),
+        Value::Number(number) => match (number.as_i64(), number.as_f64()) {
+            (Some(value), _) => PyLiteral::Int(value),
+            (None, Some(value)) if number.is_f64() => PyLiteral::Float(value),
+            _ => PyLiteral::BigInt(number.to_string()),
+        },
+        Value::String(text) => PyLiteral::Str(text.clone()),
+        Value::Array(items) => PyLiteral::List(items.iter().map(literal_of_json).collect()),
+        Value::Object(entries) => PyLiteral::Dict(
+            entries
+                .iter()
+                .map(|(key, value)| (key.clone(), literal_of_json(value)))
+                .collect(),
+        ),
+    }
+}
+
+/// Asserts that `conf_literals`, `conf_values` and the typed `html_context`
+/// hold one value for every key of `conf_literals`.
+#[cfg(test)]
+pub(crate) fn assert_in_step(config: &BuildConfig) {
+    for (key, literal) in &config.conf_literals {
+        assert!(ORDERED_KEYS.contains(&key.as_str()), "{key}");
+        let name = match key.as_str() {
+            "copyright" if config.conf_values.contains_key("project_copyright") => {
+                "project_copyright"
+            }
+            key => key,
+        };
+        assert_eq!(literal.to_json(), config.conf_values[name], "{key}");
+    }
+    if let Some(literal @ PyLiteral::Dict(_)) = config.conf_literals.get("html_context") {
+        assert_eq!(
+            literal.to_json(),
+            serde_json::to_value(&config.html_context).unwrap()
+        );
+    }
+}
+
+/// Short names for the literals a test expects.
+#[cfg(test)]
+pub(crate) mod test_literals {
+    use super::PyLiteral;
+
+    pub(crate) fn d<const N: usize>(items: [(&str, PyLiteral); N]) -> PyLiteral {
+        PyLiteral::Dict(items.map(|(key, value)| (key.to_string(), value)).into())
+    }
+
+    pub(crate) fn l<const N: usize>(items: [PyLiteral; N]) -> PyLiteral {
+        PyLiteral::List(items.into())
+    }
+
+    pub(crate) fn t<const N: usize>(items: [PyLiteral; N]) -> PyLiteral {
+        PyLiteral::Tuple(items.into())
+    }
+
+    pub(crate) fn s(text: &str) -> PyLiteral {
+        PyLiteral::Str(text.to_string())
+    }
+
+    pub(crate) fn i(value: i64) -> PyLiteral {
+        PyLiteral::Int(value)
+    }
+
+    pub(crate) fn big(digits: &str) -> PyLiteral {
+        PyLiteral::BigInt(digits.to_string())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2945,7 +3102,7 @@ output:
 
     /// `-A name=value` is an int where Python's `int()` reads the value,
     /// the `str` as given otherwise, and the `str` of an int's canonical
-    /// digits past what a JSON number holds
+    /// digits outside `i64`
     /// ([`BuildConfig::html_define_value`]; oracle: Sphinx 9.1.0's
     /// `.buildinfo` hashes, S/t19b8a/a_hash_probe.sphinx.out).
     #[test]
@@ -2960,7 +3117,7 @@ output:
             ("-0", json!(0)),
             ("\u{661}\u{662}", json!(12)),
             ("-9223372036854775808", json!(i64::MIN)),
-            ("18446744073709551615", json!(u64::MAX)),
+            ("18446744073709551615", json!("18446744073709551615")),
             ("00099999999999999999999", json!("99999999999999999999")),
             (
                 "-99_999_999_999_999_999_999",
@@ -4059,5 +4216,209 @@ output:
             let config = BuildConfig::from_file(&p).unwrap();
             assert_eq!(entries(&config.source_suffix), expected, "{yaml}");
         }
+    }
+
+    fn configured(conf: &str) -> BuildConfig {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("conf.py");
+        fs::write(&path, conf).unwrap();
+        BuildConfig::from_file(&path).unwrap()
+    }
+
+    /// `conf_literals` follows every kind of command-line override as
+    /// `conf_values` does: the value a `-D` replaces, the entry a dotted
+    /// `-D` or an `-A` adds, in the place Python's dict gives it.
+    #[test]
+    fn overrides_keep_the_ordered_literals_in_step() {
+        use super::test_literals::{big, d, i, l, s, t};
+        use Call::{A, D};
+        enum Call {
+            /// `-D key=value`.
+            D(&'static str, &'static str),
+            /// `-A name=value`.
+            A(&'static str, &'static str),
+        }
+        let digits = "18446744073709551615";
+        for (conf, calls, key, expected) in [
+            (
+                "html_theme_options = {'b': 1, 'a': 2}\n",
+                &[
+                    D("html_theme_options.page_width", "1200px"),
+                    D("html_theme_options.b", "9"),
+                ][..],
+                "html_theme_options",
+                d([("b", s("9")), ("a", i(2)), ("page_width", s("1200px"))]),
+            ),
+            (
+                "",
+                &[D("html_context.flag", "1")],
+                "html_context",
+                d([("flag", s("1"))]),
+            ),
+            (
+                "",
+                &[D("mathjax3_config.tex", "1")],
+                "mathjax3_config",
+                d([("tex", s("1"))]),
+            ),
+            (
+                "copyright = ('x', 'y')\n",
+                &[D("copyright", "2024, Z")],
+                "copyright",
+                s("2024, Z"),
+            ),
+            (
+                "html_css_files = [('a.css', {'media': 'print'})]\n",
+                &[D("html_css_files", "a.css,b.css")],
+                "html_css_files",
+                l([s("a.css"), s("b.css")]),
+            ),
+            (
+                "html_context = {'s': 1, 't': 2}\n",
+                &[A("s", "x y"), A("n", "007")],
+                "html_context",
+                d([("s", s("x y")), ("t", i(2)), ("n", i(7))]),
+            ),
+            (
+                "",
+                &[A("big", digits)],
+                "html_context",
+                d([("big", big(digits))]),
+            ),
+            (
+                "html_context = {'t': (1,)}\n",
+                &[A("big", digits), D("html_context.big", digits)],
+                "html_context",
+                d([("t", t([i(1)])), ("big", s(digits))]),
+            ),
+            // An entry filed beneath a whole override touches neither map.
+            (
+                "copyright = {'a': 1}\n",
+                &[D("copyright", "Z"), D("copyright.b", "1")],
+                "copyright",
+                s("Z"),
+            ),
+            // `project_copyright` wins over `copyright`, an override of it
+            // included.
+            (
+                "project_copyright = ('p',)\n",
+                &[D("copyright", "Z")],
+                "copyright",
+                t([s("p")]),
+            ),
+            (
+                "project_copyright = ('p',)\n",
+                &[D("copyright.b", "1")],
+                "copyright",
+                t([s("p")]),
+            ),
+            (
+                "copyright = {'a': 1}\n",
+                &[D("project_copyright.b", "1")],
+                "copyright",
+                d([("b", s("1"))]),
+            ),
+        ] {
+            let mut config = configured(conf);
+            for call in calls {
+                match call {
+                    D(key, value) => assert_eq!(config.apply_override(key, value).unwrap(), None),
+                    A(name, value) => config.define_html_context(name, value),
+                }
+            }
+            assert_eq!(config.conf_literals[key], expected, "{conf}");
+            assert_in_step(&config);
+
+            // The field is part of the serialized configuration, which the
+            // round trip of a whole `-D` goes through.
+            let json = serde_json::to_value(&config).unwrap();
+            let read: BuildConfig = serde_json::from_value(json).unwrap();
+            assert_eq!(read.conf_literals, config.conf_literals, "{conf}");
+        }
+
+        // `-D project_copyright` is not a setting `apply_override` knows
+        // yet; its value replaces both names' where it is stored.
+        let mut config = configured("copyright = 'A'\nproject_copyright = ('p',)\n");
+        config.set_override_conf_value("project_copyright", serde_json::json!("Z"));
+        assert_eq!(config.conf_literals["copyright"], s("Z"));
+        assert_in_step(&config);
+    }
+
+    /// A dotted `-D`, and an `-A`, over an ordered key that holds a tuple or
+    /// an int outside `i64` name the Python type in Sphinx's `TypeError`,
+    /// which their JSON form does not tell (Sphinx 9.1.0; probe
+    /// `t10a/entry_crash_types.out`).
+    #[test]
+    fn an_entry_override_names_the_type_of_an_ordered_literal() {
+        let (tuple, int, text) = (Some("tuple"), Some("int"), Some("str"));
+        for (conf, key, type_name) in [
+            ("html_context = (1,)\n", "html_context.a", tuple),
+            ("html_context = ()\n", "html_context.a", tuple),
+            (
+                "html_context = 9223372036854775808\n",
+                "html_context.a",
+                int,
+            ),
+            (
+                "html_context = -9223372036854775809\n",
+                "html_context.a",
+                int,
+            ),
+            ("html_context = {'n': (1,)}\n", "html_context.a", None),
+            ("copyright = ('x', 'y')\n", "copyright.a", tuple),
+            ("copyright = 9223372036854775808\n", "copyright.a", int),
+            ("html_css_files = ('x', 'y')\n", "html_css_files.a", tuple),
+            (
+                "mathjax3_config = 9223372036854775808\n",
+                "mathjax3_config.a",
+                int,
+            ),
+            // The value of the name the override gives, not the one
+            // `project_copyright` gives `copyright`.
+            (
+                "copyright = 'x'\nproject_copyright = ('p',)\n",
+                "copyright.a",
+                text,
+            ),
+            (
+                "copyright = 'x'\nproject_copyright = ('p',)\n",
+                "project_copyright.a",
+                tuple,
+            ),
+        ] {
+            let overrides = [(key.to_string(), "b".to_string())];
+            let expected = type_name.map(|type_name| {
+                format!("TypeError: '{type_name}' object does not support item assignment")
+            });
+            assert_eq!(
+                configured(conf)
+                    .override_crash(&overrides)
+                    .map(|crash| crash.to_string()),
+                expected,
+                "{conf} {key}"
+            );
+        }
+    }
+
+    #[test]
+    fn literal_of_json_keeps_the_numbers_apart() {
+        use super::test_literals::{big, d, i, l, s};
+        use serde_json::json;
+        assert_eq!(
+            literal_of_json(&json!({"b": [null, true, -1, 1.5], "a": u64::MAX, "c": "x"})),
+            d([
+                ("a", big("18446744073709551615")),
+                (
+                    "b",
+                    l([
+                        PyLiteral::None,
+                        PyLiteral::Bool(true),
+                        i(-1),
+                        PyLiteral::Float(1.5)
+                    ])
+                ),
+                ("c", s("x")),
+            ])
+        );
     }
 }

@@ -15,13 +15,15 @@ use crate::pyformat::float_repr;
 use crate::utils::{py_repr_str, py_split};
 
 /// A Python value with its type and order kept: a `conf.py` literal, a
-/// theme option, a context value. An `int` outside `i64` is carried as
-/// `Str` of its digits.
+/// theme option, a context value.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum PyLiteral {
     None,
     Bool(bool),
     Int(i64),
+    /// An `int` outside `i64`: its canonical decimal digits, with a leading
+    /// `-` when negative.
+    BigInt(String),
     Float(f64),
     Str(String),
     List(Vec<PyLiteral>),
@@ -37,6 +39,7 @@ impl PyLiteral {
             PyLiteral::None => false,
             PyLiteral::Bool(value) => *value,
             PyLiteral::Int(value) => *value != 0,
+            PyLiteral::BigInt(_) => true,
             PyLiteral::Float(value) => *value != 0.0,
             PyLiteral::Str(text) => !text.is_empty(),
             PyLiteral::List(items) | PyLiteral::Tuple(items) => !items.is_empty(),
@@ -56,14 +59,16 @@ impl PyLiteral {
     }
 
     /// The JSON value `conf_values` holds: a tuple is an array, a dict an
-    /// object (its order lost), a non-finite float `null`.
+    /// object (its order lost), a non-finite float `null`. An `int` outside
+    /// `i64` is the string of its digits, which Sphinx's `.buildinfo` hash
+    /// reads as it reads the `int`.
     pub(crate) fn to_json(&self) -> Value {
         match self {
             PyLiteral::None => Value::Null,
             PyLiteral::Bool(value) => Value::from(*value),
             PyLiteral::Int(value) => Value::from(*value),
             PyLiteral::Float(value) => Value::from(*value),
-            PyLiteral::Str(text) => Value::from(text.as_str()),
+            PyLiteral::BigInt(text) | PyLiteral::Str(text) => Value::from(text.as_str()),
             PyLiteral::List(items) | PyLiteral::Tuple(items) => {
                 items.iter().map(PyLiteral::to_json).collect()
             }
@@ -78,8 +83,9 @@ impl PyLiteral {
 
     /// Reads PY-JSON, the encoding this repository's Python generators
     /// write: a scalar stands for itself and an array for a list; a tuple,
-    /// a dict and a float are objects with a `__py__` tag. The tags that
-    /// only a captured template context holds are an error.
+    /// a dict, a float and an int outside `i64` are objects with a `__py__`
+    /// tag. The tags that only a captured template context holds are an
+    /// error.
     #[cfg(test)]
     pub(crate) fn from_py_json(value: &Value) -> Result<PyLiteral, String> {
         let refused = || format!("no PY-JSON literal: {value}");
@@ -104,6 +110,17 @@ impl PyLiteral {
                         _ => Err(refused()),
                     };
                     PyLiteral::Dict(items.iter().map(entry).collect::<Result<_, _>>()?)
+                }
+                Some("int") => {
+                    let text = value["digits"].as_str().ok_or_else(refused)?;
+                    let digits = text.strip_prefix('-').unwrap_or(text);
+                    let canonical = !digits.is_empty()
+                        && !digits.starts_with('0')
+                        && digits.bytes().all(|digit| digit.is_ascii_digit());
+                    if !canonical || text.parse::<i64>().is_ok() {
+                        return Err(refused());
+                    }
+                    PyLiteral::BigInt(text.to_string())
                 }
                 Some("float") => {
                     let repr = value["repr"].as_str().ok_or_else(refused)?;
@@ -131,6 +148,7 @@ pub(crate) fn py_repr(value: &PyLiteral) -> String {
         PyLiteral::Bool(true) => "True".to_string(),
         PyLiteral::Bool(false) => "False".to_string(),
         PyLiteral::Int(value) => value.to_string(),
+        PyLiteral::BigInt(digits) => digits.clone(),
         PyLiteral::Float(value) => float_repr(*value),
         PyLiteral::Str(text) => py_repr_str(text),
         PyLiteral::List(items) => format!("[{}]", joined(items)),
@@ -305,7 +323,7 @@ mod tests {
         }
 
         let rows = fixture["values"].as_array().unwrap();
-        assert!(rows.len() >= 43, "values: {} rows", rows.len());
+        assert!(rows.len() >= 48, "values: {} rows", rows.len());
         for (index, row) in rows.iter().enumerate() {
             let input = &row["value"];
             let value = PyLiteral::from_py_json(input).unwrap();
@@ -404,6 +422,12 @@ mod tests {
             decode(json!({"__py__": "float", "repr": "inf"})),
             Ok(PyLiteral::Float(f64::INFINITY))
         );
+        for digits in ["9223372036854775808", "-9223372036854775809"] {
+            assert_eq!(
+                decode(json!({"__py__": "int", "digits": digits})),
+                Ok(PyLiteral::BigInt(digits.to_string()))
+            );
+        }
         let nan = decode(json!({"__py__": "float", "repr": "nan"}));
         assert!(matches!(nan, Ok(PyLiteral::Float(x)) if x.is_nan()));
 
@@ -411,6 +435,14 @@ mod tests {
             json!(0.5),
             json!(u64::MAX),
             json!({"a": 1}),
+            json!({"__py__": "int", "digits": "9223372036854775807"}),
+            json!({"__py__": "int", "digits": "-9223372036854775808"}),
+            json!({"__py__": "int", "digits": "09223372036854775808"}),
+            json!({"__py__": "int", "digits": "+9223372036854775808"}),
+            json!({"__py__": "int", "digits": "9_223_372_036_854_775_808"}),
+            json!({"__py__": "int", "digits": "-"}),
+            json!({"__py__": "int", "digits": ""}),
+            json!({"__py__": "int", "digits": 1}),
             json!({"__py__": "set", "items": []}),
             json!({"__py__": "markup", "text": "x"}),
             json!({"__py__": "css", "filename": "a.css", "priority": 1,
@@ -440,6 +472,9 @@ mod tests {
         assert_eq!(dict.get("x"), None);
 
         assert_eq!(PyLiteral::Float(0.5).to_json(), json!(0.5));
+        let digits = "9223372036854775808";
+        let big = PyLiteral::BigInt(digits.to_string());
+        assert_eq!(big.to_json(), json!(digits));
         assert_eq!(PyLiteral::Float(f64::INFINITY).to_json(), Value::Null);
         assert_eq!(PyLiteral::Str("x".to_string()).get("x"), None);
     }
