@@ -1286,8 +1286,8 @@ fn search_objects(env: &BuildEnvironment, fn2index: &BTreeMap<String, usize>) ->
             if object.priority < 0 {
                 continue;
             }
-            let fullname = py_html_escape(&object.name);
-            let dispname = py_html_escape(&object.dispname);
+            let fullname = crate::html::pytext::html_escape_quote(&object.name);
+            let dispname = crate::html::pytext::html_escape_quote(&object.dispname);
             let (prefix, name) = rpartition_dot(&dispname);
             let type_index = types.index_of(domain, &object.objtype);
             objects.entry(prefix).or_default().push([
@@ -1320,15 +1320,6 @@ fn short_anchor(anchor: &str, fullname: &str, objtype: &str) -> String {
     } else {
         anchor.to_string()
     }
-}
-
-/// Python `html.escape(s)` with its default `quote=True`.
-fn py_html_escape(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#x27;")
 }
 
 #[cfg(test)]

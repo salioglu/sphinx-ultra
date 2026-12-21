@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""Generate tests/fixtures/pytext_units.json from CPython 3.12.2 and MarkupSafe 3.0.3.
+
+Regenerate with the locked core oracle profile:
+
+    PYTHONNOUSERSITE=1 uv run --locked --python 3.12 \
+        --project tools/oracle_profiles/core \
+        python tools/gen_pytext_fixture.py
+
+src/html/pytext.rs ports the Python text functions Sphinx's HTML builder and
+its templates go through; this generator records what each returns, row by
+row. The fixture's sections:
+
+- `markupsafe_escape`: `str(markupsafe.escape(in))`.
+- `html_escape_quote`: `html.escape(in, quote=True)`.
+- `striptags`: `markupsafe.Markup(in).striptags()`.
+- `html_unescape`: `html.unescape(in)`.
+- `values`: `str()`, `repr()` and `bool()` of a value, which `value` holds as
+  PY-JSON: `null`, `true`, `false`, a string and an integer stand for
+  themselves and an array for a `list`; a tuple, a dict (its items in order)
+  and a float are `{"__py__": "tuple", "items": [...]}`,
+  `{"__py__": "dict", "items": [[key, value], ...]}` and
+  `{"__py__": "float", "repr": "..."}`.
+
+Two kinds of input are refused, because the port knowingly differs there: a
+decimal character reference of more than 4,300 digits, for which CPython's
+`int()` raises `ValueError`, and a character of the categories Cf, Co or Cn,
+which `py_repr_str` (src/utils.rs) does not escape.
+
+Rows are only appended.
+"""
+
+import html
+import re
+import sys
+import unicodedata
+from importlib.metadata import version
+from pathlib import Path
+
+from markupsafe import Markup, escape
+
+from gen_pyformat_fixture import check_inputs, dump
+
+EXPECTED_PYTHON = "3.12.2"
+EXPECTED_MARKUPSAFE = "3.0.3"
+EXPECTED_UNIDATA = "15.0.0"
+assert sys.version.split()[0] == EXPECTED_PYTHON, sys.version
+assert version("markupsafe") == EXPECTED_MARKUPSAFE, version("markupsafe")
+assert unicodedata.unidata_version == EXPECTED_UNIDATA, unicodedata.unidata_version
+
+FIXTURE_PATH = Path(__file__).resolve().parent.parent / "tests" / "fixtures" / "pytext_units.json"
+
+MARKUPSAFE_ESCAPE = [
+    "", "plain", "&<>'\"", "&amp;", "a < b && c > d", "caf\u00e9 \u2603 \U0001f600", "it's \"x\"",
+]
+
+HTML_ESCAPE_QUOTE = ["", "plain", "&<>'\"", "&amp;", "a < b && c > d", "caf\u00e9", "it's \"x\""]
+
+STRIPTAGS = [
+    "", "Main &raquo;\t<em>About</em>", "a<!-- <b> -->c", "a<!-- b", "x < y > z", "a<b", "&lt;b&gt;",
+    "a&nbsp;b", "a\u00a0b", "a\x1cb\x1fc", "  lead <i>and</i>\n trail  ", "<p>one</p><p>two</p>",
+    "a<!---->b", "a<!-->b-->c", "a<b>c<!-- d -->e</b>f",
+    "1 &lt; 2 <span class=\"x\">&amp;&amp;</span> 3 &gt; 2", "<a href=\"x>y\">t</a>", "&amp;lt;",
+    "a > b < c", "\u2028x\u2029y", "a\x0bb\x0cc\x85d",
+]
+
+HTML_UNESCAPE = [
+    "", "plain", "&amp;", "&amp", "&ampx", "&notit;", "&notin;", "&not", "&#x41;", "&#X41;", "&#65;",
+    "&#65", "&#0;", "&#x80;", "&#x81;", "&#x9f;", "&#xD800;", "&#x110000;", "&#1;", "&#xFFFE;",
+    "&#x10FFFF;", "&#xFDD0;", "&unknown;", "&", "& ", "&;", "&#;", "&#x;", "&#xg;", "&lt", "&ltx",
+    "&lt;x", "&NotEqualTilde;", "&#99999999999999999999;", "&#x" + "f" * 40 + ";", "&AMP;", "&AMP",
+    "&Amp;", "&a" + "b" * 31 + ";", "&a" + "b" * 32 + ";", "&gt;&gt", "&#38;amp;", "&apos;&quot;",
+    "&#x0D;", "&#13;", "&#128;", "&#xa0;", "&nbsp", "&ThickSpace;", "&fjlig;", "&#0065;", "&#x00041;",
+    "x&copy;y&copyz", "&#9;&#10;",
+    # A prefix that ends inside a multi-byte character of the port's UTF-8.
+    "&not\u00e9;",
+]
+
+VALUES = [
+    None, True, False, 0, 1, -7, 2**63 - 1, 0.0, -0.0, 1.0, 0.1, 1e16, 1e-05, 1.5e300, float("inf"),
+    float("-inf"), float("nan"), "", "a", "it's", 'say "hi"', "both ' and \"", "tab\tnl\n", "caf\u00e9",
+    "\x7f\u00a0\u2028", [], [1], [1, "a", None, True, 1.0], (), (1,), ("a",), (1, 2), {}, {"k": "v"},
+    {"b": 1, "a": 2}, {"k": "it's"}, [[], (), {}], {"t": (1,), "l": ["x"], "d": {"n": None}},
+    ["2012, A", "2013, B"], ("2012, A", "2013, B"), [0.1, 1e16], {"": ""}, -(2**63),
+]
+
+
+def text_rows(inputs, call):
+    rows = []
+    for text in inputs:
+        check_inputs(text)
+        if re.search(r"&#[0-9]{4301}", text):
+            raise SystemExit("a decimal reference of more than 4,300 digits: CPython raises ValueError")
+        rows.append({"in": text, "out": call(text)})
+    return rows
+
+
+def py_json(value):
+    if value is None or isinstance(value, (bool, int)):
+        return value
+    if isinstance(value, str):
+        check_inputs(value)
+        return value
+    if isinstance(value, float):
+        return {"__py__": "float", "repr": repr(value)}
+    if isinstance(value, list):
+        return [py_json(item) for item in value]
+    if isinstance(value, tuple):
+        return {"__py__": "tuple", "items": [py_json(item) for item in value]}
+    if isinstance(value, dict):
+        return {"__py__": "dict", "items": [[py_json(key), py_json(item)] for key, item in value.items()]}
+    raise SystemExit(f"{value!r} has no PY-JSON form")
+
+
+def main():
+    fixture = {
+        "header": {
+            "generator": "tools/gen_pytext_fixture.py",
+            "python": EXPECTED_PYTHON,
+            "markupsafe": EXPECTED_MARKUPSAFE,
+            "unidata": EXPECTED_UNIDATA,
+        },
+        "markupsafe_escape": text_rows(MARKUPSAFE_ESCAPE, lambda text: str(escape(text))),
+        "html_escape_quote": text_rows(HTML_ESCAPE_QUOTE, lambda text: html.escape(text, quote=True)),
+        "striptags": text_rows(STRIPTAGS, lambda text: Markup(text).striptags()),
+        "html_unescape": text_rows(HTML_UNESCAPE, html.unescape),
+        "values": [
+            {"value": py_json(value), "str": str(value), "repr": repr(value), "truthy": bool(value)}
+            for value in VALUES
+        ],
+    }
+    FIXTURE_PATH.write_text(dump(fixture) + "\n", encoding="utf-8", newline="\n")
+    counts = ", ".join(f"{len(rows)} {name}" for name, rows in fixture.items() if name != "header")
+    print(f"wrote {FIXTURE_PATH}: {counts} rows")
+
+
+if __name__ == "__main__":
+    main()
