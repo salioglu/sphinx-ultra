@@ -109,23 +109,6 @@ pub(crate) const UNREADABLE_TEMPLATE: &str = "unreadable template";
 pub(crate) const UNDEFINED_NAME: &str = "undefined name";
 pub(crate) const RENDER_FAILURE: &str = "render failure";
 
-/// The filters of Jinja2 3.1.6 that minijinja does not have.
-const JINJA2_ONLY_FILTERS: [&str; 11] = [
-    "center",
-    "filesizeformat",
-    "forceescape",
-    "random",
-    "tojson",
-    "truncate",
-    "urlencode",
-    "urlize",
-    "wordcount",
-    "wordwrap",
-    "xmlattr",
-];
-const JINJA2_ONLY_TESTS: [&str; 1] = ["callable"];
-const JINJA2_ONLY_FUNCTIONS: [&str; 3] = ["cycler", "joiner", "lipsum"];
-
 /// A failure this layer raises itself: the source of the minijinja error
 /// that carries it through the engine.
 #[derive(Debug, Clone)]
@@ -162,6 +145,18 @@ fn failure(kind: TemplateFailure, construct: &'static str, detail: impl Into<Str
         at: None,
     }
     .into()
+}
+
+/// Stands in for a filter, test or function that Jinja2 has and minijinja
+/// lacks: it fails, as a construct Jinja2 renders.
+fn jinja2_only(
+    what: &'static str,
+    name: &'static str,
+) -> impl Fn(&[Value]) -> Result<Value, Error> + Send + Sync + 'static {
+    move |_| {
+        let detail = format!("{what} {name}");
+        Err(failure(TemplateFailure::LayerOnly, JINJA2_ONLY, detail))
+    }
 }
 
 /// What the current render of this thread has collected. minijinja gives the
@@ -300,13 +295,6 @@ impl CompatEnv {
         use TemplateFailure::{LayerOnly, Shared};
 
         let name = unknown_name(error.detail().unwrap_or_default());
-        let missing = |names: &[&str]| {
-            if names.contains(&name) {
-                (LayerOnly, JINJA2_ONLY)
-            } else {
-                (Shared, UNDEFINED_NAME)
-            }
-        };
         match error.kind() {
             ErrorKind::TemplateNotFound => (Shared, MISSING_TEMPLATE),
             ErrorKind::SyntaxError => (Shared, TEMPLATE_SYNTAX),
@@ -318,10 +306,11 @@ impl CompatEnv {
                 (LayerOnly, PYTHON_METHOD_OR_OPERATOR)
             }
             ErrorKind::TooManyArguments | ErrorKind::MissingArgument => (LayerOnly, JINJA2_ONLY),
-            ErrorKind::UnknownFilter => missing(&JINJA2_ONLY_FILTERS),
-            ErrorKind::UnknownTest => missing(&JINJA2_ONLY_TESTS),
-            ErrorKind::UnknownFunction => missing(&JINJA2_ONLY_FUNCTIONS),
-            ErrorKind::UndefinedError => (Shared, UNDEFINED_NAME),
+            // The names only Jinja2 has are registered, and fail on purpose.
+            ErrorKind::UnknownFilter
+            | ErrorKind::UnknownTest
+            | ErrorKind::UnknownFunction
+            | ErrorKind::UndefinedError => (Shared, UNDEFINED_NAME),
             _ => (Shared, RENDER_FAILURE),
         }
     }
@@ -413,6 +402,32 @@ mod tests {
         ("d27_block_in_toplevel_with", "27", "<v>"),
         ("d27_block_in_toplevel_filter", "27", "<v>"),
         ("d28_import_block_macro_truth", "28", ""),
+        ("d29_tilde_list", "29", "x[\"a\", 1e20]"),
+        ("d29_upper_list", "29", "[\"A\"]"),
+        ("d30_tuple_plus", "30", "['2019, First', '2020, Second', 'only']"),
+        ("d30_tuple_times", "30", "['only', 'only']"),
+        ("d30_tuple_slice", "30", "['2019, First']"),
+        ("d30_tuple_equals_list", "30", "True"),
+        ("d31_print_dict_items", "31", "[('zeta', 1), ('alpha', 2)]"),
+        ("d31_print_dict_keys", "31", "['zeta', 'alpha']"),
+        ("d31_print_macro", "31", "<macro f>"),
+        ("d31_print_loop", "31", "<loop 0/3><loop 1/3><loop 2/3>"),
+        ("d31_print_namespace", "31", "{\"a\": 1}"),
+        ("d32_floor_division", "32", "-3"),
+        ("d32_modulo", "32", "1"),
+        ("d33_tilde_safe", "33", "&lt;b&gt;safe&lt;/b&gt;&lt;"),
+        ("d34_slice_of_none", "34", "[]"),
+        ("d34_map_is_sequence", "34", "True"),
+        ("d35_titlesuffix", "35", " &amp;#8212; P &amp;amp; Q"),
+        ("d35_text_plus_safe", "35", "<h1>P &amp; Q"),
+        ("d36_set_in_include", "36", "[1]"),
+        ("d36_set_before_super", "36", "child"),
+        ("d36_macro_default", "36", ""),
+        ("d36_with", "36", "1"),
+        ("d36_loop_last_of_string", "36", "a,b,"),
+        ("d37_accesskey_in_include", "37", "accesskey=\"I\""),
+        ("d38_escaped_slash", "38", "</script>"),
+        ("d38_escaped_bell", "38", "\\a"),
         ("B_import_sees_context_default", "15", "<3>"),
         ("n15_from_import", "15", "<3>"),
     ];
@@ -533,6 +548,19 @@ mod tests {
                 .collect()
         }
 
+        /// Whether a render of the case may have a notice.
+        fn imports_without_context(&self) -> bool {
+            self.templates
+                .values()
+                .flat_map(|text| text.split("{%").skip(1))
+                .filter_map(|rest| rest.split("%}").next())
+                .map(|tag| tag.trim_matches(['-', '+']).trim())
+                .any(|tag| {
+                    (tag.starts_with("import ") || tag.starts_with("from "))
+                        && !tag.ends_with("with context")
+                })
+        }
+
         fn matches(&self, actual: &Result<Rendered, TemplateError>) -> bool {
             let (class, row) = self
                 .expect
@@ -578,13 +606,16 @@ mod tests {
             ["3.1.6", "3.0.3", "9.1.0"]
         );
         assert_eq!(fixture.cases.len(), header.cases);
-        assert_eq!(header.cases, 398);
+        assert_eq!(header.cases, 455);
 
         let mut mismatches = Vec::new();
         let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
         for case in &fixture.cases {
             let actual = case.env().render(&case.entry, case.context());
-            if !case.matches(&actual) {
+            let quiet = case.expect.starts_with('N')
+                || case.imports_without_context()
+                || !matches!(&actual, Ok(rendered) if !rendered.notices.is_empty());
+            if !case.matches(&actual) || !quiet {
                 let expected = match &case.jinja2 {
                     Jinja2::Ok(text) => format!("{text:?}"),
                     Jinja2::Err(error) => error.clone(),
@@ -633,10 +664,18 @@ mod tests {
         let rendered = env.render_string(source, minijinja::context! {}).unwrap();
         assert_eq!(rendered.warnings, ["careful", "again"]);
 
-        let error = env
-            .render_string("{{ warning('x %s', 1) }}", minijinja::context! {})
-            .unwrap_err();
-        assert_eq!(error.kind, TemplateFailure::LayerOnly);
+        let rendered = env.render_string("{{ warning(message='by name') }}", ().into());
+        assert_eq!(rendered.unwrap().warnings, ["by name"]);
+
+        for source in [
+            "{{ warning('x %s', 1) }}",
+            "{{ warning('x', type='y') }}",
+            "{{ warning(message='x', type='y') }}",
+        ] {
+            let error = env.render_string(source, ().into()).unwrap_err();
+            assert_eq!(error.kind, TemplateFailure::LayerOnly);
+            assert_eq!(error.construct, "warning() with arguments");
+        }
     }
 
     #[test]
@@ -788,9 +827,86 @@ mod tests {
         }
     }
 
+    /// The names of `sphinx.jinja2glue`'s environment (Jinja2 3.1.6, Sphinx
+    /// 9.1.0), and the three functions the rewrites call.
+    #[test]
+    fn environment_has_the_names_of_sphinx() {
+        const FILTERS: &str = "abs attr batch capitalize center count d default dictsort e escape \
+            filesizeformat first float forceescape format groupby indent int items join last \
+            length list lower map max min pprint random reject rejectattr replace reverse round \
+            safe select selectattr slice slice_index sort string striptags sum title tobool todim \
+            toint tojson trim truncate unique upper urlencode urlize wordcount wordwrap xmlattr";
+        const TESTS: &str = "!= < <= == > >= boolean callable defined divisibleby eq equalto \
+            escaped even false filter float ge greaterthan gt in integer iterable le lessthan \
+            lower lt mapping ne none number odd sameas sequence string test true undefined upper";
+        const FUNCTIONS: &str = "_ accesskey cycler debug dict gettext idgen joiner lipsum \
+            namespace ngettext npgettext pgettext range warning";
+        const LAYER_FUNCTIONS: &str =
+            "_sphinx_include_without_context _sphinx_ntrans _sphinx_trans";
+        fn names(text: &str) -> BTreeSet<&str> {
+            text.split_whitespace().collect()
+        }
+
+        let env = CompatEnv::new(templates(&[])).env;
+        let functions: BTreeSet<_> = env.globals().map(|(name, _)| name).collect();
+        assert_eq!(functions, &names(FUNCTIONS) | &names(LAYER_FUNCTIONS));
+
+        // minijinja lists its tests and filters in its `Debug` output only.
+        let text = format!("{env:?}");
+        let listed = |field: &str| -> BTreeSet<&str> {
+            let (_, rest) = text.split_once(field).unwrap();
+            let (list, _) = rest.split_once(']').unwrap();
+            list.split('"').skip(1).step_by(2).collect()
+        };
+        assert_eq!(listed(", tests: ["), names(TESTS));
+        assert_eq!(listed(", filters: ["), names(FILTERS));
+    }
+
+    #[test]
+    fn unmodelled_keywords_fail_as_layer_only() {
+        let env = CompatEnv::new(templates(&[]));
+        for (call, detail) in [
+            ("_('x', a=1)", "keyword argument a"),
+            ("_(a=1)", "keyword argument a"),
+            ("gettext('x', message='y')", "keyword argument message"),
+            ("ngettext('a', 'b', num=2)", "keyword argument num"),
+            ("pgettext('c', 'x', a=1)", "keyword argument a"),
+            ("npgettext('c', 'a', 'b', a=1)", "keyword argument a"),
+            ("accesskey(name='I')", "keyword argument name"),
+            ("debug(a=1)", "keyword argument a"),
+            ("idgen(a=1)", "too many arguments"),
+            ("idgen().next(a=1)", "too many arguments"),
+            ("{}.get(key='a')", "keyword argument key"),
+            ("{}.get('a', default=1)", "keyword argument default"),
+            ("{}.items(a=1)", "too many arguments"),
+            ("nope|default(value='x')", "keyword argument value"),
+            (
+                "nope|d('x', default_value='y')",
+                "keyword argument default_value",
+            ),
+            ("[]|join(sep=',')", "keyword argument sep"),
+            ("[]|join(attribute='k')", "join filter with an attribute"),
+            ("[]|slice_index(n=2)", "keyword argument n"),
+            ("1|tobool(a=1)", "too many arguments"),
+            ("1|toint(base=1)", "too many arguments"),
+            ("1|todim(a=1)", "too many arguments"),
+            ("1|string(a=1)", "too many arguments"),
+            ("1|title(a=1)", "too many arguments"),
+            ("1|striptags(a=1)", "too many arguments"),
+            ("1|e(a=1)", "too many arguments"),
+            ("'a'|length(a=1)", "too many arguments"),
+        ] {
+            let error = env.render_string(&format!("{{{{ {call} }}}}"), ().into());
+            let error = error.unwrap_err();
+            assert_eq!(error.kind, TemplateFailure::LayerOnly, "{call}");
+            assert_eq!(error.construct, JINJA2_ONLY, "{call}");
+            assert_eq!(error.detail, detail, "{call}");
+        }
+    }
+
     /// What Jinja2 prints where the fixture has no case: `{% trans %}` and an
     /// include in an autoescape region, and an imported module, which is no
-    /// dict although minijinja makes a map of it.
+    /// dict although minijinja makes a map of it, as of `loop` and a macro.
     #[test]
     fn autoescape_regions_and_modules_render_as_jinja2() {
         let env = CompatEnv::new(templates(&[
@@ -809,6 +925,11 @@ mod tests {
             (
                 "{% import 'm' as m with context %}{{ m }}|{{ m.items() }}|{{ m is sequence }}",
                 "body|M|False",
+            ),
+            (
+                "{% import 'm' as m with context %}{{ m is iterable }}|{{ m.items is iterable }}|\
+                 {% for x in [1] %}{{ loop is iterable }}{% endfor %}",
+                "False|False|True",
             ),
         ] {
             let rendered = env.render_string(source, minijinja::context! { s => "<", n => 3 });

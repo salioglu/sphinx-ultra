@@ -5,10 +5,10 @@ use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use minijinja::value::{from_args, Enumerator, Kwargs, Object, ObjectRepr, Rest, ValueKind};
+use minijinja::value::{from_args, Enumerator, Kwargs, Object, ObjectRepr, ValueKind};
 use minijinja::{AutoEscape, Environment, Error, ErrorKind, State, Value};
 
-use super::{failure, TemplateFailure, COLLECTED, RENDER_FAILURE};
+use super::{failure, jinja2_only, TemplateFailure, COLLECTED, JINJA2_ONLY, RENDER_FAILURE};
 use crate::html::pytext::{markupsafe_escape, PyLiteral};
 use crate::pyformat::float_repr;
 use crate::utils::py_repr_str;
@@ -57,7 +57,7 @@ impl Object for Tuple {
         Enumerator::Seq(self.0.len())
     }
 
-    /// For what minijinja makes a string of itself: `~`, `|string`, `|join`.
+    /// For what minijinja makes a string of itself: `~`, `|upper`.
     fn render(self: &Arc<Self>, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&tuple_repr(&self.0))
     }
@@ -120,6 +120,13 @@ pub(super) fn is_dict(value: &Value) -> bool {
         })
 }
 
+/// Whether a value is the `loop` of a `{% for %}`.
+pub(super) fn is_loop(value: &Value) -> bool {
+    value
+        .as_object()
+        .is_some_and(|object| object.type_name() == "minijinja::vm::loop_object::Loop")
+}
+
 fn dict_items(dict: &Value) -> Vec<(Value, Value)> {
     dict.as_object()
         .and_then(|object| object.try_iter_pairs())
@@ -128,32 +135,91 @@ fn dict_items(dict: &Value) -> Vec<(Value, Value)> {
         .collect()
 }
 
+/// The arguments of a call as Python binds them to `parameters`, by position
+/// or by name; `None` for a parameter without one.
+pub(super) fn bind<const N: usize>(
+    args: &[Value],
+    parameters: [&str; N],
+) -> Result<[Option<Value>; N], Error> {
+    let (positional, keywords): (&[Value], Kwargs) = from_args(args)?;
+    if positional.len() > N {
+        return Err(ErrorKind::TooManyArguments.into());
+    }
+    let mut bound = std::array::from_fn(|at| positional.get(at).cloned());
+    for name in keywords.args() {
+        let at = parameters.iter().position(|parameter| *parameter == name);
+        match at {
+            Some(at) if bound[at].is_none() => bound[at] = Some(keywords.get(name)?),
+            _ => return Err(unknown_keyword(name)),
+        }
+    }
+    Ok(bound)
+}
+
+/// [`bind`] for a function that needs every argument.
+fn bind_all<const N: usize>(args: &[Value], parameters: [&str; N]) -> Result<[Value; N], Error> {
+    let bound = bind(args, parameters)?;
+    if bound.iter().any(Option::is_none) {
+        return Err(ErrorKind::MissingArgument.into());
+    }
+    Ok(bound.map(Option::unwrap_or_default))
+}
+
+fn unknown_keyword(name: &str) -> Error {
+    let detail = format!("keyword argument {name}");
+    failure(TemplateFailure::LayerOnly, JINJA2_ONLY, detail)
+}
+
+/// The functions of Jinja2 3.1.6 that minijinja does not have.
+const JINJA2_ONLY_FUNCTIONS: [&str; 3] = ["cycler", "joiner", "lipsum"];
+
 pub(super) fn register(env: &mut Environment<'static>) {
+    for name in JINJA2_ONLY_FUNCTIONS {
+        env.add_function(name, jinja2_only("function", name));
+    }
     // `gettext.NullTranslations` (`Lib/gettext.py:283-304`), as Jinja2's
     // i18n extension installs it.
-    env.add_function("_", |message: Value| message);
-    env.add_function("gettext", |message: Value| message);
-    env.add_function("pgettext", |_context: Value, message: Value| message);
-    env.add_function("ngettext", ngettext);
-    env.add_function(
-        "npgettext",
-        |_context: Value, singular: Value, plural: Value, count: Value| {
-            ngettext(singular, plural, count)
-        },
-    );
+    env.add_function("_", gettext);
+    env.add_function("gettext", gettext);
+    env.add_function("pgettext", |args: &[Value]| {
+        bind_all(args, ["context", "message"]).map(|[_, message]| message)
+    });
+    env.add_function("ngettext", |args: &[Value]| {
+        bind_all(args, ["msgid1", "msgid2", "n"])
+            .map(|[singular, plural, count]| plural_form(singular, plural, &count))
+    });
+    env.add_function("npgettext", |args: &[Value]| {
+        bind_all(args, ["context", "msgid1", "msgid2", "n"])
+            .map(|[_, singular, plural, count]| plural_form(singular, plural, &count))
+    });
     env.add_function("_sphinx_trans", trans);
     env.add_function("_sphinx_ntrans", ntrans);
     env.add_function("_sphinx_include_without_context", include_without_context);
     env.add_function("accesskey", accesskey);
     env.add_function("idgen", || Value::from_object(IdGen::default()));
     env.add_function("warning", warning);
-    // Sphinx prints the context with its object addresses.
-    env.add_function("debug", |_: &[Value]| "");
+    // Sphinx prints the context with its object addresses. The parameters are
+    // those of `pprint.pformat` behind the context.
+    env.add_function("debug", |args: &[Value]| {
+        let parameters = [
+            "indent",
+            "width",
+            "depth",
+            "compact",
+            "sort_dicts",
+            "underscore_numbers",
+        ];
+        bind(args, parameters).map(|_| "")
+    });
     env.set_unknown_method_callback(dict_method);
 }
 
-fn ngettext(singular: Value, plural: Value, count: Value) -> Value {
-    if count == Value::from(1) {
+fn gettext(args: &[Value]) -> Result<Value, Error> {
+    bind_all(args, ["message"]).map(|[message]| message)
+}
+
+fn plural_form(singular: Value, plural: Value, count: &Value) -> Value {
+    if *count == Value::from(1) {
         singular
     } else {
         plural
@@ -277,16 +343,18 @@ struct AccessKeys(Mutex<BTreeSet<String>>);
 impl Object for AccessKeys {}
 
 /// `accesskey` (`sphinx/jinja2glue.py:86-93`): the attribute, the first time
-/// a page uses the key.
-fn accesskey(state: &State, key: Value) -> String {
+/// the key is used. The used keys belong to the render: a template shares them
+/// with those it includes and imports, where Jinja2 gives each its own.
+fn accesskey(state: &State, args: &[Value]) -> Result<String, Error> {
+    let [key] = bind_all(args, ["key"])?;
     let used = state.get_or_set_temp_object("_accesskeys", AccessKeys::default);
     let text = py_str_value(&key);
     let mut used = used.0.lock().unwrap_or_else(PoisonError::into_inner);
-    if key.is_true() && used.insert(text.clone()) {
+    Ok(if key.is_true() && used.insert(text.clone()) {
         format!("accesskey=\"{text}\"")
     } else {
         String::new()
-    }
+    })
 }
 
 /// `idgen` (`sphinx/jinja2glue.py:96-107`).
@@ -316,10 +384,16 @@ impl Object for IdGen {
 
 const WARNING_WITH_ARGUMENTS: &str = "warning() with arguments";
 
-/// `warning` (`sphinx/jinja2glue.py:110-117`); it prints nothing.
-fn warning(state: &State, message: Value, arguments: Rest<Value>) -> Result<&'static str, Error> {
+/// `warning` (`sphinx/jinja2glue.py:110-117`); it prints nothing. Every
+/// argument but the message is one for the logger.
+fn warning(state: &State, args: &[Value]) -> Result<&'static str, Error> {
+    let (positional, keywords): (&[Value], Kwargs) = from_args(args)?;
+    let message = match positional.first() {
+        Some(message) => message.clone(),
+        None => keywords.get("message")?,
+    };
     let message = py_str_value(&message);
-    if !arguments.is_empty() {
+    if positional.len() + keywords.args().count() > 1 {
         return Err(failure(
             TemplateFailure::LayerOnly,
             WARNING_WITH_ARGUMENTS,
@@ -344,10 +418,14 @@ fn dict_method(_state: &State, value: &Value, name: &str, args: &[Value]) -> Res
         return Err(ErrorKind::UnknownMethod.into());
     }
     if name == "get" {
+        // `dict.get` takes no keywords.
+        let (args, keywords): (&[Value], Kwargs) = from_args(args)?;
+        if let Some(name) = keywords.args().next() {
+            return Err(unknown_keyword(name));
+        }
         let (key, default) = match args {
             [key] => (key, Value::from(())),
-            // A keyword is an error in Python too.
-            [key, default] if !default.is_kwargs() => (key, default.clone()),
+            [key, default] => (key, default.clone()),
             [] => return Err(ErrorKind::MissingArgument.into()),
             _ => return Err(ErrorKind::TooManyArguments.into()),
         };

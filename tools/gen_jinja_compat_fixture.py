@@ -639,6 +639,18 @@ for name, template, *extra in APPENDED_CASES:
 
 BLOCK_MACRO = '{% macro box() %}[{% block b %}x{% endblock %}]{% endmacro %}'
 PARENT = '<{% block y %}p{% endblock %}>'
+SAFE = Markup('<b>safe</b>')
+COPYRIGHT = ('2019, First', '2020, Second')
+# The first half of what basic/layout.html asks.
+COPYRIGHT_LINES = '{% if copyright is iterable %}y{% else %}n{% endif %}'
+TESTED = {'text': 'ab', 'capitals': 'AB', 'list': ['a'], 'tuple': ('a',), 'dict': {'a': 1}, 'none': None, 'm': SAFE}
+
+
+def tests_of(test):
+    values = "text capitals '' list [] tuple dict m nope 3 2.5 true false none".split()
+    return '|'.join(f'{{{{ {value} is {test} }}}}' for value in values)
+
+
 CONTROLLER_CASES = [
     ('x4_block_macro_redefined', {
         'c': '{% extends "p" %}{% macro box() %}[{% block d %}C{% endblock %}]{% endmacro %}{% block c %}{{ box() }}{% endblock %}',
@@ -667,9 +679,88 @@ CONTROLLER_CASES = [
     ('x4_filter_name_is_not_the_macro', {
         't': '{% macro title() %}[{% block y %}v{% endblock %}]{% endmacro %}{{ "ab cd"|title() }}{{ title() }}',
     }),
+    # Names only minijinja has.
+    ('err_filter_split', {'t': "{{ s|split('/') }}"}, {'s': 'a/b'}),
+    ('err_test_startingwith', {'t': "{% if s is startingwith('a') %}y{% endif %}"}, {'s': 'a/b'}),
+    # The text of a value.
+    ('s_string_list', {'t': "{{ ['a']|string }}"}),
+    ('s_string_dict', {'t': '{{ d|string }}'}, {'d': {'zeta': 1, 'alpha': 2}}),
+    ('s_string_scalars', {'t': "{{ 1e20|string }}|{{ none|string }}|{{ nope|string }}|{{ m|string|e }}"}, {'m': SAFE}),
+    ('s_join_floats_and_lists', {'t': "{{ [1e20, ['a']]|join(',') }}"}),
+    ('s_join', {'t': '{{ xs|join }}'}, {'xs': ['b', 'a']}),
+    ('s_join_separator', {'t': "{{ xs|join(', ') }}"}, {'xs': ['b', 'a']}),
+    ('s_join_safe', {'t': "{{ [m, '<']|join('&')|e }}|{{ 'ab'|join(none) }}|{{ nope|join(',') }}"}, {'m': SAFE}),
+    ('s_join_autoescape', {
+        't': "{% autoescape true %}{{ ['<', ['a']]|join('&') }}|{{ [m, '<', 1e20]|join('&') }}|{{ ['<', 1]|join(m) }}|{{ [m, m]|join(m) }}{% endautoescape %}",
+    }, {'m': SAFE}),
+    # Names only Jinja2 has, behind a filter that applies them.
+    ('e20_map_truncate', {'t': "{{ xs|map('truncate')|list }}"}, {'xs': ['b', 'a']}),
+    ('e20_select_callable', {'t': "{{ xs|select('callable')|list }}"}, {'xs': ['b', 'a']}),
+    # Keyword arguments.
+    ('s_kw_default', {'t': "{{ nope|default(default_value='x') }}"}),
+    ('s_kw_default_boolean', {'t': "{{ ''|d(default_value='x', boolean=true) }}"}),
+    ('s_kw_gettext_alias', {'t': "{{ _(message='x') }}"}),
+    ('s_kw_gettext', {'t': "{{ gettext(message='x') }}"}),
+    ('s_kw_ngettext', {'t': "{{ ngettext(msgid1='a', msgid2='b', n=2) }}{{ ngettext('a', msgid2='b', n=1) }}"}),
+    ('s_kw_pgettext', {'t': "{{ pgettext(context='c', message='x') }}"}),
+    ('s_kw_npgettext', {'t': "{{ npgettext(context='c', msgid1='a', msgid2='b', n=2) }}"}),
+    ('s_kw_accesskey', {'t': "{{ accesskey(key='I') }}"}),
+    ('s_kw_warning', {'t': "a{{ warning(message='careful') }}b"}),
+    ('s_kw_slice_index', {
+        't': '{% for column in entries|slice_index(slices=2) %}[{% for e in column %}{{ e[0] }},{% endfor %}]{% endfor %}',
+    }, {'entries': ENTRIES}),
+    ('s_kw_join', {'t': "{{ xs|join(d=', ') }}"}, {'xs': ['b', 'a']}),
+    # Tests of Jinja2 that minijinja answers otherwise.
+    ('s_test_iterable', {'t': tests_of('iterable')}, TESTED),
+    ('s_test_number', {'t': tests_of('number')}, TESTED),
+    ('s_test_lower', {'t': tests_of('lower') + "|{{ 'a1' is lower }}|{{ '1' is lower }}|{{ '\u01c5a' is lower }}|{{ '\u00aa' is lower }}"}, TESTED),
+    ('s_test_upper', {'t': tests_of('upper') + "|{{ 'A1' is upper }}|{{ '1' is upper }}|{{ '\u01c5A' is upper }}|{{ '\u2160' is upper }}"}, TESTED),
+    ('s_copyright_none_iterable', {'t': COPYRIGHT_LINES}, {'copyright': None}),
+    ('s_copyright_string_iterable', {'t': COPYRIGHT_LINES}, {'copyright': '2024, Me'}),
+    ('s_copyright_tuple_iterable', {'t': COPYRIGHT_LINES}, {'copyright': COPYRIGHT}),
+    ('s_length_undefined', {'t': '{{ nope|length }}'}),
+    # A list, dict or float as text elsewhere.
+    ('d29_tilde_list', {'t': "{{ 'x' ~ ['a', 1e20] }}"}),
+    ('d29_upper_list', {'t': "{{ ['a']|upper }}"}),
+    # What an operator makes of a tuple.
+    ('d30_tuple_plus', {'t': '{{ copyright + one }}'}, {'copyright': COPYRIGHT, 'one': ('only',)}),
+    ('d30_tuple_times', {'t': '{{ one * 2 }}'}, {'one': ('only',)}),
+    ('d30_tuple_slice', {'t': '{{ copyright[:1] }}'}, {'copyright': COPYRIGHT}),
+    ('d30_tuple_equals_list', {'t': "{{ one == ['only'] }}"}, {'one': ('only',)}),
+    # Objects printed directly.
+    ('d31_print_dict_items', {'t': '{{ d.items() }}'}, {'d': {'zeta': 1, 'alpha': 2}}),
+    ('d31_print_dict_keys', {'t': '{{ d.keys() }}'}, {'d': {'zeta': 1, 'alpha': 2}}),
+    ('d31_print_macro', {'t': '{% macro f() %}{% endmacro %}{{ f }}'}),
+    ('d31_print_loop', {'t': '{% for x in xs %}{{ loop }}{% endfor %}'}, {'xs': ['b', 'a', 'c']}),
+    ('d31_print_namespace', {'t': '{{ namespace(a=1) }}'}),
+    # A negative divisor.
+    ('d32_floor_division', {'t': '{{ 7 // -2 }}'}),
+    ('d32_modulo', {'t': '{{ 7 % -2 }}'}),
+    ('d33_tilde_safe', {'t': "{% autoescape true %}{{ m ~ '<' }}{% endautoescape %}"}, {'m': SAFE}),
+    ('d34_slice_of_none', {'t': '{{ none[1:] }}'}),
+    ('d34_map_is_sequence', {'t': "{{ xs|map('upper') is sequence }}"}, {'xs': ['b', 'a']}),
+    # `+` with a safe string.
+    ('d35_titlesuffix', {
+        't': '{% extends "p" %}{% block x %}{{ titlesuffix|e }}{% endblock %}',
+        'p': '{%- set titlesuffix = " &#8212; "|safe + docstitle|e %}{% block x %}{% endblock %}',
+    }, {'docstitle': 'P & Q'}),
+    ('d35_text_plus_safe', {'t': '{{ "<h1>" + title|e }}'}, {'title': 'P & Q'}),
+    # Scopes.
+    ('d36_set_in_include', {'t': '{% include "a" %}[{{ q }}]', 'a': '{% set q=1 %}'}),
+    ('d36_set_before_super', {
+        'c': '{% extends "p" %}{% block f %}{% set v="child" %}{{ super() }}{% endblock %}',
+        'p': '{% block f %}{{ v }}{% endblock %}',
+    }, {'v': 'ctx'}),
+    ('d36_macro_default', {'t': '{% macro f(a, b=a) %}{{ b }}{% endmacro %}{{ f(1) }}'}),
+    ('d36_with', {'t': '{% set a=5 %}{% with a=1, b=a %}{{ b }}{% endwith %}'}),
+    ('d36_loop_last_of_string', {'t': "{% for c in 'ab' %}{{ c }}{% if not loop.last %},{% endif %}{% endfor %}"}),
+    ('d37_accesskey_in_include', {'t': "{% include \"i\" %}{{ accesskey('I') }}", 'i': "{{ accesskey('I') }}"}),
+    # Escapes in a string literal.
+    ('d38_escaped_slash', {'t': r'{{ "<\/script>" }}'}),
+    ('d38_escaped_bell', {'t': r"{{ '\a' }}"}),
 ]
-for name, templates in CONTROLLER_CASES:
-    add_case(name, templates, next(iter(templates)), {})
+for name, templates, *context in CONTROLLER_CASES:
+    add_case(name, templates, next(iter(templates)), *(context or [{}]))
 
 # ==== What the template layer does with the cases that are neither `same` nor
 # `error`: class and row, the construct its report names (the texts of
@@ -709,7 +800,8 @@ EXPECT = [
      """B_macro_varargs B_macro_kwargs D_filter_center D_filter_filesizeformat D_filter_forceescape
      D_filter_join_attr D_filter_random D_filter_sum_attr D_filter_tojson D_filter_truncate
      D_filter_urlencode D_filter_urlize D_filter_wordcount D_filter_wordwrap D_filter_xmlattr
-     D_test_callable D_global_lipsum D_global_cycler D_global_joiner"""),
+     D_test_callable D_global_lipsum D_global_cycler D_global_joiner e20_map_truncate
+     e20_select_callable"""),
     ("E:20", PYTHON_METHOD_OR_OPERATOR, "B_super_super D_filter_int_bad"),
     ("D:10", None, "D_filter_dictsort D_filter_items D_filter_groupby"),
     ("D:16", None, "g5_m2b_base g5_m2b_child B_block_unscoped_in_for B_block_sees_outer_set"),
@@ -718,6 +810,18 @@ EXPECT = [
     ("D:26", None, "d26_plural_count_twice"),
     ("D:27", None, "d27_block_in_toplevel_with d27_block_in_toplevel_filter"),
     ("D:28", None, "d28_import_block_macro_truth"),
+    ("D:29", None, "d29_tilde_list d29_upper_list"),
+    ("D:30", None, "d30_tuple_plus d30_tuple_times d30_tuple_slice d30_tuple_equals_list"),
+    ("D:31", None,
+     "d31_print_dict_items d31_print_dict_keys d31_print_macro d31_print_loop d31_print_namespace"),
+    ("D:32", None, "d32_floor_division d32_modulo"),
+    ("D:33", None, "d33_tilde_safe"),
+    ("D:34", None, "d34_slice_of_none d34_map_is_sequence"),
+    ("D:35", None, "d35_titlesuffix d35_text_plus_safe"),
+    ("D:36", None,
+     "d36_set_in_include d36_set_before_super d36_macro_default d36_with d36_loop_last_of_string"),
+    ("D:37", None, "d37_accesskey_in_include"),
+    ("D:38", None, "d38_escaped_slash d38_escaped_bell"),
     ("N:15", None, "B_import_sees_context_default n15_from_import"),
 ]
 AT = {

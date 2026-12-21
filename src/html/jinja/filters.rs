@@ -1,18 +1,49 @@
-//! The filters whose minijinja version is missing or gives another text:
-//! MarkupSafe's, Jinja2's `title`, and the four Sphinx adds; and Jinja2's
-//! test `sequence`.
+//! The filters and tests of Sphinx's environment that minijinja lacks or
+//! answers otherwise, and the names only minijinja has.
 
 use minijinja::value::ValueKind;
-use minijinja::{Environment, Error, ErrorKind, Value};
+use minijinja::{AutoEscape, Environment, Error, ErrorKind, State, Value};
 
-use super::globals::{is_dict, markup, py_str_value};
+use super::globals::{bind, is_dict, is_loop, markup, py_str_value};
 use super::preprocess::ROUND_OR_PPRINT;
-use super::{failure, TemplateFailure, RENDER_FAILURE};
+use super::{failure, jinja2_only, TemplateFailure, JINJA2_ONLY, RENDER_FAILURE};
 use crate::html::pytext::{self, markupsafe_escape};
 use crate::pyformat;
 use crate::utils::py_isspace;
 
+/// What minijinja has and Jinja2 does not: a template that uses one fails in
+/// Sphinx.
+const MINIJINJA_ONLY_FILTERS: [&str; 5] = ["bool", "chain", "lines", "split", "zip"];
+const MINIJINJA_ONLY_TESTS: [&str; 4] = ["endingwith", "int", "safe", "startingwith"];
+
+/// The filters of Jinja2 3.1.6 that minijinja does not have. They are
+/// registered to fail: `map` and `select` do not name what they do not find.
+const JINJA2_ONLY_FILTERS: [&str; 11] = [
+    "center",
+    "filesizeformat",
+    "forceescape",
+    "random",
+    "tojson",
+    "truncate",
+    "urlencode",
+    "urlize",
+    "wordcount",
+    "wordwrap",
+    "xmlattr",
+];
+const JINJA2_ONLY_TEST: &str = "callable";
+
 pub(super) fn register(env: &mut Environment<'static>) {
+    for name in MINIJINJA_ONLY_FILTERS {
+        env.remove_filter(name);
+    }
+    for name in MINIJINJA_ONLY_TESTS {
+        env.remove_test(name);
+    }
+    for name in JINJA2_ONLY_FILTERS {
+        env.add_filter(name, jinja2_only("filter", name));
+    }
+    env.add_test(JINJA2_ONLY_TEST, jinja2_only("test", JINJA2_ONLY_TEST));
     env.add_filter("e", escape);
     env.add_filter("escape", escape);
     env.add_filter("striptags", striptags);
@@ -21,6 +52,12 @@ pub(super) fn register(env: &mut Environment<'static>) {
     env.add_filter("toint", toint);
     env.add_filter("todim", todim);
     env.add_filter("slice_index", slice_index);
+    env.add_filter("default", default);
+    env.add_filter("d", default);
+    env.add_filter("string", string);
+    env.add_filter("join", join);
+    env.add_filter("length", length);
+    env.add_filter("count", length);
     // The static check finds these two behind a `|`; the guard, on every
     // other way to a filter (`map("round")`, `{% filter pprint %}`).
     for name in ["round", "pprint"] {
@@ -29,6 +66,67 @@ pub(super) fn register(env: &mut Environment<'static>) {
         });
     }
     env.add_test("sequence", is_sequence);
+    env.add_test("iterable", is_iterable);
+    env.add_test("number", is_number);
+    env.add_test("lower", is_lower);
+    env.add_test("upper", is_upper);
+}
+
+/// `do_default` (`jinja2/filters.py:546-576`).
+fn default(value: Value, args: &[Value]) -> Result<Value, Error> {
+    let [default_value, boolean] = bind(args, ["default_value", "boolean"])?;
+    let boolean = boolean.is_some_and(|boolean| boolean.is_true());
+    Ok(if value.is_undefined() || (boolean && !value.is_true()) {
+        default_value.unwrap_or_else(|| Value::from(""))
+    } else {
+        value
+    })
+}
+
+/// `soft_str` (`markupsafe`): a string stays what it is, a safe one safe.
+fn string(value: Value) -> Value {
+    if value.as_str().is_some() {
+        value
+    } else {
+        Value::from(py_str_value(&value))
+    }
+}
+
+/// `do_join` (`jinja2/filters.py:580-635`). In an `{% autoescape true %}`
+/// region a safe separator or item makes the text safe and the others escaped.
+fn join(state: &State, value: Value, args: &[Value]) -> Result<Value, Error> {
+    let [separator, attribute] = bind(args, ["d", "attribute"])?;
+    if attribute.is_some_and(|attribute| !attribute.is_none()) {
+        let detail = "join filter with an attribute";
+        return Err(failure(TemplateFailure::LayerOnly, JINJA2_ONLY, detail));
+    }
+    let separator = separator.unwrap_or_default();
+    let items: Vec<Value> = value.try_iter()?.collect();
+    let escapes = state.auto_escape() != AutoEscape::None
+        && (separator.is_safe() || items.iter().any(Value::is_safe));
+    let text = |value: &Value| {
+        if escapes {
+            py_str_value(&escape(value.clone()))
+        } else {
+            py_str_value(value)
+        }
+    };
+    let items: Vec<String> = items.iter().map(text).collect();
+    let joined = items.join(&text(&separator));
+    Ok(if escapes {
+        markup(joined)
+    } else {
+        Value::from(joined)
+    })
+}
+
+/// `len`; an undefined value has the length 0 (`jinja2/runtime.py`,
+/// `Undefined.__len__`).
+fn length(value: &Value) -> Result<usize, Error> {
+    if value.is_undefined() {
+        return Ok(0);
+    }
+    minijinja::filters::length(value)
 }
 
 /// `markupsafe.escape` (`markupsafe/__init__.py:24-45`).
@@ -132,7 +230,9 @@ fn todim(value: Value) -> Value {
 /// `_slice_index` (`sphinx/jinja2glue.py:63-83`): the entries of the general
 /// index in `slices` columns of about the same height, an entry counting one
 /// line and one for each of its subitems.
-fn slice_index(values: Value, slices: i64) -> Result<Value, Error> {
+fn slice_index(values: Value, args: &[Value]) -> Result<Value, Error> {
+    let [slices] = bind(args, ["slices"])?;
+    let slices = i64::try_from(slices.ok_or(ErrorKind::MissingArgument)?)?;
     if slices == 0 {
         return Err(refused("slice_index", "0 columns"));
     }
@@ -178,4 +278,41 @@ fn is_sequence(value: &Value) -> bool {
         ValueKind::Undefined | ValueKind::String | ValueKind::Seq | ValueKind::Iterable => true,
         _ => is_dict(value),
     }
+}
+
+/// `test_iterable` (`jinja2/tests.py`): what Python's `iter()` takes, an
+/// undefined value among it.
+fn is_iterable(value: &Value) -> bool {
+    match value.kind() {
+        ValueKind::Undefined | ValueKind::String | ValueKind::Seq | ValueKind::Iterable => true,
+        _ => is_dict(value) || is_loop(value),
+    }
+}
+
+/// `test_number`: a bool is a number in Python.
+fn is_number(value: &Value) -> bool {
+    matches!(value.kind(), ValueKind::Number | ValueKind::Bool)
+}
+
+/// `test_lower`: `str(value).islower()`.
+fn is_lower(value: &Value) -> bool {
+    is_cased(value, char::is_lowercase, char::is_uppercase)
+}
+
+/// `test_upper`: `str(value).isupper()`.
+fn is_upper(value: &Value) -> bool {
+    is_cased(value, char::is_uppercase, char::is_lowercase)
+}
+
+/// Whether the text has a character of the case, and none of the other case
+/// or in title case.
+fn is_cased(value: &Value, of_case: fn(char) -> bool, of_other: fn(char) -> bool) -> bool {
+    let text = py_str_value(value);
+    text.chars().any(of_case) && !text.chars().any(|c| of_other(c) || is_titlecase(c))
+}
+
+/// The general category `Lt`: a character that is neither its upper nor its
+/// lower case.
+fn is_titlecase(c: char) -> bool {
+    !c.is_lowercase() && !c.is_uppercase() && !c.to_lowercase().eq([c]) && !c.to_uppercase().eq([c])
 }
