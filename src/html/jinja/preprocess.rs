@@ -51,12 +51,21 @@ pub(crate) const BLOCK_IN_MACRO_WITH_ARGS: &str = "block in a macro with argumen
 pub(crate) const BLOCK_IN_CALL_BODY: &str = "block in a call body";
 pub(crate) const BLOCK_MACRO_CALLED_IN_MACRO: &str = "call to a block-holding macro inside a macro";
 pub(crate) const RESERVED_MACRO_NAME: &str = "macro named relbar or sidebar";
+/// A macro that becomes a block has one definition in its extends chain.
+pub(crate) const BLOCK_MACRO_REDEFINED: &str =
+    "block-holding macro of an extended template defined again";
+/// The macro that became a block does not exist as a name any more.
+pub(crate) const BLOCK_MACRO_NAME_USED: &str =
+    "name of a block-holding macro used other than as a call without arguments";
 pub(crate) const DO_STATEMENT: &str = "do statement";
 pub(crate) const LOOP_CONTROL: &str = "break or continue statement";
 pub(crate) const ROUND_OR_PPRINT: &str = "round or pprint filter";
 /// minijinja registers no block it meets in a capture outside every block of
 /// an extending template, and prints the capture empty.
 pub(crate) const BLOCK_IN_SET_CAPTURE: &str = "block in a set block of an extending template";
+/// The same empty print, of a block that is called there and not defined.
+pub(crate) const BLOCK_CALL_OUTSIDE_BLOCK: &str =
+    "call to a block outside the blocks of an extending template";
 /// Reported, not rejected: Jinja2's imported macros do not see the context,
 /// minijinja's do.
 pub(crate) const IMPORT_WITHOUT_CONTEXT: &str = "import without context";
@@ -628,7 +637,9 @@ pub(crate) fn block_macro_names(source: &str) -> Vec<String> {
 /// `self.NAME()` outside a macro renders its most-derived override. In a
 /// macro `self` has no blocks, hence the constructs that end in `Err`. Call
 /// sites are matched by name: [`DEFAULT_BLOCK_MACROS`], `block_macros` and
-/// the block-holding macros of this file.
+/// the block-holding macros of this file. Such a name is reserved: a file
+/// defines it once, as the macro that becomes a block, and uses it only in
+/// calls without arguments.
 pub(crate) fn macro_to_block(source: &str, block_macros: &[String]) -> Result<String, Finding> {
     let tokens = tokenize(source);
     let (regions, enclosing) = regions(&tokens);
@@ -642,7 +653,7 @@ pub(crate) fn macro_to_block(source: &str, block_macros: &[String]) -> Result<St
                 .filter_map(|region| Some(region.signature?.0)),
         )
         .collect();
-    check_macros(&tokens, &regions, &enclosing, &names)?;
+    check_macros(&tokens, &regions, &enclosing, &names, block_macros)?;
 
     let mut texts: Vec<String> = tokens
         .iter()
@@ -663,14 +674,17 @@ pub(crate) fn macro_to_block(source: &str, block_macros: &[String]) -> Result<St
     Ok(texts.concat())
 }
 
-/// The macros and calls [`macro_to_block`] cannot rewrite. The first
-/// outermost macro or call with a finding decides, and in it the order of
-/// the four checks, then the source order.
+/// What [`macro_to_block`] cannot rewrite: a macro, a call, or a use of one
+/// of `names`, of which the templates this one extends define `inherited`.
+/// The first outermost macro or call with a finding decides (a tag outside
+/// them counts as one), and in it the order of the six checks, then the
+/// source order.
 fn check_macros(
     tokens: &[Token],
     regions: &[Region],
     enclosing: &[Option<usize>],
     names: &BTreeSet<&str>,
+    inherited: &[String],
 ) -> Result<(), Finding> {
     let extends = tokens.iter().any(|token| token.statement().0 == "extends");
     // The regions around a token, innermost first.
@@ -681,34 +695,44 @@ fn check_macros(
     let outermost = |at: usize| around(at).last().map_or(at, |region| region.open);
 
     let mut findings: Vec<((usize, u8), Finding)> = Vec::new();
+    let mut defined = BTreeSet::new();
     for region in regions {
         let Some((name, parameters)) = region.signature else {
             continue;
         };
         let token = &tokens[region.open];
         let plain_block_macro = region.holds_block && parameters.is_empty();
+        let is_first = defined.insert(name);
+        let is_inherited = inherited.iter().any(|macro_name| macro_name == name);
         if DEFAULT_BLOCK_MACROS.contains(&name) && (extends || !plain_block_macro) {
             let finding = token.finding(RESERVED_MACRO_NAME, format!("macro {name}"));
             findings.push(((outermost(region.open), 1), finding));
+        } else if is_inherited || (!is_first && names.contains(name)) {
+            let finding = token.finding(BLOCK_MACRO_REDEFINED, format!("macro {name}"));
+            findings.push(((outermost(region.open), 2), finding));
         } else if region.holds_block && !parameters.is_empty() {
             let finding = token.finding(BLOCK_IN_MACRO_WITH_ARGS, format!("macro {name}"));
-            findings.push(((outermost(region.open), 2), finding));
+            findings.push(((outermost(region.open), 3), finding));
         }
     }
     for (at, token) in tokens.iter().enumerate() {
         if token.statement().0 == "block" && around(at).any(|region| region.is_call) {
             let finding = token.finding(BLOCK_IN_CALL_BODY, block_tag(token));
-            findings.push(((outermost(at), 3), finding));
+            findings.push(((outermost(at), 4), finding));
         }
-        if around(at).any(|region| region.block_name().is_none()) {
-            for site in call_sites(token, names) {
-                let finding = Finding {
-                    line: token.line_at(site.start),
-                    construct: BLOCK_MACRO_CALLED_IN_MACRO,
-                    detail: format!("{}()", site.name),
-                };
-                findings.push(((outermost(at), 4), finding));
-            }
+        let in_macro = around(at).any(|region| region.block_name().is_none());
+        for used in name_uses(token, names) {
+            let (rank, construct, detail) = match used.call_end {
+                Some(_) if !in_macro => continue,
+                Some(_) => (5, BLOCK_MACRO_CALLED_IN_MACRO, format!("{}()", used.name)),
+                None => (6, BLOCK_MACRO_NAME_USED, used.name.to_string()),
+            };
+            let finding = Finding {
+                line: token.line_at(used.start),
+                construct,
+                detail,
+            };
+            findings.push(((outermost(at), rank), finding));
         }
     }
     // The first of equal keys: source order.
@@ -724,35 +748,46 @@ fn block_tag(token: &Token) -> String {
     format!("block {}", name.unwrap_or_default())
 }
 
-/// `NAME()` in a tag, with the offsets of the name's start and of the end of
-/// the closing parenthesis.
-struct CallSite<'s> {
+/// A name of *names* in a tag, with the offset it starts at.
+struct NameUse<'s> {
     name: &'s str,
     start: usize,
-    end: usize,
+    /// Where the call `NAME()` ends, when this is one that is rewritten.
+    call_end: Option<usize>,
 }
 
-/// The calls without arguments to one of `names`, neither in a string
-/// literal nor of an attribute, in every tag but `macro` and `call`.
-fn call_sites<'s>(token: &Token<'s>, names: &BTreeSet<&str>) -> Vec<CallSite<'s>> {
-    static CALL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\w+)\s*\(\s*\)").unwrap());
+/// The uses of `names` as a variable or a function in a tag. Not one: a name
+/// in a string literal, of an attribute, of a filter or a test, and the name
+/// a `macro` or `block` tag or its end tag gives. Calls in a `macro` or
+/// `call` tag are not rewritten.
+fn name_uses<'s>(token: &Token<'s>, names: &BTreeSet<&str>) -> Vec<NameUse<'s>> {
+    static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\w+").unwrap());
+    static NO_ARGUMENTS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*\(\s*\)").unwrap());
+    static OTHER_NAME: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?:[.|]|\bis(?:\s+not)?)\s*$").unwrap());
 
-    if !matches!(token.kind, Kind::Expression | Kind::Statement)
-        || matches!(token.statement().0, "macro" | "call")
-    {
+    if !matches!(token.kind, Kind::Expression | Kind::Statement) {
         return Vec::new();
     }
+    let keyword = token.statement().0;
+    // The keyword is no name; the word after these is a macro's or a filter's.
+    let skipped = match keyword {
+        "block" | "endblock" | "endmacro" => return Vec::new(),
+        "macro" | "filter" => 2,
+        _ => usize::from(!keyword.is_empty()),
+    };
     let masked = mask_literals(token.text);
-    CALL.captures_iter(&masked)
-        .filter_map(|captures| {
-            let (call, name) = (captures.get(0)?, captures.get(1)?);
-            let site = CallSite {
-                name: &token.text[name.range()],
-                start: call.start(),
-                end: call.end(),
-            };
-            let is_attribute = masked[..site.start].trim_end().ends_with('.');
-            (names.contains(site.name) && !is_attribute).then_some(site)
+    WORD.find_iter(&masked)
+        .skip(skipped)
+        .filter(|word| names.contains(word.as_str()))
+        .filter(|word| !OTHER_NAME.is_match(&masked[..word.start()]))
+        .map(|word| NameUse {
+            name: &token.text[word.range()],
+            start: word.start(),
+            call_end: NO_ARGUMENTS
+                .find(&masked[word.end()..])
+                .filter(|_| !matches!(keyword, "macro" | "call"))
+                .map(|arguments| word.end() + arguments.end()),
         })
         .collect()
 }
@@ -760,11 +795,12 @@ fn call_sites<'s>(token: &Token<'s>, names: &BTreeSet<&str>) -> Vec<CallSite<'s>
 fn rewrite_call_sites(token: &Token, names: &BTreeSet<&str>) -> String {
     let mut out = String::with_capacity(token.text.len());
     let mut copied = 0;
-    for site in call_sites(token, names) {
-        out.push_str(&token.text[copied..site.start]);
-        let padding = "\n".repeat(line_feeds(&token.text[site.start..site.end]));
-        out.push_str(&format!("self.__m_{}({padding})", site.name));
-        copied = site.end;
+    for used in name_uses(token, names) {
+        let Some(end) = used.call_end else { continue };
+        out.push_str(&token.text[copied..used.start]);
+        let padding = "\n".repeat(line_feeds(&token.text[used.start..end]));
+        out.push_str(&format!("self.__m_{}({padding})", used.name));
+        copied = end;
     }
     out + &token.text[copied..]
 }
@@ -789,6 +825,16 @@ fn is_set_capture(token: &Token) -> bool {
     name == "set" && find_top_level(&masked, b"=") == masked.len()
 }
 
+/// Whether a statement has a body, up to its end tag.
+fn opens_body(token: &Token) -> bool {
+    PAIRED.contains(&token.statement().0) || is_set_capture(token)
+}
+
+fn closes_body(token: &Token) -> bool {
+    let opener = token.statement().0.strip_prefix("end");
+    opener.is_some_and(|name| name == "set" || PAIRED.contains(&name))
+}
+
 /// The parent a template names: a literal when its one `{% extends %}` tag
 /// stands outside every other tag pair and holds one string.
 pub(crate) fn extends_target(source: &str) -> Extends {
@@ -801,12 +847,9 @@ pub(crate) fn extends_target(source: &str) -> Extends {
                 (Extends::None, Some(name)) if depth == 0 => Extends::Literal(name),
                 _ => Extends::Computed,
             };
-        } else if PAIRED.contains(&name) || is_set_capture(token) {
+        } else if opens_body(token) {
             depth += 1;
-        } else if name
-            .strip_prefix("end")
-            .is_some_and(|name| name == "set" || PAIRED.contains(&name))
-        {
+        } else if closes_body(token) {
             depth = depth.saturating_sub(1);
         }
     }
@@ -870,6 +913,28 @@ pub(crate) fn rewrite_include_without_context(source: &str) -> String {
         .collect()
 }
 
+/// The first call `self.NAME(` of a block in a tag: its line, and the name
+/// as the template writes it, before [`macro_to_block`].
+fn block_call(token: &Token) -> Option<(usize, String)> {
+    static SELF_CALL: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\bself\s*\.\s*(\w+)\s*\(").unwrap());
+
+    if !matches!(token.kind, Kind::Expression | Kind::Statement) {
+        return None;
+    }
+    let masked = mask_literals(token.text);
+    let call = SELF_CALL.captures_iter(&masked).find(|call| {
+        let before = call.get(0).map_or(0, |call| call.start());
+        !masked[..before].trim_end().ends_with('.')
+    })?;
+    let name = call.get(1)?;
+    let written = name.as_str();
+    Some((
+        token.line_at(name.start()),
+        written.strip_prefix("__m_").unwrap_or(written).to_string(),
+    ))
+}
+
 /// The constructs minijinja accepts, or fails on without naming them, where
 /// Jinja2 renders something else: `Err` for the first that is rejected, else
 /// the ones to report. A branch that never runs is checked like any other.
@@ -882,11 +947,28 @@ pub(crate) fn static_check(source: &str) -> Result<Vec<Finding>, Finding> {
     let tokens = tokenize(source);
     let extends = tokens.iter().any(|token| token.statement().0 == "extends");
     let mut blocks = 0usize;
-    // The open set captures that stand outside every block.
+    // The open set captures, and the open macros and calls, that stand
+    // outside every block.
     let mut captures = 0usize;
+    let mut macros = 0usize;
+    // The open tags of every kind.
+    let mut depth = 0usize;
     let mut notices = Vec::new();
     for token in &tokens {
         let (name, args) = token.statement();
+        // Outside its blocks an extending template prints nothing, a block
+        // call in a statement or a capture included. Jinja2 runs that one and
+        // drops only what a `{{ }}` at the top level prints. In a macro
+        // `self.NAME()` fails when it runs, and is reported then.
+        let block_is_lost = extends
+            && blocks == 0
+            && macros == 0
+            && !(depth == 0 && token.kind == Kind::Expression);
+        if opens_body(token) {
+            depth += 1;
+        } else if closes_body(token) {
+            depth = depth.saturating_sub(1);
+        }
         match name {
             "do" => return Err(token.finding(DO_STATEMENT, "")),
             "break" | "continue" => return Err(token.finding(LOOP_CONTROL, name)),
@@ -899,10 +981,19 @@ pub(crate) fn static_check(source: &str) -> Result<Vec<Finding>, Finding> {
             "endblock" => blocks = blocks.saturating_sub(1),
             "set" if blocks == 0 && is_set_capture(token) => captures += 1,
             "endset" if blocks == 0 => captures = captures.saturating_sub(1),
+            "macro" | "call" if blocks == 0 => macros += 1,
+            "endmacro" | "endcall" if blocks == 0 => macros = macros.saturating_sub(1),
             "import" | "from" if !WITH_CONTEXT.is_match(&mask_literals(args)) => {
                 notices.push(token.finding(IMPORT_WITHOUT_CONTEXT, token.parts().1.trim()));
             }
             _ => {}
+        }
+        if let Some((line, name)) = block_call(token).filter(|_| block_is_lost) {
+            return Err(Finding {
+                line,
+                construct: BLOCK_CALL_OUTSIDE_BLOCK,
+                detail: format!("{name}()"),
+            });
         }
         if matches!(token.kind, Kind::Expression | Kind::Statement) {
             let masked = mask_literals(token.text);
@@ -1017,7 +1108,7 @@ mod tests {
             "../../../tests/fixtures/jinja_preprocess/units.json"
         ))
         .expect("units.json parses");
-        assert_eq!(units.rows.len(), 53);
+        assert_eq!(units.rows.len(), 91);
         units.rows
     }
 
