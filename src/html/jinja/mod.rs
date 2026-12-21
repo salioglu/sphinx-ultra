@@ -23,6 +23,7 @@ use preprocess::{block_macro_names, Finding, SHARED_CONSTRUCTS};
 
 pub(crate) mod filters;
 pub(crate) mod globals;
+pub(crate) mod loader;
 pub(crate) mod preprocess;
 
 /// Where a [`CompatEnv`] finds its templates.
