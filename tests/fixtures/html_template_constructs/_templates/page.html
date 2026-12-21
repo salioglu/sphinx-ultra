@@ -1,0 +1,6 @@
+{% extends "frame.html" %}
+{% block fixtureboxbody %}{{ super() }}, overridden{% endblock %}
+{% block body %}
+{{ fixturebox() }}
+{{ super() }}
+{% endblock %}

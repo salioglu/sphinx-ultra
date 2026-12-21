@@ -21,6 +21,8 @@ use crate::utils::py_repr_str;
 use globals::py_str_value;
 use preprocess::{block_macro_names, Finding, SHARED_CONSTRUCTS};
 
+#[cfg(test)]
+pub(crate) mod capture;
 pub(crate) mod filters;
 pub(crate) mod globals;
 pub(crate) mod loader;
