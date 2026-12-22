@@ -508,29 +508,6 @@ fn calculate_directory_size_sync(dir: &Path) -> Result<u64> {
     Ok(total_size)
 }
 
-pub async fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
-    // Use synchronous approach
-    copy_dir_recursive_sync(src, dst)
-}
-
-fn copy_dir_recursive_sync(src: &Path, dst: &Path) -> Result<()> {
-    std::fs::create_dir_all(dst)?;
-
-    for entry in std::fs::read_dir(src)? {
-        let entry = entry?;
-        let src_path = entry.path();
-        let dst_path = dst.join(entry.file_name());
-
-        if src_path.is_dir() {
-            copy_dir_recursive_sync(&src_path, &dst_path)?;
-        } else {
-            std::fs::copy(&src_path, &dst_path)?;
-        }
-    }
-
-    Ok(())
-}
-
 #[allow(dead_code)]
 pub fn format_duration(duration: std::time::Duration) -> String {
     let secs = duration.as_secs();
@@ -560,86 +537,6 @@ pub fn format_bytes(bytes: u64) -> String {
     }
 
     format!("{:.1} {}", size, UNITS[unit_index])
-}
-
-/// Format a date according to the specified format string and language
-#[allow(dead_code)]
-pub fn format_date(fmt: &str, _language: &Option<String>) -> String {
-    let now = chrono::Utc::now();
-
-    match fmt {
-        "%b %d, %Y" => now.format("%b %d, %Y").to_string(),
-        "%B %d, %Y" => now.format("%B %d, %Y").to_string(),
-        "%Y-%m-%d" => now.format("%Y-%m-%d").to_string(),
-        "%Y-%m-%d %H:%M:%S" => now.format("%Y-%m-%d %H:%M:%S").to_string(),
-        _ => {
-            // For custom formats, try to parse and format
-            match chrono::DateTime::parse_from_str(&now.to_rfc3339(), "%+") {
-                Ok(dt) => dt.format(fmt).to_string(),
-                Err(_) => now.format("%Y-%m-%d").to_string(),
-            }
-        }
-    }
-}
-
-/// Ensure a directory exists, creating it if necessary
-#[allow(dead_code)]
-pub async fn ensure_dir(path: &Path) -> Result<()> {
-    use tokio::fs;
-
-    if !path.exists() {
-        fs::create_dir_all(path).await?;
-    }
-    Ok(())
-}
-
-/// Calculate relative URI from one path to another
-#[allow(dead_code)]
-pub fn relative_uri(from: &str, to: &str, suffix: &str) -> String {
-    use std::path::Path;
-
-    let from_path = Path::new(from);
-    let to_path = Path::new(to);
-
-    // Get the relative path
-    if let Some(rel_path) =
-        pathdiff::diff_paths(to_path, from_path.parent().unwrap_or(Path::new("")))
-    {
-        let mut result = rel_path.to_string_lossy().to_string();
-        if !suffix.is_empty() && !result.ends_with(suffix) {
-            result.push_str(suffix);
-        }
-        result.replace('\\', "/") // Ensure forward slashes
-    } else {
-        format!("{}{}", to, suffix)
-    }
-}
-
-/// Copy all files and directories from source to destination
-#[allow(dead_code)]
-pub async fn copy_dir_all(src: &Path, dst: &Path) -> Result<()> {
-    use tokio::fs;
-
-    ensure_dir(dst).await?;
-
-    let mut entries = fs::read_dir(src).await?;
-
-    while let Some(entry) = entries.next_entry().await? {
-        let entry_path = entry.path();
-        let file_name = entry.file_name();
-        let dest_path = dst.join(file_name);
-
-        if entry_path.is_dir() {
-            Box::pin(copy_dir_all(&entry_path, &dest_path)).await?;
-        } else {
-            if let Some(parent) = dest_path.parent() {
-                ensure_dir(parent).await?;
-            }
-            fs::copy(&entry_path, &dest_path).await?;
-        }
-    }
-
-    Ok(())
 }
 
 /// Python `str.splitlines()`: the full boundary set (`\n`, `\r`, `\r\n`,

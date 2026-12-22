@@ -1,0 +1,2 @@
+WARNING: html_extra_path entry 'missing_extra' does not exist
+WARNING: html_static_path entry 'missing_static' does not exist

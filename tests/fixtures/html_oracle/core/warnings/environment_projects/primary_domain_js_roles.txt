@@ -1,0 +1,2 @@
+<SRCDIR>/a.rst:8: ERROR: Unknown interpreted text role "exc". [docutils]
+<SRCDIR>/a.rst:8: WARNING: undefined label: 'lbl' [ref.ref]

@@ -1,0 +1,3 @@
+.. role:: custom
+
+:custom:`x`

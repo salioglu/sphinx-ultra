@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use flate2::read::ZlibDecoder;
-use sphinx_ultra::{BuildConfig, HTMLBuilder, InventoryFile, SearchIndex};
+use sphinx_ultra::InventoryFile;
 
 fn bin() -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_sphinx-ultra"));
@@ -403,45 +403,31 @@ fn written_inventories_load_for_all_html_fixtures() {
     }
 }
 
+/// The M1 stack is gone: no placeholder theme file, no copy of a project's
+/// `_templates`, and no copy of `_static` when `html_static_path` is unset.
 #[test]
-fn direct_html_builder_writes_search_and_inventory_artifacts() {
-    let root = tempfile::tempdir().unwrap();
-    let mut builder = HTMLBuilder::new(
-        BuildConfig::default(),
-        root.path().join("src"),
-        root.path().join("out"),
-    )
-    .unwrap();
-    let mut index = SearchIndex::new("en".to_string());
-    index
-        .add_document(
-            "index".to_string(),
-            "index.rst".to_string(),
-            "Welcome".to_string(),
-            "Body",
-        )
-        .unwrap();
-    index
-        .add_object(
-            "Thing".to_string(),
-            "index",
-            Some("thing".to_string()),
-            "py:function",
-            Some("Thing".to_string()),
-        )
-        .unwrap();
-
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    runtime.block_on(builder.init()).unwrap();
-    runtime.block_on(builder.dump_search_index(&index)).unwrap();
-    runtime
-        .block_on(builder.dump_object_inventory(&index))
-        .unwrap();
-    let value = search_value(&root.path().join("out"));
-    assert_eq!(value["objtypes"]["0"], "py:function");
-    let bytes = std::fs::read(root.path().join("out").join("objects.inv")).unwrap();
-    let inventory = InventoryFile::loads(&bytes, "").unwrap();
-    assert!(inventory.contains("py:function", "Thing"));
+fn a_build_writes_no_m1_static_file_and_no_templates_copy() {
+    let src = temp_source(
+        "t3-no-m1-static",
+        &[
+            ("conf.py", "project = 'p'\n"),
+            ("index.rst", "Title\n=====\n\nText.\n"),
+            ("_templates/layout.html", "{% extends \"!layout.html\" %}\n"),
+            ("_static/app.css", "body { margin: 0 }\n"),
+        ],
+    );
+    let out = out_dir("t3-no-m1-static");
+    let (result, written) = warning_stream(&src, &out, &[]);
+    assert!(result.status.success(), "stderr: {}", stderr_of(&result));
+    assert_eq!(written, "");
+    assert!(out.join("index.html").is_file());
+    assert!(
+        !out.join("_templates").exists(),
+        "Sphinx copies no template directory"
+    );
+    for name in ["jquery.js", "theme.css", "app.css"] {
+        assert!(!out.join("_static").join(name).exists(), "_static/{name}");
+    }
 }
 
 #[test]
@@ -712,8 +698,12 @@ fn conf_py_multiline_and_dynamic_warning() {
     assert!(result.status.success(), "stderr: {}", stderr_of(&result));
     let stderr = stderr_of(&result);
     assert!(
-        stderr.contains("conf.py:10: unsupported value for 'release'"),
-        "dynamic values must warn with their line, stderr: {stderr}"
+        stderr.contains(
+            "conf.py:10: sphinx-ultra cannot evaluate release; the build uses Sphinx's default \
+             for it; set the value with `sphinx-ultra SOURCEDIR OUTPUTDIR -D release=<value>` \
+             (`sphinx-ultra build` takes no -D)"
+        ),
+        "dynamic values must be named with their line, stderr: {stderr}"
     );
 }
 
@@ -3584,7 +3574,7 @@ fn temp_source(test_name: &str, files: &[(&str, &str)]) -> PathBuf {
     let dir = out_dir(&format!("{test_name}-src"));
     std::fs::create_dir_all(&dir).unwrap();
     for (name, content) in files {
-        let path = dir.join(name);
+        let path = dir.join(name.split('/').collect::<PathBuf>());
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).unwrap();
         }
@@ -5202,7 +5192,7 @@ fn smartquotes_follow_the_default_and_the_d_override() {
 //   it's` or educated as asserted.
 #[test]
 fn smartquotes_excludes_overrides_are_searched_strings() {
-    let titles = |name: &str, conf: &str, overrides: &[&str]| {
+    let titles = |name: &str, conf: &str, overrides: &[&str], notice: &str| {
         let src = temp_source(
             name,
             &[
@@ -5215,7 +5205,7 @@ fn smartquotes_excludes_overrides_are_searched_strings() {
         args.extend_from_slice(overrides);
         let result = sphinx_build(&args);
         assert!(result.status.success(), "{name}: {}", stderr_of(&result));
-        assert_eq!(stderr_of(&result), "", "{name}");
+        assert_eq!(stderr_of(&result), notice, "{name}");
         search_value(&out)["titles"].clone()
     };
     let straight = serde_json::json!(["\"Hi\" -- it's"]);
@@ -5238,15 +5228,23 @@ fn smartquotes_excludes_overrides_are_searched_strings() {
             &straight,
         ),
     ] {
-        assert_eq!(&titles(name, project, &["-D", value]), expected, "{value}");
+        assert_eq!(
+            &titles(name, project, &["-D", value], ""),
+            expected,
+            "{value}"
+        );
     }
     let japanese = "project = 'Temp'\nlanguage = 'ja'\n";
-    assert_eq!(titles("sq-excl-ja", japanese, &[]), straight);
+    // Sphinx-ultra's own word on the language, outside the stream.
+    let notice = "NOTICE: language 'ja' is not translated by sphinx-ultra: interface strings, \
+                  the search language and dates stay English\n";
+    assert_eq!(titles("sq-excl-ja", japanese, &[], notice), straight);
     assert_eq!(
         titles(
             "sq-excl-ja-man",
             japanese,
-            &["-D", "smartquotes_excludes.builders=man"]
+            &["-D", "smartquotes_excludes.builders=man"],
+            notice
         ),
         serde_json::json!(["\u{300c}Hi\u{300d} \u{2013} it\u{2019}s"])
     );
@@ -6742,6 +6740,46 @@ WARNING: logo file 'missing.png' does not exist
             "-j {jobs}"
         );
     }
+}
+
+/// Decision 13, C8 row 21: under `html_compact_lists = False`, a bullet
+/// list of single references whose item opens with a node that has no
+/// children (here a `target`) crashes Sphinx 9.1.0 in
+/// `RefOnlyBulletListTransform` (100-033): `para[0]` raises `IndexError:
+/// list index out of range` (`SP/sphinx/transforms/compact_bullet_list.py:81`).
+/// The report comes at row 100-033 of the document's read, after the
+/// parse's records (none here) and before any later transform's, at the
+/// item's line. Under the default the transform returns at once and the
+/// same project builds cleanly. Probed on Sphinx 9.1.0 (exit 2, nothing
+/// printed before the crash; exit 0 and an empty stream without the line):
+/// `S5b/t1d/e2e_crash.out`, `S5b/t1d/e2e_default.out`.
+#[test]
+fn a_refonly_list_item_that_opens_with_an_empty_node_crashes_as_sphinx_does() {
+    let index = (
+        "index.rst",
+        "Title\n=====\n\n* .. _tgt:\n\n  :ref:`genindex`\n",
+    );
+    assert_eq!(
+        crash_stream(
+            "5b-t1d-refonly-empty-first-child",
+            &[
+                ("conf.py", "project = 'Temp'\nhtml_compact_lists = False\n"),
+                index,
+            ],
+            &[],
+            &[],
+        ),
+        crash_report(
+            None,
+            "IndexError: list index out of range",
+            Some("<SRCDIR>/index.rst:4")
+        )
+    );
+    let test = "5b-t1d-refonly-empty-first-child-default";
+    let src = temp_source(test, &[("conf.py", "project = 'Temp'\n"), index]);
+    let (result, written) = warning_stream(&src, &out_dir(test), &[]);
+    assert!(result.status.success(), "stderr: {}", stderr_of(&result));
+    assert_eq!(written, "");
 }
 
 /// The project of [`a_crash_prints_the_parse_time_duplicates_before_it`]:
@@ -9051,6 +9089,1158 @@ fn quiet_build(test: &str, conf: &str, extra: &[&str]) -> PathBuf {
     out
 }
 
+/// The first three lines of an `objects.inv`, its uncompressed header.
+fn inventory_header(out: &Path) -> Vec<String> {
+    let inventory = std::fs::read(out.join("objects.inv")).unwrap();
+    inventory
+        .split(|byte| *byte == b'\n')
+        .take(3)
+        .map(|line| String::from_utf8(line.to_vec()).unwrap())
+        .collect()
+}
+
+/// A `conf.py` that sets nothing leaves the project Sphinx's name and no
+/// version, in the inventory and in the `.buildinfo` hash. The hash is
+/// Sphinx 9.1.0's (`S5b/plan5b1/probes/config_probe3.out`, "empty conf").
+#[test]
+fn an_empty_conf_py_is_named_as_sphinx_names_it() {
+    for (test, extra) in [
+        ("t10b-empty-conf", &[][..]),
+        (
+            "t10b-empty-conf-d",
+            &["-D", "project=Project name not set"][..],
+        ),
+    ] {
+        let out = quiet_build(test, "", extra);
+        assert_eq!(
+            buildinfo_config_hash(&out),
+            "d7b4a57640e4c26090239007aa237f4a",
+            "{test}"
+        );
+        assert_eq!(
+            inventory_header(&out)[1..],
+            ["# Project: Project name not set", "# Version: "],
+            "{test}"
+        );
+    }
+}
+
+/// A `-D` of a value the HTML builder reads takes Sphinx's grammar and
+/// reaches the `.buildinfo` hash, which is the one Sphinx 9.1.0 writes for
+/// the same command line (`S5b/plan5b1/probes/config_probe3.out`).
+#[test]
+fn table_keys_override_as_in_sphinx() {
+    let conf = "project = 'Fixture'\n";
+    for (test, define, hash) in [
+        (
+            "t10b-d-permalinks",
+            "html_permalinks=0",
+            "1062e833535867f922a73c505366d6df",
+        ),
+        (
+            "t10b-d-style",
+            "html_style=mine.css",
+            "2d7529f3d661323be31601c8657efa94",
+        ),
+        (
+            "t10b-d-project-copyright",
+            "project_copyright=P",
+            "c36bdd3b399d66652089efd96ea62b32",
+        ),
+        (
+            "t10b-d-domain-indices",
+            "html_domain_indices=0",
+            "8c9ed7290d53908725b23dce0de93a2c",
+        ),
+        (
+            "t10b-d-mathjax3",
+            "mathjax3_config.tex=1",
+            "952ebd1dee37be25fa192f0573730a25",
+        ),
+        (
+            "t10b-d-secnumber",
+            "html_secnumber_suffix= - ",
+            "82a25d21dce84ce3f1c6b2ac60995b7c",
+        ),
+    ] {
+        let out = quiet_build(test, conf, &["-D", define]);
+        assert_eq!(buildinfo_config_hash(&out), hash, "{define}");
+    }
+
+    // Its NOTICE is `an_unsupported_html_value_prints_one_notice_outside_the_stream`'s.
+    let test = "t10b-d-opensearch";
+    let src = temp_source(test, &[("conf.py", conf), ("index.rst", "Title\n=====\n")]);
+    let (result, written, out) = sphinx_build_warnings(
+        test,
+        &src,
+        &["-D", "html_use_opensearch=https://example.org"],
+    );
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(written, "");
+    assert_eq!(
+        buildinfo_config_hash(&out),
+        "0acadda62c6d2f4f946d7a0fa145cd53"
+    );
+}
+
+/// A bool value the read phase follows too takes `0` and `1` from a `-D`,
+/// and any other text ends the build with Sphinx 9.1.0's error and exit
+/// status (`S5b/t10b/fix1/probe.after.out`).
+#[test]
+fn a_bool_override_of_other_text_is_sphinxs_error() {
+    let files = [("conf.py", ""), ("index.rst", "Title\n=====\n")];
+    for key in ["html_use_index", "add_module_names"] {
+        for value in ["x", "true"] {
+            let test = format!("t10b-bool-{key}-{value}");
+            let src = temp_source(&test, &files);
+            let define = format!("{key}={value}");
+            let (result, written) = warning_stream(&src, &out_dir(&test), &["-D", &define]);
+            let error = format!(
+                "\nConfiguration error!\n\n    sphinx.errors.ConfigError: '{key}' must be '0' or \
+                 '1', got '{value}'\n"
+            );
+            assert_eq!(result.status.code(), Some(2), "{define}");
+            assert_eq!(stderr_of(&result), error, "{define}");
+            assert_eq!(written, error, "{define}");
+        }
+    }
+}
+
+/// The top-level keys of a native configuration file that carry a Sphinx
+/// name configure the build as `conf.py`'s do: the hash is the one Sphinx
+/// 9.1.0 writes for `project = 'Native'` and `html_title = 'Native Title'`
+/// (`S5b/plan5b1/probes/config_probe3.out`). A key of a native table has no
+/// reader and says so once.
+#[test]
+fn a_native_config_file_configures_the_html_view() {
+    let native = |test: &str, files: &[(&str, &str)]| {
+        let src = temp_source(test, files);
+        // `conf.py` would be read in the file's place.
+        std::fs::remove_file(src.join("conf.py")).unwrap();
+        let out = out_dir(test);
+        let result = build(&src, &out, &[]);
+        assert!(result.status.success(), "{test}: {}", stderr_of(&result));
+        (out, stderr_of(&result))
+    };
+    let index = ("index.rst", "Title\n=====\n");
+    let (out, stderr) = native(
+        "t10b-native-yaml",
+        &[
+            (
+                "sphinx-ultra.yaml",
+                "project: Native\nhtml_title: Native Title\noutput:\n  \
+                 html_theme: sphinx_rtd_theme\n",
+            ),
+            index,
+        ],
+    );
+    assert_eq!(
+        buildinfo_config_hash(&out),
+        "f9673168cda12cbf7753907f6bc70bce"
+    );
+    assert_eq!(inventory_header(&out)[1], "# Project: Native");
+    let notice = "NOTICE: output.html_theme is not read by sphinx-ultra\n";
+    assert_eq!(stderr.matches(notice).count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("NOTICE").count(), 1, "{stderr}");
+
+    // Discovery leaves out `_static` and `_templates`, whatever a file says
+    // about the settings that name them.
+    for (test, config) in [
+        ("t10b-native-static", None),
+        (
+            "t10b-native-static-unset",
+            Some("html_static_path: []\ntemplates_path: []\n"),
+        ),
+    ] {
+        let page = |dir: &str| Path::new(dir).join("page.rst").display().to_string();
+        let (asset, template) = (page("_static"), page("_templates"));
+        let mut files = vec![
+            index,
+            (asset.as_str(), "Static\n======\n"),
+            (template.as_str(), "Template\n========\n"),
+        ];
+        files.extend(config.map(|text| ("sphinx-ultra.yaml", text)));
+        let (out, _) = native(test, &files);
+        assert!(out.join("index.html").is_file());
+        for dir in ["_static", "_templates"] {
+            assert!(!out.join(dir).join("page.html").exists(), "{test}: {dir}");
+        }
+        assert_eq!(
+            search_value(&out)["docnames"],
+            serde_json::json!(["index"]),
+            "{test}"
+        );
+    }
+}
+
+/// A value this crate does not support is named on stderr alone: not in the
+/// `-w` file, not counted by `-W`, and only when it is set to something
+/// else than its default.
+#[test]
+fn an_unsupported_html_value_prints_one_notice_outside_the_stream() {
+    let run = |test: &str, conf: &str, extra: &[&str]| {
+        let src = temp_source(test, &[("conf.py", conf), ("index.rst", "Title\n=====\n")]);
+        let (result, written) = warning_stream(&src, &out_dir(test), extra);
+        assert_eq!(
+            result.status.code(),
+            Some(0),
+            "{test}: {}",
+            stderr_of(&result)
+        );
+        assert_eq!(written, "", "{test}");
+        stderr_of(&result)
+    };
+    let conf = "html_split_index = True\nlanguage = 'de'\n";
+    let both = "NOTICE: html_split_index is not supported by sphinx-ultra and is ignored\n\
+                NOTICE: language 'de' is not translated by sphinx-ultra: interface strings, the \
+                search language and dates stay English\n";
+    assert_eq!(run("t10b-notice", conf, &[]), both);
+    assert_eq!(run("t10b-notice-w", conf, &["-W"]), both);
+    assert_eq!(
+        run("t10b-notice-off", "html_split_index = False\n", &[]),
+        ""
+    );
+    assert_eq!(
+        run(
+            "t10b-notice-d",
+            "project = 'Fixture'\n",
+            &["-D", "html_use_opensearch=https://example.org"]
+        ),
+        "NOTICE: html_use_opensearch is not supported by sphinx-ultra and is ignored\n"
+    );
+}
+
+/// A value the HTML writer follows that `conf.py` computes: the build uses
+/// Sphinx's default for it and says so once per value on stderr, outside
+/// the stream, unless a `-D` sets the value. The hashes are the ones Sphinx
+/// 9.1.0 writes for `project = 'RF1'`, alone and with `-D release=1.0`
+/// (`S5b/plan5b1/probes/config_review_probe.out`).
+#[test]
+fn unevaluable_html_keys_use_sphinx_defaults_with_one_notice_each() {
+    let conf = "import datetime\nimport pkg\nproject = 'RF1'\n\
+                copyright = f'{datetime.date.today().year}, Org'\nrelease = pkg.__version__\n\
+                version = '.'.join(release.split('.')[:2])\n";
+    for (test, extra, noticed, hash) in [
+        (
+            "t10b-unevaluable",
+            &[][..],
+            &[(4, "copyright"), (5, "release"), (6, "version")][..],
+            "384a066583ed87948406f69149735ba3",
+        ),
+        (
+            "t10b-unevaluable-w",
+            &["-W"][..],
+            &[(4, "copyright"), (5, "release"), (6, "version")][..],
+            "384a066583ed87948406f69149735ba3",
+        ),
+        (
+            "t10b-unevaluable-d",
+            &["-D", "release=1.0"][..],
+            &[(4, "copyright"), (6, "version")][..],
+            "785032f7a676edbaa46ba0a5ad59f061",
+        ),
+    ] {
+        let src = temp_source(test, &[("conf.py", conf), ("index.rst", "Title\n=====\n")]);
+        let out = out_dir(test);
+        let (result, written) = warning_stream(&src, &out, extra);
+        assert_eq!(
+            result.status.code(),
+            Some(0),
+            "{test}: {}",
+            stderr_of(&result)
+        );
+        assert_eq!(written, "", "{test}");
+        let conf_py = src.join("conf.py");
+        let expected: String = noticed
+            .iter()
+            .map(|(line, key)| {
+                format!(
+                    "NOTICE: {}:{line}: sphinx-ultra cannot evaluate {key}; the build uses \
+                     Sphinx's default for it; set the value with -D {key}=<value>\n",
+                    conf_py.display()
+                )
+            })
+            .collect();
+        assert_eq!(stderr_of(&result), expected, "{test}");
+        assert_eq!(buildinfo_config_hash(&out), hash, "{test}");
+    }
+
+    // A dict takes entries, from a `-A` or a dotted `-D`, which do not stand
+    // for the dict `conf.py` gives (Sphinx holds `{'a': 1, 'x': 1}` and
+    // `{'a': 1, 'x': '1'}`, `S5b/t10b/fix2/entries.after.out`); a whole `-D`
+    // does stand for a value of another type.
+    let context = "html_context = dict(a=1)\n";
+    let default = "sphinx-ultra cannot evaluate html_context; the build uses Sphinx's default for \
+                   it; set its entries with -D html_context.<name>=<value>\n";
+    let entries = |key: &str| {
+        format!(
+            "sphinx-ultra cannot evaluate {key}; the build uses Sphinx's default for it with the \
+             entries the command line gives; set the others with -D {key}.<name>=<value>\n"
+        )
+    };
+    for (test, conf, extra, notice) in [
+        ("t10b-context", context, &[][..], Some(default.to_string())),
+        (
+            "t10b-context-a",
+            context,
+            &["-A", "x=1"][..],
+            Some(entries("html_context")),
+        ),
+        (
+            "t10b-context-d",
+            context,
+            &["-D", "html_context.x=1"][..],
+            Some(entries("html_context")),
+        ),
+        (
+            "t10b-numfig-format-d",
+            "numfig_format = dict(figure='F %s')\n",
+            &["-D", "numfig_format.table=T %s"][..],
+            Some(entries("numfig_format")),
+        ),
+        (
+            "t10b-mathjax3-d",
+            "mathjax3_config = dict(a=1)\n",
+            &["-D", "mathjax3_config.x=1"][..],
+            Some(entries("mathjax3_config")),
+        ),
+        (
+            "t10b-title-d",
+            "html_title = str(5)\n",
+            &["-D", "html_title=T"][..],
+            None,
+        ),
+    ] {
+        let src = temp_source(test, &[("conf.py", conf), ("index.rst", "Title\n=====\n")]);
+        let (result, written) = warning_stream(&src, &out_dir(test), extra);
+        let stderr = stderr_of(&result);
+        assert_eq!(result.status.code(), Some(0), "{test}: {stderr}");
+        assert_eq!(written, "", "{test}");
+        let expected = notice.map_or(String::new(), |notice| {
+            format!("NOTICE: {}:1: {notice}", src.join("conf.py").display())
+        });
+        assert_eq!(stderr, expected, "{test}");
+    }
+
+    // An earlier assignment the reader evaluated stands, not the default:
+    // the reader's line about the dropped one says so.
+    let test = "t10b-unevaluable-after-literal";
+    let conf = "release = '1.0'\nrelease = f'{release}.dev'\n";
+    let src = temp_source(test, &[("conf.py", conf), ("index.rst", "Title\n=====\n")]);
+    let (result, written) = warning_stream(&src, &out_dir(test), &[]);
+    let stderr = stderr_of(&result);
+    assert!(result.status.success(), "{stderr}");
+    assert_eq!(written, "");
+    assert!(
+        stderr.contains("conf.py:2: unsupported value for 'release' dropped"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("NOTICE"), "{stderr}");
+}
+
+/// The report of the `ExtensionError` Sphinx 9.1.0 crashes with when
+/// `evaluate_copyright_placeholders` raises `cause`.
+fn copyright_crash(cause: &str) -> String {
+    crash_report(
+        Some("Extension error (sphinx.config)"),
+        &format!(
+            "sphinx.errors.ExtensionError: Handler <function evaluate_copyright_placeholders at \
+             0x...> for event 'config-inited' threw an exception (exception: {cause})"
+        ),
+        None,
+    )
+}
+
+/// The report of a `ConfigError` of Sphinx's.
+fn configuration_error(message: &str) -> String {
+    format!("\nConfiguration error!\n\n    sphinx.errors.ConfigError: {message}\n")
+}
+
+/// The `.buildinfo` hash covers `copyright` as Sphinx rewrites it: `%Y` is
+/// the current year, which a past `SOURCE_DATE_EPOCH` then corrects. For a
+/// list the correction leaves one in `epub_copyright`, which Sphinx's type
+/// check reports. The hashes and the record are Sphinx 9.1.0's
+/// (`S5b/plan5b1/probes/config_probe3.out`).
+#[test]
+fn a_percent_y_copyright_hashes_as_its_rewritten_value() {
+    let record = "WARNING: The config value `epub_copyright' has type `list'; expected `str'.\n";
+    for (test, copyright, hash, stream) in [
+        (
+            "t10c-percent-y",
+            "'%Y, A'",
+            "3466f97e7997babaf4d2cdaf9120f689",
+            "",
+        ),
+        (
+            "t10c-percent-y-list",
+            "['%Y, A', 'plain']",
+            "ae11a8694ab05cad7234063a9f11a9c6",
+            record,
+        ),
+        (
+            "t10c-percent-y-tuple",
+            "('%Y, A', 'plain')",
+            "ae11a8694ab05cad7234063a9f11a9c6",
+            "",
+        ),
+    ] {
+        let conf = format!("project = 'Fixture'\ncopyright = {copyright}\n");
+        let src = temp_source(
+            test,
+            &[("conf.py", conf.as_str()), ("index.rst", "Title\n=====\n")],
+        );
+        let out = out_dir(test);
+        let log = out.with_extension("w");
+        let result = bin()
+            .arg(&src)
+            .arg(&out)
+            .args(["-q", "-w"])
+            .arg(&log)
+            .env("SOURCE_DATE_EPOCH", "1622505600")
+            .output()
+            .expect("binary should run");
+        assert_eq!(result.status.code(), Some(0), "{test}");
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), stream, "{test}");
+        assert_eq!(stderr_of(&result), stream, "{test}");
+        assert_eq!(buildinfo_config_hash(&out), hash, "{test}");
+    }
+}
+
+/// A `copyright` that is neither a string nor lines of strings crashes
+/// Sphinx 9.1.0 at `config-inited`, after `deprecate_source_encoding`'s
+/// record and before the logo's (`S5b/t10c/pins_a.after.out`).
+#[test]
+fn a_non_string_copyright_crashes_as_sphinx_does() {
+    let files = |conf: &'static str| [("conf.py", conf), ("index.rst", "Title\n=====\n")];
+    let conf = "copyright = 2026\nsource_encoding = 'latin-1'\nhtml_logo = 'nope.png'\n";
+    let expected = format!(
+        "WARNING: Support for source encodings other than UTF-8 is deprecated and will be \
+         removed in Sphinx 10. Please comment at \
+         https://github.com/sphinx-doc/sphinx/issues/13665 if this causes a problem.\n{}",
+        copyright_crash("'int' object is not iterable")
+    );
+    let test = "t10c-copyright-int";
+    assert_eq!(crash_stream(test, &files(conf), &[], &[]), expected);
+    let out = std::env::temp_dir().join(format!("sphinx-ultra-e2e-{test}"));
+    assert!(!out.join(".buildinfo").exists());
+    assert_eq!(
+        native_crash_stream("t10c-copyright-int-native", &files(conf), &[]),
+        expected
+    );
+    for (test, conf, cause) in [
+        (
+            "t10c-copyright-none",
+            "copyright = None\n",
+            "'NoneType' object is not iterable",
+        ),
+        (
+            "t10c-copyright-int-line",
+            "copyright = ['2030, A', 7]\n",
+            "argument of type 'int' is not iterable",
+        ),
+        (
+            "t10c-copyright-int-replace",
+            "copyright = ('%Y', 7)\n",
+            "'int' object has no attribute 'replace'",
+        ),
+        // An int no `i64` holds.
+        (
+            "t10c-copyright-big-int",
+            "copyright = 9223372036854775808\n",
+            "'int' object is not iterable",
+        ),
+        (
+            "t10c-copyright-big-int-line",
+            "copyright = ('a', 9223372036854775808)\n",
+            "argument of type 'int' is not iterable",
+        ),
+    ] {
+        assert_eq!(
+            crash_stream(test, &files(conf), &[], &[]),
+            copyright_crash(cause),
+            "{test}"
+        );
+    }
+}
+
+/// A pattern of `html_sidebars` whose value is a string is Sphinx's
+/// `ConfigError`, after the favicon's record and before `html4_writer`'s
+/// error (`S5b/t10c/pins_a.after.out`). A dotted `-D` gives a string.
+#[test]
+fn a_string_sidebar_value_is_a_configuration_error() {
+    let error = configuration_error(
+        "Values in 'html_sidebars' must be a list of strings. At least one pattern has a string \
+         value: 'a'. Change to `html_sidebars = {'a': ['x.html']}`.",
+    );
+    let conf = "html_sidebars = {'a': 'x.html'}\nhtml4_writer = True\nhtml_favicon = 'no.ico'\n";
+    assert_eq!(
+        crash_stream(
+            "t10c-sidebars",
+            &[("conf.py", conf), ("index.rst", "Title\n=====\n")],
+            &[],
+            &[],
+        ),
+        format!("WARNING: favicon file 'no.ico' does not exist\n{error}")
+    );
+    assert_eq!(
+        crash_stream(
+            "t10c-sidebars-d",
+            &[("conf.py", ""), ("index.rst", "Title\n=====\n")],
+            &[],
+            &["-D", "html_sidebars.a=x.html"],
+        ),
+        error
+    );
+}
+
+/// Entries of `html_css_files` and `html_js_files` that are neither a name
+/// nor a pair, where Sphinx 9.1.0 reports them: `epub3`'s handler reads
+/// `html_css_files` too while `epub_css_files` is not set, and both run
+/// between `source_encoding`'s record and the favicon's (`S5b/t11/e2e.out`).
+#[test]
+fn invalid_css_and_js_entries_warn_where_sphinx_does() {
+    const ENCODING: &str = "WARNING: Support for source encodings other than UTF-8 is \
+                            deprecated and will be removed in Sphinx 10. Please comment at \
+                            https://github.com/sphinx-doc/sphinx/issues/13665 if this causes a \
+                            problem.\n";
+    let conf = "html_css_files = [1, 'ok.css', (2, 3, 4)]\nhtml_js_files = [None, 'ok.js']\n";
+    let css = "WARNING: invalid css_file: 1, ignored\n\
+               WARNING: invalid css_file: (2, 3, 4), ignored\n";
+    let js = "WARNING: invalid js_file: None, ignored\n";
+    let conf_epub = format!("{conf}epub_css_files = []\n");
+    let conf_unevaluable = "html_css_files = [1]\nepub_css_files = [str(5)]\n";
+    let conf_order = "html_js_files = [3]\nhtml_favicon = 'no.ico'\nsource_encoding = 'latin-1'\n";
+    let twice = format!("{css}{css}{js}");
+    for (test, conf, extra, status, records) in [
+        ("t11-invalid", conf, &[][..], 0, twice.clone()),
+        ("t11-invalid-w", conf, &["-W"][..], 1, twice),
+        (
+            "t11-invalid-epub",
+            conf_epub.as_str(),
+            &[][..],
+            0,
+            format!("{css}{js}"),
+        ),
+        // A value this crate cannot evaluate is set all the same
+        // (`S5b/t11/fix1/probe.out`).
+        (
+            "t11-unevaluable-epub-w",
+            conf_unevaluable,
+            &["-W"][..],
+            1,
+            "WARNING: invalid css_file: 1, ignored\n".to_string(),
+        ),
+        (
+            "t11-invalid-order",
+            conf_order,
+            &[][..],
+            0,
+            format!(
+                "{ENCODING}WARNING: invalid js_file: 3, ignored\n\
+                 WARNING: favicon file 'no.ico' does not exist\n"
+            ),
+        ),
+    ] {
+        let files = [("conf.py", conf), ("index.rst", "Title\n=====\n")];
+        let src = temp_source(test, &files);
+        let out = out_dir(test);
+        let (result, written) = warning_stream(&src, &out, extra);
+        assert_eq!(result.status.code(), Some(status), "{test}");
+        assert_eq!(written, records, "{test}");
+        let mut stderr = stderr_of(&result);
+        if test == "t11-unevaluable-epub-w" {
+            // Before the records, this crate's line for the dropped value.
+            let (dropped, records) = stderr.split_once('\n').unwrap();
+            assert!(dropped.contains("'epub_css_files' dropped"), "{dropped}");
+            stderr = records.to_string();
+        }
+        assert_eq!(stderr, written, "{test}");
+        if test == "t11-invalid" {
+            assert_eq!(
+                buildinfo_config_hash(&out),
+                "4383741ffcf380396caf349a44b0e94f"
+            );
+        }
+    }
+}
+
+/// A true `html4_writer` is Sphinx's `ConfigError`, before the type checks
+/// and `check_primary_domain` (`S5b/t10c/pins_a.after.out`).
+#[test]
+fn html4_writer_is_a_configuration_error() {
+    assert_eq!(
+        crash_stream(
+            "t10c-html4",
+            &[
+                (
+                    "conf.py",
+                    "html4_writer = True\nprimary_domain = 'nosuch'\n"
+                ),
+                ("index.rst", "Title\n=====\n"),
+            ],
+            &[],
+            &[],
+        ),
+        configuration_error(HTML4_ERROR)
+    );
+    quiet_build(
+        "t10c-html4-d",
+        "html4_writer = True\n",
+        &["-D", "html4_writer=0"],
+    );
+}
+
+const HTML4_ERROR: &str = "HTML 4 is no longer supported by Sphinx. (\"html4_writer=True\" \
+                           detected in configuration options)";
+
+const LANGUAGE_NONE: &str = "\
+WARNING: Invalid configuration value found: 'language = None'. Update your configuration to a \
+valid language code. Falling back to 'en' (English).
+";
+
+/// `language = None` in `conf.py` is Sphinx's first record, whatever a `-D`
+/// gives and however the configuration ends (`S5b/t10c/pins_a.after.out`).
+#[test]
+fn language_none_warns_first() {
+    let unknown = "WARNING: unknown config value 'nosuch' in override, ignoring\n";
+    for (test, extra, status, rest) in [
+        ("t10c-language-none", &["-D", "nosuch=1"][..], 0, unknown),
+        (
+            "t10c-language-none-d",
+            &["-D", "language=en", "-D", "nosuch=1"][..],
+            0,
+            unknown,
+        ),
+        ("t10c-language-none-w", &["-W"][..], 1, ""),
+    ] {
+        let src = temp_source(
+            test,
+            &[
+                ("conf.py", "language = None\n"),
+                ("index.rst", "Title\n=====\n"),
+            ],
+        );
+        let out = out_dir(test);
+        let (result, written) = warning_stream(&src, &out, extra);
+        assert_eq!(result.status.code(), Some(status), "{test}");
+        assert_eq!(written, format!("{LANGUAGE_NONE}{rest}"), "{test}");
+        assert_eq!(stderr_of(&result), written, "{test}");
+        assert_eq!(
+            buildinfo_config_hash(&out),
+            "d7b4a57640e4c26090239007aa237f4a",
+            "{test}"
+        );
+    }
+
+    for (test, conf, env, extra, rest) in [
+        (
+            "t10c-language-none-dotted",
+            "language = None\nhtml_context = [1]\n",
+            &[][..],
+            &["-D", "html_context.a=b"][..],
+            crash_report(
+                None,
+                "TypeError: list indices must be integers or slices, not str",
+                None,
+            ),
+        ),
+        (
+            "t10c-language-none-html4",
+            "language = None\nhtml4_writer = True\n",
+            &[][..],
+            &[][..],
+            configuration_error(HTML4_ERROR),
+        ),
+        // Sphinx reads the bool after it has reported every unknown name.
+        (
+            "t10c-language-none-bool",
+            "language = None\n",
+            &[][..],
+            &["-D", "keep_warnings=x", "-D", "nosuch=1"][..],
+            format!(
+                "{unknown}{}",
+                configuration_error("'keep_warnings' must be '0' or '1', got 'x'")
+            ),
+        ),
+        (
+            "t10c-language-none-epoch",
+            "language = None\n",
+            &[("SOURCE_DATE_EPOCH", "soon")][..],
+            &[][..],
+            crash_report(
+                None,
+                "ValueError: could not convert string to float: 'soon'",
+                None,
+            ),
+        ),
+    ] {
+        let files = [("conf.py", conf), ("index.rst", "Title\n=====\n")];
+        assert_eq!(
+            crash_stream(test, &files, env, extra),
+            format!("{LANGUAGE_NONE}{rest}"),
+            "{test}"
+        );
+    }
+}
+
+/// Sphinx 9.1.0 reports every unknown `-D` before it reads a bool it
+/// refuses, whether `conf.py` gives it a first record or not, and whatever
+/// the command line's order (`final/fix-config/p6.after.out`).
+#[test]
+fn an_unknown_override_is_reported_before_a_refused_bool() {
+    let unknown = "WARNING: unknown config value 'nope' in override, ignoring\n";
+    let error = configuration_error("'html_permalinks' must be '0' or '1', got 'x'");
+    for (test, conf, first) in [
+        ("final-nope-bool", "project = 'P'\n", ""),
+        ("final-nope-bool-none", "language = None\n", LANGUAGE_NONE),
+    ] {
+        let files = [("conf.py", conf), ("index.rst", "Title\n=====\n")];
+        for (order, extra) in [
+            ["-D", "nope=1", "-D", "html_permalinks=x"],
+            ["-D", "html_permalinks=x", "-D", "nope=1"],
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert_eq!(
+                crash_stream(&format!("{test}-{order}"), &files, &[], extra),
+                format!("{first}{unknown}{error}"),
+                "{test} {extra:?}"
+            );
+        }
+    }
+}
+
+/// `version = release = '1.0'` sets both: the inventory's version and the
+/// hash are the ones Sphinx 9.1.0 writes (`final/fix-config/p2_3.after.out`).
+#[test]
+fn a_chained_assignment_sets_the_version_and_the_release() {
+    let out = quiet_build("final-chain", "version = release = '1.0'\n", &["-W"]);
+    assert_eq!(
+        inventory_header(&out)[1..],
+        ["# Project: Project name not set", "# Version: 1.0"]
+    );
+    assert_eq!(
+        buildinfo_config_hash(&out),
+        "23853ba58e84634a9f571824b947d1b1"
+    );
+}
+
+/// A true `language` that is no string crashes Sphinx 9.1.0 while it loads
+/// its translations, before any record about the configuration, unless a
+/// `-D` replaces it (`S5b/t10c/pins_a.after.out`).
+#[test]
+fn a_non_string_language_crashes_while_translations_load() {
+    for (test, conf, extra, type_name) in [
+        (
+            "t10c-language-int",
+            "language = 5\n",
+            &["-D", "nosuch=1"][..],
+            "int",
+        ),
+        ("t10c-language-float", "language = 5.5\n", &[][..], "float"),
+        ("t10c-language-list", "language = ['en']\n", &[][..], "list"),
+        (
+            "t10c-language-dotted",
+            "",
+            &["-D", "language.a=b"][..],
+            "dict",
+        ),
+    ] {
+        let files = [("conf.py", conf), ("index.rst", "Title\n=====\n")];
+        assert_eq!(
+            crash_stream(test, &files, &[], extra),
+            crash_report(
+                None,
+                &format!(
+                    "TypeError: unsupported operand type(s) for /: '_StrPath' and '{type_name}'"
+                ),
+                None,
+            ),
+            "{test}"
+        );
+    }
+    // The directories are the ones an override leaves.
+    let test = "t10c-language-locale-dirs";
+    let conf = "language = 5\nlocale_dirs = []\n";
+    let src = temp_source(test, &[("conf.py", conf), ("index.rst", "Title\n=====\n")]);
+    let (result, written) = warning_stream(&src, &out_dir(test), &["-D", "locale_dirs=x"]);
+    assert_eq!(result.status.code(), Some(2));
+    assert_eq!(
+        written,
+        crash_report(
+            None,
+            "TypeError: unsupported operand type(s) for /: '_StrPath' and 'int'",
+            None,
+        )
+    );
+    let out = quiet_build(
+        "t10c-language-int-d",
+        "language = 5\n",
+        &["-D", "language=en"],
+    );
+    assert_eq!(
+        buildinfo_config_hash(&out),
+        "d7b4a57640e4c26090239007aa237f4a"
+    );
+}
+
+/// A `project`, `version` or `release` that is no `str`: Sphinx 9.1.0
+/// reports its type, then crashes, on `project` in the type check itself,
+/// on `release` before it writes a page and on `version` after the pages.
+/// Here all three end the configuration, after intersphinx's own error for
+/// the last two (`S5b/t10c/names_b.before.out`,
+/// `S5b/t10c/fix1/names_two.after.out`).
+#[test]
+fn a_name_that_is_no_string_crashes_as_sphinx_does() {
+    let record = |key: &str, type_name: &str| {
+        format!("WARNING: The config value `{key}' has type `{type_name}'; expected `str'.\n")
+    };
+    let cause =
+        |type_name: &str| format!("expected string or bytes-like object, got '{type_name}'");
+    let project_crash = |type_name: &str| {
+        crash_report(
+            Some("Extension error (sphinx.config)"),
+            &format!(
+                "sphinx.errors.ExtensionError: Handler <function check_confval_types at 0x...> \
+                 for event 'config-inited' threw an exception (exception: {})",
+                cause(type_name)
+            ),
+            None,
+        )
+    };
+    let type_error =
+        |type_name: &str| crash_report(None, &format!("TypeError: {}", cause(type_name)), None);
+    let unknown = "WARNING: unknown config value 'nosuch' in override, ignoring\n";
+    let smartquotes = "WARNING: The config value `smartquotes' has type `str'; expected `bool'.\n";
+    let domain = "WARNING: primary_domain 'nosuch' not found, ignored.\n";
+    let others = "smartquotes = 'x'\nprimary_domain = 'nosuch'\n";
+    for (test, conf, extra, expected) in [
+        (
+            "t10c-project-int",
+            format!("project = 5\n{others}"),
+            &["-D", "nosuch=1", "-W"][..],
+            format!(
+                "{unknown}{}{smartquotes}{}",
+                record("project", "int"),
+                project_crash("int")
+            ),
+        ),
+        (
+            "t10c-version-float",
+            format!("version = 1.5\n{others}"),
+            &[][..],
+            format!(
+                "{}{smartquotes}{domain}{}",
+                record("version", "float"),
+                type_error("float")
+            ),
+        ),
+        (
+            "t10c-release-none",
+            "release = None\n".to_string(),
+            &[][..],
+            format!(
+                "{}{}",
+                record("release", "NoneType"),
+                type_error("NoneType")
+            ),
+        ),
+        (
+            "t10c-version-release",
+            "release = 1\nversion = 1.5\n".to_string(),
+            &[][..],
+            format!(
+                "{}{}{}",
+                record("version", "float"),
+                record("release", "int"),
+                type_error("int")
+            ),
+        ),
+        (
+            "t10c-project-release",
+            "release = 1\nproject = []\n".to_string(),
+            &[][..],
+            format!(
+                "{}{}{}",
+                record("project", "list"),
+                record("release", "int"),
+                project_crash("list")
+            ),
+        ),
+        (
+            "t10c-release-intersphinx",
+            "release = 5\nextensions = ['sphinx.ext.intersphinx']\n\
+             intersphinx_mapping = {'a': 5}\n"
+                .to_string(),
+            &[][..],
+            format!(
+                "{}ERROR: Invalid value `5` in intersphinx_mapping['a']. Expected a two-element \
+                 tuple or list.\n{}",
+                record("release", "int"),
+                configuration_error("Invalid `intersphinx_mapping` configuration (1 error).")
+            ),
+        ),
+    ] {
+        let files = [("conf.py", conf.as_str()), ("index.rst", "Title\n=====\n")];
+        assert_eq!(crash_stream(test, &files, &[], extra), expected, "{test}");
+    }
+    let files = [
+        ("conf.py", "version = 2\n"),
+        ("index.rst", "Title\n=====\n"),
+    ];
+    assert_eq!(
+        native_crash_stream("t10c-version-native", &files, &[]),
+        format!("{}{}", record("version", "int"), type_error("int"))
+    );
+    for key in ["project", "version", "release"] {
+        let conf = format!("{key} = 1.5\n");
+        let test = format!("t10c-{key}-d");
+        quiet_build(&test, &conf, &["-W", "-D", &format!("{key}=1.5")]);
+    }
+}
+
+/// A null in a native configuration file is an unset value, in both modes:
+/// `version:` with no value builds as a file without the key does.
+#[test]
+fn a_null_version_in_a_yaml_configuration_is_unset() {
+    let test = "t10c-yaml-null-version";
+    let files = [
+        ("sphinx-ultra.yaml", "project: P\nversion:\n"),
+        ("index.rst", "Title\n=====\n"),
+    ];
+    let src = temp_source(test, &files);
+    std::fs::remove_file(src.join("conf.py")).unwrap();
+    let out = out_dir(test);
+    let (result, written) = warning_stream(&src, &out, &["-W"]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert_eq!(stderr_of(&result), "");
+    assert_eq!(written, "");
+    assert_eq!(inventory_header(&out)[1..], ["# Project: P", "# Version: "]);
+
+    let out = out_dir("t10c-yaml-null-version-native");
+    let log = out.with_extension("w");
+    let result = build(&src, &out, &["-w", log.to_str().unwrap()]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "");
+    assert_eq!(inventory_header(&out)[1..], ["# Project: P", "# Version: "]);
+}
+
+/// An `epub_copyright` this crate cannot evaluate is set all the same:
+/// Sphinx 9.1.0 does not report the list a corrected `copyright` leaves in
+/// an unset one (`S5b/t10c/fix1/epub.after.out`).
+#[test]
+fn an_unevaluable_epub_copyright_is_not_reported_as_a_list() {
+    let test = "t10c-epub-copyright";
+    let conf = "copyright = ['%Y, A', '%Y, B']\nepub_copyright = ', '.join(copyright)\n";
+    let src = temp_source(test, &[("conf.py", conf), ("index.rst", "Title\n=====\n")]);
+    let out = out_dir(test);
+    let log = out.with_extension("w");
+    let result = bin()
+        .arg(&src)
+        .arg(&out)
+        .args(["-q", "-W", "-w"])
+        .arg(&log)
+        .env("SOURCE_DATE_EPOCH", "1622505600")
+        .output()
+        .expect("binary should run");
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "");
+    assert_eq!(
+        buildinfo_config_hash(&out),
+        "1e896608468853f5ea24dcc8f67b03aa"
+    );
+}
+
+/// Sphinx's type warnings for the values only the HTML builder and the
+/// C-like domains read, from `conf.py` and from a `-D`: they count for
+/// `-W`. Records and hashes are Sphinx 9.1.0's
+/// (`S5b/t10c/types_b.after.out`); it prints the enum's candidates in hash
+/// order.
+#[test]
+fn html_values_of_another_type_warn_in_the_stream() {
+    let mathjax = "WARNING: The config value `mathjax3_config' has type `str'; expected \
+                   `NoneType' or `dict'.\n";
+    let signature = "WARNING: The config value `cpp_maximum_signature_line_length' has type \
+                     `float'; expected `NoneType' or `int'.\n";
+    let style = "WARNING: The config value `html_codeblock_linenos_style` has to be a one of \
+                 frozenset({'table', 'inline'}), but `x` is given.\n";
+    for (test, conf, extra, status, stream, hash) in [
+        (
+            "t10c-type-conf",
+            "cpp_maximum_signature_line_length = 1.5\n",
+            &[][..],
+            0,
+            signature,
+            "d7b4a57640e4c26090239007aa237f4a",
+        ),
+        (
+            "t10c-type-d",
+            "",
+            &["-D", "html_codeblock_linenos_style=x"][..],
+            0,
+            style,
+            "cb050753dcc10d13b0a20d0b32e42587",
+        ),
+        (
+            "t10c-type-w",
+            "",
+            &["-D", "mathjax3_config=x", "-W"][..],
+            1,
+            mathjax,
+            "cc228b5affd50cd8d441a6294f436681",
+        ),
+    ] {
+        let src = temp_source(test, &[("conf.py", conf), ("index.rst", "Title\n=====\n")]);
+        let out = out_dir(test);
+        let (result, written) = warning_stream(&src, &out, extra);
+        assert_eq!(result.status.code(), Some(status), "{test}");
+        assert_eq!(written, stream, "{test}");
+        assert_eq!(stderr_of(&result), stream, "{test}");
+        assert_eq!(buildinfo_config_hash(&out), hash, "{test}");
+    }
+}
+
+/// `copyright` and `project_copyright`, `root_doc` and `master_doc` are two
+/// names of one setting each, and the second wins in Sphinx
+/// (`S5b/t10c/two_names.out`): a value of the first this crate cannot
+/// evaluate has no NOTICE when the second is set, and one of the second
+/// names whose value the build takes.
+#[test]
+fn an_unevaluable_name_yields_to_its_settings_other_name() {
+    for (test, conf, extra, noticed) in [
+        (
+            "t10c-names-copyright",
+            "copyright = str('A')\nproject_copyright = 'P'\n",
+            &[][..],
+            None,
+        ),
+        (
+            "t10c-names-project-copyright",
+            "project_copyright = str('A')\ncopyright = 'P'\n",
+            &[][..],
+            Some(("project_copyright", "copyright")),
+        ),
+        (
+            "t10c-names-root-doc",
+            "root_doc = str('index')\n",
+            &["-D", "master_doc=index"][..],
+            None,
+        ),
+        // Sphinx reads conf.py's `master_doc`, not the `-D root_doc`.
+        (
+            "t10c-names-master-doc",
+            "master_doc = str('index')\n",
+            &["-D", "root_doc=index"][..],
+            Some(("master_doc", "root_doc")),
+        ),
+    ] {
+        let src = temp_source(test, &[("conf.py", conf), ("index.rst", "Title\n=====\n")]);
+        let (result, written) = warning_stream(&src, &out_dir(test), extra);
+        assert_eq!(result.status.code(), Some(0), "{test}");
+        assert_eq!(written, "", "{test}");
+        let expected = noticed.map_or(String::new(), |(key, other)| {
+            format!(
+                "NOTICE: {}:1: sphinx-ultra cannot evaluate {key}; the build uses the value of \
+                 {other} for it; set the value with -D {key}=<value>\n",
+                src.join("conf.py").display()
+            )
+        });
+        assert_eq!(stderr_of(&result), expected, "{test}");
+    }
+}
+
+/// `-D html_compact_lists=0` turns `RefOnlyBulletListTransform` on as
+/// `html_compact_lists = False` does: the read gives the items of a list of
+/// single references `compact_paragraph`s, and crashes on an item that
+/// opens with an empty node ([`a_refonly_list_item_that_opens_with_an_empty_node_crashes_as_sphinx_does`]).
+/// The tree is the doctree Sphinx 9.1.0 pickles, the hash the one it
+/// writes (`S5b/t10b/compact_lists_dflag.out`).
+#[test]
+fn a_compact_lists_override_reaches_the_read() {
+    assert_eq!(
+        crash_stream(
+            "t10b-d-compact-crash",
+            &[
+                ("conf.py", "project = 'Temp'\n"),
+                (
+                    "index.rst",
+                    "Title\n=====\n\n* .. _tgt:\n\n  :ref:`genindex`\n",
+                ),
+            ],
+            &[],
+            &["-D", "html_compact_lists=0"],
+        ),
+        crash_report(
+            None,
+            "IndexError: list index out of range",
+            Some("<SRCDIR>/index.rst:4")
+        )
+    );
+
+    let item = |paragraph: &str, target: &str| {
+        format!(
+            "            <list_item>\n                <{paragraph}>\n                    \
+             <pending_xref refdoc=\"index\" refdomain=\"std\" refexplicit=\"0\" \
+             reftarget=\"{target}\" reftype=\"ref\" refwarn=\"1\">\n                        \
+             <inline classes=\"xref std std-ref\">\n                            {target}\n"
+        )
+    };
+    for (test, extra, paragraph, hash) in [
+        (
+            "t10b-d-compact-default",
+            &[][..],
+            "paragraph",
+            "c330af65ce3c81af784d0af5e0c9086f",
+        ),
+        (
+            "t10b-d-compact-off",
+            &["-D", "html_compact_lists=0"][..],
+            "compact_paragraph",
+            "b0de082dcc148bfc6187cc90a9255157",
+        ),
+    ] {
+        let src = temp_source(
+            test,
+            &[
+                ("conf.py", "project = 'Temp'\n"),
+                (
+                    "index.rst",
+                    "Title\n=====\n\n* :ref:`genindex`\n* :ref:`search`\n",
+                ),
+            ],
+        );
+        let (result, written, out) = sphinx_build_warnings(test, &src, extra);
+        assert!(result.status.success(), "{test}: {}", stderr_of(&result));
+        assert_eq!(written, "", "{test}");
+        assert_eq!(buildinfo_config_hash(&out), hash, "{test}");
+        let pformat = only_saved_doctree(&out).root.pformat();
+        let list = &pformat[pformat.find("        <bullet_list").expect("a list")..];
+        assert_eq!(
+            list,
+            format!(
+                "        <bullet_list bullet=\"*\">\n{}{}",
+                item(paragraph, "genindex"),
+                item(paragraph, "search")
+            ),
+            "{test}"
+        );
+    }
+}
+
+/// The post-read doctree a build of one document saved in its cache: the
+/// bincode after the file's 8-byte header.
+fn only_saved_doctree(out: &Path) -> sphinx_ultra::doctree::Doctree {
+    let dir = out.join(".sphinx-ultra-cache").join("doctrees");
+    let files: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(files.len(), 1, "{files:?}");
+    let bytes = std::fs::read(&files[0]).unwrap();
+    sphinx_ultra::doctree::from_bincode(&bytes[8..]).expect("a doctree")
+}
+
 /// Sphinx's `Config.__init__` keeps a dotted `-D html_context.<key>=<text>`
 /// as the `str` given (`config.py:309-312`), so `.buildinfo` hashes the text
 /// as typed, whatever number it spells, and the `str` replaces an entry
@@ -9102,10 +10292,10 @@ fn a_dotted_html_context_override_hashes_the_text_given() {
 /// `html_context` as `int(value)` where Python's `int()` reads it (leading
 /// zeros, underscores, a sign, surrounding whitespace, decimal digits of
 /// any script), and the `str` otherwise (`SP/sphinx/cmd/build.py:379-387`),
-/// so `.buildinfo` hashes the int. An int past what a JSON number holds is
-/// kept as the `str` of its canonical digits, which Sphinx's hash reads
-/// alike. The hashes are the ones Sphinx 9.1.0 writes for the same
-/// `conf.py` and command line (S/t19b8a/a_hash_probe.py, outputs in
+/// so `.buildinfo` hashes the int. An int outside `i64` is hashed as the
+/// `str` of its canonical digits, which Sphinx's hash reads alike. The
+/// hashes are the ones Sphinx 9.1.0 writes for the same `conf.py` and
+/// command line (S/t19b8a/a_hash_probe.py, outputs in
 /// S/t19b8a/a_hash_probe.sphinx.out). Sphinx-build mode only: the native
 /// subcommand has no `-A`.
 #[test]
@@ -9161,8 +10351,8 @@ fn html_define_values_read_through_int() {
             &["x="][..],
             "facb2a529db0d42b53d6cb5231fa773c",
         ),
-        // The JSON-number boundaries: `i64::MIN`, `u64::MAX` and a
-        // negative int (S/t19b8a/out/a_hash_probe.sphinx.out).
+        // The boundaries `i64::MIN` and `u64::MAX`, and a negative int
+        // (S/t19b8a/out/a_hash_probe.sphinx.out).
         (
             "t19b8b-a-i64-min",
             &["x=-9223372036854775808"][..],
@@ -9300,6 +10490,44 @@ fn a_dotted_override_hashes_as_sphinx_does() {
         let (result, _, out) = sphinx_build_warnings(test, &src, &extra);
         assert!(result.status.success(), "{test}: {}", stderr_of(&result));
         assert_eq!(buildinfo_config_hash(&out), hash, "{test}");
+    }
+}
+
+/// An `-A name=value` is the dotted override `html_context.<name>`: over a
+/// `conf.py` `html_context` that is no dict it crashes Sphinx 9.1.0 as a
+/// dotted `-D` does, before any record, and after every `-D`, whatever the
+/// command line's order. Probed (`t10a/a_over_list_context.out`).
+#[test]
+fn an_a_option_over_a_list_html_context_crashes_as_sphinx_does() {
+    let list = "TypeError: list indices must be integers or slices, not str";
+    let text = "TypeError: 'str' object does not support item assignment";
+    let context = "project = 'Fixture'\nhtml_context = [1]\n";
+    let with_copyright = format!("{context}copyright = 'x'\n");
+    for (test, conf, extra, exception) in [
+        ("t10a-a-list", context, &["-A", "a=b"][..], list),
+        (
+            "t10a-a-list-unknown-key",
+            context,
+            &["-D", "nope=1", "-A", "a=b"][..],
+            list,
+        ),
+        (
+            "t10a-a-list-after-d",
+            with_copyright.as_str(),
+            &["-A", "a=b", "-D", "copyright.x=1"][..],
+            text,
+        ),
+    ] {
+        assert_eq!(
+            crash_stream(
+                test,
+                &[("conf.py", conf), ("index.rst", "Title\n=====\n")],
+                &[],
+                extra
+            ),
+            crash_report(None, exception, None),
+            "{test}"
+        );
     }
 }
 
@@ -9467,8 +10695,8 @@ fn a_whole_override_keeps_conf_py_apart_from_a_dotted_one() {
         (
             "t19b8b-d-whole-then-dotted-theme",
             "project = 'Fixture'\n",
-            &["html_theme=classic", "html_theme.x=1"][..],
-            "58dd99f3a17211a74d9b5a57b3e09abd",
+            &["html_theme=basic", "html_theme.x=1"][..],
+            "95ad18c300fc9e671828c0164f18b02d",
         ),
     ] {
         let extra: Vec<&str> = defines.iter().flat_map(|define| ["-D", define]).collect();
@@ -10162,8 +11390,9 @@ fn a_statement_binding_rst_epilog_and_another_name_notices_the_other() {
     // The reader's notices name `conf.py` by the path the build was given.
     let notice = "conf.py:2: unsupported statement dropped: \
                   html_title = rst_epilog = f'{project} docs'\n";
-    let short_title = "conf.py:3: unsupported value for 'html_short_title' dropped \
-                       (unsupported expression): f'{project}'\n";
+    let short_title = "conf.py:3: sphinx-ultra cannot evaluate html_short_title; the build \
+                       uses Sphinx's default for it; set the value with -D \
+                       html_short_title=<value>\n";
 
     let (result, written) = warning_stream(&src, &out, &["-D", "rst_epilog=.. |b| replace:: B\n"]);
     assert!(result.status.success(), "stderr: {}", stderr_of(&result));
@@ -11561,4 +12790,1424 @@ fn post_transform_records_print_before_toctree_records() {
     let (result, written) = native_warning_stream(&src, &out_dir("t19b10-record-order-native"));
     assert!(result.status.success(), "{}", stderr_of(&result));
     assert_eq!(written, expected, "native");
+}
+
+/// An `index.rst` whose read logs one record ([`IMAGE_RECORD`]).
+const IMAGE: &str = "T\n=\n\n.. image:: missing.png\n\ntext\n";
+const IMAGE_RECORD: &str = "<SRCDIR>/index.rst:4: WARNING: image file not readable: missing.png \
+                            [image.not_readable]\n";
+
+/// The errors of the HTML builder's `init`, the first in Sphinx 9.1.0's
+/// order ending the build (`S5b/plan5b1/probes/ws_init_probe.out`): after
+/// the records of the configuration, before a document is read and before
+/// anything is written. The template bridge is this crate's own error. An
+/// empty theme name is the one that ends a build, with Sphinx's error and no
+/// NOTICE (`S5b/t12d/empty_order.out`, `S5b/t12d/sphinx.out`); any other name is
+/// [`a_theme_that_is_not_built_in_is_rendered_with_alabaster`].
+#[test]
+fn html_init_errors_exit_two_after_the_configuration_records() {
+    const LINES: [&str; 4] = [
+        "html_theme = ''\n",
+        "template_bridge = 'a.B'\n",
+        "pygments_style = 'nosuchstyle'\n",
+        "html_math_renderer = 'nosuch'\n",
+    ];
+    let no_theme = "\nTheme error!\n\n    sphinx.errors.ThemeError: no theme named '' found \
+                    (missing theme.toml?)\n";
+    for (test, conf, extra, report) in [
+        (
+            "t12b-init-theme",
+            LINES.concat(),
+            &[][..],
+            no_theme.to_string(),
+        ),
+        (
+            "t12b-init-bridge",
+            LINES[1..].concat(),
+            &[],
+            configuration_error(
+                "template_bridge is set to 'a.B': sphinx-ultra renders pages with its built-in \
+                 template loader and cannot load a template bridge",
+            ),
+        ),
+        (
+            "t12b-init-style",
+            LINES[2..].concat(),
+            &[],
+            crash_report(
+                None,
+                "pygments.util.ClassNotFound: Could not find style module \
+                 'pygments.styles.nosuchstyle'.",
+                None,
+            ),
+        ),
+        (
+            "t12b-init-renderer",
+            LINES[3].to_string(),
+            &[],
+            configuration_error("Unknown math_renderer 'nosuch' is given."),
+        ),
+        (
+            "t12b-init-theme-d",
+            String::new(),
+            &["-D", "html_theme="],
+            no_theme.to_string(),
+        ),
+    ] {
+        let conf = format!("html_logo = 'missing.png'\n{conf}");
+        let files = [("conf.py", conf.as_str()), ("index.rst", IMAGE)];
+        let src = temp_source(test, &files);
+        let (result, written, out) = sphinx_build_warnings(test, &src, extra);
+        let stderr = stderr_of(&result);
+        assert_eq!(result.status.code(), Some(2), "{test}: {stderr}");
+        let record = "WARNING: logo file 'missing.png' does not exist\n";
+        assert_eq!(written, format!("{record}{report}"), "{test}");
+        assert_eq!(stderr, written, "{test}");
+        assert!(html_pages(&out).is_empty(), "{test}");
+        for name in ["_static", "_sources", ".buildinfo"] {
+            assert!(!out.join(name).exists(), "{test}: {name}");
+        }
+    }
+}
+
+/// `html_last_updated_fmt` with a date Python has no year for or a token
+/// Babel cannot print crashes Sphinx 9.1.0 once the documents are read, the
+/// year first, before the theme's record and before anything is written
+/// (`S5b/design/revision_probe.out`, `revision_probe2.out`). The
+/// environment is not saved: the next build reads the documents again.
+#[test]
+fn last_updated_crashes_exit_two_in_prepare() {
+    const YEAR_10000: &str = "253402300800";
+    let year = |year: i64| {
+        crash_report(
+            None,
+            &format!("ValueError: year {year} is out of range"),
+            None,
+        )
+    };
+    let conf = |lines: &str| format!("html_theme = 'basic'\n{lines}");
+    for (test, lines, epoch, expected) in [
+        (
+            "t12b-date-year",
+            "html_last_updated_fmt = '%b %d, %Y'\n",
+            YEAR_10000,
+            year(10000),
+        ),
+        (
+            "t12b-date-default-format",
+            "html_last_updated_fmt = ''\n",
+            "-62135596801",
+            year(0),
+        ),
+        (
+            "t12b-date-year-first",
+            "html_last_updated_fmt = '%W'\n",
+            YEAR_10000,
+            year(10000),
+        ),
+        (
+            "t12b-date-week",
+            "html_last_updated_fmt = '%W'\nhtml_theme_options = {'nosuch': 1}\n",
+            "1700000000",
+            format!(
+                "WARNING: Invalid Babel locale: 'en'. [i18n.babel]\n{}",
+                crash_report(None, "ValueError: Invalid length for field: 'WW'", None)
+            ),
+        ),
+    ] {
+        let doctrees = out_dir(&format!("{test}-doctrees"));
+        let conf = conf(lines);
+        let files = [("conf.py", conf.as_str()), ("index.rst", IMAGE)];
+        let env = [("SOURCE_DATE_EPOCH", epoch)];
+        let extra = ["-d", doctrees.to_str().unwrap()];
+        let written = crash_stream(test, &files, &env, &extra);
+        assert_eq!(written, format!("{IMAGE_RECORD}{expected}"), "{test}");
+        let out = std::env::temp_dir().join(format!("sphinx-ultra-e2e-{test}"));
+        let entries = || std::fs::read_dir(&out).unwrap().count();
+        assert_eq!(entries(), 0, "{test}: nothing is written");
+        if test != "t12b-date-year" {
+            continue;
+        }
+
+        // Again, over the same files.
+        let src = std::env::temp_dir().join(format!("sphinx-ultra-e2e-{test}-src"));
+        let again = bin()
+            .arg(&src)
+            .arg(&out)
+            .arg("-q")
+            .args(extra)
+            .env("SOURCE_DATE_EPOCH", epoch)
+            .output()
+            .expect("binary should run");
+        assert_eq!(again.status.code(), Some(2));
+        assert_eq!(srcdir_spelled(&again.stderr, &src), written);
+        assert_eq!(entries(), 0, "{test}: nothing is written again");
+    }
+
+    // The last second of the year 9999.
+    let test = "t12b-date-last-second";
+    let conf = conf("html_last_updated_fmt = '%b'\n");
+    let src = temp_source(test, &[("conf.py", &conf), ("index.rst", IMAGE)]);
+    let result = bin()
+        .arg(&src)
+        .arg(out_dir(test))
+        .arg("-q")
+        .env("SOURCE_DATE_EPOCH", "253402300799")
+        .output()
+        .expect("binary should run");
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(srcdir_spelled(&result.stderr, &src), IMAGE_RECORD);
+}
+
+/// What `init` cannot follow is a NOTICE on stderr, outside the warning
+/// stream: Sphinx 9.1.0 builds the same projects without a record
+/// (`S5b/plan5b1/probes/ws_init_probe.out`; the dotted style, which is no
+/// module there, crashes it, a documented divergence).
+#[test]
+fn html_init_notices_stay_outside_the_stream() {
+    let style = |name: &str| {
+        format!(
+            "pygments_style '{name}' is not supported by sphinx-ultra: the style \
+             'alabaster.support.Alabaster' is used"
+        )
+    };
+    for (test, conf, notice) in [
+        (
+            "t12b-notice-theme-path",
+            "html_theme_path = ['_themes']\n",
+            Some(
+                "html_theme_path is not read by sphinx-ultra: the theme 'alabaster' is built in"
+                    .to_string(),
+            ),
+        ),
+        (
+            "t12b-notice-imgmath",
+            "extensions = ['sphinx.ext.imgmath']\n",
+            Some(
+                "html_math_renderer 'imgmath' is not supported by sphinx-ultra: math is written \
+                 for MathJax"
+                    .to_string(),
+            ),
+        ),
+        (
+            "t12b-notice-style",
+            "pygments_style = 'monokai'\n",
+            Some(style("monokai")),
+        ),
+        (
+            "t12b-notice-dotted-style",
+            "pygments_style = 'no.such.Style'\n",
+            Some(style("no.such.Style")),
+        ),
+        // Values that use none of the features.
+        ("t12b-notice-basic", "html_theme = 'basic'\n", None),
+        (
+            "t12b-notice-none",
+            "html_theme_path = []\ntemplate_bridge = ''\npygments_style = 'none'\n\
+             extensions = ['sphinx.ext.imgmath']\nhtml_math_renderer = 'mathjax'\n",
+            None,
+        ),
+    ] {
+        let notice = notice.map_or_else(String::new, |notice| format!("NOTICE: {notice}\n"));
+        let src = temp_source(test, &[("conf.py", conf), ("index.rst", IMAGE)]);
+        let (result, written, _) = sphinx_build_warnings(test, &src, &[]);
+        assert!(result.status.success(), "{test}: {}", stderr_of(&result));
+        assert_eq!(srcdir_spelled(written.as_bytes(), &src), IMAGE_RECORD);
+        assert_eq!(stderr_of(&result), format!("{notice}{written}"), "{test}");
+
+        std::fs::write(src.join("index.rst"), "T\n=\n\ntext\n").unwrap();
+        let (result, written, _) = sphinx_build_warnings(test, &src, &["-W"]);
+        assert!(result.status.success(), "{test}: {}", stderr_of(&result));
+        assert_eq!(written, "", "{test}");
+        assert_eq!(stderr_of(&result), notice, "{test}");
+    }
+}
+
+/// The record of a theme option the theme does not have stands between the
+/// read and the resolve of the documents, as in Sphinx 9.1.0
+/// (`S5b/t12b/theme_option_order.out`).
+#[test]
+fn the_theme_option_record_follows_the_read_records() {
+    let test = "t12b-theme-option-order";
+    let src = temp_source(
+        test,
+        &[
+            ("conf.py", "html_theme_options = {'no_such_option': 'x'}\n"),
+            ("index.rst", "Index\n=====\n\n.. toctree::\n\n   a\n"),
+            (
+                "a.rst",
+                "A\n=\n\n.. image:: missing.png\n\nSee :ref:`nowhere`.\n",
+            ),
+            ("orphan.rst", "Orphan\n======\n\ntext\n"),
+        ],
+    );
+    let (result, written) = warning_stream(&src, &out_dir(test), &[]);
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(
+        written,
+        "<SRCDIR>/a.rst:4: WARNING: image file not readable: missing.png [image.not_readable]\n\
+         <SRCDIR>/orphan.rst: WARNING: document isn't included in any toctree \
+         [toc.not_included]\n\
+         WARNING: unsupported theme option 'no_such_option' given\n\
+         <SRCDIR>/a.rst:6: WARNING: undefined label: 'nowhere' [ref.ref]\n"
+    );
+}
+
+/// The names in `dir`, sorted.
+fn sorted_names(dir: &Path) -> Vec<String> {
+    let entries = std::fs::read_dir(dir).unwrap();
+    let mut names: Vec<String> = entries
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+/// `_static/` holds the style sheet of the Pygments style, the stemmer files
+/// and the static files of the theme, rendered with its options. The names
+/// and the sizes are Sphinx 9.1.0's
+/// (`S5b/plan5b1/probes/ws_docopts_probe.out`), but `monokai`'s: the style
+/// falls back to the theme's.
+#[test]
+fn theme_static_files_follow_the_style_and_the_theme() {
+    const BASIC: [&str; 12] = [
+        "base-stemmer.js",
+        "basic.css",
+        "doctools.js",
+        "documentation_options.js",
+        "english-stemmer.js",
+        "file.png",
+        "language_data.js",
+        "minus.png",
+        "plus.png",
+        "pygments.css",
+        "searchtools.js",
+        "sphinx_highlight.js",
+    ];
+    let mut alabaster = [
+        &BASIC[..],
+        &["alabaster.css", "custom.css", "github-banner.svg"],
+    ]
+    .concat();
+    alabaster.sort_unstable();
+    let check = |test: &str, out: &Path, names: &[&str], style_len: u64| {
+        let statics = out.join("_static");
+        assert_eq!(sorted_names(&statics), names, "{test}");
+        let style = std::fs::metadata(statics.join("pygments.css")).unwrap();
+        assert_eq!(style.len(), style_len, "{test}");
+        assert!(sorted_names(&out.join("_sources")).is_empty(), "{test}");
+    };
+    for (test, conf, names, style_len) in [
+        ("t12b2-default", "", &alabaster[..], 5_263),
+        (
+            "t12b2-empty-style",
+            "pygments_style = ''\n",
+            &alabaster,
+            4_908,
+        ),
+        (
+            "t12b2-none-style",
+            "pygments_style = 'none'\n",
+            &alabaster,
+            533,
+        ),
+        ("t12b2-basic", "html_theme = 'basic'\n", &BASIC, 533),
+    ] {
+        check(test, &quiet_build(test, conf, &[]), names, style_len);
+    }
+
+    // This one has a NOTICE, which `quiet_build` does not allow.
+    let test = "t12b2-monokai";
+    let files = [
+        ("conf.py", "pygments_style = 'monokai'\n"),
+        ("index.rst", "Title\n=====\n"),
+    ];
+    let (result, written, out) = sphinx_build_warnings(test, &temp_source(test, &files), &[]);
+    assert!(result.status.success(), "{test}: {}", stderr_of(&result));
+    assert_eq!(written, "", "{test}");
+    check(test, &out, &alabaster, 5_263);
+
+    // `S5b/plan5b1/probes/write_step_probe.out`.
+    let test = "t12b2-d-theme-option";
+    let conf = "html_theme_options = {'page_width': '940px'}\n";
+    let out = quiet_build(test, conf, &["-D", "html_theme_options.page_width=1200px"]);
+    let css = std::fs::read_to_string(out.join("_static").join("alabaster.css")).unwrap();
+    assert!(css.contains("1200px") && !css.contains("940px"), "{css}");
+    let hash = "1b388fea98a202d0b79e4bd27b7b56fb";
+    assert_eq!(buildinfo_config_hash(&out), hash);
+}
+
+/// The NOTICE of a theme that is not built in, `ignored` when the project
+/// sets options of it.
+fn fallback_notice(name: &str, ignored: bool) -> String {
+    let options = if ignored {
+        " and ignores html_theme_options"
+    } else {
+        ""
+    };
+    format!(
+        "NOTICE: html_theme '{name}' is not built into sphinx-ultra, which has alabaster and \
+         basic: the build uses alabaster{options}\n"
+    )
+}
+
+/// The files of `_static/`, which has no directory here: name and content,
+/// sorted.
+fn static_files(out: &Path) -> Vec<(String, Vec<u8>)> {
+    let statics = out.join("_static");
+    let names = sorted_names(&statics).into_iter();
+    names
+        .map(|name| {
+            let bytes = std::fs::read(statics.join(&name)).unwrap();
+            (name, bytes)
+        })
+        .collect()
+}
+
+/// A theme this crate does not have, be it one that Sphinx ships
+/// (`classic`), one of a package (`furo`) or one nobody has, is rendered
+/// with alabaster and its default options, in both CLI modes. One NOTICE
+/// says so, on stderr only: `-w` does not hold it and `-W` does not count
+/// it. The options written for that theme are ignored, those alabaster has
+/// too (`page_width`), without a record.
+#[test]
+fn a_theme_that_is_not_built_in_is_rendered_with_alabaster() {
+    const OPTIONS: &str = "html_theme_options = {'nosuch': 1, 'page_width': '1px'}\n";
+    let expected = static_files(&quiet_build("t12d-default", "", &[]));
+    assert!(expected.iter().any(|(name, _)| name == "alabaster.css"));
+    let path = "NOTICE: html_theme_path is not read by sphinx-ultra\n";
+    for (test, conf, extra, notices) in [
+        (
+            "t12d-package",
+            "html_theme = 'furo'\n".to_string(),
+            &[][..],
+            fallback_notice("furo", false),
+        ),
+        (
+            "t12d-sphinx",
+            "html_theme = 'classic'\n".to_string(),
+            &[],
+            fallback_notice("classic", false),
+        ),
+        (
+            "t12d-unknown",
+            "html_theme = 'nosuchtheme'\n".to_string(),
+            &[],
+            fallback_notice("nosuchtheme", false),
+        ),
+        (
+            "t12d-quote",
+            "html_theme = \"it's\"\n".to_string(),
+            &[],
+            fallback_notice("it's", false),
+        ),
+        (
+            "t12d-options",
+            format!("html_theme = 'furo'\n{OPTIONS}"),
+            &[],
+            fallback_notice("furo", true),
+        ),
+        (
+            "t12d-sphinx-options",
+            format!("html_theme = 'classic'\n{OPTIONS}"),
+            &[],
+            fallback_notice("classic", true),
+        ),
+        (
+            "t12d-theme-path",
+            "html_theme_path = ['_themes']\nhtml_theme = 'furo'\n".to_string(),
+            &[],
+            format!("{path}{}", fallback_notice("furo", false)),
+        ),
+        (
+            "t12d-d-theme",
+            "html_theme = 'alabaster'\n".to_string(),
+            &["-D", "html_theme=furo"],
+            fallback_notice("furo", false),
+        ),
+        (
+            "t12d-d-option",
+            "html_theme = 'furo'\n".to_string(),
+            &["-D", "html_theme_options.page_width=1px"],
+            fallback_notice("furo", true),
+        ),
+    ] {
+        let files = [("conf.py", conf.as_str()), ("index.rst", "Title\n=====\n")];
+        let src = temp_source(test, &files);
+        for strict in [&[][..], &["-W"]] {
+            let extra = [extra, strict].concat();
+            let (result, written, out) = sphinx_build_warnings(test, &src, &extra);
+            let stderr = stderr_of(&result);
+            assert_eq!(result.status.code(), Some(0), "{test} {strict:?}: {stderr}");
+            assert_eq!(stderr, notices, "{test} {strict:?}");
+            assert_eq!(written, "", "{test} {strict:?}");
+            assert!(out.join("index.html").is_file(), "{test}");
+            assert!(static_files(&out) == expected, "{test}: _static differs");
+        }
+        if !extra.is_empty() {
+            // The native subcommand takes no `-D`.
+            continue;
+        }
+        let out = out_dir(&format!("{test}-native"));
+        let log = out.with_extension("w");
+        let result = build(&src, &out, &["-W", "-w", log.to_str().unwrap()]);
+        let stderr = stderr_of(&result);
+        assert_eq!(result.status.code(), Some(0), "{test}: {stderr}");
+        assert_eq!(stderr.matches(&notices).count(), 1, "{test}: {stderr}");
+        let lines = notices.lines().count();
+        assert_eq!(stderr.matches("NOTICE").count(), lines, "{test}: {stderr}");
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "", "{test}");
+        assert!(static_files(&out) == expected, "{test}: _static differs");
+    }
+
+    // Options this crate cannot evaluate are set too, and ignored.
+    let test = "t12d-computed-options";
+    let conf = "import os\nhtml_theme = 'furo'\n\
+                html_theme_options = {'source_branch': os.environ.get('B')}\n";
+    let src = temp_source(test, &[("conf.py", conf), ("index.rst", "Title\n=====\n")]);
+    let (result, written, _) = sphinx_build_warnings(test, &src, &["-W"]);
+    let native = build(&src, &out_dir(&format!("{test}-native")), &["-W"]);
+    for result in [result, native] {
+        let stderr = stderr_of(&result);
+        assert_eq!(result.status.code(), Some(0), "{stderr}");
+        let lines = stderr.lines().filter(|line| line.starts_with("NOTICE: "));
+        let [computed, fallback] = lines.collect::<Vec<_>>()[..] else {
+            panic!("two notices: {stderr}");
+        };
+        assert!(computed.contains("sphinx-ultra cannot evaluate html_theme_options; "));
+        assert_eq!(format!("{fallback}\n"), fallback_notice("furo", true));
+    }
+    assert_eq!(written, "");
+
+    // A built-in theme on the command line has no NOTICE.
+    let conf = "html_theme = 'furo'\n";
+    quiet_build("t12d-d-basic", conf, &["-D", "html_theme=basic"]);
+
+    // The same options under alabaster itself.
+    let test = "t12d-alabaster-options";
+    let conf = format!("html_theme = 'alabaster'\n{OPTIONS}");
+    let src = temp_source(test, &[("conf.py", &conf), ("index.rst", "Title\n=====\n")]);
+    let record = "WARNING: unsupported theme option 'nosuch' given\n";
+    let (result, written, out) = sphinx_build_warnings(test, &src, &["-W"]);
+    assert_eq!(result.status.code(), Some(1), "{}", stderr_of(&result));
+    assert_eq!(written, record);
+    assert!(static_files(&out) != expected);
+    let out = out_dir(&format!("{test}-native"));
+    let log = out.with_extension("w");
+    let result = build(&src, &out, &["-W", "-w", log.to_str().unwrap()]);
+    assert_eq!(result.status.code(), Some(1), "{}", stderr_of(&result));
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), record);
+}
+
+/// The configuration stays the project's under the fallback: `.buildinfo`
+/// hashes the theme and the options `conf.py` sets, as Sphinx 9.1.0, which
+/// has the theme, does (`S5b/t12d/sphinx.out`).
+#[test]
+fn buildinfo_hashes_the_configured_theme_under_the_fallback() {
+    for (test, options, ignored, hash) in [
+        (
+            "t12d-hash-classic",
+            "",
+            false,
+            "d502a4e5f330797aa01d5d9f5a81be09",
+        ),
+        (
+            "t12d-hash-classic-options",
+            "html_theme_options = {'rightsidebar': True}\n",
+            true,
+            "9f11c0b01e56afcff2e91cee9c373fd2",
+        ),
+    ] {
+        let conf = format!("html_theme = 'classic'\n{options}");
+        let files = [("conf.py", conf.as_str()), ("index.rst", "Title\n=====\n")];
+        let src = temp_source(test, &files);
+        let (result, _, out) = sphinx_build_warnings(test, &src, &[]);
+        assert!(result.status.success(), "{test}: {}", stderr_of(&result));
+        let notice = fallback_notice("classic", ignored);
+        assert_eq!(stderr_of(&result), notice, "{test}");
+        assert_eq!(buildinfo_config_hash(&out), hash, "{test}");
+        let info = std::fs::read_to_string(out.join(".buildinfo")).unwrap();
+        let tags = "tags: 645f666f9bcd5a90fca523b33c5a78b7";
+        assert!(info.lines().any(|line| line == tags), "{test}: {info}");
+
+        let native = out_dir(&format!("{test}-native"));
+        let result = build(&src, &native, &[]);
+        assert!(result.status.success(), "{test}: {}", stderr_of(&result));
+        assert_eq!(buildinfo_config_hash(&native), hash, "{test}");
+    }
+}
+
+/// `html_extra_path`, then `html_static_path` are checked after the asset
+/// lists and before the logo: the records of the entries they drop, and the
+/// crash on a value that is no list of paths, after the records before it
+/// (`S5b/plan5b1/probes/ws_static_probe.out`, `S5b/t12c/validators.out`).
+#[test]
+fn html_path_validators_keep_their_place_in_the_stream() {
+    let index = ("index.rst", "Title\n=====\n");
+    let css = "WARNING: invalid css_file: 5, ignored\n".repeat(2);
+
+    let conf = "html_css_files = [5]\nhtml_static_path = ['missing_static']\n\
+                html_extra_path = ['missing_extra']\nhtml_logo = 'missing.png'\n";
+    let test = "t12c-validators-records";
+    let src = temp_source(test, &[("conf.py", conf), index]);
+    let (result, written, _) = sphinx_build_warnings(test, &src, &[]);
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(
+        written,
+        format!(
+            "{css}WARNING: html_extra_path entry 'missing_extra' does not exist\n\
+             WARNING: html_static_path entry 'missing_static' does not exist\n\
+             WARNING: logo file 'missing.png' does not exist\n"
+        )
+    );
+
+    // Built into a directory of the source directory.
+    let test = "t12c-validators-inside";
+    let conf = "html_static_path = ['_build/keep']\nhtml_extra_path = ['_build/keep']\n";
+    let src = temp_source(
+        test,
+        &[("conf.py", conf), index, ("_build/keep/k.txt", "k\n")],
+    );
+    let (result, written) = warning_stream(&src, &src.join("_build"), &[]);
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(
+        written,
+        "WARNING: html_extra_path entry '_build/keep' is placed inside outdir\n\
+         WARNING: html_static_path entry '_build/keep' is placed inside outdir\n"
+    );
+
+    // Into one that does not exist yet (`S5b/t12c/fix1/validators.before.out`).
+    let test = "t12c-validators-fresh";
+    let conf = "html_static_path = ['_build']\nhtml_extra_path = ['_build']\n";
+    let src = temp_source(test, &[("conf.py", conf), index]);
+    let (result, written) = warning_stream(&src, &src.join("_build"), &[]);
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(
+        written,
+        "WARNING: html_extra_path entry '_build' is placed inside outdir\n\
+         WARNING: html_static_path entry '_build' is placed inside outdir\n"
+    );
+
+    let report = |key: &str, cause: &str| {
+        crash_report(
+            Some("Extension error (sphinx.builders.html)"),
+            &format!(
+                "sphinx.errors.ExtensionError: Handler <function validate_{key} at 0x...> for \
+                 event 'config-inited' threw an exception (exception: {cause})"
+            ),
+            None,
+        )
+    };
+    let no_path = "unsupported operand type(s) for /: '_StrPath' and 'int'";
+    for (test, conf, records, key, cause) in [
+        (
+            "t12c-validators-extra-none",
+            "html_css_files = [5]\nhtml_extra_path = None\nhtml_logo = 'missing.png'\n",
+            css.as_str(),
+            "html_extra_path",
+            "'NoneType' object is not iterable",
+        ),
+        (
+            "t12c-validators-static-int",
+            "html_static_path = 5\n",
+            "",
+            "html_static_path",
+            "'int' object is not iterable",
+        ),
+        (
+            "t12c-validators-static-bytes",
+            "html_static_path = b'_s'\n",
+            "",
+            "html_static_path",
+            no_path,
+        ),
+        (
+            "t12c-validators-static-item",
+            "html_static_path = ['missing', 5]\n",
+            "WARNING: html_static_path entry 'missing' does not exist\n",
+            "html_static_path",
+            no_path,
+        ),
+        (
+            "t12c-validators-both-none",
+            "html_extra_path = None\nhtml_static_path = None\n",
+            "",
+            "html_extra_path",
+            "'NoneType' object is not iterable",
+        ),
+    ] {
+        let stream = crash_stream(test, &[("conf.py", conf), index], &[], &[]);
+        assert_eq!(stream, format!("{records}{}", report(key, cause)), "{test}");
+        let out = std::env::temp_dir().join(format!("sphinx-ultra-e2e-{test}"));
+        assert!(!out.join("_static").exists(), "{test}");
+    }
+}
+
+/// A `str` is read one character at a time, so `'/x'` names the root of the
+/// file system. Sphinx copies the whole of it; here the copy leaves it out
+/// with a NOTICE, and the rest is Sphinx's (`S5b/t12c/fix1/root_sphinx.out`).
+/// The pattern excludes everything below an entry, and no document: if the
+/// root is ever walked, no disk is copied.
+#[test]
+fn a_file_system_root_is_not_copied() {
+    let theme = quiet_build("t12c-root-theme", "html_theme = 'basic'\n", &[]);
+    for key in ["html_static_path", "html_extra_path"] {
+        let test = format!("t12c-root-{key}");
+        let conf = format!("html_theme = 'basic'\n{key} = '/x'\nexclude_patterns = ['./**']\n");
+        let index = ("index.rst", "Title\n=====\n");
+        let src = temp_source(&test, &[("conf.py", &conf), index]);
+        let (result, written, out) = sphinx_build_warnings(&test, &src, &[]);
+        assert!(result.status.success(), "{}", stderr_of(&result));
+        let record = format!("WARNING: {key} entry 'x' does not exist\n");
+        assert_eq!(written, record);
+        let notice = format!("NOTICE: {key} entry '/' is a file-system root and is not copied\n");
+        assert_eq!(stderr_of(&result), format!("{record}{notice}"));
+        assert!(out.join("index.html").is_file(), "{key}");
+        assert_eq!(sorted_names(&out), sorted_names(&theme), "{key}");
+        assert_eq!(
+            sorted_names(&out.join("_static")),
+            sorted_names(&theme.join("_static")),
+            "{key}"
+        );
+    }
+}
+
+/// A link to the root below an entry, and a chain of links that ends there,
+/// are left out with a NOTICE each; the files beside them are copied. Sphinx
+/// follows both (`S5b/t12c/fix2/probe_links.out`). The patterns exclude what is
+/// below the links, not the links: if one is ever followed, its directory in
+/// the output fails the test, and no disk is copied.
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_file_system_root_is_not_followed() {
+    use std::os::unix::fs::symlink;
+
+    for (key, target) in [("html_static_path", "_static"), ("html_extra_path", "")] {
+        let test = format!("t12c-root-link-{target}");
+        let conf = format!(
+            "html_theme = 'basic'\n{key} = ['assets']\n\
+             exclude_patterns = ['assets', 'hop', 'disk/**', 'sub/deep/**']\n"
+        );
+        let src = temp_source(
+            &test,
+            &[
+                ("conf.py", &conf),
+                ("index.rst", "Title\n=====\n"),
+                ("assets/a.txt", "a\n"),
+                ("assets/sub/z.txt", "z\n"),
+            ],
+        );
+        symlink("/", src.join("hop")).unwrap();
+        symlink("/", src.join("assets").join("disk")).unwrap();
+        symlink("../../hop", src.join("assets").join("sub").join("deep")).unwrap();
+
+        let (result, written, out) = sphinx_build_warnings(&test, &src, &["-W"]);
+        assert!(result.status.success(), "{}", stderr_of(&result));
+        assert_eq!(written, "", "{key}");
+        let notice = |name: &str| {
+            format!(
+                "NOTICE: {key} entry 'assets': '{name}' is a link to a file-system root and is \
+                 not copied\n"
+            )
+        };
+        let notices = [notice("disk"), notice("sub/deep")].concat();
+        assert_eq!(stderr_of(&result), notices);
+        let copied = out.join(target);
+        assert!(copied.join("a.txt").is_file(), "{key}");
+        assert!(!copied.join("disk").exists(), "{key}");
+        assert_eq!(sorted_names(&copied.join("sub")), ["z.txt"], "{key}");
+    }
+}
+
+/// An entry that holds the output directory is copied without it, with a
+/// NOTICE, and a second build adds nothing. Sphinx copies the directory into
+/// itself until a path is too long. The patterns exclude what is below the
+/// output directory, not the directory: if a walk ever enters it, an empty
+/// `_build/html` in the output fails the test and nothing is copied twice.
+#[test]
+fn the_output_directory_is_not_copied_into_itself() {
+    for (key, target) in [("html_static_path", "_static"), ("html_extra_path", "")] {
+        let test = format!("5b1-self-copy-{key}");
+        let conf = format!(
+            "html_theme = 'basic'\n{key} = ['.']\n\
+             exclude_patterns = ['_build', '_build/html/**']\n"
+        );
+        let index = ("index.rst", "Title\n=====\n");
+        let src = temp_source(&test, &[("conf.py", &conf), index]);
+        let out = src.join("_build").join("html");
+        let build = || {
+            let result = sphinx_build(&[src.to_str().unwrap(), out.to_str().unwrap(), "-qW"]);
+            assert!(result.status.success(), "{}", stderr_of(&result));
+            assert_eq!(
+                stderr_of(&result),
+                format!(
+                    "NOTICE: {key} entry '.': '_build/html' is the output directory and is not \
+                     copied\n"
+                )
+            );
+            let copied = out.join(target);
+            assert!(copied.join("index.rst").is_file(), "{key}");
+            assert_eq!(sorted_names(&copied.join("_build")), [""; 0], "{key}");
+            sorted_names(&copied)
+        };
+        assert_eq!(build(), build(), "{key}");
+    }
+}
+
+/// One NOTICE text is printed once in a build, whatever repeats it: an entry
+/// listed twice, or two templates with the same import. The patterns are
+/// those of [`the_output_directory_is_not_copied_into_itself`].
+#[test]
+fn a_notice_of_the_copy_is_printed_once() {
+    for key in ["html_static_path", "html_extra_path"] {
+        let test = format!("5b1-notice-once-{key}");
+        let conf = format!(
+            "html_theme = 'basic'\n{key} = ['.', '.']\n\
+             exclude_patterns = ['_build', '_build/html/**']\n"
+        );
+        let index = ("index.rst", "Title\n=====\n");
+        let src = temp_source(&test, &[("conf.py", &conf), index]);
+        let out = src.join("_build").join("html");
+        let result = sphinx_build(&[src.to_str().unwrap(), out.to_str().unwrap(), "-qW"]);
+        assert!(result.status.success(), "{}", stderr_of(&result));
+        assert_eq!(
+            stderr_of(&result),
+            format!(
+                "NOTICE: {key} entry '.': '_build/html' is the output directory and is not copied\n"
+            )
+        );
+    }
+
+    let test = "5b1-notice-once-template";
+    let import = "{% import \"m\" as m %}{{ m.a() }}";
+    let src = temp_source(
+        test,
+        &[
+            (
+                "conf.py",
+                "html_static_path = ['st', 'st']\ntemplates_path = ['tpl']\n",
+            ),
+            ("index.rst", "Title\n=====\n"),
+            ("tpl/m", "{% macro a() %}1{% endmacro %}"),
+            ("st/a.css_t", import),
+            ("st/b.css_t", import),
+        ],
+    );
+    let (result, written, out) = sphinx_build_warnings(test, &src, &[]);
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(written, "");
+    let stderr = stderr_of(&result);
+    assert_eq!(stderr.matches("NOTICE: ").count(), 1, "{stderr}");
+    for name in ["a.css", "b.css"] {
+        let css = std::fs::read_to_string(out.join("_static").join(name)).unwrap();
+        assert_eq!(css, "1", "{name}");
+    }
+}
+
+/// A directory the files of a setting go to, through a link the user made
+/// in the output, is left out with a NOTICE, and what is beside it is copied.
+/// A divergence: Sphinx copies the directory into itself until a path is too
+/// long. The pattern excludes what is below the directory, not the directory:
+/// if a walk ever enters it, an empty `zz/zz` fails the test and nothing is
+/// copied into itself. An output directory that is a link itself is the
+/// output directory by its resolved path, for both settings.
+#[cfg(unix)]
+#[test]
+fn the_destination_of_a_copy_is_not_copied_into_itself() {
+    use std::os::unix::fs::symlink;
+
+    let project = |test: &str, key: &str| {
+        let conf = format!(
+            "html_theme = 'basic'\n{key} = ['.']\nexclude_patterns = ['_build', 'zz/**']\n"
+        );
+        let src = temp_source(
+            test,
+            &[
+                ("conf.py", &conf),
+                ("index.rst", "Title\n=====\n"),
+                ("a/a.txt", "a\n"),
+                ("zz/z.txt", "z\n"),
+            ],
+        );
+        std::fs::create_dir(src.join("_build")).unwrap();
+        src
+    };
+    let build = |src: &Path| {
+        let out = src.join("_build").join("html");
+        let result = sphinx_build(&[src.to_str().unwrap(), out.to_str().unwrap(), "-qW"]);
+        assert!(result.status.success(), "{}", stderr_of(&result));
+        assert!(!src.join("zz").join("zz").exists(), "{}", src.display());
+        stderr_of(&result)
+    };
+
+    let key = "html_static_path";
+    let output = "'_build/html' is the output directory and is not copied";
+    let src = project("5b1-destination-static", key);
+    std::fs::create_dir(src.join("_build").join("html")).unwrap();
+    symlink("../../zz", src.join("_build").join("html").join("_static")).unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            build(&src),
+            format!(
+                "NOTICE: {key} entry '.': 'zz' is where its files are copied to and is not copied\n\
+                 NOTICE: {key} entry '.': {output}\n"
+            )
+        );
+        assert!(src.join("zz").join("a").join("a.txt").is_file());
+    }
+
+    for (key, target) in [("html_static_path", "_static"), ("html_extra_path", "")] {
+        let src = project(&format!("5b1-destination-link-{key}"), key);
+        symlink("../zz", src.join("_build").join("html")).unwrap();
+        for _ in 0..2 {
+            assert_eq!(
+                build(&src),
+                format!(
+                    "NOTICE: {key} entry '.': 'zz' is the output directory and is not copied\n\
+                     NOTICE: {key} entry '.': {output}\n"
+                )
+            );
+            let copied = src.join("zz").join(target);
+            assert!(copied.join("a").join("a.txt").is_file(), "{key}");
+            assert!(!copied.join("zz").exists(), "{key}");
+        }
+    }
+}
+
+/// The number of paths below `dir`, links not followed.
+#[cfg(unix)]
+fn paths_below(dir: &Path) -> usize {
+    let entries = std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap());
+    entries
+        .map(|entry| match entry.file_type().unwrap().is_dir() {
+            true => 1 + paths_below(&entry.path()),
+            false => 1,
+        })
+        .sum()
+}
+
+/// A project whose setting `key` is `['st']`, with `st` and the output
+/// directory joined by `links`, each a path and its target. `exclude` is a
+/// pattern that bounds a walk that goes where it must not.
+#[cfg(unix)]
+fn linked_output(
+    test: &str,
+    key: &str,
+    exclude: &str,
+    files: &[(&str, &str)],
+    links: &[(&str, &str)],
+) -> PathBuf {
+    let conf = format!(
+        "html_theme = 'basic'\n{key} = ['st']\nexclude_patterns = ['_build', 'st', '{exclude}']\n"
+    );
+    let project = [("conf.py", conf.as_str()), ("index.rst", "Title\n=====\n")];
+    let src = temp_source(test, &[&project, files].concat());
+    for (link, target) in links {
+        let link = src.join(link);
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(target, link).unwrap();
+    }
+    src
+}
+
+/// Builds a [`linked_output`] with `-qW`: what it prints to stderr.
+#[cfg(unix)]
+fn build_linked_output(src: &Path) -> String {
+    let out = src.join("_build").join("html");
+    let result = sphinx_build(&[src.to_str().unwrap(), out.to_str().unwrap(), "-qW"]);
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    stderr_of(&result)
+}
+
+/// A directory whose place in the output is, through a link the user made,
+/// the directory itself is copied onto itself, as Sphinx does: its templates
+/// are rendered and nothing is nested. The path counts are Sphinx 9.1.0's
+/// (`scratch/final/fix-followup/second.after.out`). A link in it to a
+/// directory the walk is inside is still not followed.
+#[cfg(unix)]
+#[test]
+fn a_directory_is_copied_onto_itself() {
+    let files = [("st/css/b.css", "b{}\n"), ("st/css/a.css_t", "{{ 1 + 1 }}")];
+    for (key, link, rendered, paths) in [
+        (
+            "html_static_path",
+            ("_build/html/_static", "../../st"),
+            true,
+            16,
+        ),
+        (
+            "html_extra_path",
+            ("_build/html/css", "../../st/css"),
+            false,
+            3,
+        ),
+    ] {
+        let test = format!("5b1-onto-itself-{key}");
+        let src = linked_output(&test, key, "css/css/**", &files, &[link]);
+        let css = src.join("st").join("css");
+        for _ in 0..2 {
+            assert_eq!(build_linked_output(&src), "", "{key}");
+            assert_eq!(paths_below(&src.join("st")), paths, "{key}");
+            let text = std::fs::read_to_string(css.join("a.css")).ok();
+            assert_eq!(text.as_deref(), rendered.then_some("2"), "{key}");
+        }
+
+        let test = format!("5b1-onto-itself-cycle-{key}");
+        let links = [link, ("st/css/loop", ".")];
+        let src = linked_output(&test, key, "css/loop/**", &files, &links);
+        let out = src.join("_build").join("html");
+        let result = sphinx_build(&[src.to_str().unwrap(), out.to_str().unwrap(), "-q"]);
+        // Only the start, and no exit status: after the copy, the sum of the
+        // output's sizes fails on a link cycle in the output.
+        let stderr = stderr_of(&result);
+        let notice = format!(
+            "NOTICE: {key} entry 'st': 'css/loop' is a link to a directory that is being \
+             copied and is not followed\n"
+        );
+        assert!(stderr.starts_with(&notice), "{stderr}");
+        assert_eq!(paths_below(&src.join("st")), paths + 1, "{key}");
+    }
+}
+
+/// A directory below the entry that files go to, through a link the user
+/// made in the output, is left out with a NOTICE; the files around it are
+/// copied into it once. A divergence: Sphinx copies the directory into itself
+/// until a path is too long. The pattern bounds a walk that enters it to one
+/// empty directory. In the last project neither entry writes into itself
+/// alone, but each into a directory the other reads.
+#[cfg(unix)]
+#[test]
+fn no_place_a_copy_writes_to_is_copied() {
+    let files = [("st/a/z.txt", "z\n"), ("st/a/deep/d.txt", "d\n")];
+    for (key, target, link) in [
+        (
+            "html_static_path",
+            "_static",
+            ("_build/html/_static/a", "../../../st/a/deep"),
+        ),
+        ("html_extra_path", "", ("_build/html/a", "../../st/a/deep")),
+    ] {
+        let test = format!("5b1-written-{key}");
+        let src = linked_output(&test, key, "a/deep/**", &files, &[link]);
+        for _ in 0..2 {
+            assert_eq!(
+                build_linked_output(&src),
+                format!(
+                    "NOTICE: {key} entry 'st': 'a/deep' is where its files are copied to and is \
+                     not copied\n"
+                )
+            );
+            let deep = src.join("st").join("a").join("deep");
+            assert_eq!(sorted_names(&deep), ["d.txt", "z.txt"], "{key}");
+            assert_eq!(paths_below(&src.join("st")), 5, "{key}");
+        }
+
+        let test = format!("5b1-written-entries-{key}");
+        let up = if target.is_empty() {
+            "../.."
+        } else {
+            "../../.."
+        };
+        let place = |name: &str| Path::new("_build/html").join(target).join(name);
+        let (p, q) = (place("p"), place("q"));
+        let src = linked_output(
+            &test,
+            key,
+            "q/in/**",
+            &[("one/p/in/p.txt", "p\n"), ("two/q/in/q.txt", "q\n")],
+            &[
+                (p.to_str().unwrap(), &format!("{up}/two/q/in")),
+                (q.to_str().unwrap(), &format!("{up}/one/p/in")),
+            ],
+        );
+        let conf = std::fs::read_to_string(src.join("conf.py")).unwrap();
+        std::fs::write(
+            src.join("conf.py"),
+            conf.replace("['st']", "['one', 'two']"),
+        )
+        .unwrap();
+        for _ in 0..2 {
+            assert_eq!(
+                build_linked_output(&src),
+                format!(
+                    "NOTICE: {key} entry 'two': 'q/in' is where its files are copied to and is \
+                     not copied\n"
+                )
+            );
+            let paths = ["one", "two"].map(|entry| paths_below(&src.join(entry)));
+            assert_eq!(paths, [3, 5], "{key}");
+        }
+    }
+}
+
+/// A link to a directory the walk is inside, and one into the output
+/// directory, are left out with a NOTICE each; the files beside them are
+/// copied. Sphinx follows them: with two links to their own directory its
+/// walk has no practical end. The patterns exclude what is below the links,
+/// not the links: if one is ever followed, its directory in the output fails
+/// the test, and the walk goes no deeper.
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_directory_being_copied_is_not_followed() {
+    use std::os::unix::fs::symlink;
+
+    for (key, target) in [("html_static_path", "_static"), ("html_extra_path", "")] {
+        let test = format!("5b1-link-cycle-{key}");
+        let conf = format!(
+            "html_theme = 'basic'\n{key} = ['assets']\n\
+             exclude_patterns = ['assets', '_build', 'one/**', 'two/**', 'out/**', 'sub/up/**']\n"
+        );
+        let src = temp_source(
+            &test,
+            &[
+                ("conf.py", &conf),
+                ("index.rst", "Title\n=====\n"),
+                ("assets/a.txt", "a\n"),
+                ("assets/sub/z.txt", "z\n"),
+            ],
+        );
+        let assets = src.join("assets");
+        symlink(".", assets.join("one")).unwrap();
+        symlink(".", assets.join("two")).unwrap();
+        symlink("../_build/html/_sources", assets.join("out")).unwrap();
+        symlink("..", assets.join("sub").join("up")).unwrap();
+
+        let out = src.join("_build").join("html");
+        let result = sphinx_build(&[src.to_str().unwrap(), out.to_str().unwrap(), "-qW"]);
+        assert!(result.status.success(), "{}", stderr_of(&result));
+        let notices = [
+            (
+                "one",
+                "is a link to a directory that is being copied and is not followed",
+            ),
+            ("out", "is the output directory and is not copied"),
+            (
+                "two",
+                "is a link to a directory that is being copied and is not followed",
+            ),
+            (
+                "sub/up",
+                "is a link to a directory that is being copied and is not followed",
+            ),
+        ]
+        .map(|(name, reason)| format!("NOTICE: {key} entry 'assets': '{name}' {reason}\n"));
+        assert_eq!(stderr_of(&result), notices.concat());
+        let copied = out.join(target);
+        assert!(copied.join("a.txt").is_file(), "{key}");
+        for name in ["one", "two", "out"] {
+            assert!(!copied.join(name).exists(), "{key}: {name}");
+        }
+        assert_eq!(sorted_names(&copied.join("sub")), ["z.txt"], "{key}");
+    }
+}
+
+/// The files of `html_static_path` and the logo reach `_static/`, those of
+/// `html_extra_path` the output directory, in every build; under `-c` each
+/// path is relative to the configuration directory
+/// (`S5b/plan5b1/probes/ws_static_probe.out`, `write_step_probe2.out`). A
+/// static template Jinja2 rejects too is Sphinx's record
+/// (`review_coverage_static_do_probe.out`), whose end is this crate's text.
+#[test]
+fn project_static_and_extra_files_reach_the_output() {
+    let index = ("index.rst", "Title\n=====\n");
+    let test = "t12c-copies";
+    let src = temp_source(
+        test,
+        &[
+            (
+                "conf.py",
+                "html_static_path = ['_static']\nhtml_extra_path = ['_extra']\n\
+                 html_logo = 'logo.png'\n",
+            ),
+            index,
+            ("_static/site.css", "first{}\n"),
+            ("_extra/robots.txt", "robots\n"),
+            ("logo.png", "png"),
+        ],
+    );
+    let out = out_dir(test);
+    for css in ["first{}\n", "second{}\n"] {
+        std::fs::write(src.join("_static").join("site.css"), css).unwrap();
+        let (src, out) = (src.to_str().unwrap(), out.to_str().unwrap());
+        let result = sphinx_build(&[src, out, "-b", "html", "-q"]);
+        assert!(result.status.success(), "{}", stderr_of(&result));
+        assert_eq!(stderr_of(&result), "");
+        let out = Path::new(out);
+        let read = |path: PathBuf| std::fs::read_to_string(path).unwrap();
+        assert_eq!(read(out.join("_static").join("site.css")), css);
+        assert_eq!(read(out.join("_static").join("logo.png")), "png");
+        assert_eq!(read(out.join("robots.txt")), "robots\n");
+    }
+
+    let test = "t12c-copies-confdir";
+    let root = temp_source(
+        test,
+        &[
+            (
+                "conf/conf.py",
+                "html_static_path = ['st']\nhtml_extra_path = ['ex']\n\
+                 html_logo = 'img/logo.png'\nhtml_favicon = 'img/fav.ico'\n\
+                 templates_path = ['tpl']\n",
+            ),
+            ("conf/st/c.css", "c\n"),
+            ("conf/st/inc.css_t", "{% include \"frag.txt\" %}"),
+            ("conf/tpl/frag.txt", "from conf\n"),
+            ("conf/ex/robots.txt", "r\n"),
+            ("conf/img/logo.png", "png"),
+            ("conf/img/fav.ico", "ico"),
+            ("src/index.rst", "Title\n=====\n"),
+            ("src/st/wrong.css", "w\n"),
+            ("src/ex/wrong.txt", "w\n"),
+            ("src/tpl/frag.txt", "from src\n"),
+        ],
+    );
+    let conf = root.join("conf");
+    let (result, written, out) =
+        sphinx_build_warnings(test, &root.join("src"), &["-c", conf.to_str().unwrap()]);
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(written, "");
+    let statics = out.join("_static");
+    for path in ["c.css", "logo.png", "fav.ico"].map(|name| statics.join(name)) {
+        assert!(path.is_file(), "{}", path.display());
+    }
+    let inc = std::fs::read_to_string(statics.join("inc.css")).unwrap();
+    assert_eq!(inc, "from conf");
+    assert!(out.join("robots.txt").is_file());
+    for path in [statics.join("wrong.css"), out.join("wrong.txt")] {
+        assert!(!path.exists(), "{}", path.display());
+    }
+
+    let test = "t12c-copies-do";
+    let src = temp_source(
+        test,
+        &[
+            ("conf.py", "html_static_path = ['_static']\n"),
+            index,
+            ("_static/do.css_t", "{% do x %}"),
+        ],
+    );
+    let out = out_dir(test);
+    let (result, written) = warning_stream(&src, &out, &[]);
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert!(!out.join("_static").join("do.css").exists());
+    // The second `/` too on Windows: `posixpath.join(root, filename)`
+    // (`SP/sphinx/util/fileutil.py`).
+    let record = "WARNING: Failed to copy a file in html_static_file: <SRCDIR>/_static/do.css_t: ";
+    assert!(written.starts_with(record), "{written}");
+    assert_eq!(written.lines().count(), 1, "{written}");
+}
+
+/// A static template that Jinja2 renders and this crate's template layer
+/// cannot ends the build with an error of this crate's own (C20; Sphinx
+/// 9.1.0 writes `2.0`, `review_coverage_static_do_probe.out`), worded by
+/// `TemplateError::message` (I-5).
+#[test]
+fn a_static_template_the_layer_cannot_render_exits_two() {
+    let test = "t12c-static-template";
+    let files = [
+        ("conf.py", "html_static_path = ['_static']\n"),
+        ("index.rst", "Title\n=====\n"),
+        ("_static/round.css_t", "{{ 1.5|round }}"),
+    ];
+    let stream = crash_stream(test, &files, &[], &[]);
+    assert_eq!(
+        stream,
+        configuration_error(
+            "sphinx-ultra cannot render template '_static/round.css_t' (line 1): \
+             round or pprint filter: round"
+        )
+    );
+    let out = std::env::temp_dir().join(format!("sphinx-ultra-e2e-{test}"));
+    assert!(!out.join("_static").join("round.css").exists());
+}
+
+/// A configuration error that ends a native build once it has started comes
+/// after the records so far, which reach stderr and the `-w` file, and the
+/// exit status is 1. A template bridge ends the build before a document is
+/// read, so only the configuration has a record then.
+#[test]
+fn a_native_build_that_ends_in_a_configuration_error_keeps_its_records() {
+    let logo = "WARNING: logo file 'missing.png' does not exist\n";
+    for (test, line, records, last, error) in [
+        (
+            "5b1-native-error-template",
+            "html_static_path = ['_static']\n",
+            format!("{logo}{IMAGE_RECORD}"),
+            "image file not readable: missing.png",
+            "Error: sphinx-ultra cannot render template '_static/round.css_t'",
+        ),
+        (
+            "5b1-native-error-bridge",
+            "template_bridge = 'a.B'\n",
+            logo.to_string(),
+            "logo file 'missing.png' does not exist",
+            "Error: template_bridge is set to 'a.B': sphinx-ultra renders pages with its built-in \
+             template loader and cannot load a template bridge\n",
+        ),
+    ] {
+        let conf = format!("html_logo = 'missing.png'\n{line}");
+        let src = temp_source(
+            test,
+            &[
+                ("conf.py", &conf),
+                ("index.rst", IMAGE),
+                ("_static/round.css_t", "{{ 1.5|round }}"),
+            ],
+        );
+        let (result, written) = native_warning_stream(&src, &out_dir(test));
+        let stderr = stderr_of(&result);
+        assert_eq!(result.status.code(), Some(1), "{test}: {stderr}");
+        assert_eq!(written, records, "{test}");
+        assert_eq!(stderr.matches(last).count(), 1, "{test}: {stderr}");
+        let (before, after) = stderr.split_once(error).expect(&stderr);
+        assert!(before.contains(last), "{test}: {stderr}");
+        assert!(!after.contains("WARN"), "{test}: {stderr}");
+    }
+}
+
+/// A configuration error that ends a native build before it starts leaves a
+/// `-w` file with the records so far, empty when there are none, as one that
+/// ends it later does and as sphinx-build mode always does. The error itself
+/// goes to stderr only, and the exit status is 1.
+#[test]
+fn a_native_configuration_error_leaves_a_warning_file() {
+    let logo = "WARNING: logo file 'missing.png' does not exist\n";
+    let mapping = "ERROR: Invalid value `5` in intersphinx_mapping['a']. Expected a two-element \
+                   tuple or list.\n";
+    let sidebars = "Error: Values in 'html_sidebars' must be a list of strings.";
+    for (test, file, text, records, error) in [
+        (
+            "5b1-native-config-file",
+            "sphinx-ultra.yaml",
+            "html_static_path: 5\n",
+            String::new(),
+            "Error: invalid config file ",
+        ),
+        (
+            "5b1-native-config-yaml-value",
+            "sphinx-ultra.yaml",
+            "html_logo: missing.png\nhtml_sidebars:\n  '**': x.html\n",
+            logo.to_string(),
+            sidebars,
+        ),
+        (
+            "5b1-native-config-value",
+            "conf.py",
+            "html_logo = 'missing.png'\nhtml_sidebars = {'**': 'x.html'}\n",
+            logo.to_string(),
+            sidebars,
+        ),
+        (
+            "5b1-native-config-intersphinx",
+            "conf.py",
+            "extensions = ['sphinx.ext.intersphinx']\nhtml_logo = 'missing.png'\n\
+             intersphinx_mapping = {'a': 5}\n",
+            format!("{logo}{mapping}"),
+            "Error: Invalid `intersphinx_mapping` configuration (1 error).",
+        ),
+    ] {
+        let src = temp_source(test, &[(file, text), ("index.rst", "Title\n=====\n")]);
+        if file != "conf.py" {
+            std::fs::remove_file(src.join("conf.py")).unwrap();
+        }
+        let out = out_dir(test);
+        let log = out.with_extension("w");
+        // Of an earlier build.
+        std::fs::write(&log, "stale\n").unwrap();
+        let result = build(&src, &out, &["-w", log.to_str().unwrap()]);
+        let stderr = stderr_of(&result);
+        assert_eq!(result.status.code(), Some(1), "{test}: {stderr}");
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), records, "{test}");
+        assert_eq!(stderr.matches(error).count(), 1, "{test}: {stderr}");
+    }
+}
+
+/// A `-w` path that cannot be opened, here a directory, does not hide the
+/// configuration error that ends a native build before it starts.
+#[test]
+fn a_native_configuration_error_outlives_a_failed_warning_file() {
+    for (test, file, text, error) in [
+        (
+            "5b1-native-w-dir-file",
+            "sphinx-ultra.yaml",
+            "html_static_path: 5\n",
+            "Error: invalid config file ",
+        ),
+        (
+            "5b1-native-w-dir-value",
+            "conf.py",
+            "html_sidebars = {'**': 'x.html'}\n",
+            "Error: Values in 'html_sidebars' must be a list of strings.",
+        ),
+        (
+            "5b1-native-w-dir-intersphinx",
+            "conf.py",
+            "extensions = ['sphinx.ext.intersphinx']\nintersphinx_mapping = {'a': 5}\n",
+            "Error: Invalid `intersphinx_mapping` configuration (1 error).",
+        ),
+    ] {
+        let src = temp_source(test, &[(file, text), ("index.rst", "Title\n=====\n")]);
+        if file != "conf.py" {
+            std::fs::remove_file(src.join("conf.py")).unwrap();
+        }
+        let log = src.join("log");
+        std::fs::create_dir(&log).unwrap();
+        let result = build(&src, &out_dir(test), &["-w", log.to_str().unwrap()]);
+        let stderr = stderr_of(&result);
+        assert_eq!(result.status.code(), Some(1), "{test}: {stderr}");
+        assert_eq!(stderr.matches("Error: ").count(), 1, "{test}: {stderr}");
+        assert!(stderr.contains(error), "{test}: {stderr}");
+        // Its records are still told.
+        let record = "Invalid value `5` in intersphinx_mapping['a']";
+        let told = test.ends_with("intersphinx");
+        assert_eq!(stderr.contains(record), told, "{test}: {stderr}");
+    }
+}
+
+/// A native configuration file that names a theme this crate does not have
+/// prints the NOTICE of a `conf.py`, with nothing about `-D`, which the
+/// subcommand does not take. An empty name ends the build with Sphinx's
+/// theme error and no NOTICE.
+#[test]
+fn a_native_configuration_file_names_a_theme_that_is_not_built_in() {
+    let native = |test: &str, text: &str, notices: usize| {
+        let files = [("sphinx-ultra.yaml", text), ("index.rst", "Title\n=====\n")];
+        let src = temp_source(test, &files);
+        // `conf.py` would be read in the file's place.
+        std::fs::remove_file(src.join("conf.py")).unwrap();
+        let out = out_dir(test);
+        let (result, written) = native_warning_stream(&src, &out);
+        let stderr = stderr_of(&result);
+        assert_eq!(
+            stderr.matches("NOTICE").count(),
+            notices,
+            "{test}: {stderr}"
+        );
+        assert!(!stderr.contains("-D "), "{test}: {stderr}");
+        (result.status.code(), stderr, written, out)
+    };
+    for (test, options, ignored) in [
+        ("5b1-native-theme-notice", "", false),
+        (
+            "t12d-native-yaml-options",
+            "html_theme_options:\n  nosuch: 1\n",
+            true,
+        ),
+    ] {
+        let (code, stderr, written, out) = native(test, &format!("html_theme: furo\n{options}"), 1);
+        assert_eq!(code, Some(0), "{test}: {stderr}");
+        assert!(
+            stderr.contains(&fallback_notice("furo", ignored)),
+            "{test}: {stderr}"
+        );
+        assert_eq!(written, "", "{test}");
+        assert!(out.join("_static").join("alabaster.css").is_file());
+    }
+
+    let (code, stderr, written, _) = native("t12d-native-empty-name", "html_theme: ''\n", 0);
+    assert_eq!(code, Some(2), "{stderr}");
+    let report = "\nTheme error!\n\n    sphinx.errors.ThemeError: no theme named '' found \
+                  (missing theme.toml?)\n";
+    assert_eq!(written, report);
+    assert!(stderr.ends_with(report), "{stderr}");
 }

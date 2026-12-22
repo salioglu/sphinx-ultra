@@ -1,0 +1,5 @@
+.. _contents:
+
+Para.
+
+.. contents::

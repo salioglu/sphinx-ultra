@@ -1,0 +1,15 @@
+<SRCDIR>/a.rst:4: ERROR: Unknown interpreted text role "std:kbd". [docutils]
+<SRCDIR>/a.rst:6: ERROR: Unknown interpreted text role "py:kbd". [docutils]
+<SRCDIR>/a.rst:8: ERROR: Unknown interpreted text role "bogus". [docutils]
+WARNING: unknown role name: foo:bar
+<SRCDIR>/a.rst:10: ERROR: Unknown interpreted text role "foo:bar". [docutils]
+WARNING: unknown role name: foo:ref
+WARNING: unknown role name: foo:kbd
+<SRCDIR>/b.rst:4: ERROR: Unknown interpreted text role "foo:kbd". [docutils]
+WARNING: unknown role name: foo:doc
+WARNING: unknown directive name: foo:envvar
+WARNING: unknown directive name: foo:note
+<SRCDIR>/b.rst:8: ERROR: Unknown directive type "foo:note".
+
+.. foo:note:: n [docutils]
+<SRCDIR>/b.rst:4: WARNING: undefined label: 'lbl' [ref.ref]

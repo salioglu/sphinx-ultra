@@ -1,0 +1,2 @@
+<SRCDIR>/b.rst:5: WARNING: duplicate label zeta, other instance in <SRCDIR>/a.rst
+<SRCDIR>/b.rst:5: WARNING: duplicate label alpha, other instance in <SRCDIR>/a.rst

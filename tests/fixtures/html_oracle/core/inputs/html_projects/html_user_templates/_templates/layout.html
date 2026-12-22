@@ -1,0 +1,17 @@
+{% extends "!layout.html" %}
+{% block extrahead %}
+{{ super() }}
+    <meta name="fixture" content="{{ ctx_string|e }}" />
+{% endblock %}
+{% block footer %}
+    <div class="fixture-context">
+      version={{ version|e }} release={{ release|e }} shorttitle={{ shorttitle|e }}
+      number={{ ctx_number }} flag={{ ctx_flag }} none={{ ctx_none }} list={{ ctx_list }}
+      items={% for item in ctx_list %}{{ item }}{% if not loop.last %}, {% endif %}{% endfor %}
+      dict={% for key, value in ctx_dict.items() %}{{ key }}={{ value }};{% endfor %}
+      page={{ pagename }} guide={{ hasdoc('guide') }} nope={{ hasdoc('nope') }}
+      meta={% if meta %}{{ meta['custom-key'] }}{% else %}-{% endif %}
+    </div>
+{% include "fragment.html" %}
+{{ super() }}
+{% endblock %}

@@ -145,6 +145,14 @@ impl CaseStatus {
     pub fn is_runnable(self) -> bool {
         matches!(self, Self::Built | Self::BuildError)
     }
+
+    /// Whether `html_oracle_aux_gate` builds a case of this status: every
+    /// runnable case, and since 5b-T2a the reference-crash cases, whose exit
+    /// status and warning stream are held to the crash rule and whose output
+    /// tree is never compared. `is_runnable` alone defines R.
+    pub fn runs_in_aux_gate(self) -> bool {
+        self.is_runnable() || self == Self::ReferenceCrash
+    }
 }
 
 #[derive(Debug, Deserialize, Clone)]
@@ -2156,6 +2164,117 @@ pub fn aux_component_of(diagnostic: &Diagnostic) -> Option<AuxComponent> {
     }
 }
 
+/// The parts of a built case's output tree `html_oracle_page_gate` holds to
+/// the oracle: every output path `aux_component_of` does not claim (C9). The
+/// order is the page table's row order within a case.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PageComponent {
+    /// The body element of a document page.
+    Body,
+    /// The rest of a document page.
+    Chrome,
+    /// `genindex.html`, `search.html` and `py-modindex.html`.
+    IndexPages,
+    /// `_static/`.
+    Static,
+    /// `_sources/`.
+    Sources,
+    /// `_images/` and `_downloads/`.
+    Media,
+    /// Every path no other component claims.
+    Other,
+}
+
+impl PageComponent {
+    const ALL: [PageComponent; 7] = [
+        Self::Body,
+        Self::Chrome,
+        Self::IndexPages,
+        Self::Static,
+        Self::Sources,
+        Self::Media,
+        Self::Other,
+    ];
+
+    /// The name the page table spells the component with.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Body => "Body",
+            Self::Chrome => "Chrome",
+            Self::IndexPages => "IndexPages",
+            Self::Static => "Static",
+            Self::Sources => "Sources",
+            Self::Media => "Media",
+            Self::Other => "Other",
+        }
+    }
+
+    /// The component `name` spells, exactly as [`Self::name`] does.
+    pub fn parse(name: &str) -> Option<PageComponent> {
+        Self::ALL
+            .into_iter()
+            .find(|component| component.name() == name)
+    }
+}
+
+/// The pages Sphinx writes besides the document pages: the general index,
+/// the search page and the Python module index.
+pub const INDEX_PAGE_PATHS: [&str; 3] = ["genindex.html", "search.html", "py-modindex.html"];
+
+/// Whether an output path is a document page: a `.html` path outside
+/// `_static/`, `_sources/`, `_images/`, `_downloads/` and `_templates/` that
+/// is no index page ([`INDEX_PAGE_PATHS`]).
+pub fn is_document_page(logical_path: &str) -> bool {
+    logical_path.ends_with(".html")
+        && ![
+            "_static/",
+            "_sources/",
+            "_images/",
+            "_downloads/",
+            "_templates/",
+        ]
+        .iter()
+        .any(|prefix| logical_path.starts_with(prefix))
+        && !INDEX_PAGE_PATHS.contains(&logical_path)
+}
+
+/// The page components a harness diagnostic belongs to: none for one
+/// [`aux_component_of`] claims, so every output path belongs to exactly one
+/// gate. A document page's `html-body` difference is `Body`, its
+/// `html-chrome` difference `Chrome`, and any other (both regions, a
+/// fallback or unstructured split, a missing or unexpected page, a text
+/// difference) both; a path under `_templates/`, M1's copy of the project's
+/// templates, is `Other`.
+///
+/// Three limits no oracle case has: a `.html` file `html_extra_path` writes
+/// at the root and the pages of a split general index count as document
+/// pages, and a document under a `_templates/` directory counts as `Other`.
+pub fn page_component_of(diagnostic: &Diagnostic) -> &'static [PageComponent] {
+    use PageComponent::*;
+    let path = diagnostic.logical_path.as_str();
+    if aux_component_of(diagnostic).is_some() {
+        &[]
+    } else if path.starts_with("_static/") {
+        &[Static]
+    } else if path.starts_with("_sources/") {
+        &[Sources]
+    } else if path.starts_with("_images/") || path.starts_with("_downloads/") {
+        &[Media]
+    } else if INDEX_PAGE_PATHS.contains(&path) {
+        &[IndexPages]
+    } else if path.starts_with("_templates/") {
+        &[Other]
+    } else if is_document_page(path) {
+        match diagnostic.category.as_str() {
+            "html-body" => &[Body],
+            "html-chrome" => &[Chrome],
+            _ => &[Body, Chrome],
+        }
+    } else {
+        &[Other]
+    }
+}
+
 fn file_kind(diagnostic: &Diagnostic) -> Option<&'static str> {
     let path = diagnostic.logical_path.as_str();
     if diagnostic.category.starts_with("warning") || path == "warnings" {
@@ -2172,8 +2291,15 @@ fn file_kind(diagnostic: &Diagnostic) -> Option<&'static str> {
         Some("static")
     } else if path.starts_with("_sources/") {
         Some("sources")
+    } else if path.starts_with("_images/") {
+        Some("images")
+    } else if path.starts_with("_downloads/") {
+        Some("downloads")
     } else if path.ends_with(".html") {
         Some("html")
+    } else if !path.is_empty() {
+        // The root files of `html_extra_path`, and any other output file.
+        Some("other")
     } else {
         None
     }
@@ -2189,6 +2315,9 @@ fn failing_cases_by_file_kind(results: &[CaseResult]) -> BTreeMap<String, usize>
         "sources",
         "warnings",
         "needs.json",
+        "images",
+        "downloads",
+        "other",
     ];
     let mut counts = kinds
         .into_iter()
@@ -2627,6 +2756,14 @@ fn split_html_regions(value: &str) -> Option<HtmlRegions> {
     split_element_region(value, body_start, "div", false)
 }
 
+/// Splits a reference page as [`diagnose_html`] splits the expected side:
+/// `(body element, rest of the page)`, line breaks folded to `\n`; `None`
+/// for a page without Sphinx's body element (no fallback split).
+pub fn reference_html_regions(page: &str) -> Option<(String, String)> {
+    let page = String::from_utf8_lossy(&normalize_crlf(page.as_bytes())).into_owned();
+    split_html_regions(&page).map(|regions| (regions.body, regions.chrome))
+}
+
 fn split_actual_html_regions(value: &str) -> Option<HtmlRegions> {
     if let Some(regions) = split_html_regions(value) {
         return Some(regions);
@@ -2961,17 +3098,15 @@ pub fn mismatch_diagnostics_with_source_root(
         }
     } else if logical_path == "objects.inv" {
         match (parse_inventory(expected), parse_inventory(actual)) {
-            (Ok((expected_header, expected)), Ok((actual_header, actual)))
+            (Ok((expected_header, expected_records)), Ok((actual_header, actual_records)))
                 if expected_header == actual_header =>
             {
-                let diagnostics = diagnose_inventory(&expected, &actual);
+                let diagnostics = diagnose_inventory(&expected_records, &actual_records);
                 if diagnostics.is_empty() {
-                    compare_file(
-                        logical_path,
-                        expected_header.as_slice(),
-                        actual_header.as_slice(),
-                        source_root,
-                    )
+                    // A difference `diagnose_inventory` cannot show (two
+                    // records it keys alike, the last kept): the whole
+                    // inventories' `objects-inventory-value`.
+                    compare_file(logical_path, expected, actual, source_root)
                 } else {
                     diagnostics
                 }
@@ -3010,6 +3145,74 @@ pub fn warning_diagnostics_with_roots(
     } else {
         lines
     }
+}
+
+/// The line `SphinxCrash::report` ends a crash report with
+/// (`src/diagnostics.rs`; `crate::rst::SphinxCrash` re-exports it), after
+/// the input's location and `: ` when the crash has one.
+pub const CRASH_SENTENCE: &str =
+    "Sphinx 9.1.0 crashes on this input; sphinx-ultra stops the build as it does.\n";
+
+/// The stream rule of a reference-crash case [GS §2.3]: Ultra's normalized
+/// stream is the reference's, a line feed, an optional `<location>: ` (one or
+/// more characters, none a line feed) and [`CRASH_SENTENCE`].
+pub fn reference_crash_stream_matches(reference: &str, actual: &str) -> bool {
+    let Some(rest) = actual
+        .strip_prefix(reference)
+        .and_then(|rest| rest.strip_prefix('\n'))
+    else {
+        return false;
+    };
+    let Some(location) = rest.strip_suffix(CRASH_SENTENCE) else {
+        return false;
+    };
+    location.is_empty()
+        || location
+            .strip_suffix(": ")
+            .is_some_and(|location| !location.is_empty() && !location.contains('\n'))
+}
+
+/// The aux diagnostics of a reference-crash case (O4): its exit status must be
+/// the ledger's `exit_code` and its normalized `-w` stream must pass
+/// [`reference_crash_stream_matches`]. The output tree is never compared.
+/// `reference` is the ledger's `warnings`, already normalized by the
+/// generator.
+pub fn reference_crash_diagnostics(
+    reference: &str,
+    expected_exit_code: Option<i32>,
+    actual_exit_code: Option<i32>,
+    actual_warnings: &[u8],
+    actual_roots: Option<WarningRoots<'_>>,
+) -> Vec<Diagnostic> {
+    let exit = |code: Option<i32>| {
+        code.map(|code| format!("exit {code}"))
+            .unwrap_or_else(|| "exit none".to_string())
+    };
+    let mut diagnostics = Vec::new();
+    if expected_exit_code != actual_exit_code {
+        diagnostics.push(Diagnostic {
+            category: "status".to_string(),
+            logical_path: String::new(),
+            first_expected_line: None,
+            expected: exit(expected_exit_code),
+            actual: exit(actual_exit_code),
+            detail: "exit status differs from the reference crash's".to_string(),
+        });
+    }
+    let actual = normalize_warning_bytes_with_roots(actual_warnings, actual_roots);
+    if !reference_crash_stream_matches(reference, &actual) {
+        let expected = format!("{reference}\n{CRASH_SENTENCE}");
+        diagnostics.push(Diagnostic {
+            category: "warning-crash-stream".to_string(),
+            logical_path: "warnings".to_string(),
+            first_expected_line: first_difference_line(&expected, &actual),
+            expected,
+            actual,
+            detail: "the stream is not the reference stream followed by the crash sentence"
+                .to_string(),
+        });
+    }
+    diagnostics
 }
 
 pub fn needs_builder_diagnostic(

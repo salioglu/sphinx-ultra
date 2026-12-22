@@ -1,0 +1,10 @@
+project = 'Chrome Config'
+copyright = '2019-2021, The Chrome Authors'
+version = '1.2'
+release = '1.2.3'
+html_title = 'Chrome <Config> & Docs'
+html_baseurl = 'https://docs.example.org/chrome/'
+html_permalinks_icon = '<span>#</span>'
+html_secnumber_suffix = ' - '
+html_show_sourcelink = False
+html_domain_indices = ['py-modindex']

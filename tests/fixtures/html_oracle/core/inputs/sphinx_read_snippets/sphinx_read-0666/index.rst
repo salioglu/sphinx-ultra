@@ -1,0 +1,5 @@
+.. tabularcolumns::
+
+.. tabularcolumns:: |l|
+
+   content

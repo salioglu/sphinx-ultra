@@ -1,0 +1,3 @@
+.. |x| replace::
+
+   .. contents::

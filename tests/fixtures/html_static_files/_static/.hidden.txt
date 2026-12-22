@@ -1,0 +1,1 @@
+Dot files of the static path are not copied.

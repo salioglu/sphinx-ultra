@@ -30,10 +30,12 @@ ignore = [
     { id = "RUSTSEC-2025-0141", reason = "bincode: cache persistence only, no untrusted input; format change scheduled with the next cache-version bump" },
     # chrono is unmaintained (all versions; no safe upgrade exists). It
     # supplies the DateTime<Utc> timestamps in the build cache, the document
-    # records and src/utils.rs, and parses no untrusted input. Replacing it
+    # records and src/utils.rs, and the local wall clock Sphinx's own rules
+    # ask for (src/pydate.rs: the copyright year, html_last_updated_fmt), and
+    # parses no untrusted input. Replacing it
     # means adding jiff or time, a new dependency that the current wave's
     # no-new-dependencies rule defers; migrate in a separate change.
-    { id = "RUSTSEC-2026-0543", reason = "chrono: cache and document timestamps only, no untrusted input; migration to jiff/time needs a new dependency, scheduled as a separate change" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono: cache and document timestamps, and the local wall clock Sphinx's own rules ask for (the copyright year, html_last_updated_fmt); no untrusted input; migration to jiff/time needs a new dependency, scheduled as a separate change" },
 ]
 
 [licenses]
@@ -63,6 +65,13 @@ confidence-threshold = 0.8
 crate = "ring"
 expression = "MIT AND ISC AND OpenSSL"
 license-files = [{ path = "LICENSE", hash = 0xbd0eed23 }]
+
+[[licenses.exceptions]]
+# sphinx-ultra itself ports code and data of CPython 3.12.2 (PSF-2.0); see
+# THIRD_PARTY_NOTICES.md. The exception covers this crate only: PSF-2.0 is not
+# allowed for dependencies.
+crate = "sphinx-ultra"
+allow = ["PSF-2.0"]
 
 [bans]
 multiple-versions = "warn"

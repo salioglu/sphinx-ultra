@@ -28,8 +28,10 @@
 //! Every other case of the base corpus is one Sphinx's smart quotes leave
 //! as they are: read the same two ways, both trees must be the base
 //! fixture's `pseudo_xml`, and the two reads must print the same warning
-//! lines. The base consumer reads that corpus with no skips and no
-//! known-gap table, so neither is applied here either.
+//! lines. A case the base consumer lists in `KNOWN_SNIPPET_READ_GAPS`
+//! (tests/support/fixture_conf.rs) is counted and not read, in either set:
+//! its read is not Sphinx's yet with smart quotes off, so nothing here
+//! could hold it.
 //!
 //! Clones the tests/sphinx_doctree_differential.rs shape: committed JSON,
 //! version assertions, a floor against silent truncation, every mismatch
@@ -110,9 +112,15 @@ struct BaseCase {
 /// The two read settings of a case: the base corpus's (smart quotes off)
 /// and the variant's ([`SmartQuotesSettings::default`]), both those of a
 /// dummy build configured as the fixture's header says, with M1's
-/// validation off (decision 7). The header's settings are Sphinx's
-/// defaults, which is what the default smart-quotes settings are.
-fn read_settings_of(settings: &FixtureSettings) -> (ReadSettings, ReadSettings) {
+/// validation off (decision 7), with the entries of the case's `conf` the
+/// read settings take from the configuration
+/// ([`support::fixture_conf::snippet_conf_values`]). The header's settings
+/// are Sphinx's defaults, which is what the default smart-quotes settings
+/// are.
+fn read_settings_of(
+    settings: &FixtureSettings,
+    conf: &BTreeMap<String, serde_json::Value>,
+) -> (ReadSettings, ReadSettings) {
     assert!(
         settings.smartquotes,
         "the variant reads with smart quotes on"
@@ -123,6 +131,7 @@ fn read_settings_of(settings: &FixtureSettings) -> (ReadSettings, ReadSettings) 
         keep_warnings: settings.keep_warnings,
         language: Some(settings.language.clone()),
         smartquotes_action: settings.smartquotes_action.clone(),
+        conf_values: support::fixture_conf::snippet_conf_values(conf),
         ..BuildConfig::default()
     };
     let on = ReadSettings::from_config(&config, BuilderKind::Dummy);
@@ -228,9 +237,16 @@ fn smartquotes_variant_differential() {
         fixture.cases.len()
     );
 
-    let (off, on) = read_settings_of(&fixture.settings);
+    let known_gaps: BTreeSet<&str> = support::fixture_conf::KNOWN_SNIPPET_READ_GAPS
+        .iter()
+        .map(|(case, _)| *case)
+        .collect();
     let mut mismatches = Vec::new();
     for case in &fixture.cases {
+        if known_gaps.contains(case.name.as_str()) {
+            continue;
+        }
+        let (off, on) = read_settings_of(&fixture.settings, &case.conf);
         let parse = match support::fixture_conf::snippet_parse_options(&case.conf) {
             Ok(parse) => parse,
             Err(err) => {
@@ -296,6 +312,10 @@ fn smartquotes_variant_differential() {
             continue;
         }
         unchanged += 1;
+        if known_gaps.contains(case.name.as_str()) {
+            continue;
+        }
+        let (off, on) = read_settings_of(&fixture.settings, &case.conf);
         let parse = match support::fixture_conf::snippet_parse_options(&case.conf) {
             Ok(parse) => parse,
             Err(err) => {

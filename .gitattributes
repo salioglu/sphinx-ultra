@@ -20,6 +20,12 @@
 # cannot be mistaken for text.
 *.inv -text
 
+# The HTML oracle's writer-coverage project inputs (wave 5b T1a) are copied
+# into a reference build byte for byte: their static files, templates and
+# extra files must reach Sphinx and sphinx-ultra unchanged on every platform.
+tests/fixtures/html_*/** -text
+tests/fixtures/smartquotes_default/** -text
+
 # HTML oracle fixtures are byte-exact hashed references, never text. They are
 # captured Sphinx output, not source: `linguist-generated` collapses them in
 # pull-request diffs and keeps them out of the language statistics. (Code
@@ -27,3 +33,17 @@
 # third-party template scripts embedded in them, such as sphinx-needs'
 # permalink.html, are dismissed as test fixtures.)
 tests/fixtures/html_oracle/** -text linguist-generated=true
+
+# vendor/ holds files of other projects (Sphinx's basic theme and stemmers,
+# alabaster, generated Pygments stylesheets, licence texts), verbatim and
+# hash-checked against vendor/PROVENANCE.json by tools/vendor_theme_files.py
+# and src/vendored.rs. Three PNGs hold CR bytes: no end-of-line conversion
+# may touch them, so the hashes are of the checkout's bytes on every
+# platform. `linguist-vendored` keeps them out of the language statistics.
+vendor/** -text linguist-vendored
+
+# The goldens of the five vendored templates that preprocessing rewrites and
+# its unit rows (wave 5b T7) are compared byte for byte by
+# src/html/jinja/preprocess.rs, against templates whose own bytes no checkout
+# converts: a CRLF here would be a difference no template has.
+tests/fixtures/jinja_preprocess/** -text

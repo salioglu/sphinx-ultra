@@ -1,0 +1,18 @@
+<SRCDIR>/index.rst:4: ERROR: Error in "contents" directive:
+invalid option value: (option: "depth"; value: '-1')
+negative value; must be positive or zero.
+
+.. contents::
+   :depth: -1 [docutils]
+<SRCDIR>/index.rst:7: ERROR: Error in "contents" directive:
+invalid option value: (option: "backlinks"; value: 'bogus')
+"bogus" unknown; choose from "top", "entry", or "none".
+
+.. contents::
+   :backlinks: bogus [docutils]
+<SRCDIR>/index.rst:10: ERROR: Error in "contents" directive:
+invalid option value: (option: "depth"; value: 'two')
+invalid literal for int() with base 10: 'two'.
+
+.. contents::
+   :depth: two [docutils]

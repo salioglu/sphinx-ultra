@@ -60,23 +60,6 @@ const PRESEEDED_LABELS: &[(&str, &str, &str)] = &[
     ("search", "search", "Search Page"),
 ];
 
-/// The preseeded labels as the `std:label` inventory records a builder
-/// with no environment behind it (the direct `HTMLBuilder`) writes for
-/// them — the same four `StdDomainData::default` seeds.
-pub(crate) fn preseeded_label_objects() -> Vec<crate::inventory::InvObject> {
-    PRESEEDED_LABELS
-        .iter()
-        .map(|(name, docname, title)| crate::inventory::InvObject {
-            name: (*name).to_string(),
-            objtype: "label".to_string(),
-            priority: -1,
-            docname: (*docname).to_string(),
-            anchor: String::new(),
-            dispname: (*title).to_string(),
-        })
-        .collect()
-}
-
 impl Default for StdDomainData {
     fn default() -> Self {
         let mut labels = BTreeMap::new();
@@ -164,6 +147,10 @@ pub struct DocumentSource<'a> {
     /// the transforms' arena ([`crate::transforms`]). A label whose node
     /// it does not hold is located at the node's span.
     pub label_locations: &'a HashMap<String, Location>,
+    /// The subtrees the parse dropped whose nodes docutils' `document.ids`
+    /// still holds (`DocumentState::dropped`): the label pass finds an
+    /// explicit target's node there when the tree has none.
+    pub dropped: &'a [Node],
 }
 
 /// The path a warning about a node of source-table entry `source` names
@@ -259,7 +246,7 @@ fn collect_labels(
     doc2path: &dyn Fn(&str) -> PathBuf,
     warnings: &mut Vec<(BuildWarning, Option<Location>)>,
 ) {
-    let ids = DocumentIds::of(doc.doctree);
+    let ids = DocumentIds::of(doc.doctree).with_dropped(doc.dropped);
     for (name, entry) in doc.names.iter() {
         // `if not explicit: continue` / `if labelid is None: continue`.
         if !entry.explicit {
@@ -268,10 +255,11 @@ fn collect_labels(
         let Some(labelid) = entry.id.as_deref() else {
             continue;
         };
-        // Sphinx indexes `document.ids[labelid]` unconditionally; a name
-        // whose id names no node in the tree can only mean our parse layer
-        // registered an id it never stamped onto a node, so skip rather
-        // than crash.
+        // Sphinx indexes `document.ids[labelid]` unconditionally, which
+        // holds a node the parse dropped too. A name whose id names no node
+        // in the tree or in a dropped subtree names one only the detached
+        // forest held (stage R took it over and kept the root's tree): not
+        // modelled, skipped rather than crashed on.
         let Some(mut node) = ids.node(labelid) else {
             continue;
         };
@@ -534,6 +522,24 @@ impl<'a> DocumentIds<'a> {
         Self { map }
     }
 
+    /// The same map, with the ids of `dropped`'s nodes the tree does not
+    /// hold: the subtrees the parse dropped, whose nodes docutils'
+    /// `document.ids` keeps ([`DocumentSource::dropped`]).
+    pub(crate) fn with_dropped(mut self, dropped: &'a [Node]) -> Self {
+        fn walk<'a>(node: &'a Node, map: &mut HashMap<&'a str, &'a Node>) {
+            for id in &node.attrs.ids {
+                map.entry(id.as_str()).or_insert(node);
+            }
+            for child in &node.children {
+                walk(child, map);
+            }
+        }
+        for root in dropped {
+            walk(root, &mut self.map);
+        }
+        self
+    }
+
     /// The node an id names.
     pub(crate) fn node(&self, id: &str) -> Option<&'a Node> {
         self.map.get(id).copied()
@@ -636,6 +642,7 @@ pub(crate) mod tests {
                     path: &path,
                     source_dir: Path::new(""),
                     label_locations: &HashMap::new(),
+                    dropped: &parsed.state.dropped,
                 },
                 &doc2path,
             );
@@ -1101,6 +1108,44 @@ pub(crate) mod tests {
             env.std.anonlabels.get("alias"),
             Some(&("index".to_string(), "real section".to_string()))
         );
+    }
+
+    /// `process_doc` reads `document.ids[labelid]`, which keeps a node the
+    /// parse dropped: an `acks` whose content is not one bullet list drops
+    /// it, and its explicit targets still label. Case
+    /// `sx_directives.acks_target_kept` (oracle `sphinx_read-0674`) gives
+    /// the anonymous label `t`; a dropped named rubric is a titled label,
+    /// and a dropped external target is skipped as one in the tree is.
+    /// Measured by
+    /// `.superpowers/sdd/2026-12-14-m2-wave5b-html-writer/scratch/t1c/dropped_labels.py`
+    /// (output `dropped_labels.out` beside it; Sphinx 9.1.0, dummy builder);
+    /// the row's inventory line, `t std:label -1 index.html#$ -`, by
+    /// `scratch/t1c/p0674/probe.py` (`probe.out`).
+    #[test]
+    fn a_target_a_rejected_acks_drops_reads_as_sphinx_reads_it() {
+        let (env, warnings) = read(&[("index", ".. acks::\n\n   .. _t:\n\n   * a\n\nSee t_.\n")]);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(env.std.labels.get("t"), None);
+        assert_eq!(
+            env.std.anonlabels.get("t"),
+            Some(&("index".to_string(), "t".to_string()))
+        );
+
+        let (env, warnings) = read(&[(
+            "index",
+            ".. acks::\n\n   .. rubric:: R\n      :name: r\n\n   \
+             .. _ext: https://example.invalid\n\n   * a\n",
+        )]);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            env.std.labels.get("r"),
+            Some(&("index".to_string(), "r".to_string(), "R".to_string()))
+        );
+        assert_eq!(
+            env.std.anonlabels.get("r"),
+            Some(&("index".to_string(), "r".to_string()))
+        );
+        assert!(!env.std.anonlabels.contains_key("ext"));
     }
 
     #[test]

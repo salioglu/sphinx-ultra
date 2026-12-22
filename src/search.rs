@@ -1,12 +1,11 @@
 use anyhow::Result;
 use regex::Regex;
-use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::LazyLock;
 
 use crate::doctree::{kinds, AttrValue, Doctree, Node};
-use crate::env::objects::{object_type_name, std_search_priority};
+use crate::env::objects::object_type_name;
 use crate::env::BuildEnvironment;
 
 /// The environment-version map emitted by Sphinx 9.1.0's built-in domains.
@@ -27,288 +26,6 @@ pub fn sphinx_91_envversion() -> BTreeMap<String, u32> {
         ("sphinx.domains.rst".to_string(), 2),
         ("sphinx.domains.std".to_string(), 2),
     ])
-}
-
-/// Search index that mirrors Sphinx's search functionality
-#[derive(Debug, Clone, Default)]
-pub struct SearchIndex {
-    pub docnames: Vec<String>,
-    pub filenames: Vec<String>,
-    pub titles: Vec<String>,
-    pub terms: HashMap<String, Vec<DocumentMatch>>,
-    pub objects: HashMap<String, ObjectReference>,
-    pub objnames: HashMap<String, String>,
-    pub objtypes: HashMap<String, String>,
-    pub language: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DocumentMatch {
-    pub docname_idx: usize,
-    pub title_score: f32,
-    pub content_score: f32,
-    pub positions: Vec<usize>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ObjectReference {
-    pub docname_idx: usize,
-    pub anchor: Option<String>,
-    pub name: String,
-    pub description: Option<String>,
-    pub obj_type: String,
-}
-
-impl SearchIndex {
-    pub fn new(language: String) -> Self {
-        Self {
-            language,
-            ..Default::default()
-        }
-    }
-
-    /// Add a document to the search index
-    pub fn add_document(
-        &mut self,
-        docname: String,
-        filename: String,
-        title: String,
-        content: &str,
-    ) -> Result<()> {
-        let docname_idx = self.docnames.len();
-        self.docnames.push(docname);
-        self.filenames.push(filename);
-        self.titles.push(title);
-
-        // Extract and index terms from content
-        self.index_content(docname_idx, content)?;
-
-        Ok(())
-    }
-
-    /// Add an object to the search index
-    pub fn add_object(
-        &mut self,
-        name: String,
-        docname: &str,
-        anchor: Option<String>,
-        obj_type: &str,
-        description: Option<String>,
-    ) -> Result<()> {
-        let docname_idx = self
-            .docnames
-            .iter()
-            .position(|d| d == docname)
-            .unwrap_or_else(|| {
-                self.docnames.push(docname.to_string());
-                self.docnames.len() - 1
-            });
-
-        let object_ref = ObjectReference {
-            docname_idx,
-            anchor,
-            name: name.clone(),
-            description,
-            obj_type: obj_type.to_string(),
-        };
-
-        self.objects.insert(name, object_ref);
-        self.objtypes
-            .insert(obj_type.to_string(), obj_type.to_string());
-
-        Ok(())
-    }
-
-    /// Index content for full-text search
-    fn index_content(&mut self, docname_idx: usize, content: &str) -> Result<()> {
-        let words = self.extract_words(content);
-
-        for (normalized_word, positions) in words {
-            let doc_match = DocumentMatch {
-                docname_idx,
-                title_score: 0.0,
-                content_score: positions.len() as f32,
-                positions,
-            };
-
-            self.terms
-                .entry(normalized_word)
-                .or_default()
-                .push(doc_match);
-        }
-
-        Ok(())
-    }
-
-    /// Extract Sphinx search words and their normalized terms from content.
-    fn extract_words(&self, content: &str) -> HashMap<String, Vec<usize>> {
-        let mut words = HashMap::new();
-
-        for (position, word) in search_words(content).into_iter().enumerate() {
-            if let Some(term) = self.term_for_word(&word) {
-                words.entry(term).or_insert_with(Vec::new).push(position);
-            }
-        }
-
-        words
-    }
-
-    /// `IndexBuilder.feed`'s term for one word under this index's language.
-    fn term_for_word(&self, word: &str) -> Option<String> {
-        match self.language.as_str() {
-            "en" => search_term(word),
-            // Every other language Ultra builds is Sphinx's base
-            // `SearchLanguage`: no stemming and no stopwords, lowercased by
-            // `feed`, digit-only words dropped by `word_filter`.
-            _ => index_term(word, word.to_lowercase(), |term| !is_digit_word(term)),
-        }
-    }
-
-    /// Search for documents matching a query
-    pub fn search(&self, query: &str) -> Vec<SearchResult> {
-        let query_terms: Vec<String> = search_words(query)
-            .into_iter()
-            .filter_map(|word| self.term_for_word(&word))
-            .collect();
-
-        if query_terms.is_empty() {
-            return Vec::new();
-        }
-
-        let mut doc_scores: HashMap<usize, f32> = HashMap::new();
-
-        // Calculate scores for each document
-        for term in &query_terms {
-            if let Some(matches) = self.terms.get(term) {
-                for doc_match in matches {
-                    let score = doc_match.title_score * 5.0 + doc_match.content_score;
-                    *doc_scores.entry(doc_match.docname_idx).or_insert(0.0) += score;
-                }
-            }
-        }
-
-        // Convert to search results and sort by score
-        let mut results: Vec<SearchResult> = doc_scores
-            .into_iter()
-            .map(|(docname_idx, score)| SearchResult {
-                docname: self.docnames[docname_idx].clone(),
-                filename: self.filenames.get(docname_idx).cloned().unwrap_or_default(),
-                title: self.titles.get(docname_idx).cloned().unwrap_or_default(),
-                score,
-                excerpt: self.generate_excerpt(docname_idx, &query_terms),
-            })
-            .collect();
-
-        results.sort_by(|a, b| {
-            b.score
-                .partial_cmp(&a.score)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-        results.truncate(50); // Limit results
-
-        results
-    }
-
-    /// Generate an excerpt for search results
-    fn generate_excerpt(&self, _docname_idx: usize, _query_terms: &[String]) -> String {
-        // TODO: Implement excerpt generation
-        String::new()
-    }
-
-    /// Prune the search index by removing documents not in the given set
-    pub fn prune(&mut self, valid_docs: &std::collections::HashSet<String>) {
-        let mut new_docnames = Vec::new();
-        let mut new_filenames = Vec::new();
-        let mut new_titles = Vec::new();
-        let mut doc_mapping = HashMap::new();
-
-        // Build new document lists and mapping
-        for (old_idx, docname) in self.docnames.iter().enumerate() {
-            if valid_docs.contains(docname) {
-                let new_idx = new_docnames.len();
-                doc_mapping.insert(old_idx, new_idx);
-                new_docnames.push(docname.clone());
-                new_filenames.push(self.filenames.get(old_idx).cloned().unwrap_or_default());
-                new_titles.push(self.titles.get(old_idx).cloned().unwrap_or_default());
-            }
-        }
-
-        // Update document lists
-        self.docnames = new_docnames;
-        self.filenames = new_filenames;
-        self.titles = new_titles;
-
-        // Update terms with new document indices
-        for matches in self.terms.values_mut() {
-            matches.retain_mut(|doc_match| {
-                if let Some(&new_idx) = doc_mapping.get(&doc_match.docname_idx) {
-                    doc_match.docname_idx = new_idx;
-                    true
-                } else {
-                    false
-                }
-            });
-        }
-
-        // Remove empty terms
-        self.terms.retain(|_, matches| !matches.is_empty());
-
-        // Update objects with new document indices
-        self.objects.retain(|_, obj_ref| {
-            if let Some(&new_idx) = doc_mapping.get(&obj_ref.docname_idx) {
-                obj_ref.docname_idx = new_idx;
-                true
-            } else {
-                false
-            }
-        });
-    }
-
-    /// Export search index to JSON format compatible with Sphinx
-    pub fn to_json(&self) -> Result<String> {
-        Ok(serde_json::to_string(&self.to_sphinx_value())?)
-    }
-
-    /// Freeze the in-memory index using Sphinx's 9.1 searchindex schema.
-    pub fn to_sphinx_value(&self) -> Value {
-        let mut terms = BTreeMap::<String, BTreeSet<usize>>::new();
-        for (term, matches) in &self.terms {
-            for item in matches {
-                terms
-                    .entry(term.clone())
-                    .or_default()
-                    .insert(item.docname_idx);
-            }
-        }
-
-        let mut titleterms = BTreeMap::<String, BTreeSet<usize>>::new();
-        for (index, title) in self.titles.iter().enumerate() {
-            for word in search_words(title) {
-                if let Some(term) = self.term_for_word(&word) {
-                    titleterms.entry(term).or_default().insert(index);
-                }
-            }
-        }
-
-        let (objects, objtypes, objnames) = direct_search_objects(self);
-        freeze_search_value(FrozenSearchData {
-            docnames: self.docnames.clone(),
-            filenames: self.filenames.clone(),
-            titles: self.titles.clone(),
-            terms,
-            titleterms,
-            alltitles: self
-                .titles
-                .iter()
-                .enumerate()
-                .map(|(index, title)| (title.clone(), vec![(index, None)]))
-                .collect(),
-            objects,
-            objtypes,
-            objnames,
-            indexentries: BTreeMap::new(),
-        })
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -805,6 +522,7 @@ fn search_words(text: &str) -> Vec<String> {
 /// The term Sphinx's English search indexes for `word`, or `None` when the
 /// word is dropped: [`index_term`] over the Snowball stem and
 /// `SearchEnglish.word_filter`.
+#[cfg(test)]
 fn search_term(word: &str) -> Option<String> {
     index_term(word, stem_english(word), english_word_filter)
 }
@@ -830,7 +548,7 @@ fn english_word_filter(word: &str) -> bool {
 }
 
 /// Python `str.isdigit()`: non-empty and every character a digit.
-fn is_digit_word(word: &str) -> bool {
+pub(crate) fn is_digit_word(word: &str) -> bool {
     !word.is_empty() && word.chars().all(is_sphinx_digit)
 }
 
@@ -935,7 +653,7 @@ fn is_english_stopword(word: &str) -> bool {
 
 /// Sphinx's `ENGLISH_STOPWORDS` (`search/en.py`), kept in byte order so
 /// [`is_english_stopword`] can bisect it.
-const ENGLISH_STOPWORDS: &[&str] = &[
+pub(crate) const ENGLISH_STOPWORDS: &[&str] = &[
     "a",
     "about",
     "above",
@@ -1568,8 +1286,8 @@ fn search_objects(env: &BuildEnvironment, fn2index: &BTreeMap<String, usize>) ->
             if object.priority < 0 {
                 continue;
             }
-            let fullname = py_html_escape(&object.name);
-            let dispname = py_html_escape(&object.dispname);
+            let fullname = crate::html::pytext::html_escape_quote(&object.name);
+            let dispname = crate::html::pytext::html_escape_quote(&object.dispname);
             let (prefix, name) = rpartition_dot(&dispname);
             let type_index = types.index_of(domain, &object.objtype);
             objects.entry(prefix).or_default().push([
@@ -1582,57 +1300,6 @@ fn search_objects(env: &BuildEnvironment, fn2index: &BTreeMap<String, usize>) ->
         }
     }
     (objects, types.objtypes, types.objnames)
-}
-
-/// The same table for the direct [`HTMLBuilder`](crate::HTMLBuilder)
-/// path, whose objects come from [`SearchIndex::add_object`] rather than a
-/// domain registry.
-fn direct_search_objects(index: &SearchIndex) -> SearchObjects {
-    let mut references: Vec<&ObjectReference> = index.objects.values().collect();
-    references.sort_by(|left, right| {
-        left.obj_type
-            .cmp(&right.obj_type)
-            .then_with(|| left.name.cmp(&right.name))
-    });
-
-    let mut types = ObjectTypes::default();
-    let mut objects = BTreeMap::<String, Vec<[Value; 5]>>::new();
-    for object in references {
-        let (domain, objtype) = split_object_type(&object.obj_type);
-        let priority = direct_object_priority(domain, objtype);
-        if priority < 0 {
-            continue;
-        }
-        let fullname = py_html_escape(&object.name);
-        let dispname = py_html_escape(object.description.as_deref().unwrap_or(&object.name));
-        let (prefix, name) = rpartition_dot(&dispname);
-        let type_index = types.index_of(domain, objtype);
-        let anchor = object.anchor.as_deref().unwrap_or_default();
-        objects.entry(prefix).or_default().push([
-            Value::from(object.docname_idx),
-            Value::from(type_index),
-            Value::from(priority),
-            Value::String(short_anchor(anchor, &fullname, objtype)),
-            Value::String(name),
-        ]);
-    }
-    (objects, types.objtypes, types.objnames)
-}
-
-/// A direct-path `obj_type` is `domain:type`, or a bare std type.
-pub(crate) fn split_object_type(obj_type: &str) -> (&str, &str) {
-    obj_type.split_once(':').unwrap_or(("std", obj_type))
-}
-
-/// The search priority of a direct-path object, which has no domain
-/// registry behind it: Sphinx's std table, and the Python domain's `0` for
-/// a module and `1` for anything else (aliases are a registry concept).
-pub(crate) fn direct_object_priority(domain: &str, objtype: &str) -> i32 {
-    match domain {
-        "std" => std_search_priority(objtype),
-        "py" if objtype == "module" => 0,
-        _ => 1,
-    }
 }
 
 /// `prefix, _, name = dispname.rpartition('.')`.
@@ -1655,139 +1322,9 @@ fn short_anchor(anchor: &str, fullname: &str, objtype: &str) -> String {
     }
 }
 
-/// Python `html.escape(s)` with its default `quote=True`.
-fn py_html_escape(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#x27;")
-}
-
-/// Search result returned by the search index
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SearchResult {
-    pub docname: String,
-    pub filename: String,
-    pub title: String,
-    pub score: f32,
-    pub excerpt: String,
-}
-
-/// Search index builder for incremental updates
-pub struct SearchIndexBuilder {
-    index: SearchIndex,
-    processed_docs: std::collections::HashSet<String>,
-}
-
-impl SearchIndexBuilder {
-    pub fn new(language: String) -> Self {
-        Self {
-            index: SearchIndex::new(language),
-            processed_docs: std::collections::HashSet::new(),
-        }
-    }
-
-    /// Add or update a document in the search index
-    pub fn add_or_update_document(
-        &mut self,
-        docname: String,
-        filename: String,
-        title: String,
-        content: &str,
-    ) -> Result<()> {
-        // Remove existing document if it exists
-        if self.processed_docs.contains(&docname) {
-            self.remove_document(&docname);
-        }
-
-        // Add the document
-        self.index
-            .add_document(docname.clone(), filename, title, content)?;
-        self.processed_docs.insert(docname);
-
-        Ok(())
-    }
-
-    /// Remove a document from the search index
-    pub fn remove_document(&mut self, docname: &str) {
-        if let Some(docname_idx) = self.index.docnames.iter().position(|d| d == docname) {
-            // Remove from document lists
-            self.index.docnames.remove(docname_idx);
-            if docname_idx < self.index.filenames.len() {
-                self.index.filenames.remove(docname_idx);
-            }
-            if docname_idx < self.index.titles.len() {
-                self.index.titles.remove(docname_idx);
-            }
-
-            // Update indices in terms
-            for matches in self.index.terms.values_mut() {
-                matches.retain_mut(|doc_match| {
-                    if doc_match.docname_idx == docname_idx {
-                        false
-                    } else if doc_match.docname_idx > docname_idx {
-                        doc_match.docname_idx -= 1;
-                        true
-                    } else {
-                        true
-                    }
-                });
-            }
-
-            // Remove empty terms
-            self.index.terms.retain(|_, matches| !matches.is_empty());
-
-            // Update indices in objects
-            self.index.objects.retain(|_, obj_ref| {
-                if obj_ref.docname_idx == docname_idx {
-                    false
-                } else if obj_ref.docname_idx > docname_idx {
-                    obj_ref.docname_idx -= 1;
-                    true
-                } else {
-                    true
-                }
-            });
-        }
-
-        self.processed_docs.remove(docname);
-    }
-
-    /// Get the built search index
-    pub fn build(self) -> SearchIndex {
-        self.index
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_search_index_creation() {
-        let index = SearchIndex::new("en".to_string());
-        assert_eq!(index.language, "en");
-        assert_eq!(index.docnames.len(), 0);
-    }
-
-    #[test]
-    fn test_add_document() {
-        let mut index = SearchIndex::new("en".to_string());
-        index
-            .add_document(
-                "test".to_string(),
-                "test.html".to_string(),
-                "Test Document".to_string(),
-                "This is a test document with some content.",
-            )
-            .unwrap();
-
-        assert_eq!(index.docnames.len(), 1);
-        assert_eq!(index.docnames[0], "test");
-        assert!(index.terms.contains_key("test"));
-        assert!(index.terms.contains_key("document"));
-    }
 
     #[test]
     fn test_word_normalization() {
@@ -1798,29 +1335,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_search_uses_sphinx_token_pipeline() {
-        let mut index = SearchIndex::new("en".to_string());
-        index
-            .add_document(
-                "test".to_string(),
-                "test.html".to_string(),
-                "Test".to_string(),
-                "Running, cats. The quick-brown_fox ½ Ⅳ",
-            )
-            .unwrap();
-
-        assert!(index.terms.contains_key("run"));
-        assert!(index.terms.contains_key("cat"));
-        assert!(index.terms.contains_key("quick"));
-        assert!(index.terms.contains_key("brown_fox"));
-        assert!(!index.terms.contains_key("the"));
-        assert!(index.terms.contains_key("½"));
-        assert!(index.terms.contains_key("ⅳ"));
-        assert!(!index.search("running, cats").is_empty());
-    }
-
-    #[test]
-    fn words_whose_stems_are_stopwords_are_indexed_verbatim_in_both_paths() {
+    fn words_whose_stems_are_stopwords_are_indexed_verbatim() {
         // `IndexBuilder.feed`: "the stemmer must not remove words from
         // search index" — only a word that is a stopword *itself* is dropped.
         assert_eq!(search_term("all"), None);
@@ -1833,56 +1348,6 @@ mod tests {
                 "Sphinx keeps {word:?} unstemmed"
             );
         }
-
-        let mut index = SearchIndex::new("en".to_string());
-        index
-            .add_document(
-                "test".to_string(),
-                "test.html".to_string(),
-                "Title".to_string(),
-                "all some underlying others ifs mostly Some SOME A",
-            )
-            .unwrap();
-        for word in kept {
-            assert!(index.terms.contains_key(word), "missing {word:?}");
-        }
-        assert!(!index.terms.contains_key("all"));
-        assert!(!index.terms.contains_key("some"));
-        let frozen_index = index.to_sphinx_value();
-        let frozen_terms = frozen_index["terms"]
-            .as_object()
-            .expect("frozen terms must be an object");
-        for word in kept {
-            assert!(frozen_terms.contains_key(word), "frozen {word:?}");
-        }
-    }
-
-    #[test]
-    fn non_english_indexes_lowercase_and_drops_digits_only() {
-        let index = SearchIndex::new("de".to_string());
-        assert_eq!(index.term_for_word("Laufen").as_deref(), Some("laufen"));
-        assert_eq!(index.term_for_word("the").as_deref(), Some("the"));
-        assert_eq!(index.term_for_word("2024"), None);
-
-        // Title terms go through the same language rule as body terms.
-        let mut index = SearchIndex::new("de".to_string());
-        index
-            .add_document(
-                "test".to_string(),
-                "test.html".to_string(),
-                "Running Tests".to_string(),
-                "running tests",
-            )
-            .unwrap();
-        let value = index.to_sphinx_value();
-        assert_eq!(
-            value["titleterms"],
-            serde_json::json!({"running": 0, "tests": 0})
-        );
-        assert_eq!(
-            value["terms"],
-            serde_json::json!({"running": 0, "tests": 0})
-        );
     }
 
     #[derive(Debug)]
@@ -2070,138 +1535,6 @@ mod tests {
         ("ⓐⓑⓒ x", &["x"]),
         ("a\u{345}b", &["a", "b"]),
     ];
-
-    #[test]
-    fn test_search() {
-        let mut index = SearchIndex::new("en".to_string());
-        index
-            .add_document(
-                "test1".to_string(),
-                "test1.html".to_string(),
-                "First Test".to_string(),
-                "This is the first test document.",
-            )
-            .unwrap();
-        index
-            .add_document(
-                "test2".to_string(),
-                "test2.html".to_string(),
-                "Second Test".to_string(),
-                "This is the second test document with more content.",
-            )
-            .unwrap();
-
-        let results = index.search("test document");
-        assert!(!results.is_empty());
-        assert!(results
-            .iter()
-            .any(|r| r.docname == "test1" || r.docname == "test2"));
-    }
-
-    #[test]
-    fn test_search_index_builder() {
-        let mut builder = SearchIndexBuilder::new("en".to_string());
-
-        builder
-            .add_or_update_document(
-                "test".to_string(),
-                "test.html".to_string(),
-                "Test".to_string(),
-                "Content",
-            )
-            .unwrap();
-
-        let index = builder.build();
-        assert_eq!(index.docnames.len(), 1);
-    }
-
-    #[test]
-    fn direct_search_freeze_preserves_domain_objects() {
-        let mut index = SearchIndex::new("en".to_string());
-        index
-            .add_document(
-                "index".to_string(),
-                "index.rst".to_string(),
-                "Welcome".to_string(),
-                "Body",
-            )
-            .unwrap();
-        index
-            .add_object(
-                "Thing".to_string(),
-                "index",
-                Some("thing".to_string()),
-                "py:function",
-                Some("Thing".to_string()),
-            )
-            .unwrap();
-
-        let value = index.to_sphinx_value();
-        assert_eq!(value["objtypes"]["0"], "py:function");
-        assert_eq!(
-            value["objnames"]["0"],
-            serde_json::json!(["py", "function", "Python function"])
-        );
-        assert_eq!(
-            value["objects"][""],
-            serde_json::json!([[0, 0, 1, "thing", "Thing"]])
-        );
-    }
-
-    #[test]
-    fn direct_search_drops_unsearchable_std_types_and_defaults_bare_types_to_std() {
-        let mut index = SearchIndex::new("en".to_string());
-        index
-            .add_document(
-                "index".to_string(),
-                "index.rst".to_string(),
-                "Welcome".to_string(),
-                "Body",
-            )
-            .unwrap();
-        index
-            .add_object("Zebra".to_string(), "index", None, "term", None)
-            .unwrap();
-        index
-            .add_object(
-                "MYVAR".to_string(),
-                "index",
-                Some("envvar-MYVAR".to_string()),
-                "envvar",
-                None,
-            )
-            .unwrap();
-        index
-            .add_object(
-                "pkg".to_string(),
-                "index",
-                Some("module-pkg".to_string()),
-                "py:module",
-                None,
-            )
-            .unwrap();
-
-        let value = index.to_sphinx_value();
-        // A glossary term has `searchprio=-1` and is not listed; the bare
-        // `envvar` is a std type at priority 1; a module is priority 0 and
-        // its `module-pkg` anchor abbreviates to `-`.
-        assert_eq!(
-            value["objects"][""],
-            serde_json::json!([[0, 0, 1, "-", "MYVAR"], [0, 1, 0, "-", "pkg"]])
-        );
-        assert_eq!(
-            value["objtypes"],
-            serde_json::json!({"0": "std:envvar", "1": "py:module"})
-        );
-        assert_eq!(
-            value["objnames"]["0"],
-            serde_json::json!(["std", "envvar", "environment variable"])
-        );
-        assert_eq!(
-            value["objnames"]["1"],
-            serde_json::json!(["py", "module", "Python module"])
-        );
-    }
 
     /// The builder's read and merge steps in miniature: read every
     /// `(docname, source)` as Sphinx does ([`crate::read::read_document`],

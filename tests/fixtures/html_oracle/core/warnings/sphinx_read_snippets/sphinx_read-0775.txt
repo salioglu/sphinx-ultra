@@ -1,0 +1,1 @@
+<SRCDIR>/index.rst:1: WARNING: Lexing literal_block 'int price = 3 @ 4;' as "c" resulted in an error at token: '@'. Retrying in relaxed mode. [misc.highlighting_failure]

@@ -1,0 +1,4 @@
+<SRCDIR>/index.rst:1: WARNING: Substitution definition "s" empty or invalid.
+
+.. |s| meta::
+   :k: v [docutils]

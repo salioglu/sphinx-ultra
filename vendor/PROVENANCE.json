@@ -1,0 +1,463 @@
+{
+  "files": [
+    {
+      "package": "alabaster",
+      "path": "alabaster-1.0.0/about.html",
+      "sha256": "d228b7fd125bc4c3e40102f89eb04279d8454969502480ec2cde40ecf63d14fe",
+      "size": 1988,
+      "source": "alabaster/about.html",
+      "version": "1.0.0"
+    },
+    {
+      "package": "alabaster",
+      "path": "alabaster-1.0.0/donate.html",
+      "sha256": "475b7c2fe09d8f483f25f4fcf6bef8c336233540a2a88a67d173cfc4fe4f8f89",
+      "size": 866,
+      "source": "alabaster/donate.html",
+      "version": "1.0.0"
+    },
+    {
+      "package": "alabaster",
+      "path": "alabaster-1.0.0/layout.html",
+      "sha256": "c94964e7727627c9e08608612b119d3e4b5eff47bc537206cd428b9df1ed8ef5",
+      "size": 4294,
+      "source": "alabaster/layout.html",
+      "version": "1.0.0"
+    },
+    {
+      "package": "alabaster",
+      "path": "alabaster-1.0.0/navigation.html",
+      "sha256": "e82edc42c003914b254ef305728df8dab0c228cd8af762fa1b8da7421c8f4a9a",
+      "size": 323,
+      "source": "alabaster/navigation.html",
+      "version": "1.0.0"
+    },
+    {
+      "package": "alabaster",
+      "path": "alabaster-1.0.0/relations.html",
+      "sha256": "a361384c6a9266fd1bfcd3b8455a363cd6200d61374417d0e49b9eab977c8ec3",
+      "size": 665,
+      "source": "alabaster/relations.html",
+      "version": "1.0.0"
+    },
+    {
+      "package": "alabaster",
+      "path": "alabaster-1.0.0/static/alabaster.css_t",
+      "sha256": "659753bfd7c4c7fd47468030b9da34a265d3d4d72022f2b378336cddc4cae9c3",
+      "size": 15236,
+      "source": "alabaster/static/alabaster.css_t",
+      "version": "1.0.0"
+    },
+    {
+      "package": "alabaster",
+      "path": "alabaster-1.0.0/static/custom.css",
+      "sha256": "39f23a6561786e3cb4e33e4a96562a1305a8b74c0d45dc215a64018692cd5d4c",
+      "size": 42,
+      "source": "alabaster/static/custom.css",
+      "version": "1.0.0"
+    },
+    {
+      "package": "alabaster",
+      "path": "alabaster-1.0.0/static/github-banner.svg",
+      "sha256": "7834068974440bad0e0072f976326db63daf40eaae4a7f61cd6ad27dcf25f3a5",
+      "size": 490,
+      "source": "alabaster/static/github-banner.svg",
+      "version": "1.0.0"
+    },
+    {
+      "package": "alabaster",
+      "path": "alabaster-1.0.0/theme.conf",
+      "sha256": "b56bc9542aa2f80f6db4dea805a0fa69b4573bae8becd56a81ea5f87f3fb89bd",
+      "size": 2468,
+      "source": "alabaster/theme.conf",
+      "version": "1.0.0"
+    },
+    {
+      "package": "Pygments",
+      "path": "pygments-2.21.0/styles/alabaster.css",
+      "sha256": "a42214812c4dcad4030f3aff4dededf30929b5a2158e365dcb6fef0755958b86",
+      "size": 5263,
+      "source": "tools/gen_pygments_styles.py, style alabaster.support.Alabaster",
+      "version": "2.21.0"
+    },
+    {
+      "package": "Pygments",
+      "path": "pygments-2.21.0/styles/none.css",
+      "sha256": "2ffd83f343f76ded65a0d16657d4d2f2075f6b8da42b76bad0b6cd2061a9d977",
+      "size": 533,
+      "source": "tools/gen_pygments_styles.py, style none",
+      "version": "2.21.0"
+    },
+    {
+      "package": "Pygments",
+      "path": "pygments-2.21.0/styles/sphinx.css",
+      "sha256": "3f26679d6c625ecb67c3417ad03afa66a3ff86a5201a34f9a07fb266fe1ce7fd",
+      "size": 4908,
+      "source": "tools/gen_pygments_styles.py, style sphinx",
+      "version": "2.21.0"
+    },
+    {
+      "package": "Pygments",
+      "path": "pygments-2.21.0/styles/style_names.txt",
+      "sha256": "346228b2d10bc5e7953424bd12d949a0737dd019a3623bface24335b47ca3f3a",
+      "size": 431,
+      "source": "tools/gen_pygments_styles.py, sorted(pygments.styles.STYLE_MAP)",
+      "version": "2.21.0"
+    },
+    {
+      "package": "Sphinx",
+      "path": "sphinx-9.1.0/search/minified-js/base-stemmer.js",
+      "sha256": "d42c3db25433456d2de85c57c5ff4d5200f5321f8365dbeabec19c16b66854d9",
+      "size": 4031,
+      "source": "sphinx/search/minified-js/base-stemmer.js",
+      "version": "9.1.0"
+    },
+    {
+      "package": "Sphinx",
+      "path": "sphinx-9.1.0/search/minified-js/english-stemmer.js",
+      "sha256": "7d7aea429ad57d94a080ba841862028d91a982befdb9f395f7ea90b7b552c1e3",
+      "size": 7732,
+      "source": "sphinx/search/minified-js/english-stemmer.js",
+      "version": "9.1.0"
+    },
+    {
+      "package": "Sphinx",
+      "path": "sphinx-9.1.0/search/non-minified-js/base-stemmer.js",
+      "sha256": "eb67bedbfa264bd8a2201ebe07c861abbcbc56d7eaa28c53ff8b84f65ccd450f",
+      "size": 12250,
+      "source": "sphinx/search/non-minified-js/base-stemmer.js",
+      "version": "9.1.0"
+    },
+    {
+      "package": "Sphinx",
+      "path": "sphinx-9.1.0/search/non-minified-js/english-stemmer.js",
+      "sha256": "1f995807fde5a820390fb9046e4813a7eb8f20a4684650f14fbdeb4c2ad7ffc5",
+      "size": 30599,
+      "source": "sphinx/search/non-minified-js/english-stemmer.js",
+      "version": "9.1.0"
+    },
+    {
+      "package": "Sphinx",
+      "path": "sphinx-9.1.0/themes/basic/defindex.html",
+      "sha256": "9b0827639071c9b06f907c0034798dffdd0ee66ffbfbd59e7764d87c3317d334",
+      "size": 1469,
+      "source": "sphinx/themes/basic/defindex.html",
+      "version": "9.1.0"
+    },
+    {
+      "package": "Sphinx",
+      "path": "sphinx-9.1.0/themes/basic/domainindex.html",
+      "sha256": "ca9ce10c4f0eba9592fe81d0d3a8ecb5186e883aadc50cc05d7290fbfb767e31",
+      "size": 1719,
+      "source": "sphinx/themes/basic/domainindex.html",
+      "version": "9.1.0"
+    },
+    {
+      "package": "Sphinx",
+      "path": "sphinx-9.1.0/themes/basic/genindex-single.html",
+      "sha256": "0a3c67b90b96c3f09423ba8e79d3bec1c8a512f578497cb06fe20e64a3c36eec",
+      "size": 1697,
+      "source": "sphinx/themes/basic/genindex-single.html",
+      "version": "9.1.0"
+    },
+    {
+      "package": "Sphinx",
+      "path": "sphinx-9.1.0/themes/basic/genindex-split.html",
+      "sha256": "a7681d02f5309db9ef8264d75816794723b184c8dfcd9a390a68cf98ff1291cf",
+      "size": 1031,
+      "source": "sphinx/themes/basic/genindex-split.html",
+      "version": "9.1.0"
+    },
+    {
+      "package": "Sphinx",
+      "path": "sphinx-9.1.0/themes/basic/genindex.html",
+      "sha256": "2989d1f2f1527e87d9a5e6e2c148786acce4f24fc0645ad71afaa64382a45e81",
+      "size": 1902,
+      "source": "sphinx/themes/basic/genindex.html",
+      "version": "9.1.0"
+    },
+    {
+      "package": "Sphinx",
+      "path": "sphinx-9.1.0/themes/basic/globaltoc.html",
+      "sha256": "101e39b43073fb80e51e609c01239299cc7150e7ae56fbb467e704654b554f7a",
+      "size": 263,
+      "source": "sphinx/themes/basic/globaltoc.html",
+      "version": "9.1.0"
+    },
+    {
+      "package": "Sphinx",
+      "path": "sphinx-9.1.0/themes/basic/layout.html",
+      "sha256": "f1a2b815cb29544b741ca84cf8cab28cfbea9b0f1e88bfea4914cc631b9ff059",
+      "size": 7398,
+      "source": "sphinx/themes/basic/layout.html",
+      "version": "9.1.0"
+    },
+    {
+      "package": "Sphinx",
+      "path": "sphinx-9.1.0/themes/basic/localtoc.html",
+      "sha256": "f747222d55ba577c3185d572d697a0b75a2051d7977d871816bb04ab4ad15ebb",
+      "size": 203,
+      "source": "sphinx/themes/basic/localtoc.html",
+      "version": "9.1.0"
+    },
+    {
+      "package": "Sphinx",
+      "path": "sphinx-9.1.0/themes/basic/opensearch.xml",
+      "sha256": "418926978aec868a8313c07e44df501342a520422d1da4279da48d17964a3d58",
+      "size": 679,
+      "source": "sphinx/themes/basic/opensearch.xml",
+      "version": "9.1.0"
+    },
+    {
+      "package": "Sphinx",
+      "path": "sphinx-9.1.0/themes/basic/page.html",
+      "sha256": "aaea3c268515fa612b84c2e36bd4ec6af4395e24128ce2db54a051bbbbd37277",
+      "size": 114,
+      "source": "sphinx/themes/basic/page.html",
+      "version": "9.1.0"
+    },
+    {
+      "package": "Sphinx",
+      "path": "sphinx-9.1.0/themes/basic/relations.html",
+      "sha256": "903f383bf9e1e36def56305f88f3c2cee1e8c994ac4efe7dbda301a741ffc3b0",
+      "size": 483,
+      "source": "sphinx/themes/basic/relations.html",
+      "version": "9.1.0"
+    },
+    {
+      "package": "Sphinx",
+      "path": "sphinx-9.1.0/themes/basic/search.html",
+      "sha256": "706245d7b719575adf9890cb075cb802cc29896fb6ef934cffb3c7230e45ec95",
+      "size": 1381,
+      "source": "sphinx/themes/basic/search.html",
+      "version": "9.1.0"
+    },
+    {
+      "package": "Sphinx",
+      "path": "sphinx-9.1.0/themes/basic/searchbox.html",
+      "sha256": "613894a0ec168ed0c374d6acac5e96b1ff5538d4a07c4b87e5e6bf8bf0297a1f",
+      "size": 646,
+      "source": "sphinx/themes/basic/searchbox.html",
+      "version": "9.1.0"
+    },
+    {
+      "package": "Sphinx",
+      "path": "sphinx-9.1.0/themes/basic/searchfield.html",
+      "sha256": "40df26e23674f667c1148a8f256c0b8666fc8d990cc5cbb79b2f32106762e9d8",
+      "size": 769,
+      "source": "sphinx/themes/basic/searchfield.html",
+      "version": "9.1.0"
+    },
+    {
+      "package": "Sphinx",
+      "path": "sphinx-9.1.0/themes/basic/sourcelink.html",
+      "sha256": "54402d3dedd2692315426a68660d384eabbb9c900ad89c42f34a23f00a4f4820",
+      "size": 373,
+      "source": "sphinx/themes/basic/sourcelink.html",
+      "version": "9.1.0"
+    },
+    {
+      "package": "Sphinx",
+      "path": "sphinx-9.1.0/themes/basic/static/basic.css.jinja",
+      "sha256": "24a8313ff228fe8e821a3b8c433d19eb6df2a1378674a95e297d5060459fa5d8",
+      "size": 14765,
+      "source": "sphinx/themes/basic/static/basic.css.jinja",
+      "version": "9.1.0"
+    },
+    {
+      "package": "Sphinx",
+      "path": "sphinx-9.1.0/themes/basic/static/doctools.js",
+      "sha256": "6b2524c2723cc6e06cbf056e0b2861d50ba8fdd082ece13378bfb45d7a090528",
+      "size": 4332,
+      "source": "sphinx/themes/basic/static/doctools.js",
+      "version": "9.1.0"
+    },
+    {
+      "package": "Sphinx",
+      "path": "sphinx-9.1.0/themes/basic/static/documentation_options.js.jinja",
+      "sha256": "ec5866733c7f79ad00d522098b3b6fbc1b48a9174f03f490838a3b5fb9d419ba",
+      "size": 581,
+      "source": "sphinx/themes/basic/static/documentation_options.js.jinja",
+      "version": "9.1.0"
+    },
+    {
+      "package": "Sphinx",
+      "path": "sphinx-9.1.0/themes/basic/static/file.png",
+      "sha256": "5c4bc9a16aebf38c4b950f59b8e501ca36495328cb9eb622218bce9064a35e3e",
+      "size": 286,
+      "source": "sphinx/themes/basic/static/file.png",
+      "version": "9.1.0"
+    },
+    {
+      "package": "Sphinx",
+      "path": "sphinx-9.1.0/themes/basic/static/language_data.js.jinja",
+      "sha256": "3553e72d342aef45243fa79cee17e81e34a61d94e35fd81fb7b71e3374f3fa7e",
+      "size": 592,
+      "source": "sphinx/themes/basic/static/language_data.js.jinja",
+      "version": "9.1.0"
+    },
+    {
+      "package": "Sphinx",
+      "path": "sphinx-9.1.0/themes/basic/static/minus.png",
+      "sha256": "47e7fc50db3699f1ca41ce9a2ffa202c00c5d1d5180c55f62ba859b1bd6cc008",
+      "size": 90,
+      "source": "sphinx/themes/basic/static/minus.png",
+      "version": "9.1.0"
+    },
+    {
+      "package": "Sphinx",
+      "path": "sphinx-9.1.0/themes/basic/static/plus.png",
+      "sha256": "54115199b96a130cba02147c47c0deb43dcc9b9f08b5162bba8642b34980ac63",
+      "size": 90,
+      "source": "sphinx/themes/basic/static/plus.png",
+      "version": "9.1.0"
+    },
+    {
+      "package": "Sphinx",
+      "path": "sphinx-9.1.0/themes/basic/static/searchtools.js",
+      "sha256": "954625d140412a9d3d954d67e2e3aec8f8bd18018cf7600b894298fb157c7780",
+      "size": 22464,
+      "source": "sphinx/themes/basic/static/searchtools.js",
+      "version": "9.1.0"
+    },
+    {
+      "package": "Sphinx",
+      "path": "sphinx-9.1.0/themes/basic/static/sphinx_highlight.js",
+      "sha256": "c551409f6bae30d602d5b47676696803554e7ceaa458c1c6eb8367b9d2c4dd31",
+      "size": 5325,
+      "source": "sphinx/themes/basic/static/sphinx_highlight.js",
+      "version": "9.1.0"
+    },
+    {
+      "package": "Sphinx",
+      "path": "sphinx-9.1.0/themes/basic/theme.toml",
+      "sha256": "26806acb13ddadf51db814cb8561b31e42a5bd6f1439716770ed2732019a251f",
+      "size": 449,
+      "source": "sphinx/themes/basic/theme.toml",
+      "version": "9.1.0"
+    }
+  ],
+  "licenses": [
+    {
+      "package": "alabaster",
+      "path": "LICENSES/alabaster-1.0.0-LICENSE.rst",
+      "sha256": "8253f0abaad05a7dee1a08a43705ac2de1f73bd7d44cfe01010ecc104cc42851",
+      "size": 1555,
+      "source": "alabaster-1.0.0.dist-info/LICENSE.rst",
+      "version": "1.0.0"
+    },
+    {
+      "package": "Babel",
+      "path": "LICENSES/babel-2.18.0-LICENSE",
+      "sha256": "86bad5758c7859ba06251f8f12eee885eca31369923dfb2b87a7c13c3634d870",
+      "size": 1531,
+      "source": "babel-2.18.0.dist-info/licenses/LICENSE",
+      "version": "2.18.0"
+    },
+    {
+      "package": "Babel",
+      "path": "LICENSES/babel-2.18.0-LICENSE.unicode",
+      "sha256": "b4c0ae8ef04f7059f96ce5bbe0467f9fe6f6d81bbe13517701dfeb961fb4d0b6",
+      "size": 2033,
+      "source": "babel/locale-data/LICENSE.unicode",
+      "version": "2.18.0"
+    },
+    {
+      "package": "CPython",
+      "path": "LICENSES/cpython-3.12.2-LICENSE.txt",
+      "sha256": "3b2f81fe21d181c499c59a256c8e1968455d6689d269aa85373bfb6af41da3bf",
+      "size": 13936,
+      "source": "<stdlib>/LICENSE.txt",
+      "version": "3.12.2"
+    },
+    {
+      "package": "docutils",
+      "path": "LICENSES/docutils-0.22.4-BSD-2-Clause.rst",
+      "sha256": "b8f3b31a2f4312401fe4122fe932a333ec0d7e47d849c02da0404e8048fe74d0",
+      "size": 1318,
+      "source": "docutils-0.22.4.dist-info/licenses/licenses/BSD-2-Clause.rst",
+      "version": "0.22.4"
+    },
+    {
+      "package": "docutils",
+      "path": "LICENSES/docutils-0.22.4-COPYING.rst",
+      "sha256": "6ab4f27c76c74f96e5e692da5944a6f82968f3bddaac5660a4aa723e70eb5d8f",
+      "size": 6075,
+      "source": "docutils-0.22.4.dist-info/licenses/COPYING.rst",
+      "version": "0.22.4"
+    },
+    {
+      "package": "docutils",
+      "path": "LICENSES/docutils-0.22.4-smartquotes.txt",
+      "sha256": "1c7f5b3af52714c74fa0a89bba37cbe962680c1b22049fd19b4d23b0fff1779f",
+      "size": 3742,
+      "source": "docutils/utils/smartquotes.py lines 1-14, one empty line, lines 64-126",
+      "version": "0.22.4"
+    },
+    {
+      "package": "imagesize",
+      "path": "LICENSES/imagesize-2.0.1-LICENSE.rst",
+      "sha256": "d0659c2767a164c2bf2736ee9f7bb619e0f165c89a962839de53fd5f77f62f4e",
+      "size": 1120,
+      "source": "imagesize-2.0.1.dist-info/licenses/LICENSE.rst",
+      "version": "2.0.1"
+    },
+    {
+      "package": "Jinja2",
+      "path": "LICENSES/jinja2-3.1.6-LICENSE.txt",
+      "sha256": "3b49dcee4105eb37bac10faf1be260408fe85d252b8e9df2e0979fc1e094437b",
+      "size": 1475,
+      "source": "jinja2-3.1.6.dist-info/licenses/LICENSE.txt",
+      "version": "3.1.6"
+    },
+    {
+      "package": "MarkupSafe",
+      "path": "LICENSES/markupsafe-3.0.3-LICENSE.txt",
+      "sha256": "489a8e1108509ed98a37bb983e11e0f7e1d31f0bd8f99a79c8448e7ff37d07ea",
+      "size": 1475,
+      "source": "markupsafe-3.0.3.dist-info/licenses/LICENSE.txt",
+      "version": "3.0.3"
+    },
+    {
+      "package": "Pygments",
+      "path": "LICENSES/pygments-2.21.0-AUTHORS",
+      "sha256": "71a83872ad82f57be692cf827e048e2cd51d45169cfa1ea3f28706d97a872c0f",
+      "size": 11048,
+      "source": "pygments-2.21.0.dist-info/licenses/AUTHORS",
+      "version": "2.21.0"
+    },
+    {
+      "package": "Pygments",
+      "path": "LICENSES/pygments-2.21.0-LICENSE",
+      "sha256": "a9d66f1d526df02e29dce73436d34e56e8632f46c275bbdffc70569e882f9f17",
+      "size": 1331,
+      "source": "pygments-2.21.0.dist-info/licenses/LICENSE",
+      "version": "2.21.0"
+    },
+    {
+      "package": "roman-numerals",
+      "path": "LICENSES/roman-numerals-4.1.0-LICENCE.rst",
+      "sha256": "c744ffc7e120b22e6620b613298dc003a2613c0ae489ee414fb1d473f24f916f",
+      "size": 7505,
+      "source": "roman_numerals-4.1.0.dist-info/licenses/LICENCE.rst",
+      "version": "4.1.0"
+    },
+    {
+      "package": "snowballstemmer",
+      "path": "LICENSES/snowballstemmer-3.1.1-COPYING",
+      "sha256": "880802872ce34f313df826e96131b1b147dcfa09c76fc82129f25503a922a678",
+      "size": 1630,
+      "source": "snowballstemmer-3.1.1.dist-info/licenses/COPYING",
+      "version": "3.1.1"
+    },
+    {
+      "package": "Sphinx",
+      "path": "LICENSES/sphinx-9.1.0-LICENSE.rst",
+      "sha256": "64c96919bbaf3a13baa0f10e418cc1fc88768ce1b9c07f5b7bf49f0fb23db106",
+      "size": 1476,
+      "source": "sphinx-9.1.0.dist-info/licenses/LICENSE.rst",
+      "version": "9.1.0"
+    }
+  ],
+  "schema": 1
+}

@@ -1,0 +1,5 @@
+<SRCDIR>/index.rst:4: WARNING: toctree contains reference to nonexisting document 'notes' [toc.not_readable]
+<SRCDIR>/index.rst:4: WARNING: toctree contains reference to nonexisting document 'readme' [toc.not_readable]
+<SRCDIR>/index.rst:4: WARNING: toctree contains reference to nonexisting document 'notes.txt' [toc.not_readable]
+<SRCDIR>/index.rst:10: WARNING: unknown document: 'notes' [ref.doc]
+<SRCDIR>/index.rst:10: WARNING: unknown document: 'readme' [ref.doc]

@@ -1,0 +1,10 @@
+<SRCDIR>/index.rst:1: ERROR: Error in "tabularcolumns" directive:
+1 argument(s) required, 0 supplied.
+
+.. tabularcolumns:: [docutils]
+<SRCDIR>/index.rst:3: ERROR: Error in "tabularcolumns" directive:
+no content permitted.
+
+.. tabularcolumns:: |l|
+
+   content [docutils]

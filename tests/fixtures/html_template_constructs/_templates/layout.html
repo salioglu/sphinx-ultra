@@ -1,0 +1,23 @@
+{% extends "!layout.html" %}
+{% if ctx_name is defined %}{% set fixture_label = 'set at the top of a child' %}{% endif %}
+{% block rootrellink %}
+        <li class="fixture-root">{{ fixture_label }}</li>
+{{ super() }}
+{% endblock %}
+{% block footer %}
+{{ super() }}
+    <div class="fixture-trans">
+      <p>{% trans %}Plain text.{% endtrans %}</p>
+      <p>{% trans %}Hello {{ ctx_name }}!{% endtrans %}</p>
+      <p>{% trans who=ctx_name|upper %}Bound {{ who }}.{% endtrans %}</p>
+      <p>{% trans %}100% literal{% endtrans %}</p>
+      <p>{% trans trimmed %}
+        Several
+        lines.
+      {% endtrans %}</p>
+      <p>{% trans count=ctx_count %}{{ count }} item{% pluralize %}{{ count }} items{% endtrans %}</p>
+    </div>
+{% include "nocontext.html" without context %}
+{% include "legacy.jinja" %}
+{% include "lowonly.html" %}
+{% endblock %}

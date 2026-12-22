@@ -1,0 +1,1 @@
+WARNING: The config value `epub_copyright' has type `list'; expected `str'.

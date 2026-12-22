@@ -1,0 +1,5 @@
+.. centered::
+
+.. centered:: x
+
+   content

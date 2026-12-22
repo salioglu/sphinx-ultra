@@ -46,10 +46,9 @@ Simple YAML configuration:
 
 .. code-block:: yaml
 
-   source_dir: "."
-   output_dir: "_build"
-   theme:
-     name: "sphinx_rtd_theme"
+   project: "Sphinx Ultra Basic Example"
+   version: "1.0.0"
+   html_theme: "alabaster"
 
 Usage Examples
 --------------

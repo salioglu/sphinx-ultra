@@ -340,6 +340,17 @@ impl WarningStream {
         self.write_line(&record.render(self.show_warning_types))
     }
 
+    /// The `-w` file of a native build that a configuration error ends before
+    /// it starts: the records so far. A failed write is ignored: the build
+    /// already ends with an error the user must fix first.
+    fn save_before_config_error(&mut self, path: Option<&Path>, records: &[Diagnostic]) {
+        let _ = self.open(path).and_then(|()| {
+            records
+                .iter()
+                .try_for_each(|record| self.write_record(record))
+        });
+    }
+
     /// Text outside the record grammar, verbatim, to both halves.
     fn raw(&mut self, text: &str) -> Result<()> {
         to_stderr(text);
@@ -366,22 +377,27 @@ fn to_stderr(text: &str) {
 }
 
 /// A loaded configuration, the directory it was read from, and the records
-/// Sphinx logs while setting it up: ignored `-D` overrides, then the
-/// `config-inited` checks, up to a `config-inited` handler that crashes
+/// Sphinx logs while setting it up: a `language = None`, ignored `-D`
+/// overrides, then the `config-inited` checks, up to a `config-inited` handler that crashes
 /// Sphinx (decision 13), if one does.
 struct Configured {
     config: BuildConfig,
     confdir: PathBuf,
     records: Vec<Diagnostic>,
-    /// The crash that ends the records: of conf.py's `setup(app)`, before
-    /// any ([`BuildConfig::setup_crash`]), or of a `config-inited` handler,
-    /// conf.py's ([`BuildConfig::config_inited_crash`]),
-    /// `convert_source_suffix`'s ([`BuildConfig::source_suffix_config_crash`])
-    /// or `correct_copyright_year`'s.
+    /// The crash that ends the records: of a dotted override
+    /// ([`BuildConfig::override_crash`]), of a `language` that is no string
+    /// ([`BuildConfig::language_crash`]) or of conf.py's `setup(app)`
+    /// ([`BuildConfig::setup_crash`]), before any but the first, or of a
+    /// `config-inited` handler, conf.py's
+    /// ([`BuildConfig::config_inited_crash`]), an HTML value's
+    /// ([`BuildConfig::html_config_inited`]), `convert_source_suffix`'s
+    /// ([`BuildConfig::source_suffix_config_crash`]) or
+    /// `correct_copyright_year`'s.
     crash: Option<SphinxCrash>,
-    /// The `ConfigError` of a `config-inited` handler, which ends the
-    /// records: `convert_source_suffix`'s
-    /// ([`BuildConfig::check_source_suffix`]).
+    /// The `ConfigError` that ends the records: a `config-inited`
+    /// handler's, for an HTML value ([`BuildConfig::html_config_inited`])
+    /// or `convert_source_suffix`'s ([`BuildConfig::check_source_suffix`]),
+    /// or an override's or a value's this crate cannot evaluate.
     error: Option<anyhow::Error>,
 }
 
@@ -476,18 +492,47 @@ fn configure(args: &RunArgs) -> Result<Configured> {
     };
     // Sphinx applies the dotted overrides as it makes its `Config`, before
     // anything else: one over a `conf.py` value that is no dict crashes it
-    // there, with no record (decision 13).
+    // there, with no record (decision 13). An `-A name=value` is the dotted
+    // override `html_context.name`, applied after every `-D` whatever the
+    // command line's order.
     // Then it runs conf.py's `setup(app)` before it logs anything about the
     // configuration: a statement there it crashes on ends the configuration
     // with no record, whatever the overrides.
+    let html_defines = args
+        .html_defines
+        .iter()
+        .map(|(name, value)| (format!("html_context.{name}"), value.clone()));
+    let overrides: Vec<_> = args.overrides.iter().cloned().chain(html_defines).collect();
+    // Before all that comes the record of a `language = None`, which Sphinx
+    // logs as it reads conf.py: it opens the records, however the
+    // configuration ends.
+    let mut records: Vec<_> = config
+        .language_none_record()
+        .map(config_record)
+        .into_iter()
+        .collect();
+    // Between the two it loads its translations, which crashes it on a
+    // `language` that is no string: the value an override leaves, looked
+    // for in the `locale_dirs` one leaves.
+    let language_crash = || {
+        let mut read = config.clone();
+        for (key, value) in &args.overrides {
+            if let Some("language" | "locale_dirs") = key.split('.').next() {
+                // Neither has a value `-D` cannot give it.
+                let _ = read.apply_override(key, value);
+            }
+        }
+        read.language_crash()
+    };
     if let Some(crash) = config
-        .override_crash(&args.overrides)
+        .override_crash(&overrides)
+        .or_else(language_crash)
         .or_else(|| config.setup_crash())
     {
         return Ok(Configured {
             config,
             confdir,
-            records: Vec::new(),
+            records,
             crash: Some(crash),
             error: None,
         });
@@ -514,8 +559,8 @@ fn configure(args: &RunArgs) -> Result<Configured> {
     // emitted, after the unknown-override warnings, in the settings'
     // registration order, once per setting
     // (`BuildConfig::whole_dict_override_rank`).
-    let mut records = Vec::new();
     let mut dict_records = std::collections::BTreeMap::new();
+    let mut override_error = None;
     for (key, value) in &args.overrides {
         match config.apply_override(key, value) {
             Ok(Some(message)) => match config.whole_dict_override_rank(key) {
@@ -526,10 +571,21 @@ fn configure(args: &RunArgs) -> Result<Configured> {
             },
             Ok(None) => {}
             Err(_) if inited_crash.is_some() => {}
-            Err(error) => return Err(error),
+            Err(error) => {
+                override_error.get_or_insert(error);
+            }
         }
     }
     records.extend(dict_records.into_values().map(config_record));
+    if override_error.is_some() {
+        return Ok(Configured {
+            config,
+            confdir,
+            records,
+            crash: None,
+            error: override_error,
+        });
+    }
     if let Some(crash) = inited_crash {
         return Ok(Configured {
             config,
@@ -542,11 +598,17 @@ fn configure(args: &RunArgs) -> Result<Configured> {
     // A `conf.py` prolog, epilog or source_suffix this crate could not
     // evaluate fails the configuration, unless an override replaced it:
     // Sphinx never reads a value `-D` overrides.
-    config.check_evaluated(!args.sphinx_build_mode)?;
+    if let Err(error) = config.check_evaluated(!args.sphinx_build_mode) {
+        return Ok(Configured {
+            config,
+            confdir,
+            records,
+            crash: None,
+            error: Some(error),
+        });
+    }
     for (key, value) in &args.html_defines {
-        config
-            .html_context
-            .insert(key.clone(), BuildConfig::html_define_value(value));
+        config.define_html_context(key, value);
     }
     config.tags.extend(args.tags.iter().cloned());
     if args.nitpicky {
@@ -562,22 +624,27 @@ fn configure(args: &RunArgs) -> Result<Configured> {
     // The `config-inited` handlers, in Sphinx's order (priority, then
     // registration), over the finished configuration — after conf.py AND
     // after every override; a rejected value only warns, and the build
-    // continues with it: `deprecate_source_encoding` (790), then, at 800,
-    // the HTML builder's logo and favicon checks, which drop a missing
-    // file's setting (`sphinx.builders.html` registers them before
-    // `sphinx.config` registers its own), ...
+    // continues with it: `deprecate_source_encoding` (790), then the
+    // copyright's placeholders (795) and, at 800, the HTML builder's checks
+    // (`sphinx.builders.html` registers them before `sphinx.config`
+    // registers its own), any of which may end them, ...
     records.extend(
         config
             .validate_source_encoding()
             .into_iter()
             .map(config_record),
     );
-    records.extend(
-        config
-            .validate_html_logo_and_favicon(&confdir)
-            .into_iter()
-            .map(config_record),
-    );
+    let inited = config.html_config_inited(&confdir, &args.output);
+    records.extend(inited.records.into_iter().map(config_record));
+    if inited.error.is_some() || inited.crash.is_some() {
+        return Ok(Configured {
+            config,
+            confdir,
+            records,
+            crash: inited.crash,
+            error: inited.error,
+        });
+    }
     // ... then `convert_source_suffix`, `sphinx.config`'s first at 800,
     // whose `ConfigError` ends them, or whose crash does ...
     if let Err(error) = config.check_source_suffix() {
@@ -596,15 +663,19 @@ fn configure(args: &RunArgs) -> Result<Configured> {
             .as_deref()
             .and_then(sphinx_ultra::source_date_epoch::source_date_epoch_config_crash)
     });
-    // ... then the type checks and `check_primary_domain`.
-    if crash.is_none() {
+    // ... and otherwise rewrites the copyright's year, then the type checks,
+    // which a `project` that is no string crashes, and
+    // `check_primary_domain`.
+    let crash = crash.or_else(|| {
+        config.correct_copyright_year();
         records.extend(
             config
                 .validate_confval_types()
                 .into_iter()
                 .map(config_record),
         );
-    }
+        config.project_type_crash()
+    });
     Ok(Configured {
         config,
         confdir,
@@ -620,7 +691,8 @@ async fn run_build(args: RunArgs) -> Result<i32> {
     let mut stream = WarningStream::new(sphinx_mode);
     // sphinx-build opens the warning file before the application, and so
     // the configuration, exists (`_parse_logging`): a configuration error
-    // lands in it too. The native subcommand opens it once the build is done.
+    // lands in it too. The native subcommand opens it once the build is done,
+    // or where an error ends it, for the records before the error.
     if sphinx_mode {
         stream.open(args.warning_file.as_deref())?;
     }
@@ -637,7 +709,10 @@ async fn run_build(args: RunArgs) -> Result<i32> {
             stream.raw(&config_error_report(&error))?;
             return Ok(2);
         }
-        Err(error) => return Err(error),
+        Err(error) => {
+            stream.save_before_config_error(args.warning_file.as_deref(), &[]);
+            return Err(error);
+        }
     };
 
     // Sphinx reads `SOURCE_DATE_EPOCH` first while it sets its application
@@ -649,6 +724,10 @@ async fn run_build(args: RunArgs) -> Result<i32> {
     {
         if !sphinx_mode {
             stream.open(args.warning_file.as_deref())?;
+        }
+        // But for the one it logs as it reads conf.py.
+        if let Some(message) = config.language_none_record() {
+            stream.record(&config_record(message))?;
         }
         stream.raw(&crash.report())?;
         return Ok(2);
@@ -680,6 +759,11 @@ async fn run_build(args: RunArgs) -> Result<i32> {
             ));
         }
     }
+    // The configuration's own notices: what this crate cannot evaluate,
+    // does not support or does not read. Outside the stream too.
+    for notice in config.html_notices(!sphinx_mode) {
+        to_stderr(&format!("NOTICE: {notice}\n"));
+    }
 
     // Configuration records open the stream: Sphinx logs them at
     // `config-inited`, before the builder exists.
@@ -694,6 +778,7 @@ async fn run_build(args: RunArgs) -> Result<i32> {
     // records logged before it, with Sphinx's report.
     if let Some(error) = config_error {
         if !sphinx_mode {
+            stream.save_before_config_error(args.warning_file.as_deref(), &config_records);
             return Err(error);
         }
         stream.raw(&config_error_report(&error))?;
@@ -701,43 +786,57 @@ async fn run_build(args: RunArgs) -> Result<i32> {
     }
     // A `config-inited` handler that crashed Sphinx ends the build after
     // the records logged before it (decision 13).
-    if let Some(crash) = config_crash {
+    let warning_file = args.warning_file.clone();
+    let crashed = |stream: &mut WarningStream, crash: SphinxCrash| {
         if !sphinx_mode {
-            stream.open(args.warning_file.as_deref())?;
+            stream.open(warning_file.as_deref())?;
             for record in &config_records {
                 stream.write_record(record)?;
             }
         }
         stream.raw(&crash.report())?;
-        return Ok(2);
+        Ok(2)
+    };
+    if let Some(crash) = config_crash {
+        return crashed(&mut stream, crash);
     }
 
     // `config-inited`'s last handler, the one `sphinx.ext.intersphinx`
     // registers: an `ERROR` record for each rejected `intersphinx_mapping`
     // entry, then the `ConfigError` (`ext/intersphinx/_load.py:64-136`).
     if let Err(error) = config.init_intersphinx_mapping() {
+        let errors = error.errors.iter().map(|message| Diagnostic {
+            location: Location::None,
+            severity: Severity::Error,
+            message: message.clone(),
+            category: Category::None,
+        });
         if !sphinx_mode {
-            for message in &error.errors {
-                log::error!("{message}");
+            let mut records = config_records;
+            for record in errors {
+                log::error!("{}", record.message);
+                records.push(record);
             }
+            stream.save_before_config_error(args.warning_file.as_deref(), &records);
             return Err(error.into());
         }
-        for message in &error.errors {
-            stream.record(&Diagnostic {
-                location: Location::None,
-                severity: Severity::Error,
-                message: message.clone(),
-                category: Category::None,
-            })?;
+        for record in errors {
+            stream.record(&record)?;
         }
         stream.raw(&config_error_report(&anyhow::Error::new(error)))?;
         return Ok(2);
+    }
+    // The configuration is complete: a `release` or a `version` that is no
+    // string crashes Sphinx's build, which stops here before it starts.
+    if let Some(crash) = config.release_or_version_type_crash() {
+        return crashed(&mut stream, crash);
     }
 
     // Save the fail_on_warning flag before moving config
     let should_fail_on_warning = config.fail_on_warning;
 
     let mut builder = SphinxBuilder::new(config, args.source, args.output.clone())?;
+    builder.set_confdir(confdir);
 
     if let Some(jobs) = args.jobs {
         builder.set_parallel_jobs(jobs);
@@ -787,9 +886,13 @@ async fn run_build(args: RunArgs) -> Result<i32> {
         // so far — then a report naming the exception, and exit status 2.
         // The `SphinxError` Sphinx raises on purpose when its read did not
         // find the root document ends the build the same way, with a report
-        // that says no crash (`SphinxCrash::deliberate`).
-        Err(error) if error.downcast_ref::<SphinxCrash>().is_some() => {
-            let crash = error.downcast_ref::<SphinxCrash>().expect("matched above");
+        // that says no crash (`SphinxCrash::deliberate`). The native
+        // subcommand's `ConfigError` comes after the same records, and
+        // `main` prints it.
+        Err(error)
+            if error.downcast_ref::<SphinxCrash>().is_some()
+                || error.downcast_ref::<ConfigError>().is_some() =>
+        {
             if !sphinx_mode {
                 stream.open(args.warning_file.as_deref())?;
                 for record in &config_records {
@@ -799,6 +902,9 @@ async fn run_build(args: RunArgs) -> Result<i32> {
             for record in &builder.recorded_warnings() {
                 stream.record(record)?;
             }
+            let Some(crash) = error.downcast_ref::<SphinxCrash>() else {
+                return Err(error);
+            };
             stream.raw(&crash.report())?;
             return Ok(2);
         }

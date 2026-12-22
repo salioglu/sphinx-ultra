@@ -40,9 +40,10 @@ pub struct ParseOptions {
     ///
     /// `None` means "parsed without an environment" — a standalone parse
     /// (the differential harnesses, `parse_rst` callers) where no document
-    /// exists, so every toctree entry resolves to nothing and `entries`/
-    /// `includefiles` stay empty. Shared by `Arc` because the build clones
-    /// these options once per source file.
+    /// exists, so a toctree entry naming a document resolves to nothing:
+    /// `entries` holds only the `self` and URL entries, which Sphinx records
+    /// without consulting the set, and `includefiles` stays empty. Shared by
+    /// `Arc` because the build clones these options once per source file.
     pub found_docs: Option<std::sync::Arc<std::collections::BTreeSet<String>>>,
     /// `exclude_patterns`, which `TocTree.parse_content` consults to tell an
     /// *excluded* toctree target from a *nonexisting* one. Empty for a parse
@@ -3569,7 +3570,8 @@ pub(crate) mod tests {
     /// The parse configuration a fixture's `conf` sets, through the
     /// crate's own mappers ([`crate::py::PySigConfig::apply_conf_key`],
     /// [`ReadConfig::apply_conf_key`]); the other keys the fixtures carry
-    /// steer no parse.
+    /// (the `inert` list: read settings and keys only the HTML writer
+    /// reads) steer no parse.
     fn conf_of(conf: &serde_json::Map<String, Value>) -> (crate::py::PySigConfig, ReadConfig) {
         let mut py = crate::py::PySigConfig::default();
         let mut read = ReadConfig::default();
@@ -3590,6 +3592,24 @@ pub(crate) mod tests {
                     | "numfig_format"
                     | "numfig_secnum_depth"
                     | "modindex_common_prefix"
+                    // wave 5b T1a: the keys of the `sx_writer` snippets
+                    // only the HTML writer reads
+                    | "copyright"
+                    | "highlight_options"
+                    | "html_baseurl"
+                    | "html_codeblock_linenos_style"
+                    | "html_compact_lists"
+                    | "html_favicon"
+                    | "html_logo"
+                    | "html_permalinks"
+                    | "html_show_copyright"
+                    | "html_show_sourcelink"
+                    | "html_show_sphinx"
+                    | "html_sidebars"
+                    | "html_theme"
+                    | "html_theme_options"
+                    | "html_title"
+                    | "pygments_style"
             );
             assert!(
                 mapped || inert,

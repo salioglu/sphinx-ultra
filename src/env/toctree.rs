@@ -375,6 +375,29 @@ pub fn resolve_entries(input: &ToctreeContent<'_>) -> ResolvedEntries {
     out
 }
 
+/// The entries `TocTree.parse_content` records without consulting the
+/// document set, for a parse that has none (a standalone read): a URL and
+/// `self` (`sphinx/directives/other.py:145-147`), `:reversed:` applied
+/// (`:177-179`). A glob entry never reaches that branch (a URL is no glob,
+/// `self` has no metacharacter), and an entry naming a document cannot be
+/// checked, so it is left out, with no warning.
+pub(crate) fn entries_without_document_set(content: &[String], reversed: bool) -> ResolvedEntries {
+    let mut out = ResolvedEntries::default();
+    for entry in content {
+        let (title, reference) = match split_explicit_title(entry) {
+            Some((title, target)) => (Some(title.to_string()), target),
+            None => (None, entry.as_str()),
+        };
+        if is_url(entry) || reference == "self" {
+            out.entries.push((title, reference.to_string()));
+        }
+    }
+    if reversed {
+        out.entries.reverse();
+    }
+    out
+}
+
 /// Sphinx's `Matcher` (`util/matching.py:69-85`): does any pattern match?
 /// Like `Matcher`, a pattern starting `**/` also matches without that
 /// prefix, so `**/x.rst` matches a top-level `x.rst`. A pattern that fails

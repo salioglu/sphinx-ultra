@@ -1,0 +1,2 @@
+.. contents::
+   :depth: -1

@@ -33,22 +33,23 @@ pub mod document;
 pub mod env;
 pub mod error;
 pub mod extensions;
-pub mod html_builder;
+pub(crate) mod html;
 pub mod intersphinx;
 pub mod inventory;
 pub mod matching;
 pub mod parser;
 pub mod py;
+pub(crate) mod pydate;
 pub(crate) mod pyformat;
 pub mod python_config;
 pub mod read;
 pub mod rst;
 pub mod search;
 pub mod source_date_epoch;
-pub mod template;
 pub mod transforms;
 pub mod utils;
 pub mod validation;
+pub(crate) mod vendored;
 
 pub use builder::{BuildStats, SphinxBuilder};
 pub use config::BuildConfig;
@@ -64,12 +65,9 @@ pub use document::Document;
 pub use env::BuildEnvironment;
 pub use error::BuildError;
 pub use extensions::{ExtensionLoader, SphinxApp, SphinxExtension};
-pub use html_builder::HTMLBuilder;
 pub use inventory::{posix_join, InvObject, Inventory, InventoryFile, InventoryItem};
 pub use parser::Parser;
 pub use python_config::{ConfPyConfig, PythonConfigParser};
-pub use search::SearchIndex;
-pub use template::TemplateEngine;
 pub use utils::{analyze_project, ProjectStats};
 pub use validation::{
     ConstraintEngine, ConstraintValidator, ContentItem, FieldValue, ValidationConfig,

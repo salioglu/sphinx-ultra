@@ -41,6 +41,21 @@ can decide how much to trust an untrusted documentation tree.
   the build: paths, patterns and, below, which hosts are contacted.
 - **YAML and JSON configuration** is deserialized with serde; malformed input
   is rejected with an error.
+- **Static templates.** A project file that ends in `.jinja` or `_t`, in a
+  directory `html_static_path` names or named there itself, is run as a
+  template. It can use variables, conditions, loops, macros and the template
+  functions Sphinx offers, print build warnings, and include other templates.
+  It cannot run Python or a shell command, read environment variables, open
+  a network connection or write a file other than its own output. Two things
+  to know for an untrusted project: when `templates_path` is set, an
+  `include` may name an absolute path or one with `..`, so a template can
+  copy any UTF-8 file the build user can read into the output, as under
+  Sphinx; and no limit is set on how long a template runs or how much it
+  prints.
+- **`html_static_path`, `html_extra_path`, `html_logo` and `html_favicon`** copy
+  files into the output and may name paths outside the source tree, as in
+  Sphinx. A file-system root is never copied, and links back into the output
+  directory are not followed.
 - **`include` and `literalinclude`** read files named by the documents. Paths
   resolve relative to the source directory (or to the document), and like
   Sphinx they may point outside the source tree, including through symbolic
@@ -76,9 +91,10 @@ opens no socket. There is no telemetry and no update check.
 
 ### Not present
 
-There is no development server, no WebSocket live reload, no template
-sandbox to configure and no extension loading: listing an extension has no
-effect, and no third-party code runs during a build. This section will change
+There is no development server, no WebSocket live reload and no extension or
+theme loading: listing an extension has no effect, a theme installed as a
+Python package is not loaded, and no third-party code runs during a build
+(static templates, above, are the project's own). This section will change
 when those subsystems ship (roadmap M3 to M5).
 
 ## Installing safely

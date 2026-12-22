@@ -3,7 +3,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use crate::config::BuildConfig;
+use crate::config::{BuildConfig, Setting};
+use crate::html::pytext::PyLiteral;
 // Python 3.12's keywords (`keyword.kwlist`), which no assignment binds:
 // before a colon, one starts a compound statement's one-line body
 // (`else: x = 1`), not an annotated assignment.
@@ -34,6 +35,11 @@ pub struct PythonConfigParser {
     /// key, does not keep: `source_suffix`'s first key is data
     /// ([`crate::config::SourceSuffix`]).
     dict_key_orders: HashMap<String, Vec<String>>,
+    /// For a key of [`ORDERED_KEYS`] or
+    /// [`crate::config::HTML_TYPE_CHECKED_KEYS`], and `project_copyright`,
+    /// that the namespace holds: the literal with its order and its types, unless
+    /// [`parse_python_literal_ordered`] rejects it.
+    ordered_literals: BTreeMap<String, PyLiteral>,
     /// The names whose latest binding is a top-level dict literal this
     /// reader evaluated, and no statement since has named
     /// ([`Self::plain_dict_item`]).
@@ -45,7 +51,23 @@ pub struct PythonConfigParser {
     /// than by name (`globals()`, `exec`, a star import, ...): no name is
     /// then known to hold a plain dict ([`Self::plain_dict_item`]).
     namespace_reached: bool,
+    /// The keys of [`WATCHED_KEYS`] whose value at the end of `conf.py` is
+    /// not known, each with whether no later assignment makes it known
+    /// ([`Self::watch`]).
+    uncertain: HashMap<&'static str, bool>,
 }
+
+/// The keys this reader must be sure of before it says what Sphinx makes of
+/// their value, or of their absence: the three names a value of another
+/// type crashes it on, and `epub_copyright` and `epub_css_files`, whose
+/// defaults it reports.
+const WATCHED_KEYS: [&str; 5] = [
+    "project",
+    "version",
+    "release",
+    "epub_copyright",
+    "epub_css_files",
+];
 
 /// The names a statement that reaches the module's namespace otherwise
 /// than by a name it binds holds ([`PythonConfigParser::plain_dict_item`]).
@@ -102,12 +124,32 @@ pub const DISCOVERY_KEYS: [&str; 5] = [
     "html_extra_path",
 ];
 
+/// The keys whose value the HTML builder reads with its dict order and its
+/// Python types, which [`BuildConfig::conf_values`] does not keep
+/// ([`BuildConfig::conf_literals`]).
+pub(crate) const ORDERED_KEYS: [&str; 10] = [
+    "html_theme_options",
+    "html_sidebars",
+    "html_context",
+    "copyright",
+    "html_css_files",
+    "html_js_files",
+    "highlight_options",
+    "mathjax_options",
+    "mathjax3_config",
+    "mathjax4_config",
+];
+
 /// A conf.py construct that could not be parsed and was dropped.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ConfigWarning {
     /// 1-based line in conf.py where the construct starts.
     pub line: usize,
     pub message: String,
+    /// The module-level name whose value was dropped, for an assignment or
+    /// an import that binds one.
+    pub key: Option<String>,
 }
 
 /// A statement binding a key of [`MUST_EVALUATE`] (`rst_prolog`,
@@ -490,6 +532,14 @@ pub struct ConfPyConfig {
     /// typed fields above are extracted from. Carried into
     /// [`BuildConfig::conf_values`].
     pub raw_values: BTreeMap<String, serde_json::Value>,
+
+    /// The ordered literal of each key of `ORDERED_KEYS`, and of
+    /// `project_copyright`, that `raw_values` holds, where the ordered
+    /// reader reads it. Carried into [`BuildConfig::conf_literals`], which
+    /// has no place for the others here, the literals whose type
+    /// `check_confval_types` checks.
+    #[doc(hidden)]
+    pub raw_literals: BTreeMap<String, PyLiteral>,
 }
 
 impl PythonConfigParser {
@@ -501,10 +551,67 @@ impl PythonConfigParser {
             unevaluable: Vec::new(),
             literal_types: HashMap::new(),
             dict_key_orders: HashMap::new(),
+            ordered_literals: BTreeMap::new(),
             plain_dicts: HashSet::new(),
             rebindable: HashSet::new(),
             namespace_reached: false,
+            uncertain: HashMap::new(),
         })
+    }
+
+    /// What `conf.py` tells of `key`, one of [`WATCHED_KEYS`].
+    pub(crate) fn setting(&self, key: &str) -> Setting {
+        if self.uncertain.contains_key(key) {
+            Setting::Unknown
+        } else if self.conf_namespace.contains_key(key) {
+            Setting::Known
+        } else {
+            Setting::Unset
+        }
+    }
+
+    /// Notes what `stmt`, at `indent` in `scopes`, tells of the keys of
+    /// [`WATCHED_KEYS`]. One it may bind is uncertain until a literal is
+    /// assigned to it at the top level, unconditionally: an assignment
+    /// binds its targets, when all are names ([`name_targets`]), any other
+    /// statement may bind every name in it (an import too, whose names the
+    /// parse warns about), and one that reaches the module's namespace
+    /// otherwise than by name ([`reaches_namespace`]) every key. What a
+    /// `def` or a `class` body may bind stays uncertain, as a call may bind
+    /// it at any later point.
+    fn watch(&mut self, stmt: &str, indent: usize, scopes: &[Scope]) {
+        let words = words_of(stmt);
+        let reached = reaches_namespace(stmt, &words);
+        // An `=` in a value that is no literal may be a walrus's.
+        let target = name_targets(stmt)
+            .filter(|(_, value)| !value.contains('=') || parse_python_literal_typed(value).is_ok());
+        for key in WATCHED_KEYS {
+            let bound = match &target {
+                Some((names, _)) => names.contains(&key) && binds_module_name(scopes, key),
+                None => words.contains(key),
+            };
+            if bound || reached {
+                *self.uncertain.entry(key).or_default() |= !scopes.is_empty();
+            }
+        }
+        let Some((mut names, value)) = target.filter(|_| indent == 0 && scopes.is_empty()) else {
+            return;
+        };
+        let shared = names.len() > 1;
+        names.retain(|name| self.uncertain.get(*name) == Some(&false));
+        if names.is_empty() {
+            return;
+        }
+        let Ok((_, type_name)) = parse_python_literal_typed(value) else {
+            return;
+        };
+        for name in names {
+            // The items of a list two names hold may change through the
+            // other name. Of the other keys only the type is asked.
+            if !(shared && name == "epub_css_files" && type_name == "list") {
+                self.uncertain.remove(name);
+            }
+        }
     }
 
     /// Whether `stmt`, at `indent` in `scopes`, assigns only items of a
@@ -523,12 +630,8 @@ impl PythonConfigParser {
     /// a body names may be rebound by a call; a reach into the namespace
     /// forgets every name.
     fn plain_dict_item(&mut self, stmt: &str, indent: usize, scopes: &[Scope]) -> bool {
-        let words: HashSet<&str> = stmt
-            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-            .filter(|word| !word.is_empty())
-            .collect();
-        let star_import = imported_names(stmt).is_some() && stmt.contains('*');
-        if star_import || NAMESPACE_REACHES.iter().any(|word| words.contains(word)) {
+        let words = words_of(stmt);
+        if reaches_namespace(stmt, &words) {
             self.namespace_reached = true;
         }
         if !scopes.is_empty() {
@@ -668,6 +771,8 @@ impl PythonConfigParser {
                 scopes.pop();
             }
 
+            self.watch(stmt, indent, &scopes);
+
             // A change in place of a key's list or dict, read in the
             // scopes around the statement, before a header opens its own.
             let changed = in_place_changes(stmt, indent, &scopes);
@@ -678,6 +783,24 @@ impl PythonConfigParser {
                 false => bindings(stmt, indent, &mut scopes),
             };
             found.extend(changed);
+
+            // An import is skipped without a notice, and what it binds is
+            // lost: `from m import <key>` binds that key, and
+            // `from m import *` any key `m` holds, to values this reader
+            // cannot see without running `m`, so an earlier value of the key
+            // stands. Only a value the HTML builder has is warned about.
+            // ([`bindings`] reports an import naming a key of
+            // [`MUST_EVALUATE`]; a star import binding one is unseen too.)
+            let imported = imported_names(stmt);
+            for name in imported.iter().flatten() {
+                if !MUST_EVALUATE.contains(name)
+                    && crate::html::config::classified(name).is_some()
+                    && binds_module_name(&scopes, name)
+                {
+                    self.drop_value(line, name, "an import", stmt, &scopes);
+                }
+            }
+
             if !found.is_empty() {
                 for (key, binding) in found {
                     self.bind(line, key, binding);
@@ -686,57 +809,111 @@ impl PythonConfigParser {
                     self.warnings.push(ConfigWarning {
                         line,
                         message: format!("unsupported statement dropped: {}", snippet(stmt)),
+                        key: None,
                     });
                 }
                 continue;
             }
 
-            // An import is skipped without a notice, and what it binds is
-            // lost: `from m import <key>` binds that key, and
-            // `from m import *` any key `m` holds, to values this reader
-            // cannot see without running `m`, so an earlier value of the key
-            // stands. ([`bindings`] reports an import naming a key of
-            // [`MUST_EVALUATE`]; a star import binding one is unseen too.)
-            if imported_names(stmt).is_some() {
+            if imported.is_some() {
                 continue;
             }
 
-            match split_assignment(stmt) {
-                Some((name, value_src)) => match parse_python_literal_typed(value_src) {
-                    // In a `def` or `class` body, a local variable or a
-                    // class attribute, unless the body declares the name
-                    // `global` (scratch `t17b-rr1/specs/generic_local.json`,
-                    // `t19b1/specs/generic_*`).
-                    Ok(_) if !binds_module_name(&scopes, name) => {}
+            if let Some((names, value_src)) = name_targets(stmt) {
+                match parse_python_literal_typed(value_src) {
                     Ok((value, type_name)) => {
-                        if type_name == "dict" && indent == 0 && scopes.is_empty() {
-                            self.plain_dicts.insert(name.to_string());
+                        // In a `def` or `class` body, a local variable or a
+                        // class attribute, unless the body declares the name
+                        // `global` (scratch `t17b-rr1/specs/generic_local.json`,
+                        // `t19b1/specs/generic_*`).
+                        for name in names
+                            .into_iter()
+                            .filter(|name| binds_module_name(&scopes, name))
+                        {
+                            if type_name == "dict" && indent == 0 && scopes.is_empty() {
+                                self.plain_dicts.insert(name.to_string());
+                            }
+                            self.hold(name, value_src, value.clone(), type_name);
                         }
-                        match python_dict_key_order(value_src).filter(|_| value.is_object()) {
-                            Some(order) => self.dict_key_orders.insert(name.to_string(), order),
-                            None => self.dict_key_orders.remove(name),
-                        };
-                        self.conf_namespace.insert(name.to_string(), value);
-                        self.literal_types.insert(name.to_string(), type_name);
                     }
-                    Err(reason) => self.warnings.push(ConfigWarning {
-                        line,
-                        message: format!(
-                            "unsupported value for '{}' dropped ({}): {}",
-                            name,
-                            reason,
-                            snippet(value_src)
-                        ),
-                    }),
-                },
-                None => self.warnings.push(ConfigWarning {
-                    line,
-                    message: format!("unsupported statement dropped: {}", snippet(stmt)),
-                }),
+                    Err(reason) => {
+                        for name in names {
+                            self.drop_value(line, name, &reason, value_src, &scopes);
+                        }
+                    }
+                }
+                continue;
             }
+            // Any other statement: a chained assignment with a target that is
+            // no name among them, whose line is for the names in that target.
+            self.warnings.push(ConfigWarning {
+                line,
+                message: format!("unsupported statement dropped: {}", snippet(stmt)),
+                key: None,
+            });
+            self.drop_chained_names(line, stmt, &scopes);
         }
 
         Ok(())
+    }
+
+    /// `name`, a module-level one, now holds `value`, the literal
+    /// `value_src` of Python type `type_name`.
+    fn hold(
+        &mut self,
+        name: &str,
+        value_src: &str,
+        value: serde_json::Value,
+        type_name: &'static str,
+    ) {
+        match python_dict_key_order(value_src).filter(|_| value.is_object()) {
+            Some(order) => self.dict_key_orders.insert(name.to_string(), order),
+            None => self.dict_key_orders.remove(name),
+        };
+        if name == "project_copyright"
+            || crate::config::HTML_TYPE_CHECKED_KEYS.contains(&name)
+            || ORDERED_KEYS.contains(&name)
+        {
+            match parse_python_literal_ordered(value_src) {
+                Ok(literal) => self.ordered_literals.insert(name.to_string(), literal),
+                Err(_) => self.ordered_literals.remove(name),
+            };
+        }
+        self.conf_namespace.insert(name.to_string(), value);
+        self.literal_types.insert(name.to_string(), type_name);
+    }
+
+    /// Warns that the value `source` gives `name` on `line` is dropped. The
+    /// warning has a key only when the statement, in `scopes`, binds the
+    /// module's name.
+    fn drop_value(
+        &mut self,
+        line: usize,
+        name: &str,
+        reason: &str,
+        source: &str,
+        scopes: &[Scope],
+    ) {
+        self.warnings.push(ConfigWarning {
+            line,
+            message: format!(
+                "unsupported value for '{name}' dropped ({reason}): {}",
+                snippet(source)
+            ),
+            key: binds_module_name(scopes, name).then(|| name.to_string()),
+        });
+    }
+
+    /// Warns of each name that `stmt`, a chained assignment this reader
+    /// drops for a target that is no name (a tuple, an attribute, an item),
+    /// binds beside it.
+    fn drop_chained_names(&mut self, line: usize, stmt: &str, scopes: &[Scope]) {
+        let Some((targets, value)) = chained_assignment(stmt) else {
+            return;
+        };
+        for name in targets.into_iter().filter_map(bare_name) {
+            self.drop_value(line, name, "a chained assignment", value, scopes);
+        }
     }
 
     /// Applies `binding`, the statement on `line`'s binding of `key` (a
@@ -1292,9 +1469,9 @@ impl PythonConfigParser {
         // `html_static_path` and `html_extra_path` (a list or a tuple) never
         // are: its `validate_html_static_path` and `validate_html_extra_path`
         // (800, before `check_confval_types`) leave a list of a `str`'s or a
-        // dict's entries, and crash on any other type, which is not
-        // modelled. Discovery reads every one's type
-        // ([`ConfPyConfig::discovery_types`]).
+        // dict's entries, and crash on any other type
+        // ([`BuildConfig::html_config_inited`]). Discovery reads every one's
+        // type ([`ConfPyConfig::discovery_types`]).
         for (key, valid) in [
             ("exclude_patterns", &["list", "str"][..]),
             ("include_patterns", &["list", "str"][..]),
@@ -1369,6 +1546,21 @@ impl PythonConfigParser {
             extract_none_default_int("maximum_signature_line_length");
         config.python_maximum_signature_line_length =
             extract_none_default_int("python_maximum_signature_line_length");
+        for key in crate::config::HTML_TYPE_CHECKED_KEYS {
+            // The value this reader holds may not be the last one.
+            if self.uncertain.contains_key(key) {
+                continue;
+            }
+            if let Some(value) = self.conf_namespace.get(key) {
+                // The ordered reader gives every type but `bytes`.
+                let (literal, type_name) = match self.ordered_literals.get(key) {
+                    Some(literal) => (literal.clone(), literal.type_name()),
+                    None => (crate::config::literal_of_json(value), type_of(key, value)),
+                };
+                let found = crate::config::html_type_mismatch(key, &literal, type_name);
+                mismatches.extend(found.map(|found| (key.to_string(), found)));
+            }
+        }
         config.confval_type_mismatches = mismatches;
         config.source_encoding = extract_string("source_encoding");
         config.python_trailing_comma_in_multi_line_signatures =
@@ -1423,6 +1615,7 @@ impl PythonConfigParser {
             .iter()
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect();
+        config.raw_literals = self.ordered_literals.clone();
 
         Ok(config)
     }
@@ -1787,23 +1980,49 @@ fn split_assignment(stmt: &str) -> Option<(&str, &str)> {
                 ) {
                     return None; // augmented assignment
                 }
-                let name = unannotated_target(&stmt[..i])?;
-                let is_identifier = !name.is_empty()
-                    && name
-                        .chars()
-                        .next()
-                        .map(|c| c.is_ascii_alphabetic() || c == '_')
-                        .unwrap_or(false)
-                    && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-                if !is_identifier || KEYWORDS.contains(&name) {
-                    return None;
-                }
+                let name = bare_name(unannotated_target(&stmt[..i])?)?;
                 return Some((name, stmt[i + 1..].trim()));
             }
             _ => {}
         }
     }
     None
+}
+
+/// `text`, trimmed, when it is a bare (ASCII) name.
+fn bare_name(text: &str) -> Option<&str> {
+    let name = text.trim();
+    let is_identifier = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    (is_identifier && !KEYWORDS.contains(&name)).then_some(name)
+}
+
+/// The names `stmt` assigns one value to, and the value: the one of a
+/// simple assignment ([`split_assignment`]), or every target of a chained
+/// one (`a = b = <value>`). `None` for any other statement, a chained
+/// assignment with a target that is no bare name among them.
+fn name_targets(stmt: &str) -> Option<(Vec<&str>, &str)> {
+    let (name, value) = split_assignment(stmt)?;
+    let Some((targets, value)) = chained_assignment(stmt) else {
+        return Some((vec![name], value));
+    };
+    let names: Option<_> = targets.into_iter().map(bare_name).collect();
+    Some((names?, value))
+}
+
+/// The targets, two or more, of a chained assignment and its value. `None`
+/// for any other statement: one with a one-line body, whose assignment is
+/// in the block or the scope its header opens, and a text Python rejects
+/// that this reader keeps whole (`x = 1;; y = 2`,
+/// [`simple_statements`]).
+fn chained_assignment(stmt: &str) -> Option<(Vec<&str>, &str)> {
+    let assignment = assignment(stmt);
+    let several = |target: &str| target.trim().starts_with(['(', '[', '*']) || target.contains(',');
+    let chained = assignment.targets.len() > 1
+        && assignment.augmented.is_none()
+        && compound_header(stmt).is_none()
+        && (assignment.targets.iter()).all(|t| reads_as_one_target(t) || several(t));
+    chained.then_some((assignment.targets, assignment.value))
 }
 
 /// Where the annotation of `target`, an assignment's target text, starts:
@@ -1966,6 +2185,21 @@ impl Scope {
     fn declares_global(&self, name: &str) -> bool {
         self.globals.iter().any(|global| global == name)
     }
+}
+
+/// The words of `stmt`: its names, and those its strings hold.
+fn words_of(stmt: &str) -> HashSet<&str> {
+    stmt.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
+/// Whether `stmt`, whose words are `words`, reaches the module's namespace
+/// otherwise than by a name it binds ([`NAMESPACE_REACHES`], a star
+/// import).
+fn reaches_namespace(stmt: &str, words: &HashSet<&str>) -> bool {
+    imported_names(stmt).is_some() && stmt.contains('*')
+        || NAMESPACE_REACHES.iter().any(|word| words.contains(word))
 }
 
 /// Whether a binding of `name` in `scopes`, innermost last, binds the
@@ -3496,9 +3730,9 @@ pub(crate) fn parse_python_literal(src: &str) -> std::result::Result<serde_json:
     parse_python_literal_typed(src).map(|(value, _)| value)
 }
 
-/// Recursive-descent parser for Python literals → JSON values, with the
-/// value's Python type (`type(value).__name__`): `str` or `bytes` for a
-/// string literal, `tuple` or `list` for an array, and so on.
+/// The Python literal `src` as a JSON value, with the value's Python type
+/// (`type(value).__name__`): `str` or `bytes` for a string literal, `tuple`
+/// or `list` for an array, and so on.
 /// Supports: strings (CPython 3.12's escapes, implicit adjacent
 /// concatenation, triple quotes; a `bytes` literal reads as the `str` its
 /// bytes are the Latin-1 code points of), ints/floats, True/False/None,
@@ -3508,23 +3742,47 @@ pub(crate) fn parse_python_literal_typed(
     src: &str,
 ) -> std::result::Result<(serde_json::Value, &'static str), String> {
     let mut p = PyLiteralParser::new(src);
-    let value = p.parse_value()?;
-    p.skip_ws();
-    if p.pos < p.chars.len() {
-        return Err("trailing expression".to_string());
+    let literal = p.parse_literal()?;
+    Ok((typed_json(&literal), p.type_name))
+}
+
+/// The Python literal `src` with the order of its dicts and its types: what
+/// [`parse_python_literal_typed`] accepts, with the same error text, but
+/// for three values. An int outside `i64`, a float there, is
+/// [`PyLiteral::BigInt`]; a `bytes` anywhere is an error, as `PyLiteral`
+/// has none; and a float literal no float holds has an error of its own.
+pub(crate) fn parse_python_literal_ordered(src: &str) -> std::result::Result<PyLiteral, String> {
+    let mut p = PyLiteralParser::new(src);
+    match p.parse_literal() {
+        Err(_) if p.non_finite => Err("a non-finite float".to_string()),
+        Ok(_) if p.has_bytes => Err("a bytes literal".to_string()),
+        parsed => parsed,
     }
-    Ok((value, p.type_name))
+}
+
+/// The JSON value [`parse_python_literal_typed`] gives a literal: an int
+/// outside `i64` is a float.
+fn typed_json(literal: &PyLiteral) -> serde_json::Value {
+    match literal {
+        PyLiteral::BigInt(digits) => digits
+            .parse::<f64>()
+            .map_or(serde_json::Value::Null, serde_json::Value::from),
+        PyLiteral::List(items) | PyLiteral::Tuple(items) => items.iter().map(typed_json).collect(),
+        PyLiteral::Dict(items) => items
+            .iter()
+            .map(|(key, value)| (key.clone(), typed_json(value)))
+            .collect(),
+        _ => literal.to_json(),
+    }
 }
 
 /// The keys of the dict literal `src`, in the order it writes them, each
 /// once; `None` when `src` is no dict literal this reader evaluates.
 fn python_dict_key_order(src: &str) -> Option<Vec<String>> {
-    let mut p = PyLiteralParser::new(src);
-    let value = p.parse_value().ok()?;
-    p.skip_ws();
-    (p.pos == p.chars.len() && value.is_object())
-        .then_some(p.outer_dict_keys)
-        .flatten()
+    match PyLiteralParser::new(src).parse_literal() {
+        Ok(PyLiteral::Dict(items)) => Some(items.into_iter().map(|(key, _)| key).collect()),
+        _ => None,
+    }
 }
 
 /// Python's truth value of a literal: false for `None`, `False`, a zero,
@@ -3549,12 +3807,11 @@ struct PyLiteralParser {
     /// The Python type of the value parsed last: once the parse is done,
     /// the whole value's.
     type_name: &'static str,
-    /// How many dicts the parse is inside of.
-    dict_depth: usize,
-    /// The keys of the last outermost dict the parse closed, each once, in
-    /// the order the literal first wrote them (Python keeps a repeated
-    /// key where it first stood).
-    outer_dict_keys: Option<Vec<String>>,
+    /// Whether the parse has read a `bytes` literal, which it gives as the
+    /// `str` its bytes are the Latin-1 code points of.
+    has_bytes: bool,
+    /// Whether the parse failed on a float literal whose value is infinite.
+    non_finite: bool,
     /// How many parentheses, brackets and braces the parse is inside of
     /// ([`MAX_LITERAL_NESTING`]).
     nesting: usize,
@@ -3586,8 +3843,8 @@ impl PyLiteralParser {
             pos: 0,
             saw_comma: false,
             type_name: "NoneType",
-            dict_depth: 0,
-            outer_dict_keys: None,
+            has_bytes: false,
+            non_finite: false,
             nesting: 0,
         }
     }
@@ -3617,7 +3874,17 @@ impl PyLiteralParser {
         }
     }
 
-    fn parse_value(&mut self) -> std::result::Result<serde_json::Value, String> {
+    /// The one value the whole source is.
+    fn parse_literal(&mut self) -> std::result::Result<PyLiteral, String> {
+        let value = self.parse_value()?;
+        self.skip_ws();
+        if self.pos < self.chars.len() {
+            return Err("trailing expression".to_string());
+        }
+        Ok(value)
+    }
+
+    fn parse_value(&mut self) -> std::result::Result<PyLiteral, String> {
         self.skip_ws();
         if let Some(kind) = self.string_prefix() {
             let mut s = self.parse_string(kind)?;
@@ -3632,28 +3899,24 @@ impl PyLiteralParser {
                 s.push_str(&self.parse_string(next)?);
             }
             self.type_name = if kind.bytes { "bytes" } else { "str" };
-            return Ok(serde_json::Value::String(s));
+            self.has_bytes |= kind.bytes;
+            return Ok(PyLiteral::Str(s));
         }
         let value = match self.peek() {
             Some('[') => {
-                let value = self.nested(|p| p.parse_sequence('[', ']'));
+                let items = self.nested(|p| p.parse_sequence('[', ']'))?;
                 self.type_name = "list";
-                value
+                Ok(PyLiteral::List(items))
             }
             Some('(') => {
                 // Python: `(x)` is grouping, `(x,)` / `(x, y)` is a tuple.
-                // Either way an array (or the inner value) serves config
-                // needs; the type is the inner value's, or `tuple`.
-                let value = self.nested(|p| p.parse_sequence('(', ')'))?;
-                match value {
-                    serde_json::Value::Array(items) if items.len() == 1 && !self.saw_comma => {
-                        return Ok(items.into_iter().next().unwrap());
-                    }
-                    other => {
-                        self.type_name = "tuple";
-                        Ok(other)
-                    }
+                // The type is the inner value's, or `tuple`.
+                let mut items = self.nested(|p| p.parse_sequence('(', ')'))?;
+                if items.len() == 1 && !self.saw_comma {
+                    return Ok(items.remove(0));
                 }
+                self.type_name = "tuple";
+                Ok(PyLiteral::Tuple(items))
             }
             Some('{') => {
                 let value = self.nested(Self::parse_dict);
@@ -3665,11 +3928,11 @@ impl PyLiteralParser {
             }
             Some(_) => {
                 if self.eat_keyword("True") {
-                    Ok(serde_json::Value::Bool(true))
+                    Ok(PyLiteral::Bool(true))
                 } else if self.eat_keyword("False") {
-                    Ok(serde_json::Value::Bool(false))
+                    Ok(PyLiteral::Bool(false))
                 } else if self.eat_keyword("None") {
-                    Ok(serde_json::Value::Null)
+                    Ok(PyLiteral::None)
                 } else {
                     Err("unsupported expression".to_string())
                 }
@@ -3678,9 +3941,9 @@ impl PyLiteralParser {
         }?;
         if !matches!(
             value,
-            serde_json::Value::Array(_) | serde_json::Value::Object(_)
+            PyLiteral::List(_) | PyLiteral::Tuple(_) | PyLiteral::Dict(_)
         ) {
-            self.type_name = python_type_name(&value);
+            self.type_name = python_type_name(&typed_json(&value));
         }
         Ok(value)
     }
@@ -3905,7 +4168,7 @@ impl PyLiteralParser {
     /// the run at their letter, and a sign spelled apart from the literal or
     /// twice ends it before the digits, so each of those stays an
     /// unsupported value.
-    fn parse_number(&mut self) -> std::result::Result<serde_json::Value, String> {
+    fn parse_number(&mut self) -> std::result::Result<PyLiteral, String> {
         let start = self.pos;
         if matches!(self.peek(), Some('-') | Some('+')) {
             self.pos += 1;
@@ -3930,13 +4193,16 @@ impl PyLiteralParser {
             .filter(|c| **c != '_')
             .collect();
         if let Ok(i) = text.parse::<i64>() {
-            return Ok(serde_json::Value::Number(i.into()));
+            return Ok(PyLiteral::Int(i));
         }
-        if let Ok(f) = text.parse::<f64>() {
-            if let Some(n) = serde_json::Number::from_f64(f) {
-                return Ok(serde_json::Value::Number(n));
-            }
+        let is_float = text.contains(['.', 'e', 'E']);
+        if let Some(f) = text.parse::<f64>().ok().filter(|f| f.is_finite()) {
+            return Ok(match is_float {
+                true => PyLiteral::Float(f),
+                false => PyLiteral::BigInt(text.trim_start_matches('+').to_string()),
+            });
         }
+        self.non_finite = is_float;
         Err(format!("invalid number '{text}'"))
     }
 
@@ -3944,7 +4210,7 @@ impl PyLiteralParser {
         &mut self,
         open: char,
         close: char,
-    ) -> std::result::Result<serde_json::Value, String> {
+    ) -> std::result::Result<Vec<PyLiteral>, String> {
         debug_assert_eq!(self.peek(), Some(open));
         self.pos += 1;
         self.saw_comma = false;
@@ -3955,7 +4221,7 @@ impl PyLiteralParser {
             if self.peek() == Some(close) {
                 self.pos += 1;
                 self.saw_comma = saw_comma;
-                return Ok(serde_json::Value::Array(items));
+                return Ok(items);
             }
             items.push(self.parse_value()?);
             self.skip_ws();
@@ -3970,28 +4236,22 @@ impl PyLiteralParser {
         }
     }
 
-    fn parse_dict(&mut self) -> std::result::Result<serde_json::Value, String> {
+    fn parse_dict(&mut self) -> std::result::Result<PyLiteral, String> {
         debug_assert_eq!(self.peek(), Some('{'));
         self.pos += 1;
-        self.dict_depth += 1;
-        let mut map = serde_json::Map::new();
-        // The keys in the order the literal first wrote them, and the same
-        // keys as a set, so a repeated key is found without a scan.
-        let mut keys: Vec<String> = Vec::new();
-        let mut seen: HashSet<String> = HashSet::new();
+        // Python keeps a repeated key where it first stood, with the last
+        // value; the places by key, so that one is found without a scan.
+        let mut items: Vec<(String, PyLiteral)> = Vec::new();
+        let mut places: HashMap<String, usize> = HashMap::new();
         loop {
             self.skip_ws();
             if self.peek() == Some('}') {
                 self.pos += 1;
-                self.dict_depth -= 1;
-                if self.dict_depth == 0 {
-                    self.outer_dict_keys = Some(keys);
-                }
-                return Ok(serde_json::Value::Object(map));
+                return Ok(PyLiteral::Dict(items));
             }
             let key = match self.parse_value()? {
-                serde_json::Value::String(s) => s,
-                other => return Err(format!("non-string dict key {other}")),
+                PyLiteral::Str(s) => s,
+                other => return Err(format!("non-string dict key {}", typed_json(&other))),
             };
             self.skip_ws();
             if self.peek() != Some(':') {
@@ -3999,10 +4259,13 @@ impl PyLiteralParser {
             }
             self.pos += 1;
             let value = self.parse_value()?;
-            if seen.insert(key.clone()) {
-                keys.push(key.clone());
+            match places.get(&key) {
+                Some(&place) => items[place].1 = value,
+                None => {
+                    places.insert(key.clone(), items.len());
+                    items.push((key, value));
+                }
             }
-            map.insert(key, value);
             self.skip_ws();
             match self.peek() {
                 Some(',') => {
@@ -4161,6 +4424,7 @@ impl Default for ConfPyConfig {
             gettext_additional_targets: Vec::new(),
             custom_configs: HashMap::new(),
             raw_values: BTreeMap::new(),
+            raw_literals: BTreeMap::new(),
         }
     }
 }
@@ -4407,6 +4671,22 @@ impl ConfPyConfig {
         }
 
         config.conf_values = self.raw_values.clone();
+        for (name, literal) in &self.raw_literals {
+            if let Some(key) = config.literal_key(name) {
+                config.conf_values.insert(name.clone(), literal.to_json());
+                config
+                    .conf_literals
+                    .insert(key.to_string(), literal.clone());
+            }
+        }
+        // The `.buildinfo` hash reads the typed field, which so holds an
+        // int outside `i64` as `conf_values` does.
+        if let Some(PyLiteral::Dict(items)) = config.conf_literals.get("html_context") {
+            config.html_context = items
+                .iter()
+                .map(|(key, value)| (key.clone(), value.to_json()))
+                .collect();
+        }
 
         Ok(config)
     }
@@ -4415,11 +4695,25 @@ impl ConfPyConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{
+        assert_in_step,
+        test_literals::{big, d, i, l, s, t},
+    };
 
     fn parse(content: &str) -> PythonConfigParser {
         let mut parser = PythonConfigParser::new().unwrap();
         parser.parse_statements(content).unwrap();
         parser
+    }
+
+    /// Sphinx turns `language = None` into `'en'`, with a record: the null
+    /// it was stays in `conf_values`.
+    #[test]
+    fn language_none_is_english() {
+        let conf = parse("language = None\n").extract_configuration().unwrap();
+        let config = conf.to_build_config().unwrap();
+        assert_eq!(config.conf_values["language"], serde_json::Value::Null);
+        assert_eq!(config.language.as_deref(), Some("en"));
     }
 
     #[test]
@@ -4501,6 +4795,222 @@ mod tests {
         let p = parse("import os\nfrom pathlib import Path\nsys.path.insert(0, 'x')\n");
         assert_eq!(p.warnings().len(), 1, "warnings: {:?}", p.warnings());
         assert_eq!(p.warnings()[0].line, 3);
+    }
+
+    /// Each row's warnings: the line, the key, the text. Sphinx 9.1.0 reads
+    /// what the import binds (`final/fix-config/p2_3.before.out`).
+    #[test]
+    fn an_import_of_an_html_value_is_warned_about_by_name() {
+        const RELEASE: (usize, Option<&str>, &str) = (
+            1,
+            Some("release"),
+            "unsupported value for 'release' dropped (an import): from pkg import __version__ as \
+             release",
+        );
+        for (content, expected) in [
+            ("from pkg import __version__ as release\n", &[RELEASE][..]),
+            (
+                "import version\n",
+                &[(
+                    1,
+                    Some("version"),
+                    "unsupported value for 'version' dropped (an import): import version",
+                )],
+            ),
+            (
+                "from x import html_title\n",
+                &[(
+                    1,
+                    Some("html_title"),
+                    "unsupported value for 'html_title' dropped (an import): from x import \
+                     html_title",
+                )],
+            ),
+            // The import binds the prolog too, which has an error of its own.
+            (
+                "from x import rst_prolog, html_title\n",
+                &[(
+                    1,
+                    Some("html_title"),
+                    "unsupported value for 'html_title' dropped (an import): from x import \
+                     rst_prolog, html_title",
+                )],
+            ),
+            (
+                "def f():\n    global release\n    from x import release\n",
+                &[
+                    (1, None, "unsupported statement dropped: def f():"),
+                    (2, None, "unsupported statement dropped: global release"),
+                    (
+                        3,
+                        Some("release"),
+                        "unsupported value for 'release' dropped (an import): from x import \
+                         release",
+                    ),
+                ],
+            ),
+            // None binds the module's name of such a value.
+            ("import os\nfrom version import release as r\n", &[]),
+            ("from pkg import *\n", &[]),
+            (
+                "def f():\n    from x import release\n",
+                &[(1, None, "unsupported statement dropped: def f():")],
+            ),
+        ] {
+            let p = parse(content);
+            let warnings: Vec<_> = p
+                .warnings()
+                .iter()
+                .map(|w| (w.line, w.key.as_deref(), w.message.as_str()))
+                .collect();
+            assert_eq!(warnings, expected, "{content}");
+            // What is warned about is not known to `watch` either.
+            for (_, key, _) in warnings {
+                if let Some(key) = key.filter(|key| WATCHED_KEYS.contains(key)) {
+                    assert_eq!(p.setting(key), Setting::Unknown, "{content}");
+                }
+            }
+        }
+    }
+
+    /// A chained assignment gives every target the value, as in Python.
+    #[test]
+    fn a_chained_assignment_binds_every_name() {
+        use serde_json::json;
+        for (content, names, value) in [
+            (
+                "release = version = '1.0'\n",
+                &["release", "version"][..],
+                json!("1.0"),
+            ),
+            (
+                "release = version = project = 'a=b'\n",
+                &["release", "version", "project"],
+                json!("a=b"),
+            ),
+            (
+                "a = html_context = {'b': 1, 'a': 2}\n",
+                &["a", "html_context"],
+                json!({"b": 1, "a": 2}),
+            ),
+            ("if x:\n    a = b = 1\n", &["a", "b"], json!(1)),
+            ("def f():\n    global a\n    a = b = 1\n", &["a"], json!(1)),
+        ] {
+            let p = parse(content);
+            assert_eq!(p.conf_namespace.len(), names.len(), "{content}");
+            for name in names {
+                assert_eq!(p.conf_namespace[*name], value, "{content}{name}");
+            }
+        }
+        let p = parse("release = version = '1.0'\n");
+        assert!(p.warnings().is_empty(), "{:?}", p.warnings());
+        assert_eq!(p.setting("release"), Setting::Known);
+        assert_eq!(p.setting("version"), Setting::Known);
+        assert_eq!(
+            p.ordered_literals.keys().collect::<Vec<_>>(),
+            ["release", "version"]
+        );
+    }
+
+    /// A chained assignment this reader cannot evaluate, for its value or
+    /// for a target that is no name, is warned about once for each name, and
+    /// once more, without a key, for the names in such a target: Sphinx gives
+    /// `release = major, version = '12'` the version `2`.
+    #[test]
+    fn an_unevaluated_chained_assignment_is_warned_about_for_each_name() {
+        for (content, keys) in [
+            (
+                "release = version = f()\n",
+                &[Some("release"), Some("version")][..],
+            ),
+            ("a = b = c = f()\n", &[Some("a"), Some("b"), Some("c")]),
+            ("x.y = release = '1'\n", &[None, Some("release")]),
+            ("release = x.y = '1'\n", &[None, Some("release")]),
+            (
+                "release = major, version = '12'\n",
+                &[None, Some("release")],
+            ),
+            (
+                "release = [major, version] = '12'\n",
+                &[None, Some("release")],
+            ),
+            ("release = (version) = '1'\n", &[None, Some("release")]),
+            (
+                "a, b = release = version = '12'\n",
+                &[None, Some("release"), Some("version")],
+            ),
+            ("a, b = c, d = '12'\n", &[None]),
+            // The prolog's own error; the statement's text names the other.
+            ("rst_prolog = release = '1'\n", &[None]),
+            ("if x: release = version = '1'\n", &[None]),
+            ("def f(): release = version = '1'\n", &[None]),
+            // One target.
+            ("x = 1 == 1\n", &[Some("x")]),
+            ("x = lambda a=1: a\n", &[Some("x")]),
+        ] {
+            let p = parse(content);
+            let warned: Vec<_> = p.warnings().iter().map(|w| w.key.as_deref()).collect();
+            assert_eq!(warned, keys, "{content}: {:?}", p.warnings());
+            assert!(!p.conf_namespace.contains_key("release"), "{content}");
+        }
+        let content = "release = major, version = '12'\n";
+        assert_eq!(
+            parse(content).warnings()[0].message,
+            "unsupported statement dropped: release = major, version = '12'"
+        );
+    }
+
+    /// A local variable or a class attribute is no value of the module's: its
+    /// warning has no key.
+    #[test]
+    fn an_unevaluated_local_variable_has_no_key() {
+        for (content, key) in [
+            ("def setup(app):\n    release = app.config.release\n", None),
+            ("class A:\n    version = f()\n", None),
+            ("def f():\n    a = release = f()\n", None),
+            (
+                "def f():\n    global release\n    release = f()\n",
+                Some("release"),
+            ),
+            ("if x:\n    release = f()\n", Some("release")),
+        ] {
+            let p = parse(content);
+            let last = p.warnings().last().unwrap();
+            assert!(
+                last.message.starts_with("unsupported value for '"),
+                "{content}: {last:?}"
+            );
+            assert_eq!(last.key.as_deref(), key, "{content}");
+        }
+    }
+
+    /// An `=` in a literal is no second target and no walrus's.
+    #[test]
+    fn a_literal_with_an_equals_sign_is_known() {
+        for (content, key, setting) in [
+            ("project = 'a=b'\n", "project", Setting::Known),
+            (
+                "epub_css_files = [('a=b.css',)]\n",
+                "epub_css_files",
+                Setting::Known,
+            ),
+            ("x = 'release=1'\n", "release", Setting::Unset),
+            ("project = (release := 'a')\n", "project", Setting::Unknown),
+            ("project = (release := 'a')\n", "release", Setting::Unknown),
+            // Its items may change through the other name.
+            (
+                "x = epub_css_files = [1]\n",
+                "epub_css_files",
+                Setting::Unknown,
+            ),
+            (
+                "x = epub_css_files = ()\n",
+                "epub_css_files",
+                Setting::Known,
+            ),
+        ] {
+            assert_eq!(parse(content).setting(key), setting, "{content}");
+        }
     }
 
     #[test]
@@ -8990,10 +9500,10 @@ e = 'esc\n'
     /// takes a list alone, so a `str` warns too. `html_static_path` and
     /// `html_extra_path` never warn: the HTML builder's validators, which
     /// run first, leave a list of a `str`'s or a dict's entries (and
-    /// crash on `None`, an int or a `bytes`, which is not modelled). The
-    /// other checked keys report a literal's Python type too, a tuple as
-    /// `tuple` (`smartquotes_tuple.json`, `tuple_others.json`). Each
-    /// discovery key's literal type reaches the build configuration.
+    /// crash on `None`, an int or a `bytes`). The other checked keys report
+    /// a literal's Python type too, a tuple as `tuple`
+    /// (`smartquotes_tuple.json`, `tuple_others.json`). Each discovery key's
+    /// literal type reaches the build configuration.
     #[test]
     fn the_discovery_keys_warn_under_their_literal_type() {
         let rows: [(&str, &[(&str, &str)]); 12] = [
@@ -9055,5 +9565,200 @@ e = 'esc\n'
                 ("templates_path", "str"),
             ]
         );
+    }
+
+    /// The rows of the `literals` section of
+    /// `tests/fixtures/html_config_units.json`
+    /// (`tools/gen_html_config_fixture.py`): each source and the value
+    /// CPython's `ast.literal_eval` gives it.
+    fn literal_rows() -> Vec<(String, PyLiteral)> {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/html_config_units.json")).unwrap();
+        let rows = fixture["literals"].as_array().unwrap();
+        assert_eq!(rows.len(), 22);
+        rows.iter()
+            .map(|row| {
+                let src = row["src"].as_str().unwrap().to_string();
+                (src, PyLiteral::from_py_json(&row["value"]).unwrap())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn ordered_literals_match_python() {
+        for (src, value) in literal_rows() {
+            assert_eq!(parse_python_literal_ordered(&src), Ok(value), "{src}");
+        }
+    }
+
+    #[test]
+    fn ordered_reader_agrees_with_the_typed_reader() {
+        for (src, _) in literal_rows() {
+            assert_eq!(
+                parse_python_literal_ordered(&src).unwrap().to_json(),
+                parse_python_literal_typed(&src).unwrap().0,
+                "{src}"
+            );
+        }
+    }
+
+    /// The order of a dict's keys, the types JSON does not tell apart, and
+    /// the three values the typed reader reads otherwise.
+    #[test]
+    fn ordered_reader_unit_rows() {
+        let bytes = || Err("a bytes literal".to_string());
+        let non_finite = || Err("a non-finite float".to_string());
+        let rows = [
+            ("{'b': 1, 'a': 2}", Ok(d([("b", i(1)), ("a", i(2))]))),
+            // The first position, the last value.
+            (
+                "{'a': 1, 'b': 2, 'a': 3}",
+                Ok(d([("a", i(3)), ("b", i(2))])),
+            ),
+            ("('x',)", Ok(t([s("x")]))),
+            ("('x')", Ok(s("x"))),
+            ("['x']", Ok(l([s("x")]))),
+            (
+                "(None, {'body': 'b'})",
+                Ok(t([PyLiteral::None, d([("body", s("b"))])])),
+            ),
+            ("9223372036854775807", Ok(i(i64::MAX))),
+            ("-9223372036854775808", Ok(i(i64::MIN))),
+            (
+                "123456789012345678901234567890",
+                Ok(big("123456789012345678901234567890")),
+            ),
+            ("-9223372036854775809", Ok(big("-9223372036854775809"))),
+            (
+                "[+9_223_372_036_854_775_808]",
+                Ok(l([big("9223372036854775808")])),
+            ),
+            ("'9223372036854775808'", Ok(s("9223372036854775808"))),
+            ("+1_0", Ok(i(10))),
+            ("b'x'", bytes()),
+            ("{'a': b'x'}", bytes()),
+            ("{b'a': 'x'}", bytes()),
+            ("{'a': b'x', 'a': 1}", bytes()),
+            ("1e999", non_finite()),
+            ("{'a': [-1e999]}", non_finite()),
+            ("f'{x}'", Err("unsupported expression".to_string())),
+        ];
+        for (src, expected) in rows {
+            assert_eq!(parse_python_literal_ordered(src), expected, "{src}");
+        }
+
+        // Every other error has the typed reader's text, that of an int no
+        // float holds included.
+        let too_long = "9".repeat(400);
+        for src in [
+            "{1: 'a'}",
+            "{9223372036854775808: 'a'}",
+            "{('a', 1): 'b'}",
+            "[1",
+            "1 2",
+            "'a' b'b'",
+            "",
+            "1__0",
+            &too_long,
+        ] {
+            assert_eq!(
+                parse_python_literal_ordered(src).unwrap_err(),
+                parse_python_literal_typed(src).unwrap_err(),
+                "{src}"
+            );
+        }
+    }
+
+    fn build(content: &str) -> BuildConfig {
+        parse(content)
+            .extract_configuration()
+            .unwrap()
+            .to_build_config()
+            .unwrap()
+    }
+
+    #[test]
+    fn conf_py_fills_the_ordered_side_field() {
+        let config = build(
+            "html_theme_options = {'page_width': '940px', 'nosidebar': True}\n\
+             html_sidebars = {'**': ['b.html', 'a.html'], 'index': []}\n\
+             html_context = {'zeta': 1, 'alpha': (1, 2)}\n\
+             copyright = ('2019, A', '2020, B')\n\
+             html_css_files = ['site.css', ('print.css', {'media': 'print'})]\n\
+             html_js_files = [(None, {'body': 'x'})]\n\
+             highlight_options = {'stripnl': False}\n\
+             mathjax_options = {'defer': 'defer'}\n\
+             mathjax3_config = {'tex': {'b': 1, 'a': 2}}\n\
+             mathjax4_config = {'z': 1, 'a': 2}\n\
+             html_title = 'not ordered'\n",
+        );
+        let mut ordered = ORDERED_KEYS;
+        ordered.sort_unstable();
+        assert_eq!(
+            config
+                .conf_literals
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ordered
+        );
+        assert_eq!(
+            config.conf_literals["copyright"],
+            t([s("2019, A"), s("2020, B")])
+        );
+        assert_eq!(
+            config.conf_literals["html_context"],
+            d([("zeta", i(1)), ("alpha", t([i(1), i(2)]))])
+        );
+        assert_in_step(&config);
+
+        // `project_copyright` wins over `copyright`, whichever comes last.
+        for (content, expected) in [
+            ("project_copyright = ('p',)\n", t([s("p")])),
+            ("copyright = 'A'\nproject_copyright = ['B']\n", l([s("B")])),
+            ("project_copyright = ['B']\ncopyright = 'A'\n", l([s("B")])),
+        ] {
+            let config = build(content);
+            assert_eq!(config.conf_literals["copyright"], expected, "{content}");
+            assert!(!config.conf_literals.contains_key("project_copyright"));
+            assert_in_step(&config);
+        }
+
+        // An int outside `i64` is its digits in `conf_values` and in the
+        // typed `html_context`.
+        let digits = "123456789012345678901234567890";
+        let config = build(&format!("html_context = {{'n': {digits}}}\n"));
+        assert_eq!(
+            config.conf_literals["html_context"],
+            d([("n", big(digits))])
+        );
+        assert_eq!(
+            config.conf_values["html_context"]["n"],
+            serde_json::json!(digits)
+        );
+        assert_eq!(config.html_context["n"], serde_json::json!(digits));
+        assert_in_step(&config);
+
+        // A value the ordered reader rejects stays out, and `conf_values`
+        // keeps the typed reader's.
+        let config = build("html_context = {'a': b'x'}\n");
+        assert!(!config.conf_literals.contains_key("html_context"));
+        assert_eq!(
+            config.conf_values["html_context"],
+            serde_json::json!({"a": "x"})
+        );
+        let config = build("copyright = 'A'\nproject_copyright = b'B'\n");
+        assert!(!config.conf_literals.contains_key("copyright"));
+        assert!(!build("html_context = {'a': 1e999}\n")
+            .conf_literals
+            .contains_key("html_context"));
+
+        // The last assignment of a name is the one that stands; one the
+        // reader cannot evaluate leaves the value before it.
+        let config = build("html_context = {'b': 1}\nhtml_context = {'a': b'x'}\n");
+        assert!(!config.conf_literals.contains_key("html_context"));
+        let config = build("html_context = {'b': 1}\nhtml_context = f()\n");
+        assert_eq!(config.conf_literals["html_context"], d([("b", i(1))]));
+        assert_in_step(&config);
     }
 }

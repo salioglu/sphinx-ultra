@@ -1,0 +1,3 @@
+.. productionlist::
+   : a
+   : b

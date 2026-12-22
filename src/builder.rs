@@ -23,10 +23,16 @@ use crate::env::toctree::ConsistencyLevel;
 use crate::env::BuildEnvironment;
 use crate::error::{BuildErrorReport, BuildWarning, ErrorType, WarningType};
 use crate::extensions::{ExtensionLoader, SphinxApp};
+use crate::html::builder::{BuildDirs, FinishInput, HtmlWriteStep, PageInput};
+use crate::html::config as html_config;
+use crate::html::pytext::PyLiteral;
+use crate::html::uri::UriPolicy;
+use crate::html::HtmlError;
 use crate::intersphinx::{self, HttpConfig, Intersphinx, LoadRequest, UreqFetcher};
 use crate::inventory::InventoryFile;
 use crate::matching;
 use crate::parser::Parser;
+use crate::pydate::SystemClock;
 use crate::read::{merge_document, MergeInputs, ReadOutcome, ReadSettings};
 use crate::rst::SphinxCrash;
 use crate::transforms::post;
@@ -107,10 +113,11 @@ const SPHINX_EXCLUDE_PATHS: [&str; 4] = ["**/_sources", ".#*", "**/.#*", "*.lpro
 
 /// The patterns the native `build` subcommand's discovery excludes on top
 /// of Sphinx's ([`SphinxBuilder::discovery_excludes`]): build output,
-/// caches, version-control and other hidden directories, and two operating
-/// system files. Sphinx walks all of them; sphinx-build mode does too
+/// caches, version-control and other hidden directories, two operating
+/// system files, and the directories the HTML builder's static files and
+/// templates conventionally have. Sphinx walks all of them; sphinx-build mode does too
 /// ([`SphinxBuilder::discover_as_sphinx`]).
-const NATIVE_EXCLUDE_PATHS: [&str; 8] = [
+const NATIVE_EXCLUDE_PATHS: [&str; 10] = [
     "_build/**",
     "__pycache__/**",
     ".git/**",
@@ -119,6 +126,8 @@ const NATIVE_EXCLUDE_PATHS: [&str; 8] = [
     ".*/**",
     "Thumbs.db",
     ".DS_Store",
+    "_static/**",
+    "_templates/**",
 ];
 
 /// `path_stabilize(path)` (`SP/sphinx/util/osutil.py:40-43`): the
@@ -137,10 +146,10 @@ fn path_stabilize(path: &Path) -> String {
         .collect()
 }
 
-/// The Sphinx builder a build's resolve pass stands for. In wave 5a it
-/// only picks the tags `.. only::` is evaluated against ([`Self::tags`],
-/// decision 12): every resolve pass gives the dummy builder's `''` URIs,
-/// until 5b adds `DirHtml` and the URI policy.
+/// The Sphinx builder a build's resolve pass stands for. It picks the
+/// tags `.. only::` is evaluated against ([`Self::tags`], decision 12) and
+/// the URIs the resolve pass writes: `<quoted docname>.html` for `Html`,
+/// `''` for `Dummy`. `DirHtml` is wave 5c's.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum BuilderKind {
     /// `-b html`, `StandaloneHTMLBuilder`: the CLI's builder.
@@ -267,6 +276,8 @@ pub struct SphinxBuilder {
     config: BuildConfig,
     source_dir: PathBuf,
     output_dir: PathBuf,
+    /// [`Self::set_confdir`].
+    confdir: PathBuf,
     cache: BuildCache,
     parser: Parser,
     parallel_jobs: usize,
@@ -274,6 +285,10 @@ pub struct SphinxBuilder {
     /// The builder the resolve pass stands for ([`BuilderKind`]): the CLI
     /// builds as `html`, the environment oracle's harness as `dummy`.
     builder_kind: BuilderKind,
+    /// What writes the HTML output, set up by each build
+    /// ([`Self::set_up`]); `None` for a [`BuilderKind::Dummy`] build, which
+    /// writes none.
+    html: Option<HtmlWriteStep>,
     /// The warning stream so far: every flushed sink's records, minus the
     /// ones [`Self::filter`] suppresses.
     records: Mutex<Vec<Diagnostic>>,
@@ -489,10 +504,6 @@ fn stable_hash_json(value: &serde_json::Value) -> StableValue {
     }
 }
 
-fn stable_strings(values: impl IntoIterator<Item = String>) -> StableValue {
-    StableValue::List(values.into_iter().map(StableValue::String).collect())
-}
-
 fn stable_dict(entries: impl IntoIterator<Item = (String, StableValue)>) -> StableValue {
     StableValue::Dict(entries.into_iter().collect())
 }
@@ -503,9 +514,9 @@ fn stable_dict(entries: impl IntoIterator<Item = (String, StableValue)>) -> Stab
 ///
 /// A key `conf.py` set is hashed as the literal it was set to
 /// ([`BuildConfig::conf_values`]); every other key is hashed at Sphinx's
-/// default, including the defaults Sphinx computes from other values
-/// (`html_title`, `html_short_title`, `singlehtml_sidebars`,
-/// `qthelp_basename`). `html_context` is the one key read from the typed
+/// default ([`html_config::default_of`]), including the defaults Sphinx
+/// computes from other values (`html_title`, `html_short_title`,
+/// `singlehtml_sidebars`, `mathjax2_config`, `qthelp_basename`). `html_context` is the one key read from the typed
 /// field, because `-A` adds to it the way `-D html_context.name=value` does.
 ///
 /// `html_css_files`/`html_js_files` are hashed as the `(filename, attrs)`
@@ -514,28 +525,22 @@ fn stable_dict(entries: impl IntoIterator<Item = (String, StableValue)>) -> Stab
 /// but `BuildInfo` has been computed by then, so the hash never sees it.
 fn sphinx_html_config(config: &BuildConfig) -> StableValue {
     let conf = |key: &str| config.conf_values.get(key).map(stable_hash_json);
-    let none = StableValue::None;
     let string = |value: &str| StableValue::String(value.to_string());
-    let empty_list = || StableValue::List(Vec::new());
     let empty_dict = || stable_dict([]);
 
     // `copyright` and `project_copyright` are two names for one value
-    // (`Config.__setattr__`); `copyright`'s default is `project_copyright`.
-    let copyright = conf("copyright")
-        .or_else(|| conf("project_copyright"))
+    // (`Config.__setattr__`), and `project_copyright`, which Sphinx reads
+    // first, wins.
+    let copyright = conf("project_copyright")
+        .or_else(|| conf("copyright"))
         .unwrap_or_else(|| string(""));
-    let html_title = conf("html_title").unwrap_or_else(|| {
-        StableValue::String(format!(
-            "{} {} documentation",
-            config.project,
-            config.release.as_deref().unwrap_or("")
-        ))
-    });
+    let html_title = conf("html_title")
+        .unwrap_or_else(|| StableValue::String(html_config::default_title(config)));
     let html_short_title = conf("html_short_title").unwrap_or_else(|| html_title.clone());
     let html_sidebars = conf("html_sidebars").unwrap_or_else(empty_dict);
     let singlehtml_sidebars = conf("singlehtml_sidebars").unwrap_or_else(|| html_sidebars.clone());
     let qthelp_basename = conf("qthelp_basename")
-        .unwrap_or_else(|| StableValue::String(make_filename(&config.project)));
+        .unwrap_or_else(|| StableValue::String(make_filename(&html_config::project(config))));
     let html_context = StableValue::Dict(
         config
             .html_context
@@ -545,71 +550,65 @@ fn sphinx_html_config(config: &BuildConfig) -> StableValue {
     );
 
     let mut values = BTreeMap::new();
-    let defaults = [
-        ("pygments_style", none.clone()),
-        ("templates_path", empty_list()),
-        ("template_bridge", none.clone()),
-        ("modindex_common_prefix", empty_list()),
-        ("html_theme", string("alabaster")),
-        ("html_theme_path", empty_list()),
-        ("html_theme_options", empty_dict()),
-        ("html_style", none.clone()),
-        ("html_logo", none.clone()),
-        ("html_favicon", none.clone()),
-        ("html_static_path", empty_list()),
-        ("html_extra_path", empty_list()),
-        ("html_last_updated_fmt", none.clone()),
-        ("html_last_updated_use_utc", StableValue::Bool(false)),
-        ("html_additional_pages", empty_dict()),
-        ("html_domain_indices", StableValue::Bool(true)),
-        ("html_permalinks", StableValue::Bool(true)),
-        ("html_permalinks_icon", string("¶")),
-        ("html_use_index", StableValue::Bool(true)),
-        ("html_split_index", StableValue::Bool(false)),
-        ("html_copy_source", StableValue::Bool(true)),
-        ("html_show_sourcelink", StableValue::Bool(true)),
-        ("html_sourcelink_suffix", string(".txt")),
-        ("html_use_opensearch", string("")),
-        ("html_file_suffix", none.clone()),
-        ("html_link_suffix", none.clone()),
-        ("html_show_copyright", StableValue::Bool(true)),
-        ("html_show_search_summary", StableValue::Bool(true)),
-        ("html_show_sphinx", StableValue::Bool(true)),
-        ("html_output_encoding", string("utf-8")),
-        ("html_compact_lists", StableValue::Bool(true)),
-        ("html_secnumber_suffix", string(". ")),
-        ("html_search_language", none.clone()),
-        ("html_search_options", empty_dict()),
-        ("html_scaled_image_link", StableValue::Bool(true)),
-        ("html_baseurl", string("")),
-        ("html_codeblock_linenos_style", string("inline")),
-        ("html4_writer", StableValue::Bool(false)),
-        (
-            "mathjax_path",
-            string("https://cdn.jsdelivr.net/npm/mathjax@4/tex-mml-chtml.js"),
-        ),
-        ("mathjax_options", empty_dict()),
-        (
-            "mathjax_inline",
-            stable_strings(["\\(".to_string(), "\\)".to_string()]),
-        ),
-        (
-            "mathjax_display",
-            stable_strings(["\\[".to_string(), "\\]".to_string()]),
-        ),
-        ("mathjax_config", none.clone()),
-        ("mathjax2_config", none.clone()),
-        ("mathjax3_config", none.clone()),
-        ("mathjax4_config", none.clone()),
-        ("mathjax_config_path", string("")),
-        ("htmlhelp_file_suffix", none.clone()),
-        ("htmlhelp_link_suffix", none.clone()),
-        ("qthelp_namespace", none.clone()),
-        ("qthelp_theme", string("nonav")),
-        ("qthelp_theme_options", empty_dict()),
+    let static_defaults = [
+        "pygments_style",
+        "templates_path",
+        "template_bridge",
+        "modindex_common_prefix",
+        "html_theme",
+        "html_theme_path",
+        "html_theme_options",
+        "html_style",
+        "html_logo",
+        "html_favicon",
+        "html_static_path",
+        "html_extra_path",
+        "html_last_updated_fmt",
+        "html_last_updated_use_utc",
+        "html_additional_pages",
+        "html_domain_indices",
+        "html_permalinks",
+        "html_permalinks_icon",
+        "html_use_index",
+        "html_split_index",
+        "html_copy_source",
+        "html_show_sourcelink",
+        "html_sourcelink_suffix",
+        "html_use_opensearch",
+        "html_file_suffix",
+        "html_link_suffix",
+        "html_show_copyright",
+        "html_show_search_summary",
+        "html_show_sphinx",
+        "html_output_encoding",
+        "html_compact_lists",
+        "html_secnumber_suffix",
+        "html_search_language",
+        "html_search_options",
+        "html_scaled_image_link",
+        "html_baseurl",
+        "html_codeblock_linenos_style",
+        "html4_writer",
+        "mathjax_path",
+        "mathjax_options",
+        "mathjax_inline",
+        "mathjax_display",
+        "mathjax_config",
+        "mathjax3_config",
+        "mathjax4_config",
+        "mathjax_config_path",
+        "htmlhelp_file_suffix",
+        "htmlhelp_link_suffix",
+        "qthelp_namespace",
+        "qthelp_theme",
+        "qthelp_theme_options",
     ];
-    for (key, default) in defaults {
-        values.insert(key.to_string(), conf(key).unwrap_or(default));
+    for key in static_defaults {
+        let value = conf(key).unwrap_or_else(|| {
+            let default = html_config::default_of(key).expect("Sphinx does not compute it");
+            stable_hash_json(&default.to_json())
+        });
+        values.insert(key.to_string(), value);
     }
     let computed = [
         ("project_copyright", copyright.clone()),
@@ -622,6 +621,12 @@ fn sphinx_html_config(config: &BuildConfig) -> StableValue {
         ("html_context", html_context),
         ("html_css_files", html_asset_files(config, "html_css_files")),
         ("html_js_files", html_asset_files(config, "html_js_files")),
+        (
+            "mathjax2_config",
+            conf("mathjax2_config")
+                .or_else(|| conf("mathjax_config"))
+                .unwrap_or(StableValue::None),
+        ),
     ];
     for (key, value) in computed {
         values.insert(key.to_string(), value);
@@ -632,15 +637,22 @@ fn sphinx_html_config(config: &BuildConfig) -> StableValue {
 /// `convert_html_css_files`/`convert_html_js_files` (`builders/html`,
 /// `config-inited`): a bare filename becomes `(filename, {})`, a
 /// `(filename, attrs)` pair stays, and anything else is dropped with a
-/// warning.
+/// warning: an int too, which outside `i64` only its literal tells from a
+/// filename.
 fn html_asset_files(config: &BuildConfig, key: &str) -> StableValue {
     let Some(serde_json::Value::Array(entries)) = config.conf_values.get(key) else {
         return StableValue::List(Vec::new());
     };
+    let literals = match config.conf_literals.get(key) {
+        Some(PyLiteral::List(items) | PyLiteral::Tuple(items)) => items.as_slice(),
+        _ => &[],
+    };
     StableValue::List(
         entries
             .iter()
-            .filter_map(|entry| match entry {
+            .enumerate()
+            .filter(|(index, _)| !matches!(literals.get(*index), Some(PyLiteral::BigInt(_))))
+            .filter_map(|(_, entry)| match entry {
                 serde_json::Value::String(filename) => Some(StableValue::Tuple(vec![
                     StableValue::String(filename.clone()),
                     stable_dict([]),
@@ -877,6 +889,7 @@ impl SphinxBuilder {
 
         Ok(Self {
             config,
+            confdir: source_dir.clone(),
             source_dir,
             output_dir,
             cache,
@@ -884,6 +897,7 @@ impl SphinxBuilder {
             parallel_jobs,
             incremental: false,
             builder_kind: BuilderKind::default(),
+            html: None,
             records: Mutex::new(Vec::new()),
             filter,
             errors: Arc::new(Mutex::new(Vec::new())),
@@ -1033,6 +1047,13 @@ impl SphinxBuilder {
     pub fn set_builder_kind(&mut self, kind: BuilderKind) {
         self.builder_kind = kind;
         self.parser.set_builder_kind(&self.config, kind);
+    }
+
+    /// The configuration directory, which `templates_path`,
+    /// `html_static_path`, `html_extra_path`, `html_logo` and
+    /// `html_favicon` are relative to; the source directory unless set.
+    pub fn set_confdir(&mut self, confdir: PathBuf) {
+        self.confdir = confdir;
     }
 
     /// Discard the saved environment before building (sphinx-build `-E`).
@@ -1187,6 +1208,17 @@ impl SphinxBuilder {
         } else {
             None
         };
+        self.html = match self.builder_kind {
+            BuilderKind::Html => {
+                let dirs = BuildDirs {
+                    srcdir: self.source_dir.clone(),
+                    confdir: self.confdir.clone(),
+                    outdir: self.output_dir.clone(),
+                };
+                Some(HtmlWriteStep::init(&self.config, dirs)?)
+            }
+            BuilderKind::Dummy => None,
+        };
         if let Some(crash) = self.builder_init_crash() {
             return Err(crash.into());
         }
@@ -1236,6 +1268,7 @@ impl SphinxBuilder {
         let crashed = self
             .merge_phase(&mut env, &mut read_results)
             .and_then(|()| self.check_root_document(&source_files))
+            .map_err(HtmlError::from)
             .and_then(|()| self.resolve_phase(&mut env, &read_results));
         self.env = env;
         crashed?;
@@ -1267,9 +1300,6 @@ impl SphinxBuilder {
 
         // Generate cross-references and indices
         self.generate_indices(&processed_docs).await?;
-
-        // Copy static assets
-        self.copy_static_assets().await?;
 
         // Generate sitemap and search index
         self.generate_search_index().await?;
@@ -1468,19 +1498,19 @@ impl SphinxBuilder {
     /// asset paths, each entry as written, a pattern matched against the
     /// srcdir-relative path; then `Project.discover`'s
     /// [`SPHINX_EXCLUDE_PATHS`]. Only the HTML builder has asset paths,
-    /// `html_extra_path` and `html_static_path`
+    /// `html_extra_path` and `html_static_path` as its validators leave them
     /// (`SP/sphinx/builders/html/__init__.py:406-407`); the dummy builder's
     /// are the base builder's `[]` (`SP/sphinx/builders/__init__.py:
     /// 209-211`). That is all of Sphinx's, and all of sphinx-build mode's
     /// ([`Self::discover_as_sphinx`]); the native subcommand adds
     /// [`NATIVE_EXCLUDE_PATHS`].
     fn discovery_excludes(&self) -> Vec<String> {
-        let as_pattern = |path: &PathBuf| path.to_string_lossy().into_owned();
+        let html = html_config::HtmlConfig::new(&self.config, &self.confdir);
         let mut patterns = self.config.exclude_patterns.clone();
-        patterns.extend(self.config.templates_path.iter().map(as_pattern));
+        patterns.extend(html.templates_path);
         if self.builder_kind == BuilderKind::Html {
-            patterns.extend(self.config.html_extra_path.iter().map(as_pattern));
-            patterns.extend(self.config.html_static_path.iter().map(as_pattern));
+            patterns.extend(html.html_extra_path);
+            patterns.extend(html.html_static_path);
         }
         patterns.extend(SPHINX_EXCLUDE_PATHS.map(str::to_string));
         if !self.sphinx_discovery {
@@ -2337,14 +2367,31 @@ impl SphinxBuilder {
     /// produced is valid without it, and the only consequence is that the
     /// next build starts cold. It is reported and the build goes on.
     ///
+    /// The HTML write step ([`Self::html`]) runs here too, where Sphinx's
+    /// `Builder.write` and `finish` do: its preparation before the first
+    /// document is resolved, its end after the indices.
+    ///
     /// A reference that crashes Sphinx as it is resolved (decision 13)
-    /// ends the phase with that crash ([`Self::xref_phase`]): the general
-    /// index is not assembled and the environment is not saved.
+    /// ends the phase with that crash ([`Self::xref_phase`]), and an error of
+    /// the write step ends it with that error. The environment is not saved
+    /// after any of them, and [`Self::write_phase`] does not run. What there
+    /// is by then depends on the step:
+    ///
+    /// - `prepare`: no document is resolved, no index is assembled, and no
+    ///   output file is written;
+    /// - `copy_assets`: the same, but for the directory `prepare` makes and
+    ///   the files copied before the error;
+    /// - `write_doc`: all assets are copied, and the documents before the
+    ///   failing one, in docname order, are resolved and passed to
+    ///   `write_doc`; no index is assembled;
+    /// - `finish`: every document is resolved and passed to `write_doc`, the
+    ///   general index and the Python module index are assembled, and what
+    ///   `finish` wrote before the error is there.
     fn resolve_phase(
         &self,
         env: &mut BuildEnvironment,
         results: &[ReadResult],
-    ) -> Result<(), SphinxCrash> {
+    ) -> Result<(), HtmlError> {
         info!("Resolving build environment");
 
         let sources: HashMap<&str, &Path> = results
@@ -2392,9 +2439,30 @@ impl SphinxBuilder {
         }
         self.flush(consistency);
 
+        if let Some(html) = &self.html {
+            let mut sink = DiagnosticSink::default();
+            let prepared = html.prepare(env, &SystemClock, &mut sink);
+            self.flush(sink);
+            prepared?;
+            let mut sink = DiagnosticSink::default();
+            let copied = html.copy_assets(env, &mut sink);
+            self.flush(sink);
+            copied?;
+        }
         self.xref_phase(env, results, &doc2path)?;
         self.genindex_phase(env, &sources);
         self.py_modindex_phase(env);
+        if let Some(html) = &self.html {
+            let mut sink = DiagnosticSink::default();
+            let input = FinishInput {
+                env,
+                genindex: &self.genindex.lock().unwrap(),
+                py_modindex: &self.py_modindex.lock().unwrap(),
+            };
+            let finished = html.finish(&input, &mut sink);
+            self.flush(sink);
+            finished?;
+        }
 
         if let Err(e) = env.save(self.cache.cache_dir()) {
             log::warn!(
@@ -2414,11 +2482,11 @@ impl SphinxBuilder {
     /// (see `tools/gen_env_fixture.py`), which is why this runs last and
     /// unconditionally rather than from the writer.
     fn genindex_phase(&self, env: &BuildEnvironment, sources: &HashMap<&str, &Path>) {
-        // The oracle's dummy builder answers `get_relative_uri('genindex',
-        // docname)` with `''` for every document, making each target a bare
-        // `#<target_id>` — the same honest answer [`Self::xref_phase`] gives
-        // until the HTML writer supplies its own uri scheme.
-        let rel_uri = |_docname: &str| Some(String::new());
+        // `get_relative_uri('genindex', docname)` follows the builder kind:
+        // `<docname>.html` relative to `genindex.html` under `Html`, and
+        // `''` under `Dummy`, which makes each target a bare `#<target_id>`.
+        let uris = UriPolicy::new(self.builder_kind);
+        let rel_uri = |docname: &str| Some(uris.relative_uri("genindex", docname));
         let mut messages = Vec::new();
         let groups = env_genindex::create_index(env, &rel_uri, &mut messages);
         // Sphinx assembles the index while finishing the build
@@ -2469,7 +2537,7 @@ impl SphinxBuilder {
         env: &BuildEnvironment,
         results: &[ReadResult],
         doc2path: &dyn Fn(&str) -> PathBuf,
-    ) -> Result<(), SphinxCrash> {
+    ) -> Result<(), HtmlError> {
         let in_memory: HashMap<&str, &Doctree> = results
             .iter()
             .map(|result| (result.docname.as_str(), result.outcome.doctree()))
@@ -2480,11 +2548,10 @@ impl SphinxBuilder {
                 None => self.load_doctree(docname).map(Cow::Owned),
             }
         };
-        // The oracle builds with sphinx's dummy builder, whose
-        // `get_target_uri` is `''`; nothing consumes a resolved doctree's
-        // URIs yet (the write phase renders from `Document.html`), so this
-        // is the one honest answer until the HTML writer supplies its own.
-        let relative_uri = |_from: &str, _to: &str| String::new();
+        // `get_relative_uri(from, to)` follows the builder kind: Sphinx's
+        // html URIs under `Html`, the dummy builder's `''` under `Dummy`.
+        let uris = UriPolicy::new(self.builder_kind);
+        let relative_uri = |from: &str, to: &str| uris.relative_uri(from, to);
         let resolver = env_resolve::Resolver {
             env,
             numfig: self.config.numfig,
@@ -2557,7 +2624,7 @@ impl SphinxBuilder {
             // the documents written before this one, and this one's.
             if let Some(crash) = post.crash {
                 self.flush(sink);
-                return Err(crash);
+                return Err(crash.into());
             }
             env_toctree::resolve_body_toctrees(
                 env,
@@ -2568,7 +2635,17 @@ impl SphinxBuilder {
                 &locations,
                 &mut sink,
             );
+            let written = self.html.as_ref().map_or(Ok(()), |html| {
+                let page = PageInput {
+                    docname: &result.docname,
+                    source_path: &result.document.source_path,
+                    doctree: &doctree,
+                    env,
+                };
+                html.write_doc(&page, &mut sink)
+            });
             self.flush(sink);
+            written?;
 
             // Sphinx feeds the search index from exactly this resolved
             // doctree (`write_doc_serialized` → `index_page`), with the
@@ -2814,105 +2891,21 @@ impl SphinxBuilder {
     async fn generate_indices(&self, _documents: &[Document]) -> Result<()> {
         info!("Generating indices and cross-references");
 
-        // The same `get_objects()` rows the search index lists, through the
-        // same writer the direct `HTMLBuilder` uses.
+        // The same `get_objects()` rows the search index lists, written by
+        // `InventoryFile::dump`.
         let domains = env::objects::domain_objects(&self.env);
         InventoryFile::dump(
             self.output_dir.join("objects.inv"),
-            &self.config.project,
-            self.config.version.as_deref().unwrap_or(""),
+            &html_config::project(&self.config),
+            &html_config::version(&self.config),
             &domains,
-            // `StandaloneHTMLBuilder.get_target_uri`: `quote(docname) + link_suffix`.
-            |docname| format!("{}.html", utils::quote_url_path(docname)),
+            // `get_target_uri(docname)` under the builder kind.
+            {
+                let uris = UriPolicy::new(self.builder_kind);
+                move |docname: &str| uris.target_uri(docname)
+            },
         )
         .await
-    }
-
-    async fn copy_static_assets(&self) -> Result<()> {
-        info!("Copying static assets");
-
-        // Create _static directory
-        let static_output_dir = self.output_dir.join("_static");
-        tokio::fs::create_dir_all(&static_output_dir).await?;
-
-        // Copy built-in static assets - use relative path from binary location
-        let exe_dir = std::env::current_exe()?
-            .parent()
-            .ok_or_else(|| anyhow::anyhow!("Could not determine executable directory"))?
-            .to_path_buf();
-
-        // Try multiple possible locations for static assets
-        let possible_static_dirs = [
-            exe_dir.join("../static"),                      // Release build
-            exe_dir.join("../../static"),                   // Debug build
-            exe_dir.join("../../../static"),                // Deep build
-            Path::new("rust-builder/static").to_path_buf(), // Local development
-        ];
-
-        let mut static_assets_copied = false;
-        for builtin_static_dir in &possible_static_dirs {
-            if builtin_static_dir.exists() {
-                debug!("Found static assets at: {:?}", builtin_static_dir);
-                for entry in std::fs::read_dir(builtin_static_dir)? {
-                    let entry = entry?;
-                    let file_path = entry.path();
-                    if file_path.is_file() {
-                        let file_name = file_path.file_name().unwrap();
-                        let dest_path = static_output_dir.join(file_name);
-                        tokio::fs::copy(&file_path, &dest_path).await?;
-                        debug!("Copied static asset: {:?}", file_name);
-                    }
-                }
-                static_assets_copied = true;
-                break;
-            }
-        }
-
-        if !static_assets_copied {
-            debug!("No built-in static assets found, creating basic ones");
-            // Create minimal CSS files if not found
-            self.create_default_static_assets(&static_output_dir)
-                .await?;
-        }
-
-        // Copy project-specific static assets
-        let static_dirs = [
-            self.source_dir.join("_static"),
-            self.source_dir.join("_templates"),
-        ];
-
-        for static_dir in &static_dirs {
-            if static_dir.exists() {
-                let dest = self.output_dir.join(static_dir.file_name().unwrap());
-                utils::copy_dir_recursive(static_dir, &dest).await?;
-                debug!("Copied static directory: {:?}", static_dir);
-            }
-        }
-
-        Ok(())
-    }
-
-    async fn create_default_static_assets(&self, static_dir: &Path) -> Result<()> {
-        // Create basic pygments.css
-        let pygments_css = include_str!("../static/pygments.css");
-        tokio::fs::write(static_dir.join("pygments.css"), pygments_css).await?;
-
-        // Create basic theme.css
-        let theme_css = include_str!("../static/theme.css");
-        tokio::fs::write(static_dir.join("theme.css"), theme_css).await?;
-
-        // Create basic JavaScript files
-        let jquery_js = include_str!("../static/jquery.js");
-        tokio::fs::write(static_dir.join("jquery.js"), jquery_js).await?;
-
-        let doctools_js = include_str!("../static/doctools.js");
-        tokio::fs::write(static_dir.join("doctools.js"), doctools_js).await?;
-
-        let sphinx_highlight_js = include_str!("../static/sphinx_highlight.js");
-        tokio::fs::write(static_dir.join("sphinx_highlight.js"), sphinx_highlight_js).await?;
-
-        debug!("Created default static assets");
-        Ok(())
     }
 
     /// `doc2path(docname)` for a docname the project has no file for:
@@ -3143,6 +3136,8 @@ fn now_micros() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::html::context::{captured_case_config, context_mismatches, test_config, Context};
+    use crate::html::jinja::capture;
     use tempfile::TempDir;
 
     fn write_project(source_dir: &Path) {
@@ -4744,6 +4739,7 @@ mod tests {
     #[test]
     fn buildinfo_config_hash_matches_sphinx_for_configured_values() {
         let cases = [
+            ("", "d7b4a57640e4c26090239007aa237f4a"),
             ("project = 'Fixture'\n", "bc9d5af5c9b6d45a25e31a5ff598283a"),
             (
                 "project = 'Fixture'\nhtml_theme = 'alabaster'\n",
@@ -4820,6 +4816,46 @@ mod tests {
                  copyright = '2026, Me'\nversion = '1.2'\nrelease = '1.2.3'\n",
                 "5b84a1185cee8c88c692fc47d88b91dc",
             ),
+            // An int outside `i64`: Sphinx hashes its `str()`, and drops one
+            // that stands for a file.
+            (
+                "project = 'Fixture'\nhtml_context = {'n': 123456789012345678901234567890}\n",
+                "0b2447b290f8d709dd9b2ef583c1b296",
+            ),
+            (
+                "project = 'Fixture'\nhtml_css_files = [9223372036854775808]\n",
+                "bc9d5af5c9b6d45a25e31a5ff598283a",
+            ),
+            (
+                "project = 'Fixture'\nhtml_js_files = [9223372036854775808]\n",
+                "bc9d5af5c9b6d45a25e31a5ff598283a",
+            ),
+            // `mathjax2_config`'s default is `mathjax_config`.
+            (
+                "project = 'P'\nmathjax_config = {'a': 1}\n",
+                "97270f5b6fa5ee50d80c8df69b41cb49",
+            ),
+            (
+                "project = 'Fixture'\nmathjax_config = {'a': 1}\n",
+                "3f9889aa8c0eb010e2f40430d7ea673d",
+            ),
+            (
+                "project = 'Fixture'\ncopyright = 'A'\nproject_copyright = 'B'\n",
+                "d6464b3c73b35a1c44415deba8f3a3dd",
+            ),
+            // A chained assignment (`final/fix-config/p2_3.after.out`).
+            (
+                "version = release = '1.0'\n",
+                "23853ba58e84634a9f571824b947d1b1",
+            ),
+            (
+                "release = version = project = '1.0'\n",
+                "1de7545e4afa7f9b9b7fec8d3efac7f2",
+            ),
+            (
+                "html_context = ctx = {'b': 1, 'a': 2}\n",
+                "b7b1ef0f533d61789744358af1f91aff",
+            ),
         ];
         let dir = tempfile::tempdir().unwrap();
         for (conf, expected) in cases {
@@ -4847,5 +4883,243 @@ mod tests {
         assert_eq!(make_filename("My.Project v2"), "MyProjectv2");
         assert_eq!(make_filename("snake_case-ok"), "snake_case-ok");
         assert_eq!(make_filename("¡!"), "sphinx");
+    }
+
+    /// A build of `source_dir` under `config`, which has to succeed.
+    fn built(config: BuildConfig, source_dir: &Path, output_dir: &Path) -> SphinxBuilder {
+        built_as(config, source_dir, output_dir, |_| {})
+    }
+
+    fn built_as(
+        config: BuildConfig,
+        source_dir: &Path,
+        output_dir: &Path,
+        set: impl FnOnce(&mut SphinxBuilder),
+    ) -> SphinxBuilder {
+        let (source_dir, output_dir) = (source_dir.to_path_buf(), output_dir.to_path_buf());
+        let mut builder = SphinxBuilder::new(config, source_dir, output_dir).unwrap();
+        set(&mut builder);
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(builder.build())
+            .unwrap();
+        builder
+    }
+
+    /// The global template context a build prepared.
+    fn global(builder: &SphinxBuilder) -> &Context {
+        &builder.html.as_ref().unwrap().build().global
+    }
+
+    /// The pages `rellinks` links to.
+    fn rellinks(builder: &SphinxBuilder) -> Vec<String> {
+        let links = global(builder).get("rellinks").unwrap().try_iter().unwrap();
+        links
+            .map(|link| link.get_item_by_index(0).unwrap().to_string())
+            .collect()
+    }
+
+    /// The write step gives a template what Sphinx gives it, the links to
+    /// the indices of the environment's domains included. The date of
+    /// `html_last_updated` is the build's own (`last_updated_follows_sphinx`).
+    #[test]
+    fn prepare_builds_the_captured_global_context() {
+        let mut compared = 0;
+        for case in &capture::capture().cases {
+            if !case.case.starts_with("core/")
+                || case.case == "core/html_projects/html_last_updated"
+            {
+                continue;
+            }
+            let out = TempDir::new().unwrap();
+            let (config, source_dir) = captured_case_config(&case.case);
+            let builder = built(config, &source_dir, out.path());
+            let mismatches = context_mismatches(global(&builder), &case.global);
+            assert_eq!(mismatches, Vec::<String>::new(), "{}", case.case);
+            compared += 1;
+        }
+        assert_eq!(compared, 15);
+    }
+
+    /// `prepare` looks for the module index before
+    /// [`SphinxBuilder::py_modindex_phase`] assembles it: they agree on
+    /// whether it has content. `html_domain_indices` selects its link as in
+    /// Sphinx 9.1.0 (`S5b/t10b/domain_indices_truthiness.out`), and not the
+    /// index the later phase assembles.
+    #[test]
+    fn prepare_and_the_modindex_phase_agree_on_the_module_index() {
+        const MODULE: &str = "T\n=\n\n.. py:module:: m\n";
+        const MODULES: &str = "T\n=\n\n.. py:module:: m.a\n\n.. py:module:: m.b\n";
+        let prefix = "modindex_common_prefix = ['m.']\n";
+        for (conf_py, index, content, linked) in [
+            ("", MODULE, true, true),
+            ("", "T\n=\n\ntext\n", false, false),
+            (prefix, MODULES, true, true),
+            ("html_domain_indices = True\n", MODULE, true, true),
+            (
+                "html_domain_indices = ['py-modindex', 1]\n",
+                MODULE,
+                true,
+                true,
+            ),
+            (
+                "html_domain_indices = ('py-modindex',)\n",
+                MODULE,
+                true,
+                true,
+            ),
+            ("html_domain_indices = ['nope']\n", MODULE, true, false),
+            ("html_domain_indices = 'py-modindex'\n", MODULE, true, false),
+            ("html_domain_indices = []\n", MODULE, true, false),
+            ("html_domain_indices = False\n", MODULE, true, false),
+        ] {
+            let (dir, config) = test_config(conf_py, &[("index.rst", index.as_bytes())]);
+            let builder = built(config, dir.path(), &dir.path().join("_out"));
+            let has_groups = !builder.py_modindex.lock().unwrap().groups.is_empty();
+            assert_eq!(has_groups, content, "{conf_py}{index}");
+            let expected = if linked {
+                &["genindex", "py-modindex"][..]
+            } else {
+                &["genindex"]
+            };
+            assert_eq!(rellinks(&builder), expected, "{conf_py}{index}");
+        }
+    }
+
+    /// The templates see the root document of the read: `contents` where
+    /// [`SphinxBuilder::check_master_doc`] falls back to it, as Sphinx's
+    /// configuration does (`SP/sphinx/config.py:861-883`), and what the
+    /// configuration sets otherwise.
+    #[test]
+    fn the_global_context_names_the_root_document_of_the_read() {
+        for (conf_py, file, root) in [
+            ("", "contents.rst", "contents"),
+            ("", "index.rst", "index"),
+            ("root_doc = 'start'\n", "start.rst", "start"),
+        ] {
+            let (dir, config) = test_config(conf_py, &[(file, b"T\n=\n\ntext\n")]);
+            let out = dir.path().join("_out");
+            let builder = built_as(config, dir.path(), &out, |builder| {
+                builder.require_root_document();
+            });
+            for key in ["master_doc", "root_doc"] {
+                let value = global(&builder).get(key).unwrap();
+                assert_eq!(value.as_str(), Some(root), "{key} of {file}");
+            }
+        }
+    }
+
+    /// A `dummy` build writes no HTML and meets none of its errors.
+    #[test]
+    fn a_dummy_build_skips_the_html_write_step() {
+        let conf_py = "html_theme = ''\nhtml_last_updated_fmt = '%W'\n";
+        let (dir, config) = test_config(conf_py, &[("index.rst", b"T\n=\n\ntext\n")]);
+        let out = dir.path().join("_out");
+        let builder = built_as(config, dir.path(), &out, |builder| {
+            builder.set_builder_kind(BuilderKind::Dummy);
+        });
+        assert!(builder.html.is_none());
+        for name in ["_static", "_sources"] {
+            assert!(!out.join(name).exists(), "{name}");
+        }
+    }
+
+    /// `BuildInfo` is computed once the validators have run
+    /// (`SP/sphinx/builders/html/__init__.py:1364-1401`): the hash is of
+    /// the lists they leave. This case has a missing entry in both.
+    #[test]
+    fn the_buildinfo_hash_reads_the_validated_path_lists() {
+        let case = "core/html_projects/html_static_files";
+        let (config, _) = captured_case_config(case);
+        let config_line = |text: &str| {
+            let mut lines = text.lines();
+            lines
+                .find(|line| line.starts_with("config: "))
+                .map(str::to_string)
+        };
+        let expected = String::from_utf8(capture::reference_file(case, ".buildinfo")).unwrap();
+        let expected = config_line(&expected);
+        assert!(expected.is_some());
+        let found = sphinx_build_info_contents(&config, &config.tags).unwrap();
+        assert_eq!(config_line(&found), expected);
+    }
+
+    /// An entry that is a file-system root is not copied, and still hashed.
+    // oracle: `S5b/t12c/fix3/root_list.out`.
+    #[test]
+    fn the_buildinfo_hash_reads_a_root_entry() {
+        for (key, hash) in [
+            ("html_static_path", "a030890b3bb68fb3ff8ce1f2b0000def"),
+            ("html_extra_path", "b18605a9090d90019c551486b1ed6930"),
+        ] {
+            let (_dir, config) = test_config(&format!("{key} = ['/']\n"), &[]);
+            let found = sphinx_build_info_contents(&config, &config.tags).unwrap();
+            let line = format!("config: {hash}");
+            assert_eq!(found.lines().nth(2), Some(line.as_str()), "{key}");
+        }
+    }
+
+    /// Without the pattern, discovery follows a link to the root and reads
+    /// the documents of the whole disk. This reads the patterns only: a test
+    /// that ran discovery would walk the disk when it fails.
+    // oracle: the asset paths, `S5b/t12c/fix3/root_list.out`.
+    #[test]
+    fn discovery_excludes_a_root_entry() {
+        for key in ["html_static_path", "html_extra_path"] {
+            let dir = TempDir::new().unwrap();
+            let conf_py = dir.path().join("conf.py");
+            // Only the unix block below grows the list.
+            #[cfg_attr(not(unix), allow(unused_mut, clippy::useless_vec))]
+            let mut entries = vec!["/"];
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::symlink("/", dir.path().join("disk")).unwrap();
+                entries.push("disk");
+            }
+            std::fs::write(&conf_py, format!("{key} = {entries:?}\n")).unwrap();
+            let mut config = BuildConfig::from_conf_py(&conf_py).unwrap();
+            let out = dir.path().join("_out");
+            let inited = config.html_config_inited(dir.path(), &out);
+            assert!(inited.records.is_empty(), "{:?}", inited.records);
+            let builder = SphinxBuilder::new(config, dir.path().to_path_buf(), out).unwrap();
+            let excludes = builder.discovery_excludes();
+            for entry in entries {
+                assert!(excludes.iter().any(|p| p == entry), "{key}: {excludes:?}");
+            }
+        }
+    }
+
+    /// Discovery leaves out `templates_path` and, for the HTML builder, the
+    /// asset paths its validators keep
+    /// (`SP/sphinx/environment/__init__.py:485-495`,
+    /// `SP/sphinx/builders/html/__init__.py:406-407`).
+    #[test]
+    fn discovery_reads_the_validated_lists_of_the_one_view() {
+        let read = |conf_py: &str, kind: BuilderKind, as_sphinx: bool| {
+            let page: &[u8] = b"T\n=\n\ntext\n";
+            let files = ["index.rst", "_static/page.rst", "_templates/t.rst"];
+            let (dir, config) = test_config(conf_py, &files.map(|file| (file, page)));
+            let srcdir = dir.path().to_path_buf();
+            let mut builder = SphinxBuilder::new(config, srcdir, dir.path().join("_out")).unwrap();
+            builder.set_builder_kind(kind);
+            if as_sphinx {
+                builder.discover_as_sphinx();
+            }
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(builder.build()).unwrap().files_processed
+        };
+        assert_eq!(read("", BuilderKind::Html, true), 3);
+        let both = "html_static_path = ['_static']\ntemplates_path = ['_templates']\n";
+        assert_eq!(read(both, BuilderKind::Html, true), 1);
+        assert_eq!(read(both, BuilderKind::Dummy, true), 2);
+        let missing = "html_static_path = ['_static', 'nope']\n";
+        assert_eq!(read(missing, BuilderKind::Html, true), 2);
+        // The native subcommand's own patterns.
+        assert_eq!(read("", BuilderKind::Html, false), 1);
     }
 }

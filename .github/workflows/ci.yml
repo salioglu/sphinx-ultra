@@ -79,6 +79,15 @@ jobs:
       - name: Test
         run: cargo test --locked --all-features
 
+      - name: Packaged crate carries the vendored files
+        if: matrix.os == 'ubuntu-latest' && matrix.rust == 'stable'
+        shell: bash
+        run: |
+          cargo package --list --locked --allow-dirty | LC_ALL=C sort > "$RUNNER_TEMP/packaged.txt"
+          git ls-files vendor THIRD_PARTY_NOTICES.md LICENSE | LC_ALL=C sort > "$RUNNER_TEMP/tracked.txt"
+          missing="$(LC_ALL=C comm -13 "$RUNNER_TEMP/packaged.txt" "$RUNNER_TEMP/tracked.txt")"
+          if [ -n "$missing" ]; then echo "tracked but not packaged:"; echo "$missing"; exit 1; fi
+
   benchmark:
     name: Benchmark
     runs-on: ubuntu-latest

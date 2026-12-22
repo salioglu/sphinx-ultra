@@ -10,7 +10,7 @@ edition = "2021"
 resolver = "3"
 authors = ["Sphinx Ultra Team <sinan@alioglu.org>"]
 description = "sphinx-build reimplemented in Rust: a Sphinx documentation builder for large trees, verified against real Sphinx output"
-license = "MIT"
+license = "MIT AND BSD-2-Clause AND BSD-3-Clause AND PSF-2.0 AND Unicode-3.0"
 readme = "README.md"
 homepage = "https://salioglu.github.io/sphinx-ultra"
 repository = "https://github.com/salioglu/sphinx-ultra"
@@ -30,7 +30,6 @@ exclude = [
     "/tests",
     "*.sh",
     "/sphinx-ultra.yaml",
-    "/static/*.md",
     "/assets",
     "/deny.toml",
     "/release-please-config.json",
@@ -79,11 +78,9 @@ html-escape = "0.2"
 # Compression (objects.inv inventory format)
 flate2 = "1.0"
 
-# Template engine ("loader" enables owned template storage in the Environment)
-minijinja = { version = "2.12", features = ["loader"] }
-
-# Path utilities
-pathdiff = "0.2"
+# Template engine ("loader" enables owned template storage in the Environment;
+# "preserve_order" keeps a map in insertion order, as a Python dict)
+minijinja = { version = "~2.24", features = ["loader", "preserve_order"] }
 
 # Binary serialization (cached doctree round-trip)
 bincode = { version = "2", features = ["serde"] }

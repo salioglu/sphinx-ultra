@@ -1,0 +1,4 @@
+WARNING: <SRCDIR>/index.rst:None: (ERROR/3) No suitable element following "rst-class" directive
+
+.. rst-class:: cap [docutils]
+<SRCDIR>/index.rst:4: WARNING: image file not readable: x.png [image.not_readable]

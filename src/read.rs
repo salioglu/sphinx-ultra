@@ -32,6 +32,8 @@ use crate::env::resolve::{NitpickConfig, Resolver};
 use crate::env::std_domain as env_std;
 use crate::env::toctree::{resolve_body_toctrees, ToctreeLocations};
 use crate::env::BuildEnvironment;
+use crate::html::config as html_config;
+use crate::html::uri::UriPolicy;
 use crate::intersphinx::Intersphinx;
 use crate::pyformat;
 use crate::rst::{LogLocation, ParseOptions, ParseOutput, ReadConfig, RegistryExport};
@@ -101,6 +103,12 @@ pub struct ReadSettings {
     /// for the language it gives [`Self::language`]). Sphinx's default
     /// educates `qDe` in English.
     pub smartquotes: Option<SmartQuotesSettings>,
+    /// `html_compact_lists` (`SP/sphinx/builders/html/__init__.py:1513`,
+    /// a `bool`, default `True`): when false, `RefOnlyBulletListTransform`
+    /// (100-033) gives the items of a bullet list of single references
+    /// `compact_paragraph`s ([`crate::transforms::sphinx::RefOnlyBulletListTransform`]);
+    /// when true it returns at once (`compact_bullet_list.py:64`).
+    pub html_compact_lists: bool,
 }
 
 impl ReadSettings {
@@ -117,6 +125,7 @@ impl ReadSettings {
             language: "en".to_string(),
             trim_doctest_flags: true,
             smartquotes: Some(SmartQuotesSettings::default()),
+            html_compact_lists: true,
         }
     }
 
@@ -132,13 +141,31 @@ impl ReadSettings {
             keep_warnings: config.keep_warnings,
             today: config.today.clone(),
             today_fmt: config.today_fmt.clone(),
-            version: config.version.clone().unwrap_or_default(),
-            release: config.release.clone().unwrap_or_default(),
+            version: html_config::version(config),
+            release: html_config::release(config),
             smartquotes: smartquotes::settings_for(config, &language, builder.name()),
             language,
             trim_doctest_flags: config.trim_doctest_flags,
+            html_compact_lists: config
+                .conf_values
+                .get("html_compact_lists")
+                .is_none_or(conf_truthy),
             ..Self::sphinx_defaults()
         }
+    }
+}
+
+/// Python's `bool(value)` of a value `conf.py` assigned, as
+/// [`BuildConfig::conf_values`] holds it: `False`, `None`, a zero, and an
+/// empty string, list or dict are false; everything else is true.
+fn conf_truthy(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Null => false,
+        serde_json::Value::Bool(value) => *value,
+        serde_json::Value::Number(number) => number.as_f64().is_some_and(|number| number != 0.0),
+        serde_json::Value::String(text) => !text.is_empty(),
+        serde_json::Value::Array(items) => !items.is_empty(),
+        serde_json::Value::Object(entries) => !entries.is_empty(),
     }
 }
 
@@ -517,6 +544,7 @@ fn duplicates_before_crash(
             path: inputs.source_path,
             source_dir: inputs.source_dir,
             label_locations: &HashMap::new(),
+            dropped: &outcome.state().dropped,
         },
         &mut parse_time,
     );
@@ -630,7 +658,7 @@ fn read_standalone_with(
 /// then figure numbers, over a copy of the read's environment (stage M is
 /// never re-run); then the post-transforms over a copy of the post-read
 /// doctree, in priority order ([`apply_post_transforms`]): the references
-/// resolved against that environment with the dummy builder's `''` URIs,
+/// resolved against that environment with `kind`'s URIs,
 /// the numbering settings the snippets' `conf.py` leaves at Sphinx's
 /// defaults (`numfig = False`, `numfig_secnum_depth = 1`, the default
 /// `numfig_format`) and no intersphinx, and the `only` nodes evaluated
@@ -678,13 +706,14 @@ pub fn resolve_standalone(
 
     let numfig_format = crate::config::default_numfig_format();
     let intersphinx = Intersphinx::default();
+    let uris = UriPolicy::new(kind);
     let resolver = Resolver {
         env: &env,
         numfig: false,
         numfig_format: &numfig_format,
         math: crate::env::math::MathConfig::default(),
         doctree: &load_doctree,
-        relative_uri: &|_, _| String::new(),
+        relative_uri: &|from, to| uris.relative_uri(from, to),
         intersphinx: &intersphinx,
     };
     let nitpick = NitpickConfig {
@@ -744,7 +773,7 @@ pub fn resolve_standalone(
         &env,
         &read.docname,
         &mut doctree,
-        &|_, _| String::new(),
+        &|from, to| uris.relative_uri(from, to),
         &tags,
         &locations,
         &mut sink,
@@ -825,6 +854,7 @@ mod tests {
                 language: "en".to_string(),
                 trim_doctest_flags: true,
                 smartquotes: Some(SmartQuotesSettings::default()),
+                html_compact_lists: true,
             }
         );
         for builder in [BuilderKind::Html, BuilderKind::Dummy] {
@@ -841,8 +871,9 @@ mod tests {
             keep_warnings: true,
             today: "April 1".to_string(),
             today_fmt: Some("%Y".to_string()),
-            version: Some("1.2".to_string()),
-            release: Some("1.2.3".to_string()),
+            conf_values: [("version", "1.2"), ("release", "1.2.3")]
+                .map(|(key, value)| (key.to_string(), value.into()))
+                .into(),
             language: Some("de".to_string()),
             trim_doctest_flags: false,
             smartquotes_action: "qe".to_string(),
@@ -898,6 +929,46 @@ mod tests {
             ReadSettings::from_config(&excluding_dummy, BuilderKind::Html).smartquotes,
             Some(SmartQuotesSettings::default())
         );
+    }
+
+    /// `html_compact_lists` is Sphinx's `bool` config value, default `True`
+    /// (`SP/sphinx/builders/html/__init__.py:1513`), which
+    /// `RefOnlyBulletListTransform` tests as `if
+    /// self.config.html_compact_lists` (`compact_bullet_list.py:64`):
+    /// Python's truth of the value `conf.py` assigned, `True` when it
+    /// assigned none.
+    #[test]
+    fn html_compact_lists_follows_python_truth() {
+        let compact = |value: Option<serde_json::Value>| {
+            let config = BuildConfig {
+                conf_values: value
+                    .map(|value| ("html_compact_lists".to_string(), value))
+                    .into_iter()
+                    .collect(),
+                ..BuildConfig::default()
+            };
+            ReadSettings::from_config(&config, BuilderKind::Dummy).html_compact_lists
+        };
+        assert!(compact(None));
+        for falsy in [
+            serde_json::json!(false),
+            serde_json::json!(null),
+            serde_json::json!(0),
+            serde_json::json!(0.0),
+            serde_json::json!(""),
+            serde_json::json!([]),
+            serde_json::json!({}),
+        ] {
+            assert!(!compact(Some(falsy.clone())), "{falsy}");
+        }
+        for truthy in [
+            serde_json::json!(true),
+            serde_json::json!(1),
+            serde_json::json!("no"),
+            serde_json::json!([0]),
+        ] {
+            assert!(compact(Some(truthy.clone())), "{truthy}");
+        }
     }
 
     /// `SOURCE_DATE_EPOCH` read as `datetime.fromtimestamp(float(value),
@@ -1546,6 +1617,56 @@ mod tests {
                 "        <compound classes=\"toctree-wrapper\">\n",
             )
         );
+    }
+
+    /// A standalone read has one document, so its resolve pass writes no
+    /// cross-document URI and the builder kind changes nothing: the `:ref:`
+    /// to a target of the same document is a `refid`, and the toctree's
+    /// `self` entry is `refuri=""` (`get_relative_uri` of the document to
+    /// itself is `''` under both kinds). Probed on Sphinx 9.1.0 with the
+    /// snippet oracle's `conf.py` under `-b html` and `-b dummy`
+    /// (`S5b/t4/standalone_self_ref.out`).
+    #[test]
+    fn resolve_standalone_resolves_a_self_reference_under_both_kinds() {
+        let source = ".. _target:\n\nRoot\n====\n\nSee :ref:`target`.\n\n.. toctree::\n\n   self\n";
+        let parse = ParseOptions {
+            docname: "index".to_string(),
+            found_docs: Some(std::sync::Arc::new(
+                ["index".to_string()].into_iter().collect(),
+            )),
+            ..sphinx_options()
+        };
+        let settings = ReadSettings::sphinx_defaults();
+        let read = read_standalone(source, &parse, &settings);
+        assert_eq!(read.diagnostics, Vec::<Diagnostic>::new());
+        for kind in [BuilderKind::Html, BuilderKind::Dummy] {
+            let (doctree, records) = resolve_standalone(&read, &settings, kind);
+            assert_eq!(records, Vec::<Diagnostic>::new(), "{kind:?}");
+            assert_eq!(
+                doctree.root.pformat(),
+                concat!(
+                    "<document source=\"<SRCDIR>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n",
+                    "    <target refid=\"target\">\n",
+                    "    <section ids=\"root target\" names=\"root target\">\n",
+                    "        <title>\n",
+                    "            Root\n",
+                    "        <paragraph>\n",
+                    "            See \n",
+                    "            <reference internal=\"1\" refid=\"target\">\n",
+                    "                <inline classes=\"std std-ref\">\n",
+                    "                    Root\n",
+                    "            .\n",
+                    "        <compound classes=\"toctree-wrapper\">\n",
+                    "            <compact_paragraph classes=\"current\" iscurrent=\"1\" toctree=\"1\">\n",
+                    "                <bullet_list classes=\"current\" iscurrent=\"1\">\n",
+                    "                    <list_item classes=\"toctree-l1 current\" iscurrent=\"1\">\n",
+                    "                        <compact_paragraph classes=\"toctree-l1 current\" iscurrent=\"1\">\n",
+                    "                            <reference anchorname=\"\" classes=\"current\" internal=\"1\" iscurrent=\"1\" refuri=\"\">\n",
+                    "                                Root\n",
+                ),
+                "{kind:?}"
+            );
+        }
     }
 
     /// A transform that allocates an id for a message it never inserts,

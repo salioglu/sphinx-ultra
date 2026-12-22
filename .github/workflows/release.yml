@@ -139,7 +139,9 @@ jobs:
           staging="sphinx-ultra-${VERSION}-${{ matrix.platform }}"
           mkdir -p "$staging" dist
           cp "target/${{ matrix.target }}/release/${{ matrix.binary_name }}" "$staging/"
-          cp README.md LICENSE CHANGELOG.md "$staging/"
+          cp README.md LICENSE CHANGELOG.md THIRD_PARTY_NOTICES.md "$staging/"
+          mkdir -p "$staging/vendor"
+          cp -R vendor/LICENSES "$staging/vendor/LICENSES"
           if [ "${{ matrix.os }}" = "windows-latest" ]; then
             7z a "dist/$staging.zip" "$staging"
             asset="$staging.zip"

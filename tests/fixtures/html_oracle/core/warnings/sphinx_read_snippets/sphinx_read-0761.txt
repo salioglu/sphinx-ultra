@@ -1,0 +1,22 @@
+<SRCDIR>/index.rst:1: WARNING: Unparseable C cross-reference: ''
+Invalid C declaration: Expected identifier in nested name. [error at 0]
+  
+  ^
+<SRCDIR>/index.rst:3: WARNING: Unparseable C++ cross-reference: ''
+Error in cross-reference.
+If shorthand ref:
+  Invalid C++ declaration: Expected identifier in nested name. [error at 0]
+    
+    ^
+If full function ref:
+  Error when parsing function declaration.
+  If the function has no return type:
+    Error in declarator or parameters-and-qualifiers
+    Invalid C++ declaration: Expected identifier in nested name. [error at 0]
+      
+      ^
+  If the function has a return type:
+    Invalid C++ declaration: Expected identifier in nested name. [error at 0]
+      
+      ^
+
