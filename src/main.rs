@@ -435,10 +435,25 @@ fn config_error_report(error: &anyhow::Error) -> String {
     format!("\nConfiguration error!\n\n    sphinx.errors.ConfigError: {error:#}\n")
 }
 
+/// The `-D` options as the dict Sphinx collects them in
+/// (`_parse_confoverrides`, `SP/sphinx/cmd/build.py:370-377`): of a name
+/// given more than once, the last value, at the first one's place.
+fn last_of_each_name(overrides: &[(String, String)]) -> Vec<(String, String)> {
+    let mut kept: Vec<(String, String)> = Vec::new();
+    for (name, value) in overrides {
+        match kept.iter_mut().find(|(held, _)| held == name) {
+            Some((_, held)) => held.clone_from(value),
+            None => kept.push((name.clone(), value.clone())),
+        }
+    }
+    kept
+}
+
 /// Load the configuration and apply the command line to it. A failure here
 /// is a configuration error, which sphinx-build mode reports the way Sphinx
 /// reports its `ConfigError`: `Configuration error!`, exit 2.
 fn configure(args: &RunArgs) -> Result<Configured> {
+    let defines = last_of_each_name(&args.overrides);
     let mut config = if let Some(ref config_path) = args.config_file {
         BuildConfig::from_file(config_path)?
     } else if let Some(ref confdir) = args.confdir {
@@ -502,7 +517,7 @@ fn configure(args: &RunArgs) -> Result<Configured> {
         .html_defines
         .iter()
         .map(|(name, value)| (format!("html_context.{name}"), value.clone()));
-    let overrides: Vec<_> = args.overrides.iter().cloned().chain(html_defines).collect();
+    let overrides: Vec<_> = defines.iter().cloned().chain(html_defines).collect();
     // Before all that comes the record of a `language = None`, which Sphinx
     // logs as it reads conf.py: it opens the records, however the
     // configuration ends.
@@ -516,7 +531,7 @@ fn configure(args: &RunArgs) -> Result<Configured> {
     // for in the `locale_dirs` one leaves.
     let language_crash = || {
         let mut read = config.clone();
-        for (key, value) in &args.overrides {
+        for (key, value) in &defines {
             if let Some("language" | "locale_dirs") = key.split('.').next() {
                 // Neither has a value `-D` cannot give it.
                 let _ = read.apply_override(key, value);
@@ -542,11 +557,7 @@ fn configure(args: &RunArgs) -> Result<Configured> {
     // that crashes Sphinx, unless an override sets the key it adds to, ends
     // the configuration there. Asked before the overrides, whose
     // `ConfigError` yields to it.
-    let overridden = |key: &str| {
-        args.overrides
-            .iter()
-            .any(|(overridden, _)| overridden == key)
-    };
+    let overridden = |key: &str| defines.iter().any(|(overridden, _)| overridden == key);
     let inited_crash = config.config_inited_crash(overridden);
 
     // Override config with CLI arguments (config file < -D < dedicated flags).
@@ -560,10 +571,13 @@ fn configure(args: &RunArgs) -> Result<Configured> {
     // the settings' registration order, once per setting
     // (`BuildConfig::whole_dict_override_rank`), and of two `ConfigError`s
     // it raises the one of the setting it registers first
-    // (S5b/t43/order.after.out). Sphinx takes an override of `extensions`
-    // before any other: which names it knows depends on it.
+    // (S5b/t43/order.after.out). The exception, which is not followed here,
+    // is `html4_writer`: `error_on_html_4` reads it before the others, so
+    // its error comes first in Sphinx (S5b/t43/repeat.after.out).
+    // Sphinx takes an override of `extensions` before any other: which
+    // names it knows depends on it.
     let (extensions, others): (Vec<_>, Vec<_>) =
-        (args.overrides.iter()).partition(|(key, _)| key == "extensions");
+        (defines.iter()).partition(|(key, _)| key == "extensions");
     let mut refused_records = std::collections::BTreeMap::new();
     let mut override_error: Option<(Option<usize>, anyhow::Error)> = None;
     for (key, value) in extensions.into_iter().chain(others) {

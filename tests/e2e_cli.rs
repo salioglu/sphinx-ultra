@@ -10845,7 +10845,8 @@ fn a_whole_dict_override_warns_where_sphinx_does() {
 /// name no value and no extension has is unknown
 /// (`S5b/plan5b2/probes/p01_confval_types.out`, D1, D2, D4 and D6; the
 /// order of two errors and the override of `extensions`:
-/// `S5b/t43/order.after.out`). Under an extension whose values this crate
+/// `S5b/t43/order.after.out`). Of a name given twice the last value counts,
+/// at the first one's place (`S5b/t43/repeat.after.out`). Under an extension whose values this crate
 /// does not know, a name it does not know is ignored with a NOTICE.
 #[test]
 fn a_registered_name_takes_an_override() {
@@ -10923,6 +10924,29 @@ fn a_registered_name_takes_an_override() {
             &[],
             0,
             dict("intersphinx_mapping"),
+        ),
+        (
+            "t43-d-bool-again",
+            &["man_show_urls=x", "man_show_urls=1"],
+            &["-W"],
+            0,
+            String::new(),
+        ),
+        (
+            "t43-d-number-again",
+            &["epub_tocdepth=x", "epub_tocdepth=5"],
+            &["-W"],
+            0,
+            String::new(),
+        ),
+        (
+            "t43-d-unknown-again",
+            &["nosuch=1", "other=1", "nosuch=2"],
+            &[],
+            0,
+            "WARNING: unknown config value 'nosuch' in override, ignoring\n\
+             WARNING: unknown config value 'other' in override, ignoring\n"
+                .to_string(),
         ),
     ] {
         let (code, written, stderr) = run(test, "", defines, extra);

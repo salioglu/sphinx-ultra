@@ -2167,6 +2167,9 @@ impl BuildConfig {
     ///
     /// Returns the sphinx-style warning message when the override was ignored
     /// — the caller decides how to report it (it must count toward `-W`).
+    /// An unknown key while [`Self::extensions`] holds a module whose values
+    /// this crate does not know is ignored too, but returns `Ok(None)` and
+    /// leaves its text in [`Self::override_notices`].
     /// A dotted override over a `conf.py` value that is no dict is the
     /// `TypeError` Sphinx crashes on: an error here, which the CLI asks for
     /// first, as a crash ([`Self::override_crash`]).
