@@ -2,14 +2,19 @@
 //! (`copy_static_files` and `copy_extra_files`,
 //! `SP/sphinx/builders/html/__init__.py`).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf, MAIN_SEPARATOR};
+
+use regex::Regex;
 
 use super::config::{pygments_style, StyleChoice};
 use super::context::Context;
-use super::jinja::TemplateError;
+use super::jinja::{TemplateError, TemplateFailure, STRING_TEMPLATE, UNREADABLE_TEMPLATE};
 use super::{notice, HtmlBuild, HtmlError};
 use crate::diagnostics::{Category, Diagnostic, DiagnosticSink, Location, Severity};
+use crate::error::ConfigError;
+use crate::matching::compile_pattern;
 use crate::search::ENGLISH_STOPWORDS;
+use crate::utils::{canonicalize_simplified, py_repr_str};
 use crate::vendored;
 
 /// The style sheet of the Pygments style, the search's stemmer files and the
@@ -171,20 +176,263 @@ fn warning(message: String) -> Diagnostic {
 
 /// The files of `html_static_path`, then the logo and the favicon.
 pub(crate) fn copy_project_static(
-    _build: &HtmlBuild,
-    _sink: &mut DiagnosticSink,
+    build: &HtmlBuild,
+    sink: &mut DiagnosticSink,
 ) -> Result<(), HtmlError> {
-    // 5b-T12c
+    let config = &build.config;
+    let mut patterns = config.exclude_patterns.clone();
+    patterns.push("**/.*".to_string());
+    let copy = AssetCopy {
+        build,
+        confdir: resolved_confdir(build),
+        target: "_static/",
+        excluded: matcher(&patterns)?,
+        context: Some(static_context(&build.global)),
+    };
+    let entries = &mut config.html_static_path.iter();
+    let copied = entries
+        .try_for_each(|entry| copy.copy_entry(entry, sink))
+        .and_then(|()| {
+            let images = [&config.html_logo, &config.html_favicon];
+            let mut images = images.into_iter().flatten();
+            images.try_for_each(|image| copy.copy_image(image))
+        });
+    match copied {
+        Err(CopyError::Template(error)) => return Err(error.into()),
+        Err(CopyError::Io(error)) => {
+            sink.push_next(warning(format!("cannot copy static file {error}")));
+        }
+        Ok(()) => {}
+    }
     Ok(())
 }
 
-/// The files of `html_extra_path`.
+/// The files of `html_extra_path`, none of which is a template.
 pub(crate) fn copy_extra_files(
-    _build: &HtmlBuild,
-    _sink: &mut DiagnosticSink,
+    build: &HtmlBuild,
+    sink: &mut DiagnosticSink,
 ) -> Result<(), HtmlError> {
-    // 5b-T12c
+    let config = &build.config;
+    let copy = AssetCopy {
+        build,
+        confdir: resolved_confdir(build),
+        target: "",
+        excluded: matcher(&config.exclude_patterns)?,
+        context: None,
+    };
+    let entries = &mut config.html_extra_path.iter();
+    match entries.try_for_each(|entry| copy.copy_entry(entry, sink)) {
+        Err(CopyError::Template(error)) => return Err(error.into()),
+        Err(CopyError::Io(error)) => {
+            sink.push_next(warning(format!("cannot copy extra file {error}")));
+        }
+        Ok(()) => {}
+    }
     Ok(())
+}
+
+/// The patterns of Sphinx's `Matcher` (`SP/sphinx/util/matching.py:69-85`):
+/// one that starts with `**/` also matches without that start.
+fn matcher(patterns: &[String]) -> Result<Vec<Regex>, ConfigError> {
+    let expanded = patterns.iter().filter_map(|p| p.strip_prefix("**/"));
+    let patterns = patterns.iter().map(String::as_str).chain(expanded);
+    patterns
+        .map(|pattern| {
+            compile_pattern(pattern).map_err(|error| {
+                ConfigError(format!(
+                    "sphinx-ultra cannot read the exclude pattern {}: {error}",
+                    py_repr_str(pattern)
+                ))
+            })
+        })
+        .collect()
+}
+
+/// The configuration directory as Sphinx prints it, resolved.
+fn resolved_confdir(build: &HtmlBuild) -> PathBuf {
+    canonicalize_simplified(&build.confdir).unwrap_or_else(|_| build.confdir.clone())
+}
+
+/// Why a file of the project is not copied.
+enum CopyError {
+    Io(std::io::Error),
+    Template(TemplateError),
+}
+
+impl From<std::io::Error> for CopyError {
+    fn from(error: std::io::Error) -> CopyError {
+        CopyError::Io(error)
+    }
+}
+
+/// `copy_asset` and `copy_asset_file` (`SP/sphinx/util/fileutil.py:37-175`)
+/// for the entries of one setting.
+struct AssetCopy<'a> {
+    build: &'a HtmlBuild,
+    confdir: PathBuf,
+    /// Where the files go: empty, or a path with `/` at its end.
+    target: &'static str,
+    /// What a walk leaves out, by its path below the entry: `./<name>` at
+    /// the top.
+    excluded: Vec<Regex>,
+    /// What templates are rendered with; `None` copies them. Only with one
+    /// is a file of a walk that cannot be copied a record of its own.
+    context: Option<Context>,
+}
+
+impl AssetCopy<'_> {
+    /// Copies an entry of the setting: a file, whatever its name, or the
+    /// files below a directory. One that does not exist is no error.
+    fn copy_entry(&self, entry: &str, sink: &mut DiagnosticSink) -> Result<(), CopyError> {
+        let source = self.source(entry);
+        if !source.exists() {
+            return Ok(());
+        }
+        std::fs::create_dir_all(output_path(self.build, self.target))?;
+        if source.is_file() {
+            let name = utf8_name(&source)?;
+            return self.copy_file(&source, &format!("{}{name}", self.target), sink);
+        }
+        self.walk(&source, ".", sink)
+    }
+
+    /// Copies `html_logo` or `html_favicon`, unless it is a URL.
+    fn copy_image(&self, image: &str) -> Result<(), CopyError> {
+        if image.is_empty() || image.contains("://") {
+            return Ok(());
+        }
+        let source = self.source(image);
+        let relpath = format!("{}{}", self.target, utf8_name(&source)?);
+        Ok(copy_output(self.build, &relpath, &read(&source)?)?)
+    }
+
+    /// The path `pathlib` makes of the configuration directory and `entry`.
+    fn source(&self, entry: &str) -> PathBuf {
+        self.confdir.join(entry).components().collect()
+    }
+
+    /// Copies the files of `dir`, then those of its directories, links to
+    /// directories among them; `reldir` is its path below the entry, `.` for
+    /// the entry itself. Each kind goes in the order of the names, where
+    /// Sphinx follows the file system's. A directory that cannot be read is
+    /// left out, as `os.walk` does.
+    fn walk(&self, dir: &Path, reldir: &str, sink: &mut DiagnosticSink) -> Result<(), CopyError> {
+        let entries = std::fs::read_dir(dir).and_then(|entries| entries.collect());
+        let mut entries: Vec<std::fs::DirEntry> = entries.unwrap_or_default();
+        entries.sort_by_key(|entry| entry.file_name());
+        entries.retain(|entry| {
+            let name = entry.file_name();
+            let path = format!("{reldir}/{}", name.to_string_lossy());
+            !self.excluded.iter().any(|pattern| pattern.is_match(&path))
+        });
+        let (dirs, files): (Vec<PathBuf>, Vec<PathBuf>) = entries
+            .iter()
+            .map(|entry| entry.path())
+            .partition(|path| path.is_dir());
+
+        let below = |name: &str| match reldir {
+            "." => name.to_string(),
+            _ => format!("{reldir}/{name}"),
+        };
+        let mut subdirs = Vec::new();
+        for path in dirs {
+            let reldir = below(utf8_name(&path)?);
+            let target = format!("{}{reldir}", self.target);
+            std::fs::create_dir_all(output_path(self.build, &target))?;
+            subdirs.push((path, reldir));
+        }
+        for path in files {
+            let copied = utf8_name(&path).map_err(CopyError::from).and_then(|name| {
+                self.copy_file(&path, &format!("{}{}", self.target, below(name)), sink)
+            });
+            let error = match copied {
+                Ok(()) => continue,
+                Err(error) if self.context.is_none() => return Err(error),
+                // Jinja2 renders it.
+                Err(CopyError::Template(error)) if error.kind != TemplateFailure::Shared => {
+                    return Err(CopyError::Template(error))
+                }
+                Err(CopyError::Template(error)) => error.message(),
+                Err(CopyError::Io(error)) => error.to_string(),
+            };
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            sink.push_next(warning(format!(
+                "Failed to copy a file in html_static_file: {}/{name}: {error}",
+                dir.display()
+            )));
+        }
+        for (path, reldir) in subdirs {
+            self.walk(&path, &reldir, sink)?;
+        }
+        Ok(())
+    }
+
+    /// Copies one file to `relpath` of the output directory, or renders it
+    /// to that path without the suffix of a template. A link to nothing is
+    /// no error.
+    fn copy_file(
+        &self,
+        source: &Path,
+        relpath: &str,
+        sink: &mut DiagnosticSink,
+    ) -> Result<(), CopyError> {
+        if !source.exists() {
+            return Ok(());
+        }
+        let (Some(context), Some(output)) = (&self.context, template_basename(relpath)) else {
+            return Ok(copy_output(self.build, relpath, &read(source)?)?);
+        };
+        let unreadable = |detail: &str| {
+            CopyError::Template(TemplateError {
+                kind: TemplateFailure::Shared,
+                template: self.template_name(source),
+                line: None,
+                construct: UNREADABLE_TEMPLATE.to_string(),
+                detail: detail.to_string(),
+            })
+        };
+        if output.is_empty() || output.ends_with('/') {
+            return Err(unreadable("its name is only the suffix"));
+        }
+        let text = String::from_utf8(read(source)?).map_err(|_| unreadable("invalid utf-8"))?;
+        let rendered = render_static(self.build, &text, context, sink).map_err(|mut error| {
+            // Not one it includes, which the line is of.
+            if error.template == STRING_TEMPLATE {
+                error.template = self.template_name(source);
+            }
+            CopyError::Template(error)
+        })?;
+        Ok(write_output(self.build, output, rendered.as_bytes())?)
+    }
+
+    /// The path of a file below the configuration directory, with `/`.
+    fn template_name(&self, source: &Path) -> String {
+        let path = source.strip_prefix(&self.confdir).unwrap_or(source);
+        path.display().to_string().replace(MAIN_SEPARATOR, "/")
+    }
+}
+
+/// The name of a file. The paths of the output are text, so one that is not
+/// UTF-8 is an error.
+fn utf8_name(path: &Path) -> std::io::Result<&str> {
+    let name = path.file_name().unwrap_or_default();
+    name.to_str().ok_or_else(|| {
+        let kind = std::io::ErrorKind::InvalidData;
+        std::io::Error::new(kind, format!("the file name {name:?} is not UTF-8"))
+    })
+}
+
+/// The bytes of a file. A named pipe is an error, as `shutil.copyfile`'s is:
+/// the read would wait for a writer.
+fn read(path: &Path) -> std::io::Result<Vec<u8>> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt;
+        if std::fs::metadata(path)?.file_type().is_fifo() {
+            return Err(std::io::Error::other("a named pipe"));
+        }
+    }
+    std::fs::read(path)
 }
 
 /// The embedded style sheet of a Pygments style, as

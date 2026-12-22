@@ -13234,3 +13234,121 @@ fn html_path_validators_keep_their_place_in_the_stream() {
         assert!(!out.join("_static").exists(), "{test}");
     }
 }
+
+/// The files of `html_static_path` and the logo reach `_static/`, those of
+/// `html_extra_path` the output directory, in every build; under `-c` each
+/// path is relative to the configuration directory
+/// (`S5b/plan5b1/probes/ws_static_probe.out`, `write_step_probe2.out`). A
+/// static template Jinja2 rejects too is Sphinx's record
+/// (`review_coverage_static_do_probe.out`), whose end is this crate's text.
+#[test]
+fn project_static_and_extra_files_reach_the_output() {
+    let index = ("index.rst", "Title\n=====\n");
+    let test = "t12c-copies";
+    let src = temp_source(
+        test,
+        &[
+            (
+                "conf.py",
+                "html_static_path = ['_static']\nhtml_extra_path = ['_extra']\n\
+                 html_logo = 'logo.png'\n",
+            ),
+            index,
+            ("_static/site.css", "first{}\n"),
+            ("_extra/robots.txt", "robots\n"),
+            ("logo.png", "png"),
+        ],
+    );
+    let out = out_dir(test);
+    for css in ["first{}\n", "second{}\n"] {
+        std::fs::write(src.join("_static").join("site.css"), css).unwrap();
+        let (src, out) = (src.to_str().unwrap(), out.to_str().unwrap());
+        let result = sphinx_build(&[src, out, "-b", "html", "-q"]);
+        assert!(result.status.success(), "{}", stderr_of(&result));
+        assert_eq!(stderr_of(&result), "");
+        let out = Path::new(out);
+        let read = |path: PathBuf| std::fs::read_to_string(path).unwrap();
+        assert_eq!(read(out.join("_static").join("site.css")), css);
+        assert_eq!(read(out.join("_static").join("logo.png")), "png");
+        assert_eq!(read(out.join("robots.txt")), "robots\n");
+    }
+
+    let test = "t12c-copies-confdir";
+    let root = temp_source(
+        test,
+        &[
+            (
+                "conf/conf.py",
+                "html_static_path = ['st']\nhtml_extra_path = ['ex']\n\
+                 html_logo = 'img/logo.png'\nhtml_favicon = 'img/fav.ico'\n\
+                 templates_path = ['tpl']\n",
+            ),
+            ("conf/st/c.css", "c\n"),
+            ("conf/st/inc.css_t", "{% include \"frag.txt\" %}"),
+            ("conf/tpl/frag.txt", "from conf\n"),
+            ("conf/ex/robots.txt", "r\n"),
+            ("conf/img/logo.png", "png"),
+            ("conf/img/fav.ico", "ico"),
+            ("src/index.rst", "Title\n=====\n"),
+            ("src/st/wrong.css", "w\n"),
+            ("src/ex/wrong.txt", "w\n"),
+            ("src/tpl/frag.txt", "from src\n"),
+        ],
+    );
+    let conf = root.join("conf");
+    let (result, written, out) =
+        sphinx_build_warnings(test, &root.join("src"), &["-c", conf.to_str().unwrap()]);
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(written, "");
+    let statics = out.join("_static");
+    for path in ["c.css", "logo.png", "fav.ico"].map(|name| statics.join(name)) {
+        assert!(path.is_file(), "{}", path.display());
+    }
+    let inc = std::fs::read_to_string(statics.join("inc.css")).unwrap();
+    assert_eq!(inc, "from conf");
+    assert!(out.join("robots.txt").is_file());
+    for path in [statics.join("wrong.css"), out.join("wrong.txt")] {
+        assert!(!path.exists(), "{}", path.display());
+    }
+
+    let test = "t12c-copies-do";
+    let src = temp_source(
+        test,
+        &[
+            ("conf.py", "html_static_path = ['_static']\n"),
+            index,
+            ("_static/do.css_t", "{% do x %}"),
+        ],
+    );
+    let out = out_dir(test);
+    let (result, written) = warning_stream(&src, &out, &[]);
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert!(!out.join("_static").join("do.css").exists());
+    let record = "WARNING: Failed to copy a file in html_static_file: <SRCDIR>/_static/do.css_t: ";
+    assert!(written.starts_with(record), "{written}");
+    assert_eq!(written.lines().count(), 1, "{written}");
+}
+
+/// A static template that Jinja2 renders and this crate's template layer
+/// cannot ends the build with an error of this crate's own (C20; Sphinx
+/// 9.1.0 writes `2.0`, `review_coverage_static_do_probe.out`), worded by
+/// `TemplateError::message` (I-5).
+#[test]
+fn a_static_template_the_layer_cannot_render_exits_two() {
+    let test = "t12c-static-template";
+    let files = [
+        ("conf.py", "html_static_path = ['_static']\n"),
+        ("index.rst", "Title\n=====\n"),
+        ("_static/round.css_t", "{{ 1.5|round }}"),
+    ];
+    let stream = crash_stream(test, &files, &[], &[]);
+    assert_eq!(
+        stream,
+        configuration_error(
+            "sphinx-ultra cannot render template '_static/round.css_t' (line 1): \
+             round or pprint filter: round"
+        )
+    );
+    let out = std::env::temp_dir().join(format!("sphinx-ultra-e2e-{test}"));
+    assert!(!out.join("_static").join("round.css").exists());
+}

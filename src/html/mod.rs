@@ -90,7 +90,6 @@ pub(crate) struct HtmlBuild {
     pub(crate) checksums: Checksums,
     #[allow(dead_code)] // 5b-T16b
     pub(crate) srcdir: PathBuf,
-    #[allow(dead_code)] // 5b-T12c
     pub(crate) confdir: PathBuf,
     pub(crate) outdir: PathBuf,
 }

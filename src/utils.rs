@@ -508,29 +508,6 @@ fn calculate_directory_size_sync(dir: &Path) -> Result<u64> {
     Ok(total_size)
 }
 
-pub async fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
-    // Use synchronous approach
-    copy_dir_recursive_sync(src, dst)
-}
-
-fn copy_dir_recursive_sync(src: &Path, dst: &Path) -> Result<()> {
-    std::fs::create_dir_all(dst)?;
-
-    for entry in std::fs::read_dir(src)? {
-        let entry = entry?;
-        let src_path = entry.path();
-        let dst_path = dst.join(entry.file_name());
-
-        if src_path.is_dir() {
-            copy_dir_recursive_sync(&src_path, &dst_path)?;
-        } else {
-            std::fs::copy(&src_path, &dst_path)?;
-        }
-    }
-
-    Ok(())
-}
-
 #[allow(dead_code)]
 pub fn format_duration(duration: std::time::Duration) -> String {
     let secs = duration.as_secs();

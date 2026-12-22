@@ -300,10 +300,12 @@ pub(crate) fn prepared(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::html::config::config_inited;
     use crate::html::context::{captured_case_config, test_config};
     use crate::html::jinja::capture::{capture, reference_file};
     use crate::html::jinja::globals::py_str_value;
     use crate::html::theme::SPHINX_ONLY_THEMES;
+    use crate::utils::canonicalize_simplified;
 
     /// A project with this `conf.py`: its directory, the configuration and
     /// the directories of its build, the output directory an empty one.
@@ -439,6 +441,25 @@ mod tests {
         }
     }
 
+    /// What the `alabaster` theme writes in `_static/`.
+    const THEME_FILES: [&str; 15] = [
+        "alabaster.css",
+        "base-stemmer.js",
+        "basic.css",
+        "custom.css",
+        "doctools.js",
+        "documentation_options.js",
+        "english-stemmer.js",
+        "file.png",
+        "github-banner.svg",
+        "language_data.js",
+        "minus.png",
+        "plus.png",
+        "pygments.css",
+        "searchtools.js",
+        "sphinx_highlight.js",
+    ];
+
     /// The files `copy_assets` writes for a captured case: the name below
     /// `_static/`, sorted, and the content of each.
     fn case_statics(case: &str) -> (tempfile::TempDir, HtmlWriteStep, Vec<(String, Vec<u8>)>) {
@@ -484,23 +505,6 @@ mod tests {
     #[test]
     fn default_static_set_equals_oracle_blobs() {
         const ALABASTER_ONLY: [&str; 3] = ["alabaster.css", "custom.css", "github-banner.svg"];
-        const NAMES: [&str; 15] = [
-            "alabaster.css",
-            "base-stemmer.js",
-            "basic.css",
-            "custom.css",
-            "doctools.js",
-            "documentation_options.js",
-            "english-stemmer.js",
-            "file.png",
-            "github-banner.svg",
-            "language_data.js",
-            "minus.png",
-            "plus.png",
-            "pygments.css",
-            "searchtools.js",
-            "sphinx_highlight.js",
-        ];
         let checksum = |step: &HtmlWriteStep, name: &str| {
             let checksums = &step.build().checksums;
             checksums.of(&format!("_static/{name}")).unwrap()
@@ -509,7 +513,7 @@ mod tests {
         let case = "core/docutils_snippets/docutils-0001";
         let (out, step, files) = case_statics(case);
         let names: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
-        assert_eq!(names, NAMES);
+        assert_eq!(names, THEME_FILES);
         assert_equals_references(case, &files);
         // Of the bytes written, not of what the disk holds by now.
         std::fs::remove_dir_all(out.path().join("_static")).unwrap();
@@ -528,7 +532,7 @@ mod tests {
         let case = "core/html_projects/html_last_updated";
         let (_out, step, files) = case_statics(case);
         let names: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
-        let basic = NAMES.into_iter();
+        let basic = THEME_FILES.into_iter();
         let basic: Vec<&str> = basic.filter(|n| !ALABASTER_ONLY.contains(n)).collect();
         assert_eq!(names, basic);
         assert_equals_references(case, &files);
@@ -542,12 +546,8 @@ mod tests {
         let oracle: Vec<&str> = cases.filter(|case| case.starts_with("core/")).collect();
         assert_eq!(oracle.len(), 16);
         for case in oracle {
-            let (_out, _step, mut files) = case_statics(case);
+            let (_out, _step, files) = case_statics(case);
             assert!(files.len() >= 12, "{case}");
-            if case == "core/html_projects/html_theme_options" {
-                // The project's own file replaces the theme's (5b-T12c).
-                files.retain(|(name, _)| name != "custom.css");
-            }
             assert_equals_references(case, &files);
         }
     }
@@ -568,5 +568,479 @@ mod tests {
         assert_eq!(record.location, Location::None);
         assert_eq!(record.category, Category::None);
         assert!(blocked.is_file());
+    }
+
+    /// Every file below a directory, sorted: its path, with `/`, and its
+    /// bytes.
+    fn all_files(dir: &Path) -> Vec<(String, Vec<u8>)> {
+        let mut files = Vec::new();
+        list_files(dir, "", &mut files);
+        files.sort();
+        files
+    }
+
+    /// The names of the files below `out` no theme writes, sorted.
+    fn project_files(out: &Path) -> Vec<String> {
+        let theme = THEME_FILES.map(|name| format!("_static/{name}"));
+        let names = all_files(out).into_iter().map(|(name, _)| name);
+        names.filter(|name| !theme.contains(name)).collect()
+    }
+
+    /// The file `path`, written with `/`, below `dir`.
+    fn at(dir: &Path, path: &str) -> PathBuf {
+        dir.join(path.split('/').collect::<PathBuf>())
+    }
+
+    fn write_files(dir: &Path, files: &[(&str, &[u8])]) {
+        for (path, content) in files {
+            let path = at(dir, path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, content).unwrap();
+        }
+    }
+
+    /// What `copy_assets` does with a project whose configuration and source
+    /// directory are one: the project's directory, the output directory in
+    /// it, the step, the result and the records.
+    fn copied(
+        conf_py: &str,
+        files: &[(&str, &[u8])],
+    ) -> (
+        tempfile::TempDir,
+        PathBuf,
+        HtmlWriteStep,
+        Result<(), HtmlError>,
+        Vec<String>,
+    ) {
+        let (dir, config) = test_config(conf_py, files);
+        let (outdir, step, result, records) = copy_from(dir.path(), &config);
+        (dir, outdir, step, result, records)
+    }
+
+    /// [`copied`] for a project that is in `dir`.
+    fn copy_from(
+        dir: &Path,
+        config: &BuildConfig,
+    ) -> (PathBuf, HtmlWriteStep, Result<(), HtmlError>, Vec<String>) {
+        let outdir = dir.join("_out");
+        std::fs::create_dir_all(&outdir).unwrap();
+        let dirs = BuildDirs {
+            srcdir: dir.to_path_buf(),
+            confdir: dir.to_path_buf(),
+            outdir: outdir.clone(),
+        };
+        let (step, result, records) = prepared(config, dirs);
+        let records = records.into_iter().map(|record| record.message).collect();
+        (outdir, step, result, records)
+    }
+
+    /// [`copied`] for a project whose configuration directory, `conf`, is
+    /// not its source directory, `src`: the output directory, after a copy
+    /// without a record.
+    fn copied_from_confdir(conf_py: &str, files: &[(&str, &[u8])]) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let [conf, src, out] = ["conf", "src", "out"].map(|name| dir.path().join(name));
+        for dir in [&conf, &src, &out] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        write_files(dir.path(), files);
+        std::fs::write(conf.join("conf.py"), conf_py).unwrap();
+        let mut config = BuildConfig::from_conf_py(conf.join("conf.py")).unwrap();
+        let end = config_inited(&mut config, &conf, &out, &clock());
+        assert!(end.records.is_empty(), "{:?}", end.records);
+        assert!(end.error.is_none() && end.crash.is_none());
+        let dirs = BuildDirs {
+            srcdir: src,
+            confdir: conf,
+            outdir: out.clone(),
+        };
+        let (_step, result, records) = prepared(&config, dirs);
+        result.unwrap();
+        assert!(records.is_empty(), "{records:?}");
+        (dir, out)
+    }
+
+    #[test]
+    fn html_static_files_case_copies_as_the_reference() {
+        const PROJECT: [&str; 19] = [
+            ".htaccess",
+            "_static/deferred.js",
+            "_static/early.css",
+            "_static/extra.css",
+            "_static/favicon.ico",
+            "_static/late.css",
+            "_static/logo.png",
+            "_static/module.js",
+            "_static/nested/deep.txt",
+            "_static/print.css",
+            "_static/rendered.css",
+            "_static/site.css",
+            "_static/site.js",
+            "_static/skip-me.css",
+            "downloads/data.csv",
+            "nested/kept.txt",
+            "robots.txt",
+            "skip-me.txt",
+            "verbatim.css_t",
+        ];
+        let case = "core/html_projects/html_static_files";
+        let (out, _step, _) = case_statics(case);
+        let files = all_files(out.path());
+        // With the 12 of the `basic` theme.
+        assert_eq!(files.len(), 31);
+        assert_eq!(project_files(out.path()), PROJECT);
+        for (name, bytes) in files {
+            assert!(bytes == reference_file(case, &name), "{name} differs");
+        }
+        let rendered = std::fs::read(at(out.path(), "_static/rendered.css")).unwrap();
+        assert_eq!(rendered.len(), 49);
+        assert!(!rendered.ends_with(b"\n"));
+    }
+
+    #[test]
+    fn html_theme_options_case_copies_as_the_reference() {
+        let case = "core/html_projects/html_theme_options";
+        let (_out, _step, files) = case_statics(case);
+        // The 15 of the theme, one of which the project replaces.
+        assert_eq!(files.len(), 17);
+        assert_equals_references(case, &files);
+        for (name, len) in [("custom.css", 87), ("logo.png", 228), ("touch.png", 116)] {
+            let (_, bytes) = files.iter().find(|(found, _)| found == name).unwrap();
+            assert_eq!(bytes.len(), len, "{name}");
+        }
+    }
+
+    // oracle: `S5b/plan5b1/probes/ws_static_probe.out`, and
+    // `write_step_probe2.out` for `templates_path`.
+    #[test]
+    fn entry_shapes_follow_sphinx() {
+        let text = |out: &Path, name: &str| std::fs::read_to_string(at(out, name)).unwrap();
+
+        // File entries, a dot file and one outside the directory among them.
+        let (_dir, out) = copied_from_confdir(
+            "project = 'P'\nhtml_static_path = ['.hidden.css', 'one.js', 'sub/tpl.css_t']\n\
+             html_extra_path = ['.nojekyll', 'CNAME', '../LICENSE', 'x.txt_t']\n",
+            &[
+                ("conf/.hidden.css", b"h\n"),
+                ("conf/one.js", b"1\n"),
+                ("conf/sub/tpl.css_t", b"/* {{ project }} */\n"),
+                ("conf/.nojekyll", b""),
+                ("conf/CNAME", b"example.org\n"),
+                ("LICENSE", b"L\n"),
+                ("conf/x.txt_t", b"{{ project }}\n"),
+            ],
+        );
+        assert_eq!(
+            project_files(&out),
+            [
+                ".nojekyll",
+                "CNAME",
+                "LICENSE",
+                "_static/.hidden.css",
+                "_static/one.js",
+                "_static/tpl.css",
+                "x.txt_t",
+            ]
+        );
+        assert_eq!(text(&out, "_static/tpl.css"), "/* P */");
+        assert_eq!(text(&out, ".nojekyll"), "");
+        assert_eq!(text(&out, "x.txt_t"), "{{ project }}\n");
+
+        // What a pattern excludes, by its path below the entry.
+        const NAMES: [&str; 7] = [
+            "skip-me.x",
+            "nested/omit.txt",
+            "nested/keep.txt",
+            ".hidden.txt",
+            ".dir/in.txt",
+            "gone.txt",
+            "nested/gone.txt",
+        ];
+        let paths: Vec<String> = ["_static", "_extra"]
+            .iter()
+            .flat_map(|dir| NAMES.map(|name| format!("{dir}/{name}")))
+            .collect();
+        let files: Vec<(&str, &[u8])> = paths.iter().map(|p| (p.as_str(), &b"x\n"[..])).collect();
+        let (_dir, out, _step, result, records) = copied(
+            "exclude_patterns = ['skip-me.*', 'nested/omit.txt', '**/gone.txt']\n\
+             html_static_path = ['_static']\nhtml_extra_path = ['_extra']\n",
+            &files,
+        );
+        result.unwrap();
+        assert_eq!(records, [""; 0]);
+        assert_eq!(
+            project_files(&out),
+            [
+                ".dir/in.txt",
+                ".hidden.txt",
+                "_static/nested/keep.txt",
+                "_static/skip-me.x",
+                "nested/keep.txt",
+                "skip-me.x",
+            ]
+        );
+
+        // The names of templates.
+        let (dir, out, _step, result, records) = copied(
+            "html_static_path = ['_static']\n",
+            &[
+                ("_static/UP.CSS_T", b"x{{ 1 }}"),
+                ("_static/j.js.jinja", b"y{{ 2 }}"),
+                ("_static/_t", b"z"),
+            ],
+        );
+        result.unwrap();
+        assert_eq!(project_files(&out), ["_static/UP.CSS", "_static/j.js"]);
+        assert_eq!(text(&out, "_static/UP.CSS"), "x1");
+        assert_eq!(text(&out, "_static/j.js"), "y2");
+        assert_failed_copies(&records, &[&dir.path().join("_static")], "_t");
+
+        // Every path is relative to the configuration directory.
+        let (_dir, out) = copied_from_confdir(
+            "html_static_path = ['st']\nhtml_extra_path = ['ex']\n\
+             html_logo = 'img/logo.png'\nhtml_favicon = 'img/fav.ico'\n\
+             templates_path = ['tpl']\n",
+            &[
+                ("conf/st/c.css", b"c\n"),
+                ("conf/st/inc.css_t", b"{% include \"frag.txt\" %}"),
+                ("conf/tpl/frag.txt", b"from conf\n"),
+                ("conf/ex/robots.txt", b"r\n"),
+                ("conf/img/logo.png", b"png"),
+                ("conf/img/fav.ico", b"ico"),
+                ("src/st/wrong.css", b"w\n"),
+                ("src/ex/wrong.txt", b"w\n"),
+                ("src/tpl/frag.txt", b"from src\n"),
+            ],
+        );
+        assert_eq!(
+            project_files(&out),
+            [
+                "_static/c.css",
+                "_static/fav.ico",
+                "_static/inc.css",
+                "_static/logo.png",
+                "robots.txt",
+            ]
+        );
+        assert_eq!(text(&out, "_static/inc.css"), "from conf");
+    }
+
+    /// One record for the file `name` of each of `dirs`, in order. What
+    /// follows the path is this crate's own text.
+    fn assert_failed_copies(records: &[String], dirs: &[&Path], name: &str) {
+        assert_eq!(records.len(), dirs.len(), "{records:?}");
+        for (record, dir) in records.iter().zip(dirs) {
+            let dir = canonicalize_simplified(dir).unwrap();
+            let text = format!(
+                "Failed to copy a file in html_static_file: {}/{name}: ",
+                dir.display()
+            );
+            assert!(record.starts_with(&text), "{record}\n{text}");
+        }
+    }
+
+    // oracle: `S5b/plan5b1/probes/ws_static_probe.out`, "overwrite order".
+    #[test]
+    fn a_second_copy_replaces_files_and_keeps_them_writable() {
+        let (dir, config) = test_config(
+            "html_static_path = ['first', 'second']\nhtml_extra_path = ['ex']\n",
+            &[
+                ("first/shared.css", b"first{}\n"),
+                ("first/basic.css", b"/* project basic.css */\n"),
+                ("second/shared.css", b"second{}\n"),
+                ("ex/robots.txt", b"one\n"),
+            ],
+        );
+        let sources = ["first/shared.css", "second/shared.css", "ex/robots.txt"];
+        let sources = sources.map(|path| at(dir.path(), path));
+        let writable = std::fs::metadata(&sources[0]).unwrap().permissions();
+        let mut read_only = writable.clone();
+        read_only.set_readonly(true);
+        let set = |permissions: &std::fs::Permissions| {
+            for path in &sources {
+                std::fs::set_permissions(path, permissions.clone()).unwrap();
+            }
+        };
+        let copy = |shared: &str, robots: &str, checksum: &str| {
+            set(&read_only);
+            let (outdir, step, result, records) = copy_from(dir.path(), &config);
+            result.unwrap();
+            assert!(records.is_empty(), "{records:?}");
+            for (name, content) in [
+                ("_static/shared.css", shared),
+                ("_static/basic.css", "/* project basic.css */\n"),
+                ("robots.txt", robots),
+            ] {
+                let path = at(&outdir, name);
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), content, "{name}");
+                let permissions = std::fs::metadata(&path).unwrap().permissions();
+                assert!(!permissions.readonly(), "{name}");
+            }
+            let checksums = &step.build().checksums;
+            assert_eq!(checksums.of("_static/shared.css").unwrap(), checksum);
+            assert_eq!(checksums.of("_static/basic.css").unwrap(), "0f8eb5f7");
+            set(&writable);
+        };
+        copy("second{}\n", "one\n", "44766efa");
+        std::fs::write(&sources[1], "second-changed{}\n").unwrap();
+        std::fs::write(&sources[2], "two\n").unwrap();
+        copy("second-changed{}\n", "two\n", "6ebea61a");
+    }
+
+    // oracle: what Sphinx does, `S5b/plan5b1/probes/ws_static_probe.out` and
+    // `review_coverage_static_do_probe.out`; the errors that end the build
+    // are this crate's own.
+    #[test]
+    fn static_template_failures_follow_c20() {
+        let copy = |name: &str, template: &[u8]| {
+            let path = format!("_static/{name}");
+            let conf_py = "project = 'P'\nhtml_static_path = ['_static']\n\
+                           templates_path = ['_templates']\n";
+            let ok: (&str, &[u8]) = ("_static/ok.css", b"ok{}\n");
+            let include: (&str, &[u8]) = ("_templates/frag.txt", b"\n{{ 1.5|round }}");
+            copied(conf_py, &[ok, include, (&path, template)])
+        };
+        // Those Jinja2 has too, and a file it cannot read.
+        for (name, template) in [
+            ("broken.css_t", &b"{{ x"[..]),
+            ("do.css_t", b"{% do x %}"),
+            ("latin.css_t", b"/* caf\xe9 */\n"),
+        ] {
+            let (dir, out, _step, result, records) = copy(name, template);
+            result.unwrap();
+            assert_eq!(project_files(&out), ["_static/ok.css"], "{name}");
+            assert_failed_copies(&records, &[&dir.path().join("_static")], name);
+        }
+
+        let config_error = |result: Result<(), HtmlError>| match result {
+            Err(HtmlError::Config(error)) => error.0,
+            other => panic!("no configuration error: {other:?}"),
+        };
+        let (_dir, out, _step, result, records) = copy("round.css_t", b"{{ 1.5|round }}");
+        assert_eq!(
+            config_error(result),
+            "sphinx-ultra cannot render template '_static/round.css_t' (line 1): \
+             round or pprint filter: round"
+        );
+        assert_eq!(records, [""; 0]);
+        assert!(!at(&out, "_static/round.css").exists());
+
+        let method = b"{{ project.startswith('P') }}";
+        let (_dir, _out, _step, result, _) = copy("method.css_t", method);
+        let error = config_error(result);
+        let start = "sphinx-ultra cannot render template '_static/method.css_t'";
+        assert!(error.starts_with(start), "{error}");
+        assert!(error.contains("Python method or operator"), "{error}");
+
+        // The line is one of the template that is included.
+        let (_dir, _out, _step, result, _) = copy("inc.css_t", b"{% include 'frag.txt' %}");
+        let error = config_error(result);
+        let start = "sphinx-ultra cannot render template 'frag.txt' (line 2): round";
+        assert!(error.starts_with(start), "{error}");
+
+        // An entry of its own: Sphinx crashes with the exception.
+        for (name, template) in [
+            ("broken.css_t", &b"{{ x"[..]),
+            ("latin.css_t", b"/* caf\xe9 */\n"),
+            ("_t", b"z"),
+        ] {
+            let conf_py = format!("html_static_path = ['{name}']\n");
+            let (_dir, _out, _step, result, records) = copied(&conf_py, &[(name, template)]);
+            let error = config_error(result);
+            assert!(error.contains(&format!("template '{name}'")), "{error}");
+            assert_eq!(records, [""; 0]);
+        }
+    }
+
+    // oracle: `S5b/t12c/copies.out`.
+    #[test]
+    fn copy_failures_print_sphinx_fixed_text() {
+        let (dir, out, _step, result, records) = copied(
+            "html_static_path = ['a', 'b']\n",
+            &[
+                ("a/sub/in.txt", b"in\n"),
+                ("b/sub", b"file\n"),
+                ("b/z.txt", b"z\n"),
+            ],
+        );
+        result.unwrap();
+        assert_failed_copies(&records, &[&dir.path().join("b")], "sub");
+        assert_eq!(project_files(&out), ["_static/sub/in.txt", "_static/z.txt"]);
+
+        let (_dir, out, _step, result, records) = copied(
+            "html_extra_path = ['a', 'b', 'c']\n",
+            &[
+                ("a/sub/in.txt", b"in\n"),
+                ("b/sub", b"file\n"),
+                ("c/late.txt", b"late\n"),
+            ],
+        );
+        result.unwrap();
+        assert_eq!(records.len(), 1, "{records:?}");
+        assert!(
+            records[0].starts_with("cannot copy extra file "),
+            "{}",
+            records[0]
+        );
+        assert_eq!(project_files(&out), ["sub/in.txt"]);
+
+        // A directory that cannot be made is no failure of one file: the
+        // later entries, the logo and the favicon are left out.
+        let (_dir, out, _step, result, records) = copied(
+            "html_static_path = ['b', 'a', 'c']\nhtml_logo = 'logo.png'\n",
+            &[
+                ("a/sub/in.txt", b"in\n"),
+                ("b/sub", b"file\n"),
+                ("c/late.txt", b"late\n"),
+                ("logo.png", b"png"),
+            ],
+        );
+        result.unwrap();
+        assert_eq!(records.len(), 1, "{records:?}");
+        assert!(
+            records[0].starts_with("cannot copy static file "),
+            "{}",
+            records[0]
+        );
+        assert_eq!(project_files(&out), ["_static/sub"]);
+    }
+
+    /// A walk goes into a link to a directory and reads one to a file. A
+    /// link to nothing is left out, a named pipe is a record, and a
+    /// directory without files is made.
+    // oracle: `S5b/t12c/copies.out`.
+    #[cfg(unix)]
+    #[test]
+    fn a_walk_follows_links_and_reads_no_pipe() {
+        use std::os::unix::fs::symlink;
+
+        let (dir, config) = test_config(
+            "html_static_path = ['_static']\n",
+            &[
+                ("_static/a.txt", b"a\n"),
+                ("real/r.txt", b"r\n"),
+                ("f.txt", b"f\n"),
+            ],
+        );
+        let statics = dir.path().join("_static");
+        symlink("../real", statics.join("dirlink")).unwrap();
+        symlink("../f.txt", statics.join("filelink.txt")).unwrap();
+        symlink("nowhere", statics.join("broken")).unwrap();
+        std::fs::create_dir_all(statics.join("empty").join("below")).unwrap();
+        let pipe = std::process::Command::new("mkfifo")
+            .arg(statics.join("pipe"))
+            .status();
+        assert!(pipe.unwrap().success());
+
+        let (outdir, _step, result, records) = copy_from(dir.path(), &config);
+        result.unwrap();
+        assert_failed_copies(&records, &[&statics], "pipe");
+        let expected = ["a.txt", "dirlink/r.txt", "filelink.txt"];
+        assert_eq!(
+            project_files(&outdir),
+            expected.map(|name| format!("_static/{name}"))
+        );
+        assert!(at(&outdir, "_static/empty/below").is_dir());
+        assert!(!at(&outdir, "_static/broken").exists());
     }
 }

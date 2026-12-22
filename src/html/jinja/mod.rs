@@ -76,7 +76,6 @@ pub(crate) enum TemplateFailure {
 /// Why a template has no text.
 #[derive(Debug, Clone)]
 pub(crate) struct TemplateError {
-    #[allow(dead_code)] // 5b-T12c
     pub(crate) kind: TemplateFailure,
     pub(crate) template: String,
     pub(crate) line: Option<usize>,
@@ -100,6 +99,9 @@ impl TemplateError {
         message
     }
 }
+
+/// The name of a template [`CompatEnv::render_string`] renders.
+pub(crate) const STRING_TEMPLATE: &str = "<string>";
 
 pub(crate) const UNREACHABLE_BLOCK: &str =
     "block-holding macro called from a macro or an included template";
@@ -213,16 +215,15 @@ impl CompatEnv {
         })
     }
 
-    /// Renders `source` itself, under the name `<string>`.
+    /// Renders `source` itself, under the name [`STRING_TEMPLATE`].
     pub(crate) fn render_string(
         &self,
         source: &str,
         context: Value,
     ) -> Result<Rendered, TemplateError> {
-        const NAME: &str = "<string>";
-        self.collect(NAME, || {
-            let text = prepare(NAME, source, &[], &self.block_names)?;
-            self.env.render_named_str(NAME, &text, context)
+        self.collect(STRING_TEMPLATE, || {
+            let text = prepare(STRING_TEMPLATE, source, &[], &self.block_names)?;
+            self.env.render_named_str(STRING_TEMPLATE, &text, context)
         })
     }
 
