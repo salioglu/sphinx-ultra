@@ -3,13 +3,95 @@
 //! against Sphinx 9.1.0.
 
 pub(crate) mod assets;
+pub(crate) mod builder;
 pub(crate) mod config;
 pub(crate) mod context;
 pub(crate) mod entities;
 pub(crate) mod jinja;
 pub(crate) mod pytext;
+pub(crate) mod static_files;
 pub(crate) mod theme;
 pub(crate) mod uri;
+
+use std::path::PathBuf;
+
+use crate::error::ConfigError;
+use crate::rst::{LogLocation, SphinxCrash};
+use assets::{AssetLists, Checksums};
+use config::HtmlConfig;
+use context::Context;
+use jinja::{CompatEnv, TemplateError};
+use pytext::PyLiteral;
+use theme::Theme;
+use uri::UriPolicy;
+
+/// What ends an HTML build. It does not implement [`std::error::Error`]:
+/// its conversion to [`anyhow::Error`] is the value inside, which `main`
+/// looks for.
+#[allow(dead_code)] // 5b-T12b
+#[derive(Debug)]
+pub(crate) enum HtmlError {
+    /// An error or a crash Sphinx 9.1.0 has on this input.
+    Crash(SphinxCrash),
+    /// A `ConfigError` of Sphinx's once the configuration is loaded, or an
+    /// error of this crate's own.
+    Config(ConfigError),
+}
+
+impl From<SphinxCrash> for HtmlError {
+    fn from(crash: SphinxCrash) -> HtmlError {
+        HtmlError::Crash(crash)
+    }
+}
+
+impl From<ConfigError> for HtmlError {
+    fn from(error: ConfigError) -> HtmlError {
+        HtmlError::Config(error)
+    }
+}
+
+impl From<TemplateError> for HtmlError {
+    fn from(error: TemplateError) -> HtmlError {
+        HtmlError::Config(ConfigError(error.message()))
+    }
+}
+
+impl From<HtmlError> for anyhow::Error {
+    fn from(error: HtmlError) -> anyhow::Error {
+        match error {
+            HtmlError::Crash(crash) => crash.into(),
+            HtmlError::Config(error) => error.into(),
+        }
+    }
+}
+
+/// `ThemeError(message)`, which Sphinx raises on purpose.
+#[allow(dead_code)] // 5b-T12b
+pub(crate) fn theme_error(message: String) -> SphinxCrash {
+    SphinxCrash {
+        category: Some("Theme error"),
+        deliberate: true,
+        ..SphinxCrash::python("sphinx.errors.ThemeError", message, LogLocation::None)
+    }
+}
+
+/// What the render of every page reads, made once by
+/// [`builder::HtmlWriteStep::prepare`].
+#[allow(dead_code)] // 5b-T12b
+pub(crate) struct HtmlBuild {
+    pub(crate) config: HtmlConfig,
+    pub(crate) theme: Theme,
+    /// The theme's options under `html_theme_options`.
+    pub(crate) theme_options: Vec<(String, PyLiteral)>,
+    pub(crate) templates: CompatEnv,
+    pub(crate) uris: UriPolicy,
+    pub(crate) assets: AssetLists,
+    pub(crate) global: Context,
+    pub(crate) checksums: Checksums,
+    pub(crate) srcdir: PathBuf,
+    pub(crate) confdir: PathBuf,
+    pub(crate) outdir: PathBuf,
+}
 
 /// Prints a NOTICE to stderr, which is outside the warning stream: `-w`
 /// does not hold it and `-W` does not count it. A closed stderr loses it.
@@ -17,4 +99,29 @@ pub(crate) mod uri;
 pub(crate) fn notice(text: &str) {
     use std::io::Write as _;
     let _ = std::io::stderr().write_all(format!("NOTICE: {text}\n").as_bytes());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn html_errors_keep_their_report() {
+        let crash = theme_error("x".into());
+        assert_eq!(
+            crash.report(),
+            "\nTheme error!\n\n    sphinx.errors.ThemeError: x\n"
+        );
+        let error = anyhow::Error::from(HtmlError::Crash(crash.clone()));
+        assert_eq!(error.downcast_ref::<SphinxCrash>(), Some(&crash));
+        let error = anyhow::Error::from(HtmlError::Config(ConfigError("m".into())));
+        let config_error = error.downcast_ref::<ConfigError>().unwrap();
+        assert_eq!(config_error.to_string(), "m");
+    }
+
+    #[test]
+    fn html_build_is_send_and_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<HtmlBuild>();
+    }
 }

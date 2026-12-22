@@ -9,9 +9,13 @@
 use std::path::{Path, PathBuf};
 
 use super::pytext::{py_repr, PyLiteral};
+use super::static_files::pygments_css;
+use super::theme::Theme;
 use crate::config::{literal_of_json, BuildConfig, ConfigInited, Setting};
 use crate::pydate::Clock;
-use crate::rst::SphinxCrash;
+use crate::rst::{LogLocation, SphinxCrash};
+use crate::utils::py_repr_str;
+use crate::vendored;
 
 /// What this crate does with a configuration value of Sphinx's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1047,10 +1051,104 @@ fn substitute_copyright_year(line: &str, current: &str, replacement: &str) -> St
     line.to_string()
 }
 
+/// The style sheet a build writes as `pygments.css`.
+#[allow(dead_code)] // 5b-T12b
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum StyleChoice {
+    /// A style whose sheet is embedded ([`pygments_css`]).
+    Vendored(String),
+    /// A style Sphinx may know and this crate has no sheet of: the theme's
+    /// style in its place, and the NOTICE that says so.
+    Fallback { notice: String, style: String },
+    /// A name on which Sphinx crashes.
+    Crash(SphinxCrash),
+}
+
+/// The modules of `pygments.styles` that hold no style of the name
+/// `get_style_by_name` looks for in them, each with the start of that name
+/// (`name.title()`).
+#[allow(dead_code)] // 5b-T12b
+#[rustfmt::skip]
+const NO_STYLE_MODULES: [(&str, &str); 10] = [ // Pygments 2.21.0; S5b/plan5b1/probes/ws_init_probe.out
+    ("_mapping", "_Mapping"),
+    ("gh_dark", "Gh_Dark"),
+    ("gruvbox", "Gruvbox"),
+    ("night_owl", "Night_Owl"),
+    ("onedark", "Onedark"),
+    ("paraiso_dark", "Paraiso_Dark"),
+    ("paraiso_light", "Paraiso_Light"),
+    ("solarized", "Solarized"),
+    ("stata_dark", "Stata_Dark"),
+    ("stata_light", "Stata_Light"),
+];
+
+/// The style of `init_highlighter`
+/// (`SP/sphinx/builders/html/__init__.py:237-246`): the one configured, else
+/// the theme's, else `none`, looked up as `PygmentsBridge.get_style`
+/// (`SP/sphinx/highlighting.py:121-130`) and `get_style_by_name`
+/// (`SP/pygments/styles/__init__.py:24-53`) do.
+#[allow(dead_code)] // 5b-T12b
+pub(crate) fn pygments_style(configured: Option<&str>, theme: &Theme) -> StyleChoice {
+    let theme_style = theme.pygments_style_default.as_deref().unwrap_or("none");
+    let name = configured.unwrap_or(theme_style);
+    if pygments_css(name).is_some() {
+        return StyleChoice::Vendored(name.to_string());
+    }
+    // A dotted name is a class Sphinx imports, which this crate cannot look
+    // for: one that does not exist falls back too.
+    if name.contains('.') || vendored::pygments_style_names().any(|style| style == name) {
+        return StyleChoice::Fallback {
+            notice: format!(
+                "pygments_style {} is not supported by sphinx-ultra: the style {} is used",
+                py_repr_str(name),
+                py_repr_str(theme_style)
+            ),
+            style: theme_style.to_string(),
+        };
+    }
+    let message = match NO_STYLE_MODULES.iter().find(|(module, _)| *module == name) {
+        Some((_, class)) => format!("Could not find style class '{class}Style' in style module."),
+        None => format!(
+            "Could not find style module {}.",
+            py_repr_str(&format!("pygments.styles.{name}"))
+        ),
+    };
+    let exception = "pygments.util.ClassNotFound";
+    StyleChoice::Crash(SphinxCrash::python(exception, message, LogLocation::None))
+}
+
+/// The renderer of `math_renderer_name`
+/// (`SP/sphinx/builders/html/__init__.py:311-327`): the one configured, else
+/// `imgmath` where its extension is loaded, else `mathjax`. `Ok(Some)` is the
+/// NOTICE of a renderer this crate writes as MathJax, `Err` the text of the
+/// `ConfigError` for a name no loaded extension registers; those of
+/// extensions outside Sphinx are among them.
+#[allow(dead_code)] // 5b-T12b
+pub(crate) fn math_renderer(
+    configured: Option<&str>,
+    extensions: &[String],
+) -> Result<Option<String>, String> {
+    let imgmath = extensions.iter().any(|name| name == "sphinx.ext.imgmath");
+    let default = if imgmath { "imgmath" } else { "mathjax" };
+    let name = configured.unwrap_or(default);
+    match name {
+        "mathjax" => Ok(None),
+        "imgmath" if imgmath => Ok(Some(format!(
+            "html_math_renderer {} is not supported by sphinx-ultra: math is written for MathJax",
+            py_repr_str(name)
+        ))),
+        _ => Err(format!(
+            "Unknown math_renderer {} is given.",
+            py_repr_str(name)
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::test_literals::{d, i, l, s, t};
+    use crate::html::theme::{load_theme, ThemeLookup};
     use crate::pydate::FixedClock;
 
     fn from_conf(conf_py: &str) -> BuildConfig {
@@ -2122,5 +2220,100 @@ mod tests {
         assert_eq!(release(&config), "1.0");
         assert_eq!(config.unevaluated_html_keys, []);
         assert_eq!(notices(&config, false), [""; 0]);
+    }
+
+    fn theme(name: &str) -> Theme {
+        let ThemeLookup::Found(theme) = load_theme(name) else {
+            panic!("no theme {name}");
+        };
+        theme
+    }
+
+    // oracle: `S5b/plan5b1/probes/ws_init_probe.out`; the undotted unknown
+    // name and the empty one, `S5b/design/revision_probe2.out`.
+    #[test]
+    fn pygments_style_choice_follows_sphinx() {
+        const ALABASTER: &str = "alabaster.support.Alabaster";
+        for (configured, theme_name, style) in [
+            (None, "alabaster", ALABASTER),
+            (None, "basic", "none"),
+            (Some(""), "alabaster", ""),
+            (Some("sphinx"), "alabaster", "sphinx"),
+            (Some("none"), "alabaster", "none"),
+            (Some(ALABASTER), "basic", ALABASTER),
+        ] {
+            assert_eq!(
+                pygments_style(configured, &theme(theme_name)),
+                StyleChoice::Vendored(style.to_string()),
+                "{configured:?} under {theme_name}"
+            );
+        }
+        for (configured, theme_name, fallback) in [
+            ("monokai", "alabaster", ALABASTER),
+            ("default", "basic", "none"),
+            ("no.such.Style", "alabaster", ALABASTER),
+            ("sphinx.pygments_styles.SphinxStyle", "alabaster", ALABASTER),
+        ] {
+            assert_eq!(
+                pygments_style(Some(configured), &theme(theme_name)),
+                StyleChoice::Fallback {
+                    notice: format!(
+                        "pygments_style '{configured}' is not supported by sphinx-ultra: the \
+                         style '{fallback}' is used"
+                    ),
+                    style: fallback.to_string(),
+                },
+                "{configured} under {theme_name}"
+            );
+        }
+        let module = |name: &str| format!("Could not find style module 'pygments.styles.{name}'.");
+        let class =
+            |stem: &str| format!("Could not find style class '{stem}Style' in style module.");
+        for (configured, message) in [
+            ("nosuchstyle", module("nosuchstyle")),
+            ("Monokai", module("Monokai")),
+            ("paraiso_dark", class("Paraiso_Dark")),
+            ("_mapping", class("_Mapping")),
+        ] {
+            let StyleChoice::Crash(crash) = pygments_style(Some(configured), &theme("alabaster"))
+            else {
+                panic!("{configured} does not crash");
+            };
+            assert_eq!(crash.exception, "pygments.util.ClassNotFound");
+            assert_eq!(crash.message, message);
+            assert_eq!(crash.category, None);
+            assert!(!crash.deliberate);
+        }
+
+        assert_eq!(pygments_css(ALABASTER).unwrap().len(), 5263);
+        assert_eq!(pygments_css("sphinx").unwrap().len(), 4908);
+        assert_eq!(pygments_css(""), pygments_css("sphinx"));
+        assert_eq!(pygments_css("none").unwrap().len(), 533);
+        assert_eq!(pygments_css("monokai"), None);
+    }
+
+    // oracle: `S5b/plan5b1/probes/ws_init_probe.out`.
+    #[test]
+    fn math_renderer_choice_follows_sphinx() {
+        let imgmath = ["sphinx.ext.imgmath".to_string()];
+        let notice = "html_math_renderer 'imgmath' is not supported by sphinx-ultra: math is \
+                      written for MathJax";
+        let unknown = |name: &str| Err(format!("Unknown math_renderer '{name}' is given."));
+        for (configured, extensions, expected) in [
+            (None, &[][..], Ok(None)),
+            (Some("mathjax"), &[], Ok(None)),
+            (Some("mathjax"), &imgmath, Ok(None)),
+            (None, &imgmath, Ok(Some(notice.to_string()))),
+            (Some("imgmath"), &imgmath, Ok(Some(notice.to_string()))),
+            (Some("imgmath"), &[], unknown("imgmath")),
+            (Some("nosuch"), &imgmath, unknown("nosuch")),
+            (Some(""), &[], unknown("")),
+        ] {
+            assert_eq!(
+                math_renderer(configured, extensions),
+                expected,
+                "{configured:?} with {extensions:?}"
+            );
+        }
     }
 }
