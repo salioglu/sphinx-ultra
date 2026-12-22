@@ -4,11 +4,12 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::confval_registry::{
-    registered, ConfDefault, ConfVal, EnumItem, PyType, ValidTypes, KNOWN_EXTENSIONS,
+    registered, registered_values, ConfDefault, ConfVal, EnumItem, PyType, ValidTypes,
+    KNOWN_EXTENSIONS, REGISTRY,
 };
 use crate::html::config as html_config;
-use crate::html::pytext::{py_str, PyLiteral};
-use crate::python_config::{PythonConfigParser, ORDERED_KEYS};
+use crate::html::pytext::{py_repr, py_str, PyLiteral};
+use crate::python_config::PythonConfigParser;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -176,9 +177,11 @@ pub struct BuildConfig {
     /// A YAML or JSON configuration file's top-level keys that carry the
     /// name of a value the HTML builder has are here as `conf.py`'s are.
     /// [`Self::html_config_inited`] and [`Self::correct_copyright_year`]
-    /// then rewrite `copyright` (under both its names), `html_extra_path`
-    /// and `html_static_path`, a missing `html_logo` or `html_favicon` and
-    /// `highlight_options`, as Sphinx's `config-inited` handlers do.
+    /// then rewrite `copyright` (under both its names), the asset lists
+    /// (`html_css_files`, `html_js_files`, `epub_css_files`),
+    /// `html_extra_path` and `html_static_path`, a missing `html_logo` or
+    /// `html_favicon`, `highlight_options` and an empty `numfig_format`, as
+    /// Sphinx's `config-inited` handlers do.
     ///
     /// The typed fields above can't tell "unset" from "set to the default"
     /// (`html_static_path = ['_static']` is both sphinx-quickstart's
@@ -188,12 +191,9 @@ pub struct BuildConfig {
     /// and hashes a key the typed fields don't model at all.
     pub conf_values: std::collections::BTreeMap<String, serde_json::Value>,
 
-    /// The value of ten keys the HTML builder reads (`html_theme_options`,
-    /// `html_sidebars`, `html_context`, `copyright`, `html_css_files`,
-    /// `html_js_files`, `highlight_options`, `mathjax_options`,
-    /// `mathjax3_config`, `mathjax4_config`), as `conf.py`, a YAML file, a
-    /// `-D` or an `-A` set it, with the order of its dicts and its Python
-    /// types (a JSON file's dicts have their keys sorted).
+    /// The value of each setting Sphinx registers, as `conf.py`, a YAML
+    /// file, a `-D` or an `-A` set it, with the order of its dicts and its
+    /// Python types (a JSON file's dicts have their keys sorted).
     /// [`Self::conf_values`] holds the JSON form of each, under the same
     /// key; `project_copyright`, when it is set, is `copyright`'s value here
     /// and has no entry of its own. A `conf.py` value that holds a `bytes`
@@ -369,29 +369,25 @@ pub struct BuildConfig {
     /// one set `source_suffix` ([`Self::check_source_suffix`],
     /// [`Self::source_suffix_config_crash`],
     /// [`Self::source_suffix_discovery_crash`]). Diagnostic state like
-    /// [`Self::confval_type_mismatches`]: skipped by serde.
+    /// [`Self::conf_types`]: skipped by serde.
     #[serde(skip)]
     pub source_suffix_error: Option<SourceSuffixError>,
 
-    /// Type mismatches `check_confval_types` (`config.py:775-847`) will
-    /// report — `(key, python type name)` for a key of
-    /// [`CONFVAL_TYPE_CHECKED_KEYS`] whose value arrived as some other type.
-    /// For the two `int | None` keys that is a `-D` override (always
-    /// `str`, because `convert_overrides` has no int branch for a key whose
-    /// default is `None` and returns the raw string, `config.py:397`) or a
-    /// mistyped `conf.py` assignment; for `smartquotes`, a `conf.py`
-    /// assignment of a type that shares no base with `bool` (an `int`
-    /// does), which a `-D smartquotes=0|1` override replaces; for
-    /// `rst_prolog` and `rst_epilog`, a `conf.py` value that is neither a
-    /// `str` nor `None` (a `-D` override is a `str`); for
-    /// `exclude_patterns`, `include_patterns` and `templates_path`, a
-    /// `conf.py` literal of a type neither the default's (`list`) nor a
-    /// valid one (a `-D` override is a list). Each under the literal's
-    /// Python type, a tuple as `tuple`. Diagnostic
-    /// state rather than configuration: skipped by serde, so it neither
-    /// enters the cache fingerprint nor survives a save/load.
+    /// The Python type (`type(value).__name__`) of the value Sphinx's
+    /// `Config` holds for each registered setting that `conf.py`, a
+    /// configuration file or a `-D` sets, which
+    /// [`Self::check_confval_types`] checks: a `bytes` is `bytes`, a tuple
+    /// `tuple`. [`Self::html_config_inited`] and
+    /// [`Self::correct_copyright_year`] change an entry with its value.
+    ///
+    /// A setting is absent, and so is not checked, when a statement of
+    /// `conf.py` may have bound it to a value this crate does not know:
+    /// [`Self::conf_values`] then holds the last literal, which may not be
+    /// Sphinx's value. Diagnostic state rather than configuration: skipped
+    /// by serde, so it neither enters the cache fingerprint nor survives a
+    /// save/load.
     #[serde(skip)]
-    pub confval_type_mismatches: Vec<(String, String)>,
+    pub conf_types: std::collections::BTreeMap<String, &'static str>,
 
     /// The `conf.py` bindings of `rst_prolog`, `rst_epilog` and
     /// `source_suffix` this crate could not evaluate, the first by line
@@ -401,7 +397,7 @@ pub struct BuildConfig {
     /// name ([`crate::python_config::Unevaluable::overridable`],
     /// [`Self::check_evaluated`]). Sphinx reads an override, never what
     /// `conf.py` bound the module's name to. Diagnostic state like
-    /// [`Self::confval_type_mismatches`]: skipped by serde.
+    /// [`Self::conf_types`]: skipped by serde.
     #[serde(skip)]
     pub unevaluable: Vec<crate::python_config::Unevaluable>,
 
@@ -411,7 +407,7 @@ pub struct BuildConfig {
     /// [`Self::config_inited_crash`]). Each is also among
     /// [`Self::unevaluable`], whose configuration error stands for a caller
     /// that does not ask for the crash. Diagnostic state like
-    /// [`Self::confval_type_mismatches`]: skipped by serde, which a `-D`
+    /// [`Self::conf_types`]: skipped by serde, which a `-D`
     /// override's round trip carries across ([`Self::apply_override`]).
     #[serde(skip)]
     pub config_crashes: Vec<crate::python_config::ConfigCrash>,
@@ -424,7 +420,7 @@ pub struct BuildConfig {
     /// when it holds a list Sphinx gives it: the default, or a `-D`
     /// override, which `convert_overrides` splits at its commas
     /// (`config.py:383-384`). Diagnostic state like
-    /// [`Self::confval_type_mismatches`]: skipped by serde, which a `-D`
+    /// [`Self::conf_types`]: skipped by serde, which a `-D`
     /// override's round trip carries across, an override of the key
     /// dropping its entry ([`Self::apply_override`]).
     #[serde(skip)]
@@ -449,7 +445,7 @@ pub struct BuildConfig {
     /// `conf_values` holds it; a dotted `-D` of the same name goes into
     /// the raw value beneath it, and crashes on that value alone
     /// ([`Self::entry_override_crash`]), whatever order the two come in.
-    /// Diagnostic state like [`Self::confval_type_mismatches`]: skipped by
+    /// Diagnostic state like [`Self::conf_types`]: skipped by
     /// serde, which a `-D` override's round trip carries across.
     #[serde(skip)]
     pub raw_under_overrides: std::collections::BTreeMap<String, Option<serde_json::Value>>,
@@ -600,142 +596,6 @@ const NATIVE_TABLES: [&str; 3] = ["output", "theme", "optimization"];
 /// Sphinx's default `source_encoding` (`config.py:244`).
 pub const DEFAULT_SOURCE_ENCODING: &str = crate::rst::DEFAULT_SOURCE_ENCODING;
 
-/// The config keys registered with a `None` default and `int | NoneType`
-/// as their valid types (`config.py:279-281`,
-/// `domains/python/__init__.py:1108-1113`), in sphinx's registration
-/// order — the order `check_confval_types` reports them in.
-const NONE_DEFAULT_INT_KEYS: [&str; 2] = [
-    "maximum_signature_line_length",
-    "python_maximum_signature_line_length",
-];
-
-/// The keys whose value `check_confval_types` (`config.py:775-847`) can
-/// find mistyped here ([`BuildConfig::confval_type_mismatches`]), in
-/// Sphinx's registration order, the order it reports them in, each with the
-/// types its warning names, `sorted` by their backticked spelling:
-/// `project`, `version` and `release` (`config.py:217-226`), on which it
-/// then crashes ([`BuildConfig::project_type_crash`],
-/// [`BuildConfig::release_or_version_type_crash`]),
-/// `exclude_patterns` and `include_patterns` (`config.py:245-246`),
-/// `templates_path` (`:259`; the enum `toc_object_entries_show_parents`,
-/// `:251`, which [`BuildConfig::validate_confval_types`] checks on its
-/// own, reports between these two), `rst_epilog` and `rst_prolog`
-/// (`:265-266`),
-/// the two `int | None` keys ([`NONE_DEFAULT_INT_KEYS`]) and, between
-/// those, `smartquotes` and `smartquotes_excludes` (`config.py:289-295`),
-/// core keys, where the python domain registers the second when it is set
-/// up (S/t19b8a/specs/types_order.json). `smartquotes_excludes`' mismatch
-/// is the one [`SmartquotesExcludes::not_a_dict`] holds. `epub_copyright`,
-/// which the EPUB builder registers between the two, is reported for the
-/// list [`BuildConfig::correct_copyright_year`] leaves in it, not for a
-/// value of `conf.py`'s. After it come the values of
-/// [`HTML_TYPE_CHECKED_KEYS`], of the HTML builder, its math renderer and
-/// the C, C++ and JavaScript domains (`S5b/t10c/types_b.after.out`); an
-/// enum's row holds its candidates instead, as its warning prints them.
-const CONFVAL_TYPE_CHECKED_KEYS: [(&str, &str); 22] = [
-    ("project", "`str'"),
-    ("version", "`str'"),
-    ("release", "`str'"),
-    ("exclude_patterns", "`str'"),
-    ("include_patterns", "`str'"),
-    ("templates_path", "`list'"),
-    ("rst_epilog", "`str'"),
-    ("rst_prolog", "`str'"),
-    ("maximum_signature_line_length", "`NoneType' or `int'"),
-    ("smartquotes", "`bool'"),
-    ("smartquotes_excludes", "`dict'"),
-    ("epub_copyright", "`str'"),
-    (
-        "html_domain_indices",
-        "`frozenset', `list', `set', or `tuple'",
-    ),
-    (LINENOS_STYLE, "frozenset({'table', 'inline'})"),
-    ("mathjax_config", "`NoneType' or `dict'"),
-    ("mathjax2_config", "`NoneType' or `dict'"),
-    ("mathjax3_config", "`NoneType' or `dict'"),
-    ("mathjax4_config", "`NoneType' or `dict'"),
-    ("c_maximum_signature_line_length", "`NoneType' or `int'"),
-    ("cpp_maximum_signature_line_length", "`NoneType' or `int'"),
-    (
-        "javascript_maximum_signature_line_length",
-        "`NoneType' or `int'",
-    ),
-    (
-        "python_maximum_signature_line_length",
-        "`NoneType' or `int'",
-    ),
-];
-
-/// The keys of [`CONFVAL_TYPE_CHECKED_KEYS`] no field types, or whose field
-/// holds only a `str` ([`NAME_KEYS`]): a value of one is checked as it is
-/// set, by `conf.py`, a configuration file or a `-D`
-/// ([`html_type_mismatch`]).
-pub(crate) const HTML_TYPE_CHECKED_KEYS: [&str; 12] = [
-    "project",
-    "version",
-    "release",
-    "html_domain_indices",
-    LINENOS_STYLE,
-    "mathjax_config",
-    "mathjax2_config",
-    "mathjax3_config",
-    "mathjax4_config",
-    "c_maximum_signature_line_length",
-    "cpp_maximum_signature_line_length",
-    "javascript_maximum_signature_line_length",
-];
-
-/// Those Sphinx crashes on when they are no `str`.
-const NAME_KEYS: [&str; 3] = ["project", "version", "release"];
-
-/// The one enum among them, whose warning prints the value given.
-const LINENOS_STYLE: &str = "html_codeblock_linenos_style";
-
-/// What `check_confval_types` names in its warning about `value`, of the
-/// Python type `type_name`, given to `key`, one of
-/// [`HTML_TYPE_CHECKED_KEYS`]: its type, or for the enum its `str()`.
-/// `None` for a value the check accepts, and for one it crashes on: a
-/// number given to the enum, or a list whose first item that is no
-/// candidate cannot be hashed (`ENUM.match`, `SP/sphinx/config.py:88-91`).
-///
-/// A `bytes` is read as the `str` of its bytes' code points, and only the
-/// whole value is told from one. A `bytes` given to one of [`NAME_KEYS`] is
-/// that `str` here, and not reported.
-pub(crate) fn html_type_mismatch(key: &str, value: &PyLiteral, type_name: &str) -> Option<String> {
-    let (_, permitted) = CONFVAL_TYPE_CHECKED_KEYS
-        .iter()
-        .find(|(checked, _)| *checked == key)?;
-    if NAME_KEYS.contains(&key) && type_name == "bytes" {
-        return None;
-    }
-    if key != LINENOS_STYLE {
-        // An `int` where the default is a `bool` shares its base.
-        let accepted = permitted.contains(&format!("`{type_name}'"))
-            || key == "html_domain_indices" && matches!(type_name, "bool" | "int");
-        return (!accepted).then(|| type_name.to_string());
-    }
-    let candidate = |text: &str| matches!(text, "table" | "inline");
-    let refused = match value {
-        PyLiteral::Str(text) if type_name == "bytes" => {
-            let repr = crate::utils::py_repr_str(text);
-            let repr = repr.chars().map(|c| match c {
-                c if c.is_ascii() => c.to_string(),
-                c => format!("\\x{:02x}", u32::from(c)),
-            });
-            return (!text.is_empty()).then(|| format!("b{}", repr.collect::<String>()));
-        }
-        PyLiteral::Str(text) => !candidate(text),
-        PyLiteral::Bool(_) | PyLiteral::None => true,
-        PyLiteral::Int(_) | PyLiteral::BigInt(_) | PyLiteral::Float(_) => false,
-        PyLiteral::Dict(items) => items.iter().any(|(text, _)| !candidate(text)),
-        PyLiteral::List(items) | PyLiteral::Tuple(items) => items
-            .iter()
-            .find(|item| !matches!(item, PyLiteral::Str(text) if candidate(text)))
-            .is_some_and(|item| !matches!(item, PyLiteral::List(_) | PyLiteral::Dict(_))),
-    };
-    refused.then(|| py_str(value))
-}
-
 /// The config keys whose only valid type is `bool` and that this crate
 /// types, whose `-D` value takes Sphinx's bool grammar: `convert_overrides`
 /// turns `'0'` and `'1'` into `False` and `True` and raises `ConfigError`
@@ -763,6 +623,15 @@ const STRICT_BOOL_KEYS: [&str; 18] = [
     "python_display_short_literal_types",
     "add_module_names",
 ];
+
+/// What [`BuildConfig::check_confval_types`] finds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfvalCheck {
+    /// Records with neither a location nor a type, in Sphinx's order.
+    pub records: Vec<String>,
+    /// The `ExtensionError` of a value the check crashes on, after them.
+    pub crash: Option<crate::rst::SphinxCrash>,
+}
 
 /// What [`BuildConfig::html_config_inited`] leaves: the records in the
 /// handlers' order, then at most one of the two ends.
@@ -1392,7 +1261,7 @@ impl Default for BuildConfig {
             source_encoding: DEFAULT_SOURCE_ENCODING.to_string(),
             source_suffix: SourceSuffix::default(),
             source_suffix_error: None,
-            confval_type_mismatches: Vec::new(),
+            conf_types: std::collections::BTreeMap::new(),
             unevaluable: Vec::new(),
             config_crashes: Vec::new(),
             discovery_types: std::collections::BTreeMap::new(),
@@ -1555,6 +1424,11 @@ impl BuildConfig {
             } else if html_config::classified(&name).is_some() {
                 let literal = as_typed(literal, typed.get(&name));
                 self.set_conf_literal(&name, literal);
+                // `false` is this crate's own way to turn it off: Sphinx's
+                // value is a `str`.
+                if name == "html_use_opensearch" {
+                    self.conf_types.remove(&name);
+                }
             }
         }
         // One setting under two names, `master_doc` first; the typed field
@@ -1665,8 +1539,7 @@ impl BuildConfig {
     /// (`config.py:251`) before `templates_path` (`:259`) and
     /// `maximum_signature_line_length` (`config.py:279`) before the py
     /// domain's `python_maximum_signature_line_length`
-    /// ([`CONFVAL_TYPE_CHECKED_KEYS`]). Each message is logged
-    /// `once=True`, so a key is reported at most once.
+    /// ([`Self::check_confval_types`]).
     ///
     /// `check_primary_domain` (800, registered after
     /// `check_confval_types`, `config.py:854-858`) closes the list: a
@@ -1717,65 +1590,15 @@ impl BuildConfig {
     /// [`Self::validate`]'s second half: `check_confval_types`, then
     /// `check_primary_domain` (`config-inited` @800, registered by
     /// `sphinx.config` in that order, after `correct_copyright_year`).
+    /// The first may end the event ([`Self::project_type_crash`]), and the
+    /// second then does not run.
     pub fn validate_confval_types(&self) -> Vec<String> {
-        let mut warnings = Vec::new();
-
-        // config-inited @800: `check_confval_types`, in registration order.
-        // The type-mismatch branch (`config.py:822-838`): `type_value` is not
-        // a permitted type and shares no non-trivial base with the default's
-        // type (an `int` does with `bool`), so the warning names the
-        // permitted set, `sorted` by the backticked spelling — `NoneType'
-        // before `int' (N < i). The enum `toc_object_entries_show_parents`
-        // (`config.py:251`) stands between `include_patterns` (`:246`) and
-        // `templates_path` (`:259`).
-        for (key, permitted) in CONFVAL_TYPE_CHECKED_KEYS {
-            // The check ends where it crashes, at `epub_basename`, which
-            // the EPUB builder registers first.
-            if key == "epub_copyright" && self.type_mismatch("project").is_some() {
-                return warnings;
-            }
-            let outside_enum = |key: &str, candidates: &str, given: &str| {
-                format!(
-                    "The config value `{key}` has to be a one of {candidates}, but `{given}` is \
-                     given."
-                )
-            };
-            if key == "templates_path"
-                && !TOC_OBJECT_ENTRIES_SHOW_PARENTS
-                    .contains(&self.toc_object_entries_show_parents.as_str())
-            {
-                let candidates = TOC_OBJECT_ENTRIES_SHOW_PARENTS
-                    .iter()
-                    .map(|value| format!("'{value}'"))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                warnings.push(outside_enum(
-                    "toc_object_entries_show_parents",
-                    &format!("frozenset({{{candidates}}})"),
-                    &self.toc_object_entries_show_parents,
-                ));
-            }
-            let noted = |key: &str| self.type_mismatch(key);
-            // `mathjax2_config`'s default is `mathjax_config`, whose type,
-            // whatever it is, it so may have.
-            if key == "mathjax2_config" {
-                let types = (noted("mathjax_config"), noted(key));
-                if types.0 == types.1 || types == (Some("bool"), Some("int")) {
-                    continue;
-                }
-            }
-            let mismatch = noted(key).or_else(|| {
-                (key == "smartquotes_excludes")
-                    .then_some(self.smartquotes_excludes.not_a_dict.as_deref())
-                    .flatten()
-            });
-            if let Some(given) = mismatch {
-                warnings.push(if key == LINENOS_STYLE {
-                    outside_enum(key, permitted, given)
-                } else {
-                    format!("The config value `{key}' has type `{given}'; expected {permitted}.")
-                });
-            }
+        let ConfvalCheck {
+            records: mut warnings,
+            crash,
+        } = self.check_confval_types();
+        if crash.is_some() {
+            return warnings;
         }
         // config-inited @800: `check_primary_domain`, registered after
         // `check_confval_types`.
@@ -1792,6 +1615,199 @@ impl BuildConfig {
             }
         }
         warnings
+    }
+
+    /// Sphinx's `check_confval_types` (`SP/sphinx/config.py:775-847`) over
+    /// every value the build registers, in the order it registers them:
+    /// a record for each value of [`Self::conf_types`] whose type is neither
+    /// its default's, nor one of its valid types, nor shares a base with its
+    /// default's, and for each one outside its `ENUM`. A value nothing sets
+    /// has its default's type.
+    ///
+    /// Sphinx prints the candidates of an `ENUM` in the hash order of the
+    /// run; here they are in the order its source gives them.
+    ///
+    /// The check ends at the first value it raises on: one an `ENUM` cannot
+    /// be matched against, or one whose default is computed from a setting
+    /// of the wrong type, whether the value is set or not.
+    pub fn check_confval_types(&self) -> ConfvalCheck {
+        // The check rewrites a list that may be a tuple or a frozenset
+        // (`:817-820`), which a default that is that value then has.
+        let mut types = self.conf_types.clone();
+        let mut records = Vec::new();
+        for row in registered_values(&self.extensions) {
+            match self.check_confval(row, &mut types) {
+                Ok(record) => records.extend(record),
+                Err(cause) => {
+                    let crash = crate::rst::SphinxCrash::extension_error(
+                        "Extension error (sphinx.config)",
+                        "check_confval_types",
+                        "config-inited",
+                        &cause,
+                    );
+                    return ConfvalCheck {
+                        records,
+                        crash: Some(crash),
+                    };
+                }
+            }
+        }
+        ConfvalCheck {
+            records,
+            crash: None,
+        }
+    }
+
+    /// One turn of [`Self::check_confval_types`]: the record about the value
+    /// of `row`, or the message of the exception it raises.
+    fn check_confval(
+        &self,
+        row: &ConfVal,
+        types: &mut std::collections::BTreeMap<String, &'static str>,
+    ) -> std::result::Result<Option<String>, String> {
+        let name = row.name;
+        self.compute_default(name, types)?;
+        let holder = self.holder(name);
+        let Some(&type_name) = types.get(holder) else {
+            return Ok(None);
+        };
+        let default = self.default_type(row, types);
+        let valid = match row.valid {
+            ValidTypes::Any => return Ok(None),
+            ValidTypes::Enum(candidates) => {
+                let Some(value) = self.held_literal(holder, type_name) else {
+                    return Ok(None);
+                };
+                let accepted = enum_matches(candidates, &value, type_name)?;
+                return Ok((!accepted).then(|| outside_enum(name, candidates, &value, type_name)));
+            }
+            ValidTypes::Types(valid) => valid,
+        };
+        if default == Some(PyType::NoneType) && valid.is_empty() {
+            return Ok(None);
+        }
+        let given = PyType::of(type_name);
+        if given.is_some() && given == default {
+            return Ok(None);
+        }
+        if given.is_some_and(|given| valid.contains(&given)) {
+            let rewritten = match type_name {
+                "list" | "tuple" if valid.contains(&PyType::FrozenSet) => Some("frozenset"),
+                "list" if valid.contains(&PyType::Tuple) => Some("tuple"),
+                _ => None,
+            };
+            if let Some(rewritten) = rewritten {
+                types.insert(holder.to_string(), rewritten);
+            }
+            return Ok(None);
+        }
+        // `{*type(value).__bases__, type(value)} & {*type(default).__bases__}`
+        if let (Some(given), Some(default)) = (given, default) {
+            let shared = |kind: &PyType| *kind == given || given.bases().contains(kind);
+            if default.bases().iter().any(shared) {
+                return Ok(None);
+            }
+        }
+        let spelled: Vec<String> = valid
+            .iter()
+            .map(|kind| format!("`{}'", kind.name()))
+            .collect();
+        let expected = match spelled.as_slice() {
+            [] => {
+                let default = default.map_or("object", PyType::name);
+                return Ok(Some(format!(
+                    "The config value `{name}' has type `{type_name}', defaults to `{default}'."
+                )));
+            }
+            [first, second, others @ .., last] => {
+                let first = [first, second].into_iter().chain(others);
+                let first: Vec<&str> = first.map(String::as_str).collect();
+                format!("{}, or {last}", first.join(", "))
+            }
+            few => few.join(" or "),
+        };
+        Ok(Some(format!(
+            "The config value `{name}' has type `{type_name}'; expected {expected}."
+        )))
+    }
+
+    /// The exceptions of the functions that compute the default of `name`,
+    /// which the check calls whether the value is set or not: `make_filename`
+    /// over `project` (`SP/sphinx/builders/epub3.py:292-297`), then
+    /// `default_latex_engine` over `language` and `default_latex_documents`
+    /// over `latex_engine` and `author`
+    /// (`SP/sphinx/builders/latex/__init__.py:548-587`). The others read
+    /// nothing these have not read before them.
+    fn compute_default(
+        &self,
+        name: &str,
+        types: &std::collections::BTreeMap<String, &'static str>,
+    ) -> std::result::Result<(), String> {
+        let mistyped = |name: &str| types.get(name).copied().filter(|kind| *kind != "str");
+        let cause = match name {
+            "epub_basename" => mistyped("project").map(no_text),
+            "latex_engine" => mistyped("language").map(|kind| match kind {
+                "bytes" => "startswith first arg must be bytes or a tuple of bytes, not str".into(),
+                kind => format!("'{kind}' object has no attribute 'startswith'"),
+            }),
+            "latex_documents" => {
+                let engine = types
+                    .get("latex_engine")
+                    .and_then(|kind| self.held_literal("latex_engine", kind));
+                let unhashable = engine.as_ref().and_then(unhashable);
+                let author = || {
+                    mistyped("author").map(|kind| match kind {
+                        "bytes" => "a bytes-like object is required, not 'dict'".into(),
+                        kind => format!("'{kind}' object has no attribute 'translate'"),
+                    })
+                };
+                unhashable.or_else(author)
+            }
+            _ => None,
+        };
+        cause.map_or(Ok(()), Err)
+    }
+
+    /// The name under which the value of `name` is held: for a setting with
+    /// two names, the one that wins ([`html_config::ALIASES`]).
+    fn holder<'a>(&self, name: &'a str) -> &'a str {
+        for (winner, other) in html_config::ALIASES {
+            if name == winner || name == other {
+                return match self.conf_values.contains_key(winner) {
+                    true => winner,
+                    false => other,
+                };
+            }
+        }
+        name
+    }
+
+    /// The type of the default of `row`; `None` for one of no type
+    /// [`PyType`] names.
+    fn default_type(
+        &self,
+        row: &ConfVal,
+        types: &std::collections::BTreeMap<String, &'static str>,
+    ) -> Option<PyType> {
+        match row.default {
+            ConfDefault::Value(kind) | ConfDefault::Computed(kind) => Some(kind),
+            ConfDefault::Alias(other) => match types.get(self.holder(other)) {
+                Some(kind) => PyType::of(kind),
+                None => {
+                    let other = REGISTRY.iter().find(|row| row.name == other)?;
+                    self.default_type(other, types)
+                }
+            },
+            ConfDefault::Other => None,
+        }
+    }
+
+    /// The value held under `name`, whose type is `type_name`. A `bytes`,
+    /// which no literal holds, is the `str` of its bytes' code points.
+    fn held_literal(&self, name: &str, type_name: &str) -> Option<PyLiteral> {
+        let literal = self.conf_literals.get(name).cloned();
+        let literal = literal.filter(|literal| literal.type_name() == type_name);
+        literal.or_else(|| self.conf_values.get(name).map(literal_of_json))
     }
 
     /// Fails with the configuration error of the first `conf.py` binding
@@ -1846,9 +1862,9 @@ impl BuildConfig {
     /// values are in. The type is its JSON form's: a tuple is named `list`,
     /// and a `bytes` reads as a `str`.
     ///
-    /// Not modelled: a false `language` that is no `str`, or any with an
-    /// empty `locale_dirs`, on which Sphinx crashes later, in its type
-    /// check.
+    /// A false `language` that is no `str`, or any with an empty
+    /// `locale_dirs`, crashes Sphinx later, in its type check
+    /// ([`Self::check_confval_types`]).
     pub fn language_crash(&self) -> Option<crate::rst::SphinxCrash> {
         use serde_json::Value;
         if self.raw_under_overrides.contains_key("language") {
@@ -1973,26 +1989,12 @@ impl BuildConfig {
         ))
     }
 
-    /// What [`Self::confval_type_mismatches`] holds for `key`.
-    fn type_mismatch(&self, key: &str) -> Option<&str> {
-        self.confval_type_mismatches
-            .iter()
-            .find(|(mismatched, _)| mismatched == key)
-            .map(|(_, type_name)| type_name.as_str())
-    }
-
-    /// The crash of `check_confval_types` on a `project` that is no `str`:
-    /// it computes the default of `epub_basename` from it
-    /// (`SP/sphinx/builders/epub3.py:292-297`), set or not. It follows the
-    /// records of [`Self::validate_confval_types`], which stop there.
+    /// The crash of `check_confval_types` ([`Self::check_confval_types`]):
+    /// on a `project` that is no `str`, or on any other value it raises on.
+    /// It follows the records of [`Self::validate_confval_types`], which
+    /// stop there.
     pub fn project_type_crash(&self) -> Option<crate::rst::SphinxCrash> {
-        let type_name = self.type_mismatch("project")?;
-        Some(crate::rst::SphinxCrash::extension_error(
-            "Extension error (sphinx.config)",
-            "check_confval_types",
-            "config-inited",
-            &format!("expected string or bytes-like object, got '{type_name}'"),
-        ))
+        self.check_confval_types().crash
     }
 
     /// The `TypeError` of a `release` or a `version` that is no `str`.
@@ -2002,42 +2004,16 @@ impl BuildConfig {
     /// configuration, after its last handler. Ask after
     /// [`Self::init_intersphinx_mapping`].
     pub fn release_or_version_type_crash(&self) -> Option<crate::rst::SphinxCrash> {
-        let type_name = self
-            .type_mismatch("release")
-            .or_else(|| self.type_mismatch("version"))?;
+        let mistyped = |name: &str| {
+            let type_name = self.conf_types.get(name).copied();
+            type_name.filter(|type_name| *type_name != "str")
+        };
+        let type_name = mistyped("release").or_else(|| mistyped("version"))?;
         Some(crate::rst::SphinxCrash::python(
             "TypeError",
-            format!("expected string or bytes-like object, got '{type_name}'"),
+            no_text(type_name),
             crate::rst::LogLocation::None,
         ))
-    }
-
-    /// Record that `key` (one of [`CONFVAL_TYPE_CHECKED_KEYS`]) received a
-    /// value of python type `type_name` (for an enum, the value itself), for
-    /// [`Self::validate`] to report.
-    /// One entry per key, like sphinx's `once=True`.
-    pub fn note_confval_type_mismatch(&mut self, key: &str, type_name: &str) {
-        if !self
-            .confval_type_mismatches
-            .iter()
-            .any(|(mismatched, _)| mismatched == key)
-        {
-            self.confval_type_mismatches
-                .push((key.to_string(), type_name.to_string()));
-        }
-    }
-
-    /// Records what the type check finds in `value`, just set for `key`,
-    /// in place of what it found in the value it replaces.
-    fn check_html_value_type(&mut self, key: &str, value: &PyLiteral) {
-        if !HTML_TYPE_CHECKED_KEYS.contains(&key) {
-            return;
-        }
-        self.confval_type_mismatches
-            .retain(|(mismatched, _)| mismatched != key);
-        if let Some(found) = html_type_mismatch(key, value, value.type_name()) {
-            self.note_confval_type_mismatch(key, &found);
-        }
     }
 
     /// Whether `sphinx.ext.intersphinx` is in `extensions`. Without it,
@@ -2084,28 +2060,23 @@ impl BuildConfig {
     /// hash — see `None`. Returns the warnings, worded as Sphinx words them.
     pub fn validate_html_logo_and_favicon(&mut self, confdir: &Path) -> Vec<String> {
         let mut messages = Vec::new();
-        let mut check = |key: &str, label: &str, field: &mut Option<String>| {
-            let Some(value) = field.as_deref() else {
-                return;
+        for (key, label) in [("html_logo", "logo"), ("html_favicon", "favicon")] {
+            let field = match key {
+                "html_logo" => &mut self.html_logo,
+                _ => &mut self.html_favicon,
             };
             // `is_url`: `'://' in url`; an empty value is falsy and skipped.
-            if value.is_empty() || value.contains("://") || confdir.join(value).is_file() {
-                return;
+            let missing = field.take_if(|value| {
+                !(value.is_empty() || value.contains("://") || confdir.join(value).is_file())
+            });
+            if let Some(value) = missing {
+                messages.push(format!(
+                    "{label} file {} does not exist",
+                    crate::utils::py_repr_str(&value)
+                ));
+                self.set_conf_literal(key, PyLiteral::None);
             }
-            messages.push(format!(
-                "{label} file {} does not exist",
-                crate::utils::py_repr_str(value)
-            ));
-            *field = None;
-            self.conf_values
-                .insert(key.to_string(), serde_json::Value::Null);
-        };
-        let mut html_logo = self.html_logo.take();
-        check("html_logo", "logo", &mut html_logo);
-        let mut html_favicon = self.html_favicon.take();
-        check("html_favicon", "favicon", &mut html_favicon);
-        self.html_logo = html_logo;
-        self.html_favicon = html_favicon;
+        }
         messages
     }
 
@@ -2119,7 +2090,8 @@ impl BuildConfig {
             "html_extra_path" => self.html_extra_path = paths,
             _ => unreachable!("{key} is no validated path list"),
         }
-        self.conf_values.insert(key.to_string(), entries.into());
+        let entries = entries.into_iter().map(PyLiteral::Str).collect();
+        self.set_conf_literal(key, PyLiteral::List(entries));
         self.discovery_types.remove(key);
     }
 
@@ -2186,6 +2158,20 @@ impl BuildConfig {
             self.override_entry(name, entry, value);
             return Ok(None);
         }
+        let record = self.apply_whole_override(key, value)?;
+        // Sphinx's type check reads the value `convert_overrides` gives,
+        // which the field that holds it here may have as another type.
+        if let (None, Some((_, row))) = (&record, registered(key, &self.extensions)) {
+            if let Ok(Ok(converted)) = convert_override(row, value) {
+                self.conf_types
+                    .insert(key.to_string(), converted.type_name());
+            }
+        }
+        Ok(record)
+    }
+
+    /// [`Self::apply_override`] of a key with no dot.
+    fn apply_whole_override(&mut self, key: &str, value: &str) -> Result<Option<String>> {
         // Whether a field of this crate types it or not.
         if let Some((_, row)) = registered(key, &self.extensions) {
             if row.default == ConfDefault::Value(PyType::Dict) && row.valid != ValidTypes::Any {
@@ -2222,13 +2208,16 @@ impl BuildConfig {
         // — so "unset" is the only value this crate can sanely carry. The
         // warning itself is reported by [`Self::validate`], at
         // `config-inited` like sphinx's.
-        if NONE_DEFAULT_INT_KEYS.contains(&key) {
-            match key {
-                "maximum_signature_line_length" => self.maximum_signature_line_length = None,
-                _ => self.python_maximum_signature_line_length = None,
+        match key {
+            "maximum_signature_line_length" => {
+                self.maximum_signature_line_length = None;
+                return Ok(None);
             }
-            self.note_confval_type_mismatch(key, "str");
-            return Ok(None);
+            "python_maximum_signature_line_length" => {
+                self.python_maximum_signature_line_length = None;
+                return Ok(None);
+            }
+            _ => {}
         }
 
         // Sphinx's bool grammar: anything but `0` and `1` is a `ConfigError`,
@@ -2324,24 +2313,11 @@ impl BuildConfig {
         // Serde-skipped state does not survive the round trip; carry it.
         applied.carry_transient_fields(self);
         // An override of a discovery key is a list (`convert_overrides`
-        // splits it at its commas), which replaces the literal's type and
-        // its type warning.
+        // splits it at its commas), which replaces the literal's type.
         if crate::python_config::DISCOVERY_KEYS.contains(&key) {
             applied.discovery_types.remove(key);
-            applied
-                .confval_type_mismatches
-                .retain(|(mismatched, _)| mismatched != key);
         }
-        // `check_confval_types` reads the override, which `Config.__getattr__`
-        // takes before `conf.py`'s value, and a bool override has the one
-        // type the key allows, as a `str` key's does: nothing to report
-        // about conf.py's value.
-        if STRICT_BOOL_KEYS.contains(&key) || matches!(key, "rst_prolog" | "rst_epilog") {
-            applied
-                .confval_type_mismatches
-                .retain(|(mismatched, _)| mismatched != key);
-        }
-        // Nor does Sphinx read the prolog or epilog `conf.py` bound the
+        // Sphinx does not read the prolog or epilog `conf.py` bound the
         // module's name to, which this crate may not have evaluated, or on
         // which Sphinx's reader would crash: an override of the key
         // replaces it. It does not replace a binding of an attribute or an
@@ -2400,7 +2376,7 @@ impl BuildConfig {
         if let Some((_, row)) = registered(key, &self.extensions) {
             return Ok(match convert_override(row, value)? {
                 Ok(converted) => {
-                    self.set_override_conf_value(key, converted);
+                    self.set_override_literal(key, converted);
                     None
                 }
                 Err(record) => Some(record),
@@ -2496,7 +2472,9 @@ impl BuildConfig {
             return started;
         };
         raw.insert(entry.to_string(), value.to_json());
-        self.check_html_value_type(name, &literal_of_json(&self.conf_values[name]));
+        if let Some(name) = registered_name(name) {
+            self.conf_types.insert(name.to_string(), "dict");
+        }
         let Some(key) = self.literal_key(name) else {
             return started;
         };
@@ -2517,7 +2495,8 @@ impl BuildConfig {
     }
 
     /// The key of [`Self::conf_literals`] that holds the value
-    /// [`Self::conf_values`] has under `name`, if one does: `copyright` for
+    /// [`Self::conf_values`] has under `name`, if one does: the name of any
+    /// value Sphinx registers, with an extension or without; `copyright` for
     /// `project_copyright`, and for `copyright` unless `project_copyright`
     /// is set, whose value wins in Sphinx whatever sets either
     /// (`Config.__setattr__`, `SP/sphinx/config.py:434-439`; probe
@@ -2526,7 +2505,7 @@ impl BuildConfig {
         match name {
             "project_copyright" => Some("copyright"),
             "copyright" if self.conf_values.contains_key("project_copyright") => None,
-            _ => ORDERED_KEYS.into_iter().find(|key| *key == name),
+            _ => registered_name(name),
         }
     }
 
@@ -2555,8 +2534,8 @@ impl BuildConfig {
     /// index, any other type has none (probe `S/t19b8b/out/dotted.out`).
     /// The literal's type is its JSON form's, but for a tuple of a
     /// discovery key ([`Self::discovery_types`]) and a tuple or an int
-    /// outside `i64` of a key [`Self::conf_literals`] holds; a tuple of any
-    /// other key reads as a list.
+    /// outside `i64` of a key [`Self::conf_literals`] holds; a tuple of a
+    /// name Sphinx does not register reads as a list.
     fn entry_override_crash(&self, name: &str) -> Option<crate::rst::SphinxCrash> {
         // Not a whole override's value, which Sphinx keeps apart: the raw
         // value beneath it ([`Self::raw_under_overrides`]).
@@ -2665,7 +2644,7 @@ impl BuildConfig {
     /// applies overrides and builds sees the same configuration as the CLI.
     fn carry_transient_fields(&mut self, from: &mut Self) {
         self.source_suffix_error = from.source_suffix_error.take();
-        self.confval_type_mismatches = std::mem::take(&mut from.confval_type_mismatches);
+        self.conf_types = std::mem::take(&mut from.conf_types);
         self.unevaluable = std::mem::take(&mut from.unevaluable);
         self.config_crashes = std::mem::take(&mut from.config_crashes);
         self.discovery_types = std::mem::take(&mut from.discovery_types);
@@ -2684,17 +2663,30 @@ impl BuildConfig {
     /// the first time, goes to [`Self::raw_under_overrides`].
     /// [`Self::conf_literals`] follows.
     fn set_override_conf_value(&mut self, key: &str, value: serde_json::Value) {
-        let raw = self.set_conf_literal(key, literal_of_json(&value));
+        self.set_override_literal(key, literal_of_json(&value));
+    }
+
+    /// [`Self::set_override_conf_value`] of a value of any Python type.
+    fn set_override_literal(&mut self, key: &str, value: PyLiteral) {
+        let raw = self.set_conf_literal(key, value);
         self.raw_under_overrides
             .entry(key.to_string())
             .or_insert(raw);
     }
 
-    /// Sets a value in [`Self::conf_values`] and, where
-    /// [`Self::literal_key`] names a place for it, in
-    /// [`Self::conf_literals`]; gives the one `conf_values` held.
-    fn set_conf_literal(&mut self, name: &str, literal: PyLiteral) -> Option<serde_json::Value> {
-        self.check_html_value_type(name, &literal);
+    /// Sets a value in [`Self::conf_values`] and, for one Sphinx registers,
+    /// in [`Self::conf_literals`], where [`Self::literal_key`] names a place
+    /// for it, and its type in [`Self::conf_types`]; gives the value
+    /// `conf_values` held.
+    pub(crate) fn set_conf_literal(
+        &mut self,
+        name: &str,
+        literal: PyLiteral,
+    ) -> Option<serde_json::Value> {
+        if registered_name(name).is_some() {
+            let type_name = config_type(name, literal.type_name());
+            self.conf_types.insert(name.to_string(), type_name);
+        }
         let held = self.conf_values.insert(name.to_string(), literal.to_json());
         if let Some(key) = self.literal_key(name) {
             self.conf_literals.insert(key.to_string(), literal);
@@ -2730,6 +2722,121 @@ impl BuildConfig {
     }
 }
 
+/// `name` when Sphinx registers a value of that name, in every build or with
+/// an extension.
+pub(crate) fn registered_name(name: &str) -> Option<&'static str> {
+    static NAMES: std::sync::LazyLock<std::collections::HashSet<&'static str>> =
+        std::sync::LazyLock::new(|| REGISTRY.iter().map(|row| row.name).collect());
+    NAMES.get(name).copied()
+}
+
+/// The type Sphinx's `Config` holds `name` with when a configuration file
+/// gives it a value of type `type_name`: a `language` that is `None` is made
+/// `'en'` first (`SP/sphinx/config.py:573-582`).
+pub(crate) fn config_type(name: &str, type_name: &'static str) -> &'static str {
+    match (name, type_name) {
+        ("language", "NoneType") => "str",
+        _ => type_name,
+    }
+}
+
+/// The message of the `TypeError` that `re` raises on a value of type
+/// `type_name` where a pattern for a `str` reads one.
+fn no_text(type_name: &str) -> String {
+    match type_name {
+        "bytes" => "cannot use a string pattern on a bytes-like object".to_string(),
+        _ => format!("expected string or bytes-like object, got '{type_name}'"),
+    }
+}
+
+/// The message of the `TypeError` of `hash(value)`, if it raises one.
+fn unhashable(value: &PyLiteral) -> Option<String> {
+    match value {
+        PyLiteral::List(_) | PyLiteral::Dict(_) => {
+            Some(format!("unhashable type: '{}'", value.type_name()))
+        }
+        PyLiteral::Tuple(items) => items.iter().find_map(unhashable),
+        _ => None,
+    }
+}
+
+/// `ENUM.match` (`SP/sphinx/config.py:88-91`) of `value`, whose Python type
+/// is `type_name`: whether it, or each of its items, is a candidate, or the
+/// message of the exception it raises. A `bytes` holds ints.
+fn enum_matches(
+    candidates: &[EnumItem],
+    value: &PyLiteral,
+    type_name: &str,
+) -> std::result::Result<bool, String> {
+    // `1 == True` in Python, and so for their hashes.
+    let is_candidate = |item: &PyLiteral| {
+        candidates.iter().any(|candidate| match (candidate, item) {
+            (EnumItem::Str(candidate), PyLiteral::Str(text)) => candidate == text,
+            (EnumItem::Bool(candidate), PyLiteral::Bool(item)) => candidate == item,
+            (EnumItem::Bool(candidate), PyLiteral::Int(item)) => i64::from(*candidate) == *item,
+            (EnumItem::Bool(candidate), PyLiteral::Float(item)) => {
+                f64::from(u8::from(*candidate)) == *item
+            }
+            (EnumItem::None, PyLiteral::None) => true,
+            _ => false,
+        })
+    };
+    let all = |items: &mut dyn Iterator<Item = PyLiteral>| {
+        for item in items {
+            if let Some(cause) = unhashable(&item) {
+                return Err(cause);
+            }
+            if !is_candidate(&item) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    };
+    match value {
+        PyLiteral::Str(text) if type_name == "bytes" => all(&mut text
+            .chars()
+            .map(|byte| PyLiteral::Int(u32::from(byte).into()))),
+        PyLiteral::Str(_) | PyLiteral::Bool(_) | PyLiteral::None => Ok(is_candidate(value)),
+        PyLiteral::List(items) | PyLiteral::Tuple(items) => all(&mut items.iter().cloned()),
+        PyLiteral::Dict(items) => {
+            all(&mut items.iter().map(|(key, _)| PyLiteral::Str(key.clone())))
+        }
+        PyLiteral::Int(_) | PyLiteral::BigInt(_) | PyLiteral::Float(_) => {
+            Err(format!("'{type_name}' object is not iterable"))
+        }
+    }
+}
+
+/// Sphinx's record of a value outside its `ENUM`, which prints the `str()`
+/// of the value; a `bytes`' is its `repr()`.
+fn outside_enum(name: &str, candidates: &[EnumItem], value: &PyLiteral, type_name: &str) -> String {
+    let candidates: Vec<String> = candidates
+        .iter()
+        .map(|candidate| {
+            py_repr(&match candidate {
+                EnumItem::Str(text) => PyLiteral::Str(text.to_string()),
+                EnumItem::Bool(value) => PyLiteral::Bool(*value),
+                EnumItem::None => PyLiteral::None,
+            })
+        })
+        .collect();
+    let given = match value {
+        PyLiteral::Str(text) if type_name == "bytes" => {
+            let repr = crate::utils::py_repr_str(text);
+            let repr = repr.chars().map(|c| match c {
+                c if c.is_ascii() => c.to_string(),
+                c => format!("\\x{:02x}", u32::from(c)),
+            });
+            format!("b{}", repr.collect::<String>())
+        }
+        value => py_str(value),
+    };
+    format!(
+        "The config value `{name}` has to be a one of frozenset({{{}}}), but `{given}` is given.",
+        candidates.join(", ")
+    )
+}
+
 /// Sphinx's warning about a `-D` of a setting it does not know.
 fn unknown_override(key: &str) -> String {
     format!("unknown config value '{key}' in override, ignoring")
@@ -2746,46 +2853,48 @@ fn dict_override(key: &str) -> String {
 /// `Config.convert_overrides` (`SP/sphinx/config.py:354-399`): the value a
 /// whole `-D <name>=<value>` gives a registered setting, or the record of
 /// one Sphinx ignores. An error is the `ConfigError` of a bool that is
-/// neither `0` nor `1`. An int outside `i64` is the text of its digits, as
-/// [`BuildConfig::conf_values`] holds one.
-fn convert_override(
-    row: &ConfVal,
-    value: &str,
-) -> Result<std::result::Result<serde_json::Value, String>> {
+/// neither `0` nor `1`.
+fn convert_override(row: &ConfVal, value: &str) -> Result<std::result::Result<PyLiteral, String>> {
+    let text = || PyLiteral::Str(value.to_string());
     let name = row.name;
     let types = match row.valid {
-        ValidTypes::Any => return Ok(Ok(value.into())),
+        ValidTypes::Any => return Ok(Ok(text())),
         ValidTypes::Enum(candidates) => {
             let holds = |item| candidates.contains(&EnumItem::Bool(item));
             return Ok(Ok(match value {
-                "0" if holds(false) => false.into(),
-                "1" if holds(true) => true.into(),
-                _ => value.into(),
+                "0" if holds(false) => PyLiteral::Bool(false),
+                "1" if holds(true) => PyLiteral::Bool(true),
+                _ => text(),
             }));
         }
         ValidTypes::Types(types) => types,
     };
     if row.default == ConfDefault::Value(PyType::Bool) || types.contains(&PyType::Bool) {
         return match value {
-            "0" => Ok(Ok(false.into())),
-            "1" => Ok(Ok(true.into())),
-            _ if types.len() > 1 => Ok(Ok(value.into())),
+            "0" => Ok(Ok(PyLiteral::Bool(false))),
+            "1" => Ok(Ok(PyLiteral::Bool(true))),
+            _ if types.len() > 1 => Ok(Ok(text())),
             _ => anyhow::bail!("'{name}' must be '0' or '1', got '{value}'"),
         };
     }
     Ok(match row.default {
         ConfDefault::Value(PyType::Dict) => Err(dict_override(name)),
-        ConfDefault::Value(PyType::List) => Ok(value.split(',').collect()),
+        ConfDefault::Value(PyType::List) => Ok(PyLiteral::List(
+            (value
+                .split(',')
+                .map(|item| PyLiteral::Str(item.to_string())))
+            .collect(),
+        )),
         ConfDefault::Value(PyType::Int) => match html_define_literal(value) {
             PyLiteral::Str(_) => Err(format!(
                 "invalid number {} for config value '{name}', ignoring",
                 crate::utils::py_repr_str(value)
             )),
-            number => Ok(number.to_json()),
+            number => Ok(number),
         },
         ConfDefault::Value(PyType::Str | PyType::NoneType)
         | ConfDefault::Alias(_)
-        | ConfDefault::Computed(_) => Ok(value.into()),
+        | ConfDefault::Computed(_) => Ok(text()),
         ConfDefault::Value(_) | ConfDefault::Other => Err(format!(
             "cannot override config setting '{name}' with unsupported type, ignoring"
         )),
@@ -2954,11 +3063,12 @@ fn as_typed(literal: PyLiteral, typed: Option<&serde_json::Value>) -> PyLiteral 
 }
 
 /// Asserts that `conf_literals`, `conf_values` and the typed `html_context`
-/// hold one value for every key of `conf_literals`.
+/// hold one value for every key of `conf_literals`, a registered name, and
+/// `conf_types` its type, if any.
 #[cfg(test)]
 pub(crate) fn assert_in_step(config: &BuildConfig) {
     for (key, literal) in &config.conf_literals {
-        assert!(ORDERED_KEYS.contains(&key.as_str()), "{key}");
+        assert!(registered_name(key).is_some(), "{key}");
         let name = match key.as_str() {
             "copyright" if config.conf_values.contains_key("project_copyright") => {
                 "project_copyright"
@@ -2966,6 +3076,9 @@ pub(crate) fn assert_in_step(config: &BuildConfig) {
             key => key,
         };
         assert_eq!(literal.to_json(), config.conf_values[name], "{key}");
+        if let Some(type_name) = config.conf_types.get(name) {
+            assert_eq!(*type_name, config_type(name, literal.type_name()), "{key}");
+        }
     }
     if let Some(literal @ PyLiteral::Dict(_)) = config.conf_literals.get("html_context") {
         assert_eq!(
@@ -3146,7 +3259,7 @@ output:
             // A text that is no number is an error, not a record.
             "numfig_secnum_depth",
             // Unset whatever the text, with no entry in `conf_values`
-            // (`NONE_DEFAULT_INT_KEYS`).
+            // (`apply_whole_override`).
             "maximum_signature_line_length",
             // As the two bools above.
             "tls_verify",
@@ -3252,12 +3365,211 @@ output:
         );
     }
 
+    /// `check_confval_types` over every row of the fixture's `checks` the
+    /// check is reached in: each registered value given each kind of
+    /// literal, then the named rows. The rows another handler of Sphinx's
+    /// ends first are that handler's.
+    ///
+    /// `rst_prolog = b'x'` and `rst_epilog = b'x'` are left out: a true
+    /// `bytes` there is a configuration error here, raised before the check
+    /// ([`BuildConfig::check_evaluated`]), so its type is not held.
+    #[test]
+    fn the_type_check_matches_sphinx() {
+        const LEFT_OUT: [&str; 2] = ["rst_prolog = b'x'\n", "rst_epilog = b'x'\n"];
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/confval_units.json")).unwrap();
+        let rows = fixture["checks"].as_array().unwrap();
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("conf.py");
+        let (mut compared, mut ended, mut left_out) = (0, 0, 0);
+        let mut mismatches = Vec::new();
+        for row in rows {
+            let conf = row["conf"].as_str().unwrap();
+            if !row["ended_before"].is_null() {
+                ended += 1;
+                continue;
+            }
+            if LEFT_OUT.contains(&conf) {
+                left_out += 1;
+                continue;
+            }
+            fs::write(&path, conf).unwrap();
+            let mut config = BuildConfig::from_conf_py(&path).unwrap();
+            for given in row["overrides"].as_array().unwrap() {
+                let (name, value) = (given[0].as_str().unwrap(), given[1].as_str().unwrap());
+                assert_eq!(config.apply_override(name, value).unwrap(), None, "{row}");
+            }
+            config.html_config_inited(dir.path(), &dir.path().join("out"));
+            html_config::correct_copyright_year(&mut config, None, &crate::pydate::SystemClock);
+            let check = config.check_confval_types();
+            let records: Vec<&str> = (row["records"].as_array().unwrap().iter())
+                .map(|record| record.as_str().unwrap())
+                .collect();
+            let crash = row["raises"].as_str().map(type_check_crash);
+            if check.records != records || check.crash != crash {
+                mismatches.push(format!("{row}: {check:?}"));
+            }
+            compared += 1;
+        }
+        eprintln!("compared {compared}, ended before {ended}, left out {left_out}");
+        assert_eq!(mismatches, [""; 0]);
+        assert_eq!(left_out, LEFT_OUT.len());
+    }
+
+    /// Values the fixture has no row of, as Sphinx 9.1.0 takes them
+    /// (`S5b/t43/b/named.out`): what an `ENUM` holds and cannot hash, what
+    /// the function of a default then raises, and a `numfig_format` of pairs.
+    #[test]
+    fn the_type_check_reads_items_as_python_does() {
+        let author = "The config value `author' has type `int'; expected `str'.";
+        let engine = "The config value `latex_engine` has to be a one of frozenset({'pdflatex', \
+                      'xelatex', 'lualatex', 'platex', 'uplatex'}), but `('x', {})` is given.";
+        let progress = "The config value `translation_progress_classes` has to be a one of \
+                        frozenset({True, False, 'translated', 'untranslated'}), but `[2]` is \
+                        given.";
+        for (conf, records, cause) in [
+            ("latex_engine = ['xelatex']\n", &[][..], Some("list")),
+            ("latex_engine = ('xelatex', {})\n", &[], Some("dict")),
+            (
+                "latex_engine = ('x', {})\nauthor = 5\n",
+                &[author, engine],
+                Some("dict"),
+            ),
+            ("latex_engine = ('xelatex',)\n", &[], None),
+            ("latex_engine = b''\n", &[], None),
+            ("translation_progress_classes = [1]\n", &[], None),
+            ("translation_progress_classes = [2]\n", &[progress], None),
+            ("numfig_format = [('figure', 'F %s')]\n", &[], None),
+        ] {
+            let mut config = configured(conf);
+            let dir = Path::new("no-such-directory");
+            config.html_config_inited(dir, dir);
+            let check = config.check_confval_types();
+            let crash = cause.map(|kind| type_check_crash(&format!("unhashable type: '{kind}'")));
+            assert_eq!(check.records, records, "{conf}");
+            assert_eq!(check.crash, crash, "{conf}");
+        }
+    }
+
+    /// A value two loaded modules register is checked once: Sphinx 9.1.0's
+    /// one record (`S5b/t43/b/named.out`).
+    #[test]
+    fn a_value_of_two_extensions_is_checked_once() {
+        let config = configured(
+            "extensions = ['sphinx.ext.autodoc', 'sphinx.ext.napoleon']\n\
+             autodoc_mock_imports = 'x'\n",
+        );
+        assert_eq!(
+            config.check_confval_types().records,
+            ["The config value `autodoc_mock_imports' has type `str'; expected `list' or `tuple'."]
+        );
+    }
+
+    /// Only a literal assigned at the top level gives a name its type: a
+    /// statement that may bind it again takes the type away until the next
+    /// one, and the build keeps the value it held.
+    #[test]
+    fn a_name_that_may_be_bound_again_has_no_type() {
+        let typed = |conf: &str| configured(conf).conf_types.get("html_title").copied();
+        assert_eq!(typed(""), None);
+        assert_eq!(typed("html_title = 5\n"), Some("int"));
+        for rest in [
+            "html_title += 1\n",
+            "del html_title\n",
+            "html_title, a = 'x', 'y'\n",
+            "from os import sep as html_title\n",
+            "from os import *\n",
+            "html_title = str(1)\n",
+            "if a:\n    html_title = 'x'\n",
+            "if a: html_title = 'x'\n",
+            "globals()['html_title'] = 'x'\n",
+            "def f():\n    global html_title\n    html_title = 'x'\n",
+        ] {
+            let conf = format!("html_title = 5\n{rest}");
+            assert_eq!(typed(&conf), None, "{conf}");
+            assert_eq!(
+                configured(&conf).check_confval_types().records,
+                [""; 0],
+                "{conf}"
+            );
+            let known = (!rest.starts_with("def")).then_some("float");
+            assert_eq!(typed(&format!("{conf}html_title = 1.5\n")), known, "{conf}");
+        }
+        // A local variable is another name.
+        let conf = "html_title = 5\ndef f():\n    html_title = 'x'\n";
+        assert_eq!(typed(conf), Some("int"));
+        // An override gives a type whatever `conf.py` does, that of Sphinx's
+        // conversion, and a refused one leaves `conf.py`'s.
+        let mut config = configured(
+            "html_title = str(1)\nepub_tocdepth = 'x'\nextensions = ['sphinx.ext.intersphinx']\n",
+        );
+        assert!(config
+            .apply_override("epub_tocdepth", "x")
+            .unwrap()
+            .is_some());
+        for (key, value) in [("html_title", "T"), ("intersphinx_timeout", "5")] {
+            assert_eq!(config.apply_override(key, value).unwrap(), None);
+        }
+        for (key, value) in [
+            ("latex_documents", "x"),
+            ("epub_exclude_files", "a,b"),
+            ("man_show_urls", "1"),
+            ("epub_tocdup", "0"),
+            ("linkcheck_retries", "99999999999999999999"),
+            ("html_context.a", "1"),
+            ("maximum_signature_line_length", "1"),
+        ] {
+            assert_eq!(config.apply_override(key, value).unwrap(), None);
+        }
+        let types: Vec<_> = config
+            .conf_types
+            .iter()
+            .map(|(k, t)| (k.as_str(), *t))
+            .collect();
+        assert_eq!(
+            types,
+            [
+                ("epub_exclude_files", "list"),
+                ("epub_tocdepth", "str"),
+                ("epub_tocdup", "bool"),
+                ("html_context", "dict"),
+                ("html_title", "str"),
+                ("intersphinx_timeout", "str"),
+                ("latex_documents", "str"),
+                ("linkcheck_retries", "int"),
+                ("man_show_urls", "bool"),
+                ("maximum_signature_line_length", "str"),
+            ]
+        );
+        assert_eq!(config.validate_confval_types().len(), 4);
+    }
+
+    /// The value of a whole `-D` is the view's, over `conf.py`'s of any name.
+    #[test]
+    fn an_override_replaces_the_literal_of_every_registered_name() {
+        let mut config = configured("html_title = 'x'\n");
+        assert_eq!(config.apply_override("html_title", "T").unwrap(), None);
+        let view = html_config::HtmlConfig::new(&config, Path::new("conf"));
+        assert_eq!(view.html_title, "T");
+        assert_in_step(&config);
+    }
+
+    /// The `ExtensionError` of a `check_confval_types` that raises `cause`.
+    fn type_check_crash(cause: &str) -> crate::rst::SphinxCrash {
+        crate::rst::SphinxCrash::extension_error(
+            "Extension error (sphinx.config)",
+            "check_confval_types",
+            "config-inited",
+            cause,
+        )
+    }
+
     /// The fields of [`BuildConfig`] serde skips, in declaration order:
     /// what [`BuildConfig::carry_transient_fields`] carries across a `-D`
     /// override's round trip.
     const TRANSIENT_FIELDS: [&str; 12] = [
         "source_suffix_error",
-        "confval_type_mismatches",
+        "conf_types",
         "unevaluable",
         "config_crashes",
         "discovery_types",
@@ -3308,7 +3620,7 @@ output:
         let transient = |config: &BuildConfig| {
             [
                 format!("{:?}", config.source_suffix_error),
-                format!("{:?}", config.confval_type_mismatches),
+                format!("{:?}", config.conf_types.get("html_title")),
                 format!("{:?}", config.unevaluable),
                 format!("{:?}", config.config_crashes),
                 format!("{:?}", config.discovery_types),
@@ -3537,12 +3849,12 @@ output:
             None
         );
         assert_eq!(
-            config.discovery_types.into_iter().collect::<Vec<_>>(),
-            [("templates_path", "str")]
+            config.discovery_types,
+            std::collections::BTreeMap::from([("templates_path", "str")])
         );
         assert_eq!(
-            config.confval_type_mismatches,
-            [("templates_path".to_string(), "str".to_string())]
+            config.check_confval_types().records,
+            ["The config value `templates_path' has type `str'; expected `list'."]
         );
     }
 
@@ -4212,7 +4524,7 @@ output:
     #[test]
     fn prolog_and_epilog_take_overrides() {
         let mut config = BuildConfig::default();
-        config.note_confval_type_mismatch("rst_epilog", "int");
+        config.set_conf_literal("rst_epilog", PyLiteral::Int(1));
         config.decoration_crashes = vec![("rst_epilog".to_string(), "int".to_string())];
         config.unevaluable = vec![crate::python_config::Unevaluable {
             key: "rst_prolog",
@@ -4429,10 +4741,14 @@ output:
 
         let mut config = BuildConfig {
             primary_domain: Some("nope".to_string()),
-            toc_object_entries_show_parents: "bogus".to_string(),
             ..BuildConfig::default()
         };
-        config.note_confval_type_mismatch("maximum_signature_line_length", "str");
+        for (key, value) in [
+            ("toc_object_entries_show_parents", "bogus"),
+            ("maximum_signature_line_length", "5"),
+        ] {
+            assert_eq!(config.apply_override(key, value).unwrap(), None);
+        }
         let warnings = config.validate();
         assert_eq!(warnings.len(), 3);
         assert_eq!(warnings[2], "primary_domain 'nope' not found, ignored.");
@@ -4956,11 +5272,10 @@ output:
     /// is hash order there).
     #[test]
     fn the_enum_warning_stands_after_the_pattern_type_warnings() {
-        let mut config = BuildConfig::default();
-        config.note_confval_type_mismatch("exclude_patterns", "tuple");
-        config.note_confval_type_mismatch("include_patterns", "tuple");
-        config.note_confval_type_mismatch("templates_path", "tuple");
-        config.toc_object_entries_show_parents = "bogus".to_string();
+        let config = configured(
+            "templates_path = ()\ntoc_object_entries_show_parents = 'bogus'\n\
+             include_patterns = ()\nexclude_patterns = ()\n",
+        );
         assert_eq!(
             config.validate_confval_types(),
             [
@@ -5508,6 +5823,20 @@ output:
         ] {
             assert_eq!(crash(&configured(conf)), expected, "{conf}");
         }
+        // What the join does not reach crashes the type check, after the
+        // record.
+        for (conf, type_name) in [
+            ("language = 5\nlocale_dirs = []\n", "int"),
+            ("language = 0\n", "int"),
+            ("language = ()\n", "tuple"),
+        ] {
+            let check = configured(conf).check_confval_types();
+            let record =
+                format!("The config value `language' has type `{type_name}'; expected `str'.");
+            let cause = format!("'{type_name}' object has no attribute 'startswith'");
+            assert_eq!(check.records, [record], "{conf}");
+            assert_eq!(check.crash, Some(type_check_crash(&cause)), "{conf}");
+        }
         let mut config = configured("language = 5\n");
         config.apply_override("language", "en").unwrap();
         assert_eq!(crash(&config), None);
@@ -5521,7 +5850,8 @@ output:
 
     /// A `project`, `version` or `release` that is no `str` is reported,
     /// then crashes Sphinx 9.1.0: `S5b/t10c/names_b.before.out` and
-    /// `S5b/t10c/fix1/names_two.after.out`. A `bytes` reads as a `str`.
+    /// `S5b/t10c/fix1/names_two.after.out`; a `bytes`,
+    /// `S5b/plan5b2/probes/p01_confval_types.out`, C6 to C6c.
     #[test]
     fn a_name_that_is_no_string_warns_and_crashes() {
         let crash = |config: &BuildConfig| {
@@ -5534,7 +5864,10 @@ output:
             format!("The config value `{key}' has type `{type_name}'; expected `str'.")
         };
         let report = |key: &str, type_name: &str| {
-            let cause = format!("expected string or bytes-like object, got '{type_name}'");
+            let cause = match type_name {
+                "bytes" => "cannot use a string pattern on a bytes-like object".to_string(),
+                _ => format!("expected string or bytes-like object, got '{type_name}'"),
+            };
             Some(match key {
                 "project" => format!(
                     "sphinx.errors.ExtensionError: Handler <function check_confval_types at \
@@ -5567,7 +5900,10 @@ output:
                 assert_eq!(config.validate_confval_types(), [""; 0], "{key} = {value}");
                 assert_eq!(crash(&config), None, "{key} = {value}");
             }
-            for value in ["'1.0'", "''", "b'x'", "str(5)"] {
+            let config = configured(&format!("{key} = b'x'\n"));
+            assert_eq!(config.validate_confval_types(), [record(key, "bytes")]);
+            assert_eq!(crash(&config), report(key, "bytes"));
+            for value in ["'1.0'", "''", "str(5)"] {
                 let config = configured(&format!("{key} = {value}\n"));
                 assert_eq!(config.validate_confval_types(), [""; 0], "{key} = {value}");
                 assert_eq!(crash(&config), None, "{key} = {value}");

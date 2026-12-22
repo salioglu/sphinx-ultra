@@ -8,7 +8,6 @@ use PyType as T;
 use ValidTypes::{Any, Enum, Types};
 
 /// A Python type `check_confval_types` can name.
-#[allow(dead_code)] // 5b-T43
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PyType {
     NoneType,
@@ -26,7 +25,6 @@ pub(crate) enum PyType {
     Function,
 }
 
-#[allow(dead_code)] // 5b-T43
 impl PyType {
     const ALL: [PyType; 12] = [
         T::NoneType,
@@ -124,12 +122,13 @@ pub(crate) struct ConfVal {
     pub(crate) extension: Option<&'static str>,
 }
 
-/// The row of `name` that a build with these `extensions` registers, and its
-/// rank among the values the build registers, each counted once: the order
-/// Sphinx's type check and its override warnings follow. The values of the
-/// extensions rank after the others, in the table's order (Sphinx's is that
+/// The values a build with these `extensions` registers, each once: the
+/// order Sphinx's type check and its override warnings follow. Those of the
+/// extensions come after the others, in the table's order (Sphinx's is that
 /// of `extensions`).
-pub(crate) fn registered(name: &str, extensions: &[String]) -> Option<(usize, &'static ConfVal)> {
+pub(crate) fn registered_values(
+    extensions: &[String],
+) -> impl Iterator<Item = &'static ConfVal> + '_ {
     let mut seen = std::collections::HashSet::new();
     REGISTRY
         .iter()
@@ -137,7 +136,13 @@ pub(crate) fn registered(name: &str, extensions: &[String]) -> Option<(usize, &'
             None => true,
             Some(module) => extensions.iter().any(|loaded| loaded == module),
         })
-        .filter(|row| seen.insert(row.name))
+        .filter(move |row| seen.insert(row.name))
+}
+
+/// The row of `name` that a build with these `extensions` registers, and its
+/// rank among [`registered_values`].
+pub(crate) fn registered(name: &str, extensions: &[String]) -> Option<(usize, &'static ConfVal)> {
+    registered_values(extensions)
         .enumerate()
         .find(|(_, row)| row.name == name)
 }

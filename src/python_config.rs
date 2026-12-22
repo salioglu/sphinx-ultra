@@ -3,7 +3,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use crate::config::{BuildConfig, Setting};
+use crate::config::{config_type, registered_name, BuildConfig, Setting};
+use crate::confval_registry::REGISTRY;
 use crate::html::pytext::PyLiteral;
 // Python 3.12's keywords (`keyword.kwlist`), which no assignment binds:
 // before a colon, one starts a compound statement's one-line body
@@ -35,9 +36,8 @@ pub struct PythonConfigParser {
     /// key, does not keep: `source_suffix`'s first key is data
     /// ([`crate::config::SourceSuffix`]).
     dict_key_orders: HashMap<String, Vec<String>>,
-    /// For a key of [`ORDERED_KEYS`] or
-    /// [`crate::config::HTML_TYPE_CHECKED_KEYS`], and `project_copyright`,
-    /// that the namespace holds: the literal with its order and its types, unless
+    /// For a value Sphinx registers ([`registered_name`]) that the namespace
+    /// holds: the literal with its order and its types, unless
     /// [`parse_python_literal_ordered`] rejects it.
     ordered_literals: BTreeMap<String, PyLiteral>,
     /// The names whose latest binding is a top-level dict literal this
@@ -51,23 +51,11 @@ pub struct PythonConfigParser {
     /// than by name (`globals()`, `exec`, a star import, ...): no name is
     /// then known to hold a plain dict ([`Self::plain_dict_item`]).
     namespace_reached: bool,
-    /// The keys of [`WATCHED_KEYS`] whose value at the end of `conf.py` is
+    /// The values Sphinx registers whose value at the end of `conf.py` is
     /// not known, each with whether no later assignment makes it known
     /// ([`Self::watch`]).
     uncertain: HashMap<&'static str, bool>,
 }
-
-/// The keys this reader must be sure of before it says what Sphinx makes of
-/// their value, or of their absence: the three names a value of another
-/// type crashes it on, and `epub_copyright` and `epub_css_files`, whose
-/// defaults it reports.
-const WATCHED_KEYS: [&str; 5] = [
-    "project",
-    "version",
-    "release",
-    "epub_copyright",
-    "epub_css_files",
-];
 
 /// The names a statement that reaches the module's namespace otherwise
 /// than by a name it binds holds ([`PythonConfigParser::plain_dict_item`]).
@@ -122,22 +110,6 @@ pub const DISCOVERY_KEYS: [&str; 5] = [
     "templates_path",
     "html_static_path",
     "html_extra_path",
-];
-
-/// The keys whose value the HTML builder reads with its dict order and its
-/// Python types, which [`BuildConfig::conf_values`] does not keep
-/// ([`BuildConfig::conf_literals`]).
-pub(crate) const ORDERED_KEYS: [&str; 10] = [
-    "html_theme_options",
-    "html_sidebars",
-    "html_context",
-    "copyright",
-    "html_css_files",
-    "html_js_files",
-    "highlight_options",
-    "mathjax_options",
-    "mathjax3_config",
-    "mathjax4_config",
 ];
 
 /// A conf.py construct that could not be parsed and was dropped.
@@ -496,13 +468,6 @@ pub struct ConfPyConfig {
     pub toc_object_entries_show_parents: Option<String>,
     /// `source_encoding` as written, `None` when conf.py said nothing.
     pub source_encoding: Option<String>,
-    /// `(key, python type name)` for the `int | None` keys whose conf.py
-    /// value is neither an int nor `None`, for a `smartquotes` that is
-    /// neither a bool nor an int, and for a discovery key's literal of a
-    /// type Sphinx reports — what sphinx's `check_confval_types`
-    /// warns about (see
-    /// [`crate::config::BuildConfig::confval_type_mismatches`]).
-    pub confval_type_mismatches: Vec<(String, String)>,
     pub add_function_parentheses: Option<bool>,
     pub add_module_names: Option<bool>,
     pub strip_signature_backslash: Option<bool>,
@@ -533,13 +498,17 @@ pub struct ConfPyConfig {
     /// [`BuildConfig::conf_values`].
     pub raw_values: BTreeMap<String, serde_json::Value>,
 
-    /// The ordered literal of each key of `ORDERED_KEYS`, and of
-    /// `project_copyright`, that `raw_values` holds, where the ordered
-    /// reader reads it. Carried into [`BuildConfig::conf_literals`], which
-    /// has no place for the others here, the literals whose type
-    /// `check_confval_types` checks.
+    /// The ordered literal of each value Sphinx registers that `raw_values`
+    /// holds, where the ordered reader reads it. Carried into
+    /// [`BuildConfig::conf_literals`].
     #[doc(hidden)]
     pub raw_literals: BTreeMap<String, PyLiteral>,
+
+    /// The Python type of each value Sphinx registers that conf.py is known
+    /// to give it. Carried into [`BuildConfig::conf_types`].
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub raw_types: BTreeMap<String, &'static str>,
 }
 
 impl PythonConfigParser {
@@ -559,7 +528,7 @@ impl PythonConfigParser {
         })
     }
 
-    /// What `conf.py` tells of `key`, one of [`WATCHED_KEYS`].
+    /// What `conf.py` tells of `key`, a value Sphinx registers.
     pub(crate) fn setting(&self, key: &str) -> Setting {
         if self.uncertain.contains_key(key) {
             Setting::Unknown
@@ -570,8 +539,8 @@ impl PythonConfigParser {
         }
     }
 
-    /// Notes what `stmt`, at `indent` in `scopes`, tells of the keys of
-    /// [`WATCHED_KEYS`]. One it may bind is uncertain until a literal is
+    /// Notes what `stmt`, at `indent` in `scopes`, tells of the values
+    /// Sphinx registers. One it may bind is uncertain until a literal is
     /// assigned to it at the top level, unconditionally: an assignment
     /// binds its targets, when all are names ([`name_targets`]), any other
     /// statement may bind every name in it (an import too, whose names the
@@ -585,14 +554,16 @@ impl PythonConfigParser {
         // An `=` in a value that is no literal may be a walrus's.
         let target = name_targets(stmt)
             .filter(|(_, value)| !value.contains('=') || parse_python_literal_typed(value).is_ok());
-        for key in WATCHED_KEYS {
-            let bound = match &target {
-                Some((names, _)) => names.contains(&key) && binds_module_name(scopes, key),
-                None => words.contains(key),
-            };
-            if bound || reached {
-                *self.uncertain.entry(key).or_default() |= !scopes.is_empty();
-            }
+        let bound: Vec<&'static str> = match &target {
+            _ if reached => REGISTRY.iter().map(|row| row.name).collect(),
+            Some((names, _)) => (names.iter())
+                .filter(|name| binds_module_name(scopes, name))
+                .filter_map(|name| registered_name(name))
+                .collect(),
+            None => words.iter().copied().filter_map(registered_name).collect(),
+        };
+        for name in bound {
+            *self.uncertain.entry(name).or_default() |= !scopes.is_empty();
         }
         let Some((mut names, value)) = target.filter(|_| indent == 0 && scopes.is_empty()) else {
             return;
@@ -870,17 +841,18 @@ impl PythonConfigParser {
             Some(order) => self.dict_key_orders.insert(name.to_string(), order),
             None => self.dict_key_orders.remove(name),
         };
-        if name == "project_copyright"
-            || crate::config::HTML_TYPE_CHECKED_KEYS.contains(&name)
-            || ORDERED_KEYS.contains(&name)
-        {
-            match parse_python_literal_ordered(value_src) {
-                Ok(literal) => self.ordered_literals.insert(name.to_string(), literal),
-                Err(_) => self.ordered_literals.remove(name),
-            };
-        }
+        self.hold_literal(name, parse_python_literal_ordered(value_src).ok());
         self.conf_namespace.insert(name.to_string(), value);
         self.literal_types.insert(name.to_string(), type_name);
+    }
+
+    /// `literal` is what the ordered reader makes of the value `name` now
+    /// holds, `None` for one it rejects.
+    fn hold_literal(&mut self, name: &str, literal: Option<PyLiteral>) {
+        match literal.filter(|_| registered_name(name).is_some()) {
+            Some(literal) => self.ordered_literals.insert(name.to_string(), literal),
+            None => self.ordered_literals.remove(name),
+        };
     }
 
     /// Warns that the value `source` gives `name` on `line` is dropped. The
@@ -948,6 +920,7 @@ impl PythonConfigParser {
                         Some(order) => self.dict_key_orders.insert(key.to_string(), order),
                         None => self.dict_key_orders.remove(key),
                     };
+                    self.hold_literal(key, parse_python_literal_ordered(value_src).ok());
                     self.evaluated(key, value, type_name);
                 }
                 Err(reason) => self.opaque(key, line, reason, true, false, true),
@@ -985,6 +958,7 @@ impl PythonConfigParser {
                 match joined {
                     Some((value, type_name)) => {
                         self.dict_key_orders.remove(key);
+                        self.hold_literal(key, None);
                         self.evaluated(key, value, type_name);
                     }
                     None => self.opaque(
@@ -1008,6 +982,7 @@ impl PythonConfigParser {
                     self.conf_namespace.remove(key);
                     self.literal_types.remove(key);
                     self.dict_key_orders.remove(key);
+                    self.hold_literal(key, None);
                     self.unevaluable
                         .retain(|pending| pending.binding.key != key || pending.deferred);
                 } else {
@@ -1440,49 +1415,8 @@ impl PythonConfigParser {
         };
         config.math_numsep = extract_string("math_numsep");
 
-        // The values `check_confval_types` reports
-        // (`crate::config::BuildConfig::confval_type_mismatches`).
-        // `smartquotes` is a `bool` (`config.py:289`): Sphinx keeps any
-        // other value, which leaves smart quotes on
-        // (`ConfPyConfig::smartquotes`), and reports one whose type shares
-        // no base with `bool`, which is every type but `int`, `bool`'s base
-        // (`The config value `smartquotes' has type `NoneType'; expected
-        // `bool'.`).
-        //
-        // Each reports the literal's Python type ([`Self::literal_type`]),
-        // which the JSON form cannot always tell (a tuple's is an array).
-        let type_of = |key: &str, value: &serde_json::Value| {
-            self.literal_type(key)
-                .unwrap_or_else(|| python_type_name(value))
-        };
-        let mut mismatches: Vec<(String, String)> = Vec::new();
-        if let Some(value) = self.conf_namespace.get("smartquotes") {
-            let type_name = type_of("smartquotes", value);
-            if !matches!(type_name, "bool" | "int") {
-                mismatches.push(("smartquotes".to_string(), type_name.to_string()));
-            }
-        }
-        // `exclude_patterns` and `include_patterns` take a `str` beside
-        // their default's list (`config.py:245-246`), `templates_path` a
-        // list alone (`:259`): any other type shares no base with `list`,
-        // and is reported (S/t19b8a/specs/types/). The HTML builder's
-        // `html_static_path` and `html_extra_path` (a list or a tuple) never
-        // are: its `validate_html_static_path` and `validate_html_extra_path`
-        // (800, before `check_confval_types`) leave a list of a `str`'s or a
-        // dict's entries, and crash on any other type
-        // ([`BuildConfig::html_config_inited`]). Discovery reads every one's
-        // type ([`ConfPyConfig::discovery_types`]).
-        for (key, valid) in [
-            ("exclude_patterns", &["list", "str"][..]),
-            ("include_patterns", &["list", "str"][..]),
-            ("templates_path", &["list"][..]),
-        ] {
-            if let Some(type_name) = self.literal_type(key) {
-                if !valid.contains(&type_name) {
-                    mismatches.push((key.to_string(), type_name.to_string()));
-                }
-            }
-        }
+        // Discovery reads the type of each of these values
+        // ([`ConfPyConfig::discovery_types`]).
         for key in DISCOVERY_KEYS {
             if let Some(type_name) = self.literal_type(key) {
                 config.discovery_types.insert(key, type_name);
@@ -1490,8 +1424,7 @@ impl PythonConfigParser {
         }
         // `rst_prolog` and `rst_epilog` are `str` (`config.py:265-266`):
         // any other value but `None` is what `check_confval_types`
-        // reports, under its Python type ([`Self::literal_types`]: a
-        // tuple, an empty `bytes`), and Sphinx's reader adds nothing for a
+        // reports, and Sphinx's reader adds nothing for a
         // false one (`if not prologue: return`,
         // `SP/sphinx/util/rst.py:82-83`). On a true one it raises
         // `AttributeError` (`splitlines`), where it reads the first
@@ -1503,16 +1436,11 @@ impl PythonConfigParser {
         ] {
             let type_name = self.literal_types.get(key).copied();
             *slot = match (self.conf_namespace.get(key), type_name) {
-                (_, Some("bytes")) => {
-                    mismatches.push((key.to_string(), "bytes".to_string()));
-                    None
-                }
-                (None | Some(serde_json::Value::Null), _) => None,
+                (_, Some("bytes")) | (None | Some(serde_json::Value::Null), _) => None,
                 (Some(serde_json::Value::String(text)), _) => Some(text.clone()),
                 (Some(value), _) => {
-                    let type_name = type_of(key, value);
-                    mismatches.push((key.to_string(), type_name.to_string()));
                     if is_true(value) {
+                        let type_name = type_name.unwrap_or_else(|| python_type_name(value));
                         config
                             .decoration_crashes
                             .push((key.to_string(), type_name.to_string()));
@@ -1527,41 +1455,16 @@ impl PythonConfigParser {
         // `int | None`, so they read through `as_i64` rather than
         // `extract_int`: `x = None` in conf.py is a JSON null, which lands
         // as `None` exactly like an absent key, and `x = 0` stays `Some(0)`.
-        // Any other type is what sphinx's `check_confval_types` warns about
-        // (`The config value ... has type `str'; expected `NoneType' or
-        // `int'.`) — recorded with the python type name and left unset.
-        let mut extract_none_default_int = |key: &str| -> Option<i64> {
-            match self.conf_namespace.get(key) {
-                None | Some(serde_json::Value::Null) => None,
-                Some(value) => match value.as_i64() {
-                    Some(int) => Some(int),
-                    None => {
-                        mismatches.push((key.to_string(), type_of(key, value).to_string()));
-                        None
-                    }
-                },
-            }
+        // A value of any other type is left unset.
+        let extract_none_default_int = |key: &str| -> Option<i64> {
+            self.conf_namespace
+                .get(key)
+                .and_then(serde_json::Value::as_i64)
         };
         config.maximum_signature_line_length =
             extract_none_default_int("maximum_signature_line_length");
         config.python_maximum_signature_line_length =
             extract_none_default_int("python_maximum_signature_line_length");
-        for key in crate::config::HTML_TYPE_CHECKED_KEYS {
-            // The value this reader holds may not be the last one.
-            if self.uncertain.contains_key(key) {
-                continue;
-            }
-            if let Some(value) = self.conf_namespace.get(key) {
-                // The ordered reader gives every type but `bytes`.
-                let (literal, type_name) = match self.ordered_literals.get(key) {
-                    Some(literal) => (literal.clone(), literal.type_name()),
-                    None => (crate::config::literal_of_json(value), type_of(key, value)),
-                };
-                let found = crate::config::html_type_mismatch(key, &literal, type_name);
-                mismatches.extend(found.map(|found| (key.to_string(), found)));
-            }
-        }
-        config.confval_type_mismatches = mismatches;
         config.source_encoding = extract_string("source_encoding");
         config.python_trailing_comma_in_multi_line_signatures =
             extract_bool("python_trailing_comma_in_multi_line_signatures");
@@ -1616,6 +1519,22 @@ impl PythonConfigParser {
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect();
         config.raw_literals = self.ordered_literals.clone();
+        // The value the namespace holds for an uncertain name may not be the
+        // last one.
+        config.raw_types = self
+            .literal_types
+            .iter()
+            .filter(|(name, _)| {
+                registered_name(name).is_some() && !self.uncertain.contains_key(name.as_str())
+            })
+            .map(|(name, type_name)| {
+                // An int outside `i64` is a float in the JSON form, whose
+                // type `literal_types` has.
+                let literal = self.ordered_literals.get(name);
+                let type_name = literal.map_or(*type_name, PyLiteral::type_name);
+                (name.clone(), config_type(name, type_name))
+            })
+            .collect();
 
         Ok(config)
     }
@@ -4408,7 +4327,6 @@ impl Default for ConfPyConfig {
             toc_object_entries: None,
             toc_object_entries_show_parents: None,
             source_encoding: None,
-            confval_type_mismatches: Vec::new(),
             add_function_parentheses: None,
             add_module_names: None,
             strip_signature_backslash: None,
@@ -4425,6 +4343,7 @@ impl Default for ConfPyConfig {
             custom_configs: HashMap::new(),
             raw_values: BTreeMap::new(),
             raw_literals: BTreeMap::new(),
+            raw_types: BTreeMap::new(),
         }
     }
 }
@@ -4563,7 +4482,6 @@ impl ConfPyConfig {
         // them "unset" and "set to None" are the same thing in sphinx too.
         config.maximum_signature_line_length = self.maximum_signature_line_length;
         config.python_maximum_signature_line_length = self.python_maximum_signature_line_length;
-        config.confval_type_mismatches = self.confval_type_mismatches.clone();
         if let Some(source_encoding) = &self.source_encoding {
             config.source_encoding = source_encoding.clone();
         }
@@ -4670,6 +4588,7 @@ impl ConfPyConfig {
             config.smartquotes_excludes = excludes.clone();
         }
 
+        config.conf_types = self.raw_types.clone();
         config.conf_values = self.raw_values.clone();
         for (name, literal) in &self.raw_literals {
             if let Some(key) = config.literal_key(name) {
@@ -4704,6 +4623,20 @@ mod tests {
         let mut parser = PythonConfigParser::new().unwrap();
         parser.parse_statements(content).unwrap();
         parser
+    }
+
+    /// The name and the type of each record of the type check, after the
+    /// handlers Sphinx runs before it.
+    fn mistyped(config: &ConfPyConfig) -> Vec<(String, String)> {
+        let mut config = config.to_build_config().unwrap();
+        let dir = Path::new("no-such-directory");
+        config.html_config_inited(dir, dir);
+        let records = config.check_confval_types().records;
+        let named = |record: &String| {
+            let words: Vec<&str> = record.split(['`', '\'']).collect();
+            (words[1].to_string(), words[3].to_string())
+        };
+        records.iter().map(named).collect()
     }
 
     /// Sphinx turns `language = None` into `'en'`, with a record: the null
@@ -4866,7 +4799,7 @@ mod tests {
             assert_eq!(warnings, expected, "{content}");
             // What is warned about is not known to `watch` either.
             for (_, key, _) in warnings {
-                if let Some(key) = key.filter(|key| WATCHED_KEYS.contains(key)) {
+                if let Some(key) = key {
                     assert_eq!(p.setting(key), Setting::Unknown, "{content}");
                 }
             }
@@ -6240,7 +6173,7 @@ e = 'esc\n'
             ),
             (
                 "rst_prolog = ['p']\nrst_epilog = {'a': 1}\n",
-                vec![("rst_prolog", "list"), ("rst_epilog", "dict")],
+                vec![("rst_epilog", "dict"), ("rst_prolog", "list")],
                 vec![("rst_prolog", "list"), ("rst_epilog", "dict")],
             ),
             (
@@ -6250,7 +6183,7 @@ e = 'esc\n'
             ),
             (
                 "rst_prolog = 0.0\nrst_epilog = ()\n",
-                vec![("rst_prolog", "float"), ("rst_epilog", "tuple")],
+                vec![("rst_epilog", "tuple"), ("rst_prolog", "float")],
                 vec![],
             ),
             ("rst_prolog = b''\n", vec![("rst_prolog", "bytes")], vec![]),
@@ -6273,11 +6206,7 @@ e = 'esc\n'
                     .map(|(key, type_name)| (key.to_string(), type_name.to_string()))
                     .collect::<Vec<_>>()
             };
-            assert_eq!(
-                pairs(&config.confval_type_mismatches),
-                owned(mismatches),
-                "{content}"
-            );
+            assert_eq!(mistyped(&config), owned(mismatches), "{content}");
             assert_eq!(
                 pairs(&config.decoration_crashes),
                 owned(crashes),
@@ -8795,13 +8724,6 @@ e = 'esc\n'
         let config = p.extract_configuration().unwrap();
         assert_eq!(config.maximum_signature_line_length, None);
         assert_eq!(config.python_maximum_signature_line_length, Some(42));
-        assert_eq!(
-            config.confval_type_mismatches,
-            vec![(
-                "maximum_signature_line_length".to_string(),
-                "str".to_string()
-            )]
-        );
         let build = config.to_build_config().unwrap();
         assert_eq!(build.maximum_signature_line_length, None);
         assert_eq!(
@@ -8828,7 +8750,7 @@ e = 'esc\n'
                 "{literal}"
             );
             assert_eq!(
-                config.confval_type_mismatches,
+                mistyped(&config),
                 vec![(
                     "python_maximum_signature_line_length".to_string(),
                     type_name.to_string()
@@ -8842,7 +8764,7 @@ e = 'esc\n'
         let p = parse("maximum_signature_line_length = None\n");
         let config = p.extract_configuration().unwrap();
         assert_eq!(config.maximum_signature_line_length, None);
-        assert!(config.confval_type_mismatches.is_empty());
+        assert_eq!(mistyped(&config), []);
     }
 
     /// `source_encoding` is a standard key: read from conf.py, handed to
@@ -9540,12 +9462,11 @@ e = 'esc\n'
         ];
         for (content, expected) in rows {
             let config = parse(content).extract_configuration().unwrap();
-            let mut mismatches: Vec<(&str, &str)> = config
-                .confval_type_mismatches
+            let mismatches = mistyped(&config);
+            let mismatches: Vec<(&str, &str)> = mismatches
                 .iter()
                 .map(|(key, type_name)| (key.as_str(), type_name.as_str()))
                 .collect();
-            mismatches.sort();
             assert_eq!(mismatches, expected, "{content}");
         }
         let config = parse(
@@ -9690,18 +9611,35 @@ e = 'esc\n'
              mathjax_options = {'defer': 'defer'}\n\
              mathjax3_config = {'tex': {'b': 1, 'a': 2}}\n\
              mathjax4_config = {'z': 1, 'a': 2}\n\
-             html_title = 'not ordered'\n",
+             html_title = 'T'\nautodoc_mock_imports = ('m',)\nnot_registered = 1\n\
+             rst_prolog = 'p'\nsource_suffix = ('.txt',)\n",
         );
-        let mut ordered = ORDERED_KEYS;
-        ordered.sort_unstable();
+        let registered = [
+            "autodoc_mock_imports",
+            "copyright",
+            "highlight_options",
+            "html_context",
+            "html_css_files",
+            "html_js_files",
+            "html_sidebars",
+            "html_theme_options",
+            "html_title",
+            "mathjax3_config",
+            "mathjax4_config",
+            "mathjax_options",
+            "rst_prolog",
+            "source_suffix",
+        ];
         assert_eq!(
             config
                 .conf_literals
                 .keys()
                 .map(String::as_str)
                 .collect::<Vec<_>>(),
-            ordered
+            registered
         );
+        assert_eq!(config.conf_literals["source_suffix"], t([s(".txt")]));
+        assert!(config.conf_types.keys().eq(registered));
         assert_eq!(
             config.conf_literals["copyright"],
             t([s("2019, A"), s("2020, B")])

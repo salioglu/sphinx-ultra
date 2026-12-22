@@ -10101,6 +10101,95 @@ fn html_values_of_another_type_warn_in_the_stream() {
     }
 }
 
+/// Every value Sphinx registers is checked, where its handlers stand: a
+/// record for each of another type, counted by `-W`, after the records of the
+/// overrides and of the HTML builder's handlers and before
+/// `primary_domain`'s. Each stream is Sphinx 9.1.0's
+/// (`S5b/plan5b2/probes/p01_confval_types.out`, `S5b/t43/b/named.out`).
+#[test]
+fn values_of_another_type_warn_as_sphinx_does() {
+    let mistyped = |key: &str, type_name: &str, expected: &str| {
+        format!("WARNING: The config value `{key}' has type `{type_name}'; expected {expected}.\n")
+    };
+    let title = mistyped("html_title", "int", "`str'");
+    let three = [
+        mistyped("html_show_sphinx", "str", "`bool'"),
+        mistyped("html_baseurl", "NoneType", "`str'"),
+        mistyped("html4_writer", "NoneType", "`bool'"),
+    ]
+    .concat();
+    let ordered = format!(
+        "WARNING: unknown config value 'nosuch' in override, ignoring\n\
+         WARNING: cannot override dictionary config setting 'latex_elements', ignoring (use \
+         'latex_elements.key=value' to set individual elements)\n\
+         WARNING: Support for source encodings other than UTF-8 is deprecated and will be removed \
+         in Sphinx 10. Please comment at https://github.com/sphinx-doc/sphinx/issues/13665 if \
+         this causes a problem.\n\
+         WARNING: invalid css_file: 5, ignored\n\
+         WARNING: invalid css_file: 5, ignored\n\
+         WARNING: invalid js_file: 6, ignored\n\
+         WARNING: html_extra_path entry 'nosuch2' does not exist\n\
+         WARNING: html_static_path entry 'nosuch' does not exist\n\
+         WARNING: logo file 'nologo.png' does not exist\n\
+         WARNING: favicon file 'nofav.ico' does not exist\n\
+         {title}\
+         WARNING: primary_domain 'nosuch' not found, ignored.\n"
+    );
+    let bytes = "TypeError: cannot use a string pattern on a bytes-like object";
+    let release = mistyped("release", "bytes", "`str'") + &crash_report(None, bytes, None);
+    let cause = "'int' object has no attribute 'translate'";
+    let author = mistyped("author", "int", "`str'")
+        + &title
+        + &crash_report(
+            Some("Extension error (sphinx.config)"),
+            &format!(
+                "sphinx.errors.ExtensionError: Handler <function check_confval_types at 0x...> \
+                 for event 'config-inited' threw an exception (exception: {cause})"
+            ),
+            None,
+        );
+    for (test, conf, extra, status, stream) in [
+        (
+            "t43-type-w",
+            "html_title = 5\n",
+            &["-W"][..],
+            1,
+            title.as_str(),
+        ),
+        (
+            "t43-type-three",
+            "html_show_sphinx = 'yes'\nhtml_baseurl = None\nhtml4_writer = None\n",
+            &[][..],
+            0,
+            &three,
+        ),
+        (
+            "t43-type-order",
+            "html_css_files = [5]\nhtml_js_files = [6]\nhtml_static_path = ['nosuch']\n\
+             html_extra_path = ['nosuch2']\nhtml_logo = 'nologo.png'\n\
+             html_favicon = 'nofav.ico'\nsource_encoding = 'latin-1'\nhtml_title = 5\n\
+             xml_pretty = 5\nprimary_domain = 'nosuch'\nproject = 'p'\n",
+            &["-D", "nosuch=1", "-D", "latex_elements=x"][..],
+            0,
+            &ordered,
+        ),
+        ("t43-type-release", "release = b'1'\n", &[][..], 2, &release),
+        (
+            "t43-type-author",
+            "author = 5\nhtml_title = 5\nprimary_domain = 'nosuch'\n",
+            &[][..],
+            2,
+            &author,
+        ),
+    ] {
+        let src = temp_source(test, &[("conf.py", conf), ("index.rst", "Title\n=====\n")]);
+        let (result, written) = warning_stream(&src, &out_dir(test), extra);
+        assert_eq!(written, stream, "{test}");
+        assert_eq!(stderr_of(&result), stream, "{test}");
+        assert_eq!(result.status.code(), Some(status), "{test}");
+    }
+}
+
 /// `copyright` and `project_copyright`, `root_doc` and `master_doc` are two
 /// names of one setting each, and the second wins in Sphinx
 /// (`S5b/t10c/two_names.out`): a value of the first this crate cannot

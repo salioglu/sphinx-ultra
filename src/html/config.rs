@@ -625,7 +625,7 @@ fn items(value: Option<PyLiteral>) -> Option<Vec<(String, PyLiteral)>> {
 /// too (`Config.__setattr__`, `SP/sphinx/config.py:434-444`): the first name
 /// wins however it is set, a `conf.py` value of it over a `-D` of the second
 /// too (`S5b/t10c/two_names.out`).
-const ALIASES: [(&str, &str); 2] = [
+pub(crate) const ALIASES: [(&str, &str); 2] = [
     ("project_copyright", "copyright"),
     ("master_doc", "root_doc"),
 ];
@@ -740,7 +740,8 @@ pub(crate) fn notices(config: &BuildConfig, native: bool) -> Vec<String> {
 /// in the order they run: `evaluate_copyright_placeholders` (795), then the
 /// ones `sphinx.builders.html` registers at 800
 /// (`SP/sphinx/builders/html/__init__.py:1536-1543`), then
-/// `convert_highlight_options`, which prints nothing. A handler that ends
+/// `convert_highlight_options` and `init_numfig_format`, which print
+/// nothing. A handler that ends
 /// Sphinx's build ends the sequence, after the records logged before it.
 pub(crate) fn config_inited(
     config: &mut BuildConfig,
@@ -757,6 +758,7 @@ pub(crate) fn config_inited(
         end.crash = Some(crash);
         return end;
     }
+    convert_asset_lists(config);
     end.records.extend(css_file_records(config));
     end.records.extend(js_file_records(config));
     for validate in [validate_extra_path, validate_static_path] {
@@ -774,6 +776,7 @@ pub(crate) fn config_inited(
         return end;
     }
     convert_highlight_options(config);
+    init_numfig_format(config);
     end
 }
 
@@ -788,12 +791,26 @@ fn copyright_value(config: &BuildConfig) -> Option<PyLiteral> {
     })
 }
 
-/// Sets `copyright` under both its names.
+/// Sets `copyright` under both its names. A value of a type that is not
+/// known ([`BuildConfig::conf_types`]) stays one.
 fn set_copyright(config: &mut BuildConfig, value: PyLiteral) {
-    for name in ["copyright", "project_copyright"] {
-        config.conf_values.insert(name.to_string(), value.to_json());
+    let names = ["copyright", "project_copyright"];
+    let known = copyright_type(config).is_some();
+    for name in names {
+        config.set_conf_literal(name, value.clone());
+        if !known {
+            config.conf_types.remove(name);
+        }
     }
-    config.conf_literals.insert("copyright".to_string(), value);
+}
+
+/// The Python type of [`copyright_value`], when it is known.
+fn copyright_type(config: &BuildConfig) -> Option<&'static str> {
+    let name = match config.conf_values.contains_key("project_copyright") {
+        true => "project_copyright",
+        false => "copyright",
+    };
+    config.conf_types.get(name).copied()
 }
 
 /// `evaluate_copyright_placeholders` (`SP/sphinx/config.py:695-708`): each
@@ -859,6 +876,31 @@ fn copyright_placeholders(config: &mut BuildConfig, clock: &dyn Clock) -> Result
     }
     set_copyright(config, value);
     Ok(())
+}
+
+/// What `convert_epub_css_files`, `convert_html_css_files` and
+/// `convert_html_js_files` iterate a value that is no list as: the
+/// characters of a `str`, the ints of a `bytes`, the keys of a dict, the
+/// items of a tuple. Each setting is a list from then on. A value Python
+/// cannot iterate, on which Sphinx crashes, stays as it is.
+fn convert_asset_lists(config: &mut BuildConfig) {
+    for name in ["epub_css_files", "html_css_files", "html_js_files"] {
+        let is_bytes = config.conf_types.get(name) == Some(&"bytes");
+        let entries = match Values(config).literal(name) {
+            Some(PyLiteral::Str(bytes)) if is_bytes => bytes
+                .chars()
+                .map(|byte| PyLiteral::Int(u32::from(byte).into()))
+                .collect(),
+            Some(PyLiteral::Str(text)) => text.chars().map(|c| PyLiteral::Str(c.into())).collect(),
+            Some(PyLiteral::Dict(items)) => items
+                .into_iter()
+                .map(|(key, _)| PyLiteral::Str(key))
+                .collect(),
+            Some(PyLiteral::Tuple(items)) => items,
+            _ => continue,
+        };
+        config.set_conf_literal(name, PyLiteral::List(entries));
+    }
 }
 
 /// An entry of `html_css_files` or `html_js_files` as Sphinx's handlers
@@ -1072,9 +1114,36 @@ fn convert_highlight_options(config: &mut BuildConfig) {
     }
     let language = values.text("highlight_language");
     let converted = PyLiteral::Dict(vec![(language, PyLiteral::Dict(options))]);
-    let name = "highlight_options".to_string();
-    config.conf_values.insert(name.clone(), converted.to_json());
-    config.conf_literals.insert(name, converted);
+    config.set_conf_literal("highlight_options", converted);
+}
+
+/// The type `init_numfig_format` (`SP/sphinx/config.py:682-692`) leaves
+/// `numfig_format` with: `dict.update` takes any empty sequence, and one of
+/// pairs, which this crate does not read, and Sphinx reports neither. It
+/// crashes on any other value that is no dict.
+fn init_numfig_format(config: &mut BuildConfig) {
+    let name = "numfig_format";
+    let Some(value) = Values(config).literal(name) else {
+        return;
+    };
+    let is_pair = |item: &PyLiteral| match item {
+        PyLiteral::Str(text) => text.chars().count() == 2,
+        PyLiteral::List(items) | PyLiteral::Tuple(items) => items.len() == 2,
+        PyLiteral::Dict(items) => items.len() == 2,
+        _ => false,
+    };
+    match value {
+        PyLiteral::Str(text) if text.is_empty() => {
+            config.set_conf_literal(name, PyLiteral::Dict(Vec::new()));
+        }
+        PyLiteral::List(items) | PyLiteral::Tuple(items) if items.is_empty() => {
+            config.set_conf_literal(name, PyLiteral::Dict(Vec::new()));
+        }
+        PyLiteral::List(items) | PyLiteral::Tuple(items) if items.iter().all(is_pair) => {
+            config.conf_types.remove(name);
+        }
+        _ => {}
+    }
 }
 
 /// `correct_copyright_year` (`SP/sphinx/config.py:711-774`) under `epoch`,
@@ -1084,7 +1153,8 @@ fn convert_highlight_options(config: &mut BuildConfig) {
 /// of `copyright` (`:817-818`), a list into a tuple. The correction sets
 /// `epub_copyright`, whose default is `copyright`, to what it makes of the
 /// list, which the type check then reports: it takes a `str`. Only an
-/// `epub_copyright` known to be unset is ([`BuildConfig::epub_copyright_set`]).
+/// `epub_copyright` known to be unset is ([`BuildConfig::epub_copyright_set`]),
+/// and only over a `copyright` known to be a list.
 pub(crate) fn correct_copyright_year(
     config: &mut BuildConfig,
     epoch: Option<&str>,
@@ -1116,8 +1186,10 @@ pub(crate) fn correct_copyright_year(
             PyLiteral::List(lines) | PyLiteral::Tuple(lines) => lines.iter_mut().for_each(correct),
             line => correct(line),
         }
-        if matches!(value, PyLiteral::List(_)) && !config.epub_copyright_set {
-            config.note_confval_type_mismatch("epub_copyright", "list");
+        if copyright_type(config) == Some("list") && !config.epub_copyright_set {
+            config
+                .conf_types
+                .insert("epub_copyright".to_string(), "list");
         }
     }
     if let PyLiteral::List(lines) = value {
@@ -1269,10 +1341,7 @@ mod tests {
     /// A configuration with `copyright` set as `conf.py` sets it.
     fn with_copyright(value: PyLiteral) -> BuildConfig {
         let mut config = BuildConfig::default();
-        config
-            .conf_values
-            .insert("copyright".to_string(), value.to_json());
-        config.conf_literals.insert("copyright".to_string(), value);
+        config.set_conf_literal("copyright", value);
         config
     }
 
@@ -1744,14 +1813,10 @@ mod tests {
             let after_placeholders = held(&config);
             correct_copyright_year(&mut config, row["epoch"].as_str(), &clock_in_2030());
             let after_year = held(&config);
-            let record = [("epub_copyright".to_string(), "list".to_string())];
-            let records: &[_] = match row["epub_record"].as_bool().unwrap() {
-                true => &record,
-                false => &[],
-            };
+            let epub_type = row["epub_record"].as_bool().unwrap().then_some("list");
             if after_placeholders != literal("after_placeholders")
                 || after_year != literal("final")
-                || config.confval_type_mismatches != records
+                || config.conf_types.get("epub_copyright").copied() != epub_type
             {
                 mismatches.push(format!("{row}: {after_placeholders:?}, {after_year:?}"));
             }

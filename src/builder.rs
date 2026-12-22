@@ -4183,11 +4183,11 @@ mod tests {
         // ...while the config-inited diagnostic record is not configuration
         // at all, and must not invalidate anything.
         let mut mismatched = base.clone();
-        mismatched.note_confval_type_mismatch("maximum_signature_line_length", "str");
+        (mismatched.conf_types).insert("maximum_signature_line_length".to_string(), "str");
         assert_eq!(
             config_fingerprint(&mismatched).unwrap(),
             baseline,
-            "confval_type_mismatches"
+            "conf_types"
         );
         // A prolog Sphinx's reader crashes on, which the typed field reads
         // as `None`, changes every read: Sphinx re-reads every document
