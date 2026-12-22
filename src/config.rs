@@ -3569,6 +3569,80 @@ output:
         assert_eq!(config.validate_confval_types().len(), 4);
     }
 
+    /// What a statement's string literals say is data: only its code reaches
+    /// the module's namespace, an f-string's fields among it. Whether Sphinx
+    /// 9.1.0 prints the record is `S5b/t43/b/reach.out`; where it does not,
+    /// the statement binds `html_title` again (or, for `getattr` of
+    /// `__builtins__`, raises).
+    #[test]
+    fn a_word_in_a_string_reaches_no_namespace() {
+        let record = "The config value `html_title' has type `int'; expected `str'.";
+        let code = "code = \"html_title = 'a'\"\n";
+        let mut wrong = Vec::new();
+        for (before, after, recorded) in [
+            ("", "x = 'exec'\n__builtins__[x](code)\n", false),
+            ("import sys\n", "sys.path.insert(0, 'a/modules')\n", true),
+            (
+                "import os, sys\n",
+                "sys.path.insert(0, os.path.abspath('../modules'))\n",
+                true,
+            ),
+            (
+                "",
+                "html_context = {}\nhtml_context['k'] = 'modules.rst'\n",
+                true,
+            ),
+            ("", "x = 1\na = f'modules {x}'\n", true),
+            ("", "x = 1\na = f'{{eval}} {x}'\n", true),
+            ("", "def f():\n    print('exec')\n", true),
+            ("", "exec(\"html_title = 'a'\")\n", false),
+            ("", "eval(\"globals().update(html_title='a')\")\n", false),
+            (
+                "",
+                "getattr(__builtins__, 'exec')(\"html_title = 'a'\")\n",
+                false,
+            ),
+            ("", "f\"{globals().update(html_title='a')}\"\n", false),
+            ("", "exec(code)\n", false),
+            ("", "f'{exec(code)}'\n", false),
+            ("", "x = 1\nf\"{x:'>{exec(code) or 3}}\"\n", false),
+            ("", "f'{f\"{exec(code)}\"}'\n", false),
+            // An attribute looked up by a name in a string.
+            (
+                "import builtins as b\n",
+                "getattr(b, 'exec')(code)\n",
+                false,
+            ),
+            (
+                "import builtins as b, operator\n",
+                "operator.attrgetter('exec')(b)(code)\n",
+                false,
+            ),
+            (
+                "import builtins as b, operator\n",
+                "operator.methodcaller('exec', code)(b)\n",
+                false,
+            ),
+            (
+                "import builtins as b\n",
+                "b.__getattribute__('exec')(code)\n",
+                false,
+            ),
+        ] {
+            let conf = format!("{before}html_title = 5\n{code}{after}");
+            let expected: &[&str] = if recorded { &[record] } else { &[] };
+            if configured(&conf).check_confval_types().records != expected {
+                wrong.push(after);
+            }
+        }
+        assert_eq!(wrong, [""; 0]);
+
+        // Nor does it make a plain dict's item one of the configuration.
+        let conf = "import sys\nhtml_context = {}\nsys.path.insert(0, 'modules')\n\
+                    html_context['rst_prolog'] = 'x'\n";
+        assert!(configured(conf).check_evaluated(false).is_ok());
+    }
+
     /// The value of a whole `-D` is the view's, over `conf.py`'s of any name.
     #[test]
     fn an_override_replaces_the_literal_of_every_registered_name() {

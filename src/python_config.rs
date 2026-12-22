@@ -1,5 +1,6 @@
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -59,7 +60,7 @@ pub struct PythonConfigParser {
 
 /// The names a statement that reaches the module's namespace otherwise
 /// than by a name it binds holds ([`PythonConfigParser::plain_dict_item`]).
-const NAMESPACE_REACHES: [&str; 12] = [
+const NAMESPACE_REACHES: [&str; 13] = [
     "globals",
     "vars",
     "locals",
@@ -72,7 +73,12 @@ const NAMESPACE_REACHES: [&str; 12] = [
     "__import__",
     "modules",
     "builtins",
+    "__builtins__",
 ];
+
+/// The names a statement that looks an attribute up by a name in a string
+/// holds: `getattr(b, 'exec')`.
+const ATTRIBUTE_LOOKUPS: [&str; 4] = ["getattr", "__getattribute__", "attrgetter", "methodcaller"];
 
 /// An [`Unevaluable`] binding while the parse goes on.
 #[derive(Debug, Clone)]
@@ -545,23 +551,14 @@ impl PythonConfigParser {
     /// binds its targets, when all are names ([`name_targets`]), any other
     /// statement may bind every name in it (an import too, whose names the
     /// parse warns about), and one that reaches the module's namespace
-    /// otherwise than by name ([`reaches_namespace`], but for the text of a
-    /// literal it assigns to names) every key. What a
+    /// otherwise than by name ([`reaches_namespace`]) every key. What a
     /// `def` or a `class` body may bind stays uncertain, as a call may bind
     /// it at any later point.
     fn watch(&mut self, stmt: &str, indent: usize, scopes: &[Scope]) {
-        let target = name_targets(stmt);
-        let literal = (target.as_ref())
-            .filter(|(_, value)| parse_python_literal_typed(value).is_ok())
-            .map(|(_, value)| *value);
-        // What a literal's text says is data: only the code before it may
-        // reach the namespace.
-        let code = literal
-            .and_then(|value| stmt.strip_suffix(value))
-            .unwrap_or(stmt);
-        let reached = reaches_namespace(code, &words_of(code));
+        let reached = reaches_namespace(stmt);
         // An `=` in a value that is no literal may be a walrus's.
-        let target = target.filter(|(_, value)| literal.is_some() || !value.contains('='));
+        let target = name_targets(stmt)
+            .filter(|(_, value)| !value.contains('=') || parse_python_literal_typed(value).is_ok());
         let bound: Vec<&'static str> = match &target {
             _ if reached => REGISTRY.iter().map(|row| row.name).collect(),
             Some((names, _)) => (names.iter())
@@ -612,7 +609,7 @@ impl PythonConfigParser {
     /// forgets every name.
     fn plain_dict_item(&mut self, stmt: &str, indent: usize, scopes: &[Scope]) -> bool {
         let words = words_of(stmt);
-        if reaches_namespace(stmt, &words) {
+        if reaches_namespace(stmt) {
             self.namespace_reached = true;
         }
         if !scopes.is_empty() {
@@ -2123,12 +2120,62 @@ fn words_of(stmt: &str) -> HashSet<&str> {
         .collect()
 }
 
-/// Whether `stmt`, whose words are `words`, reaches the module's namespace
-/// otherwise than by a name it binds ([`NAMESPACE_REACHES`], a star
-/// import).
-fn reaches_namespace(stmt: &str, words: &HashSet<&str>) -> bool {
-    imported_names(stmt).is_some() && stmt.contains('*')
-        || NAMESPACE_REACHES.iter().any(|word| words.contains(word))
+/// Whether `stmt` reaches the module's namespace otherwise than by a name it
+/// binds ([`NAMESPACE_REACHES`], a star import). What its string literals
+/// say is data ([`code_of`]), unless the statement looks an attribute up by
+/// such a name ([`ATTRIBUTE_LOOKUPS`]).
+fn reaches_namespace(stmt: &str) -> bool {
+    let code = code_of(stmt);
+    let words = words_of(&code);
+    let holds = |words: &HashSet<&str>, names: &[&str]| names.iter().any(|n| words.contains(n));
+    imported_names(stmt).is_some() && code.contains('*')
+        || holds(&words, &NAMESPACE_REACHES)
+        || holds(&words, &ATTRIBUTE_LOOKUPS) && holds(&words_of(stmt), &NAMESPACE_REACHES)
+}
+
+/// `stmt` with a blank for each string literal, and for an f-string the text
+/// of its replacement fields, whole, the strings they nest among it. The
+/// whole of a statement that holds a literal [`skip_literal`] cannot end.
+fn code_of(stmt: &str) -> Cow<'_, str> {
+    let bytes = stmt.as_bytes();
+    let mut code = String::new();
+    // Where the code not yet copied starts.
+    let (mut from, mut i) = (0, 0);
+    while i < bytes.len() {
+        let quote @ (b'\'' | b'"') = bytes[i] else {
+            i += 1;
+            continue;
+        };
+        let Some(end) = skip_literal(bytes, i, quote) else {
+            return Cow::Borrowed(stmt);
+        };
+        code.push_str(&stmt[from..i]);
+        code.push(' ');
+        if is_fstring(bytes, i) {
+            let triple = bytes[i..].starts_with(&[quote; 3]);
+            let fstring = FStringQuote { quote, triple };
+            let mut at = i + fstring.width();
+            while at < end {
+                match bytes[at] {
+                    b'\\' => at = skip_escape(bytes, at),
+                    brace @ (b'{' | b'}') if bytes.get(at + 1) == Some(&brace) => at += 2,
+                    b'{' => {
+                        let Some(past) = skip_field(bytes, at + 1, fstring, 0) else {
+                            return Cow::Borrowed(stmt);
+                        };
+                        code.push_str(&stmt[at + 1..past - 1]);
+                        code.push(' ');
+                        at = past;
+                    }
+                    _ => at += 1,
+                }
+            }
+        }
+        from = end;
+        i = end;
+    }
+    code.push_str(&stmt[from..]);
+    Cow::Owned(code)
 }
 
 /// Whether a binding of `name` in `scopes`, innermost last, binds the
