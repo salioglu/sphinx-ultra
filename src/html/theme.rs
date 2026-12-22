@@ -83,7 +83,8 @@ pub(crate) fn no_theme_message(name: &str) -> String {
 pub(crate) fn theme_not_rendered(name: &str) -> String {
     format!(
         "html_theme '{name}': sphinx-ultra renders only the themes alabaster and basic; a theme \
-         installed as a Python package or found through html_theme_path is not loaded"
+         installed as a Python package or found through html_theme_path is not loaded; build \
+         with -D html_theme=alabaster to use a built-in theme"
     )
 }
 
@@ -927,6 +928,62 @@ mod tests {
             .contains(&("code_font_family".to_string(), text(fonts))));
     }
 
+    /// What a derived theme leaves unset is its base's; what it sets, an
+    /// empty list too, replaces it (`Theme.__init__`,
+    /// `SP/sphinx/theming.py:64-92`).
+    // oracle: `scratch/final/fix-writestep/merged.out`.
+    #[test]
+    fn a_derived_theme_inherits_what_it_leaves_unset() {
+        let config = |stylesheets: Option<&[&str]>, sidebars: Option<&[&str]>, styles: [_; 2]| {
+            let [default, dark] = styles.map(|style: Option<&str>| style.map(String::from));
+            ThemeConfig {
+                inherit: String::new(),
+                stylesheets: stylesheets.map(strings),
+                sidebar_templates: sidebars.map(strings),
+                pygments_style_default: default,
+                pygments_style_dark: dark,
+                options: Vec::new(),
+            }
+        };
+        let base = || {
+            let styles = [Some("tango"), Some("monokai")];
+            config(Some(&["base.css"]), Some(&["base.html"]), styles)
+        };
+        let merged = |derived: Vec<ThemeConfig>| {
+            let theme = Theme::merged("derived", Vec::new(), derived);
+            (
+                theme.stylesheets,
+                theme.sidebar_templates,
+                theme.pygments_style_default,
+                theme.pygments_style_dark,
+            )
+        };
+        let unset = || config(None, None, [None, None]);
+        let inherited = merged(vec![base()]);
+        assert_eq!(
+            inherited,
+            (
+                strings(&["base.css"]),
+                strings(&["base.html"]),
+                Some("tango".to_string()),
+                Some("monokai".to_string()),
+            )
+        );
+        assert_eq!(merged(vec![unset(), base()]), inherited);
+        assert_eq!(merged(vec![unset(), unset(), base()]), inherited);
+
+        let derived = config(Some(&[]), None, [None, Some("vim")]);
+        assert_eq!(
+            merged(vec![derived, base()]),
+            (
+                Vec::new(),
+                strings(&["base.html"]),
+                Some("tango".to_string()),
+                Some("vim".to_string()),
+            )
+        );
+    }
+
     #[test]
     fn alabaster_options_in_order() {
         for (name, case) in [
@@ -1058,7 +1115,8 @@ mod tests {
                 format!(
                     "html_theme '{name}': sphinx-ultra renders only the themes alabaster and \
                      basic; a theme installed as a Python package or found through \
-                     html_theme_path is not loaded"
+                     html_theme_path is not loaded; build with -D html_theme=alabaster to use \
+                     a built-in theme"
                 )
             );
         }

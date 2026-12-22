@@ -192,7 +192,7 @@ fn warning(message: String) -> Diagnostic {
 }
 
 /// The files of `html_static_path`, then the logo and the favicon. `notice`
-/// is told of each file-system root, which is not copied.
+/// is told of each directory that is left out for safety.
 pub(crate) fn copy_project_static(
     build: &HtmlBuild,
     sink: &mut DiagnosticSink,
@@ -204,6 +204,7 @@ pub(crate) fn copy_project_static(
     let copy = AssetCopy {
         build,
         confdir: resolved_confdir(build),
+        outdir: resolved(&build.outdir),
         key: "html_static_path",
         target: "_static/",
         excluded: matcher(&patterns)?,
@@ -229,7 +230,7 @@ pub(crate) fn copy_project_static(
 }
 
 /// The files of `html_extra_path`, none of which is a template. `notice` is
-/// told of each file-system root, which is not copied.
+/// told of each directory that is left out for safety.
 pub(crate) fn copy_extra_files(
     build: &HtmlBuild,
     sink: &mut DiagnosticSink,
@@ -239,6 +240,7 @@ pub(crate) fn copy_extra_files(
     let copy = AssetCopy {
         build,
         confdir: resolved_confdir(build),
+        outdir: resolved(&build.outdir),
         key: "html_extra_path",
         target: "",
         excluded: matcher(&config.exclude_patterns)?,
@@ -295,6 +297,8 @@ impl From<std::io::Error> for CopyError {
 struct AssetCopy<'a> {
     build: &'a HtmlBuild,
     confdir: PathBuf,
+    /// The output directory, [`resolved`].
+    outdir: PathBuf,
     /// The name of the setting.
     key: &'static str,
     /// Where the files go: empty, or a path with `/` at its end.
@@ -305,7 +309,7 @@ struct AssetCopy<'a> {
     /// What templates are rendered with; `None` copies them. Only with one
     /// is a file of a walk that cannot be copied a record of its own.
     context: Option<Context>,
-    /// Told of each file-system root left out.
+    /// Told of each directory left out for safety.
     notice: &'a dyn Fn(&str),
 }
 
@@ -316,7 +320,8 @@ impl AssetCopy<'_> {
     /// the whole of it.
     fn copy_entry(&self, entry: &str, sink: &mut DiagnosticSink) -> Result<(), CopyError> {
         let source = self.source(entry);
-        if is_file_system_root(&resolved(&source)) {
+        let real = resolved(&source);
+        if is_file_system_root(&real) {
             (self.notice)(&format!(
                 "{} entry {} is a file-system root and is not copied",
                 self.key,
@@ -332,7 +337,24 @@ impl AssetCopy<'_> {
             let name = utf8_name(&source)?;
             return self.copy_file(&source, &format!("{}{name}", self.target), sink);
         }
-        self.walk(entry, &source, ".", sink)
+        self.walk(entry, &source, ".", &mut vec![real], sink)
+    }
+
+    /// Why a walk does not enter a directory, given its [`resolved`] path
+    /// and those of the directories the walk is inside: a build never copies
+    /// a disk, nor the output directory into itself, nor a directory into
+    /// itself. Sphinx copies each of them, the last two until a path is too
+    /// long for the file system.
+    fn refusal(&self, real: &Path, open: &[PathBuf]) -> Option<&'static str> {
+        if is_file_system_root(real) {
+            Some("is a link to a file-system root and is not copied")
+        } else if real.starts_with(&self.outdir) {
+            Some("is the output directory and is not copied")
+        } else if open.iter().any(|dir| dir == real) {
+            Some("is a link to a directory that is being copied and is not followed")
+        } else {
+            None
+        }
     }
 
     /// Copies `html_logo` or `html_favicon`, unless it is a URL.
@@ -354,8 +376,9 @@ impl AssetCopy<'_> {
     /// directories among them; `reldir` is its path below the entry, `.` for
     /// the entry itself. Each kind goes in the order of the names, where
     /// Sphinx follows the file system's. A directory that cannot be read is
-    /// left out, as `os.walk` does. One that is the root of a file system is
-    /// left out with a NOTICE; Sphinx copies the whole of it.
+    /// left out, as `os.walk` does. One that [`Self::refusal`] has a reason
+    /// for is left out with a NOTICE. `open` holds the [`resolved`] paths of
+    /// the directories the walk is inside, `dir` the last.
     ///
     /// A name that is not UTF-8 is a failed copy: a record under
     /// `html_static_path`, whose `copy_asset` has an `onerror`, and the end
@@ -373,6 +396,7 @@ impl AssetCopy<'_> {
         entry: &str,
         dir: &Path,
         reldir: &str,
+        open: &mut Vec<PathBuf>,
         sink: &mut DiagnosticSink,
     ) -> Result<(), CopyError> {
         let entries = std::fs::read_dir(dir).and_then(|entries| entries.collect());
@@ -410,9 +434,10 @@ impl AssetCopy<'_> {
                     continue;
                 }
             };
-            if is_file_system_root(&resolved(&path)) {
+            let real = resolved(&path);
+            if let Some(refusal) = self.refusal(&real, open) {
                 (self.notice)(&format!(
-                    "{} entry {}: {} is a link to a file-system root and is not copied",
+                    "{} entry {}: {} {refusal}",
                     self.key,
                     py_repr_str(entry),
                     py_repr_str(&reldir)
@@ -421,7 +446,7 @@ impl AssetCopy<'_> {
             }
             let target = format!("{}{reldir}", self.target);
             std::fs::create_dir_all(output_path(self.build, &target))?;
-            subdirs.push((path, reldir));
+            subdirs.push((path, reldir, real));
         }
         for path in files {
             let relpath = match utf8_name(&path) {
@@ -444,8 +469,10 @@ impl AssetCopy<'_> {
             };
             sink.push_next(failed(&path, error));
         }
-        for (path, reldir) in subdirs {
-            self.walk(entry, &path, &reldir, sink)?;
+        for (path, reldir, real) in subdirs {
+            open.push(real);
+            self.walk(entry, &path, &reldir, open, sink)?;
+            open.pop();
         }
         Ok(())
     }

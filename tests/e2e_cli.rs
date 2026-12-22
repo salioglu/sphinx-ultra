@@ -12823,7 +12823,7 @@ fn html_init_errors_exit_two_after_the_configuration_records() {
         format!(
             "NOTICE: html_theme '{name}': sphinx-ultra renders only the themes alabaster and \
              basic; a theme installed as a Python package or found through html_theme_path is \
-             not loaded\n"
+             not loaded; build with -D html_theme=alabaster to use a built-in theme\n"
         )
     };
     for (test, conf, extra, notices, report) in [
@@ -12870,7 +12870,8 @@ fn html_init_errors_exit_two_after_the_configuration_records() {
             String::new(),
             configuration_error(
                 "html_theme 'classic' is a theme Sphinx 9.1.0 ships that sphinx-ultra has not \
-                 ported: sphinx-ultra renders 'alabaster' and 'basic'",
+                 ported: sphinx-ultra renders 'alabaster' and 'basic'. Build with \
+                 -D html_theme=alabaster to use a built-in theme.",
             ),
         ),
         (
@@ -13368,6 +13369,102 @@ fn a_link_to_a_file_system_root_is_not_followed() {
     }
 }
 
+/// An entry that holds the output directory is copied without it, with a
+/// NOTICE, and a second build adds nothing. Sphinx copies the directory into
+/// itself until a path is too long. The patterns exclude what is below the
+/// output directory, not the directory: if a walk ever enters it, an empty
+/// `_build/html` in the output fails the test and nothing is copied twice.
+#[test]
+fn the_output_directory_is_not_copied_into_itself() {
+    for (key, target) in [("html_static_path", "_static"), ("html_extra_path", "")] {
+        let test = format!("5b1-self-copy-{key}");
+        let conf = format!(
+            "html_theme = 'basic'\n{key} = ['.']\n\
+             exclude_patterns = ['_build', '_build/html/**']\n"
+        );
+        let index = ("index.rst", "Title\n=====\n");
+        let src = temp_source(&test, &[("conf.py", &conf), index]);
+        let out = src.join("_build").join("html");
+        let build = || {
+            let result = sphinx_build(&[src.to_str().unwrap(), out.to_str().unwrap(), "-qW"]);
+            assert!(result.status.success(), "{}", stderr_of(&result));
+            assert_eq!(
+                stderr_of(&result),
+                format!(
+                    "NOTICE: {key} entry '.': '_build/html' is the output directory and is not \
+                     copied\n"
+                )
+            );
+            let copied = out.join(target);
+            assert!(copied.join("index.rst").is_file(), "{key}");
+            assert_eq!(sorted_names(&copied.join("_build")), [""; 0], "{key}");
+            sorted_names(&copied)
+        };
+        assert_eq!(build(), build(), "{key}");
+    }
+}
+
+/// A link to a directory the walk is inside, and one into the output
+/// directory, are left out with a NOTICE each; the files beside them are
+/// copied. Sphinx follows them: with two links to their own directory its
+/// walk has no practical end. The patterns exclude what is below the links,
+/// not the links: if one is ever followed, its directory in the output fails
+/// the test, and the walk goes no deeper.
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_directory_being_copied_is_not_followed() {
+    use std::os::unix::fs::symlink;
+
+    for (key, target) in [("html_static_path", "_static"), ("html_extra_path", "")] {
+        let test = format!("5b1-link-cycle-{key}");
+        let conf = format!(
+            "html_theme = 'basic'\n{key} = ['assets']\n\
+             exclude_patterns = ['assets', '_build', 'one/**', 'two/**', 'out/**', 'sub/up/**']\n"
+        );
+        let src = temp_source(
+            &test,
+            &[
+                ("conf.py", &conf),
+                ("index.rst", "Title\n=====\n"),
+                ("assets/a.txt", "a\n"),
+                ("assets/sub/z.txt", "z\n"),
+            ],
+        );
+        let assets = src.join("assets");
+        symlink(".", assets.join("one")).unwrap();
+        symlink(".", assets.join("two")).unwrap();
+        symlink("../_build/html/_sources", assets.join("out")).unwrap();
+        symlink("..", assets.join("sub").join("up")).unwrap();
+
+        let out = src.join("_build").join("html");
+        let result = sphinx_build(&[src.to_str().unwrap(), out.to_str().unwrap(), "-qW"]);
+        assert!(result.status.success(), "{}", stderr_of(&result));
+        let notices = [
+            (
+                "one",
+                "is a link to a directory that is being copied and is not followed",
+            ),
+            ("out", "is the output directory and is not copied"),
+            (
+                "two",
+                "is a link to a directory that is being copied and is not followed",
+            ),
+            (
+                "sub/up",
+                "is a link to a directory that is being copied and is not followed",
+            ),
+        ]
+        .map(|(name, reason)| format!("NOTICE: {key} entry 'assets': '{name}' {reason}\n"));
+        assert_eq!(stderr_of(&result), notices.concat());
+        let copied = out.join(target);
+        assert!(copied.join("a.txt").is_file(), "{key}");
+        for name in ["one", "two", "out"] {
+            assert!(!copied.join(name).exists(), "{key}: {name}");
+        }
+        assert_eq!(sorted_names(&copied.join("sub")), ["z.txt"], "{key}");
+    }
+}
+
 /// The files of `html_static_path` and the logo reach `_static/`, those of
 /// `html_extra_path` the output directory, in every build; under `-c` each
 /// path is relative to the configuration directory
@@ -13486,4 +13583,47 @@ fn a_static_template_the_layer_cannot_render_exits_two() {
     );
     let out = std::env::temp_dir().join(format!("sphinx-ultra-e2e-{test}"));
     assert!(!out.join("_static").join("round.css").exists());
+}
+
+/// A configuration error that ends a native build once it has started comes
+/// after the records so far, which reach stderr and the `-w` file, and the
+/// exit status is 1. A theme ends the build before a document is read, so
+/// only the configuration has a record then.
+#[test]
+fn a_native_build_that_ends_in_a_configuration_error_keeps_its_records() {
+    let logo = "WARNING: logo file 'missing.png' does not exist\n";
+    for (test, line, records, last, error) in [
+        (
+            "5b1-native-error-template",
+            "html_static_path = ['_static']\n",
+            format!("{logo}{IMAGE_RECORD}"),
+            "image file not readable: missing.png",
+            "Error: sphinx-ultra cannot render template '_static/round.css_t'",
+        ),
+        (
+            "5b1-native-error-theme",
+            "html_theme = 'classic'\n",
+            logo.to_string(),
+            "logo file 'missing.png' does not exist",
+            "Error: html_theme 'classic' is a theme Sphinx 9.1.0 ships",
+        ),
+    ] {
+        let conf = format!("html_logo = 'missing.png'\n{line}");
+        let src = temp_source(
+            test,
+            &[
+                ("conf.py", &conf),
+                ("index.rst", IMAGE),
+                ("_static/round.css_t", "{{ 1.5|round }}"),
+            ],
+        );
+        let (result, written) = native_warning_stream(&src, &out_dir(test));
+        let stderr = stderr_of(&result);
+        assert_eq!(result.status.code(), Some(1), "{test}: {stderr}");
+        assert_eq!(written, records, "{test}");
+        assert_eq!(stderr.matches(last).count(), 1, "{test}: {stderr}");
+        let (before, after) = stderr.split_once(error).expect(&stderr);
+        assert!(before.contains(last), "{test}: {stderr}");
+        assert!(!after.contains("WARN"), "{test}: {stderr}");
+    }
 }

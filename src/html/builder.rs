@@ -81,7 +81,8 @@ impl HtmlWriteStep {
             ThemeLookup::NotPorted => {
                 return Err(HtmlError::Config(ConfigError(format!(
                     "html_theme {} is a theme Sphinx 9.1.0 ships that sphinx-ultra has not \
-                     ported: sphinx-ultra renders 'alabaster' and 'basic'",
+                     ported: sphinx-ultra renders 'alabaster' and 'basic'. Build with \
+                     -D html_theme=alabaster to use a built-in theme.",
                     py_repr_str(name)
                 ))))
             }
@@ -435,7 +436,8 @@ mod tests {
                 config_error(&format!("html_theme = '{name}'\n")),
                 format!(
                     "html_theme '{name}' is a theme Sphinx 9.1.0 ships that sphinx-ultra has not \
-                     ported: sphinx-ultra renders 'alabaster' and 'basic'"
+                     ported: sphinx-ultra renders 'alabaster' and 'basic'. Build with \
+                     -D html_theme=alabaster to use a built-in theme."
                 )
             );
         }

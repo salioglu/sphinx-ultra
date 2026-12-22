@@ -867,9 +867,13 @@ async fn run_build(args: RunArgs) -> Result<i32> {
         // so far — then a report naming the exception, and exit status 2.
         // The `SphinxError` Sphinx raises on purpose when its read did not
         // find the root document ends the build the same way, with a report
-        // that says no crash (`SphinxCrash::deliberate`).
-        Err(error) if error.downcast_ref::<SphinxCrash>().is_some() => {
-            let crash = error.downcast_ref::<SphinxCrash>().expect("matched above");
+        // that says no crash (`SphinxCrash::deliberate`). The native
+        // subcommand's `ConfigError` comes after the same records, and
+        // `main` prints it.
+        Err(error)
+            if error.downcast_ref::<SphinxCrash>().is_some()
+                || error.downcast_ref::<ConfigError>().is_some() =>
+        {
             if !sphinx_mode {
                 stream.open(args.warning_file.as_deref())?;
                 for record in &config_records {
@@ -879,6 +883,9 @@ async fn run_build(args: RunArgs) -> Result<i32> {
             for record in &builder.recorded_warnings() {
                 stream.record(record)?;
             }
+            let Some(crash) = error.downcast_ref::<SphinxCrash>() else {
+                return Err(error);
+            };
             stream.raw(&crash.report())?;
             return Ok(2);
         }
