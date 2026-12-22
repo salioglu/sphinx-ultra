@@ -38,6 +38,7 @@ pub struct BuildConfig {
 
     // Sphinx-compatible fields
     /// Project name
+    #[serde(deserialize_with = "project_or_default")]
     pub project: String,
 
     /// Project version
@@ -1502,10 +1503,16 @@ impl BuildConfig {
     /// order, that [`Self::conf_values`] and [`Self::conf_literals`] hold as
     /// they hold `conf.py`'s: those named as a value of
     /// [`html_config::CLASSIFICATION`]. The keys of the native tables go to
-    /// [`Self::native_table_keys`].
+    /// [`Self::native_table_keys`]. A null `project`, `version`, `release`
+    /// or `epub_copyright` is an unset one: the file is no input of
+    /// Sphinx's, which crashes on the `None` of a `conf.py`.
     fn take_file_entries(&mut self, entries: Vec<(String, PyLiteral)>) -> Result<()> {
         let typed = serde_json::to_value(&*self)?;
         for (name, literal) in entries {
+            let named = NAME_KEYS.contains(&name.as_str()) || name == "epub_copyright";
+            if named && matches!(literal, PyLiteral::None) {
+                continue;
+            }
             self.epub_copyright_set |= name == "epub_copyright";
             if NATIVE_TABLES.contains(&name.as_str()) {
                 if let PyLiteral::Dict(items) = &literal {
@@ -2700,6 +2707,14 @@ fn literal_of_yaml(value: &serde_yaml::Value) -> Option<PyLiteral> {
         ),
         Value::Tagged(_) => return None,
     })
+}
+
+/// The `project` of a YAML or JSON file, the default one for a null.
+fn project_or_default<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<String, D::Error> {
+    let project = Option::<String>::deserialize(deserializer)?;
+    Ok(project.unwrap_or_else(|| BuildConfig::default().project))
 }
 
 /// `literal`, a value of a YAML file, with each number and bool the typed
@@ -5221,7 +5236,7 @@ output:
         assert_eq!(config.validate_confval_types().len(), 4);
 
         // A YAML or JSON file's typed reader takes a number as its text, or
-        // refuses it; its null is `None`.
+        // refuses it.
         let dir = TempDir::new().unwrap();
         let read = |name: &str, content: &str| {
             let path = dir.path().join(name);
@@ -5233,14 +5248,79 @@ output:
         assert_eq!(config.conf_values["version"], "1.10");
         assert_eq!(config.validate_confval_types(), [""; 0]);
         assert_eq!(crash(&config), None);
-        for (name, content) in [("b.yaml", "version:\n"), ("b.json", "{\"version\": null}")] {
-            let config = read(name, content).unwrap();
-            let warnings = config.validate_confval_types();
-            assert_eq!(warnings, [record("version", "NoneType")], "{name}");
-            assert_eq!(crash(&config), report("version", "NoneType"), "{name}");
-        }
         assert!(read("c.json", "{\"version\": 1.1}").is_err());
         assert!(read("c.yaml", "version: [1]\n").is_err());
+    }
+
+    /// A null `project`, `version` or `release` in a YAML or JSON
+    /// configuration file is an unset one: the file reads as it does
+    /// without the key. The quoted word is a text.
+    #[test]
+    fn a_null_name_in_a_configuration_file_is_unset() {
+        let dir = TempDir::new().unwrap();
+        let read = |name: &str, content: &str| {
+            let path = dir.path().join(name);
+            fs::write(&path, content).unwrap();
+            BuildConfig::from_file(&path).unwrap_or_else(|e| panic!("{content}: {e}"))
+        };
+        let yaml = read("a.yaml", "html_title: T\n");
+        let json = read("a.json", r#"{"html_title": "T"}"#);
+        for key in ["project", "version", "release"] {
+            for (name, content, absent) in [
+                ("b.yaml", format!("html_title: T\n{key}:\n"), &yaml),
+                ("b.yaml", format!("html_title: T\n{key}: null\n"), &yaml),
+                ("b.yaml", format!("html_title: T\n{key}: Null\n"), &yaml),
+                ("b.yaml", format!("html_title: T\n{key}: NULL\n"), &yaml),
+                ("b.yaml", format!("html_title: T\n{key}: ~\n"), &yaml),
+                (
+                    "b.json",
+                    format!(r#"{{"html_title": "T", "{key}": null}}"#),
+                    &json,
+                ),
+            ] {
+                let config = read(name, &content);
+                assert_eq!(&config, absent, "{content}");
+                assert_eq!(config.validate_confval_types(), [""; 0], "{content}");
+                assert!(config.project_type_crash().is_none(), "{content}");
+                assert!(
+                    config.release_or_version_type_crash().is_none(),
+                    "{content}"
+                );
+            }
+            for (name, content) in [
+                ("c.yaml", format!("{key}: 'null'\n")),
+                ("c.json", format!(r#"{{"{key}": "null"}}"#)),
+            ] {
+                let config = read(name, &content);
+                assert_eq!(config.conf_values[key], "null", "{content}");
+            }
+        }
+    }
+
+    /// [`BuildConfig::save_to_file`] writes what is unset as null; the file
+    /// it makes of the default configuration configures a build.
+    #[test]
+    fn a_saved_default_configuration_reads_back_without_a_crash() {
+        let dir = TempDir::new().unwrap();
+        let default = BuildConfig::default();
+        for name in ["saved.yaml", "saved.yml", "saved.json"] {
+            let path = dir.path().join(name);
+            default.save_to_file(&path).unwrap();
+            let mut config = BuildConfig::from_file(&path).unwrap();
+            for key in ["version", "release"] {
+                assert!(!config.conf_values.contains_key(key), "{name}: {key}");
+            }
+            assert_eq!(config.project, default.project, "{name}");
+            assert!(config.language_crash().is_none(), "{name}");
+            let inited = config.html_config_inited(dir.path(), &dir.path().join("out"));
+            assert!(inited.error.is_none(), "{name}: {:?}", inited.error);
+            assert!(inited.crash.is_none(), "{name}");
+            config.correct_copyright_year();
+            assert_eq!(config.validate_confval_types(), [""; 0], "{name}");
+            assert!(config.project_type_crash().is_none(), "{name}");
+            config.init_intersphinx_mapping().unwrap();
+            assert!(config.release_or_version_type_crash().is_none(), "{name}");
+        }
     }
 
     /// `conf_literals` follows every kind of command-line override as

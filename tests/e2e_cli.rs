@@ -9891,6 +9891,32 @@ fn a_name_that_is_no_string_crashes_as_sphinx_does() {
     }
 }
 
+/// A null in a native configuration file is an unset value, in both modes:
+/// `version:` with no value builds as a file without the key does.
+#[test]
+fn a_null_version_in_a_yaml_configuration_is_unset() {
+    let test = "t10c-yaml-null-version";
+    let files = [
+        ("sphinx-ultra.yaml", "project: P\nversion:\n"),
+        ("index.rst", "Title\n=====\n"),
+    ];
+    let src = temp_source(test, &files);
+    std::fs::remove_file(src.join("conf.py")).unwrap();
+    let out = out_dir(test);
+    let (result, written) = warning_stream(&src, &out, &["-W"]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert_eq!(stderr_of(&result), "");
+    assert_eq!(written, "");
+    assert_eq!(inventory_header(&out)[1..], ["# Project: P", "# Version: "]);
+
+    let out = out_dir("t10c-yaml-null-version-native");
+    let log = out.with_extension("w");
+    let result = build(&src, &out, &["-w", log.to_str().unwrap()]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "");
+    assert_eq!(inventory_header(&out)[1..], ["# Project: P", "# Version: "]);
+}
+
 /// An `epub_copyright` this crate cannot evaluate is set all the same:
 /// Sphinx 9.1.0 does not report the list a corrected `copyright` leaves in
 /// an unset one (`S5b/t10c/fix1/epub.after.out`).

@@ -1549,7 +1549,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sphinx-ultra.yaml");
         let list = "project_copyright: ['2030, A']\n";
-        for (rest, expected) in [("", &record[..]), ("epub_copyright: E\n", &[])] {
+        for (rest, expected) in [
+            ("", &record[..]),
+            ("epub_copyright:\n", &record),
+            ("epub_copyright: E\n", &[]),
+        ] {
             std::fs::write(&path, format!("{list}{rest}")).unwrap();
             let mut config = BuildConfig::from_file(&path).unwrap();
             assert_eq!(records(&mut config), expected, "{rest}");
