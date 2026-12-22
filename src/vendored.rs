@@ -287,6 +287,25 @@ mod tests {
             total += file.bytes.len();
         }
         assert_eq!(total, 161_220);
+
+        // The licence texts are in the package but not in the binary.
+        let vendor = Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor");
+        let licenses = provenance["licenses"]
+            .as_array()
+            .expect("licenses is a list");
+        assert_eq!(licenses.len(), 15);
+        for entry in licenses {
+            let path = entry["path"].as_str().expect("path is a string");
+            let name = path.strip_prefix("LICENSES/").expect(path);
+            let bytes = std::fs::read(vendor.join("LICENSES").join(name))
+                .unwrap_or_else(|err| panic!("{path}: {err}"));
+            assert_eq!(Some(bytes.len() as u64), entry["size"].as_u64(), "{path}");
+            assert_eq!(
+                Some(sha256_hex(&bytes).as_str()),
+                entry["sha256"].as_str(),
+                "{path}"
+            );
+        }
     }
 
     #[test]

@@ -5,7 +5,10 @@ Regenerate with the locked core oracle profile:
 
     PYTHONNOUSERSITE=1 uv run --locked --python 3.12 \
         --project tools/oracle_profiles/core \
-        python tools/gen_pytext_fixture.py
+        python tools/gen_pytext_fixture.py [--check]
+
+`--check` writes nothing and exits 1 when the committed fixture is not what
+this generates.
 
 src/html/pytext.rs ports the Python text functions Sphinx's HTML builder and
 its templates go through; this generator records what each returns, row by
@@ -31,6 +34,7 @@ which `py_repr_str` (src/utils.rs) does not escape.
 Rows are only appended.
 """
 
+import argparse
 import html
 import re
 import sys
@@ -117,7 +121,8 @@ def py_json(value):
     raise SystemExit(f"{value!r} has no PY-JSON form")
 
 
-def main():
+def generated():
+    """The fixture and the bytes of its file."""
     fixture = {
         "header": {
             "generator": "tools/gen_pytext_fixture.py",
@@ -134,10 +139,27 @@ def main():
             for value in VALUES
         ],
     }
-    FIXTURE_PATH.write_text(dump(fixture) + "\n", encoding="utf-8", newline="\n")
+    return fixture, (dump(fixture) + "\n").encode("utf-8")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--check", action="store_true", help="write nothing; exit 1 on any difference")
+    args = parser.parse_args()
+
+    fixture, want = generated()
+    if args.check:
+        # A Windows checkout may hold CRLF line ends.
+        if not FIXTURE_PATH.is_file() or FIXTURE_PATH.read_bytes().replace(b"\r\n", b"\n") != want:
+            print(f"differs: {FIXTURE_PATH}", file=sys.stderr)
+            return 1
+        return 0
+
+    FIXTURE_PATH.write_bytes(want)
     counts = ", ".join(f"{len(rows)} {name}" for name, rows in fixture.items() if name != "header")
     print(f"wrote {FIXTURE_PATH}: {counts} rows")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

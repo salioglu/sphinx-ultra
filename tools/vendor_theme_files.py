@@ -27,7 +27,8 @@ vendor/ except itself: `files` (what src/vendored.rs embeds) and `licenses`,
 each entry `{path, package, version, source, sha256, size}`.
 
 `--check` writes nothing. It exits 1 naming every difference: a copy or
-licence text unlike its source or unlike its PROVENANCE.json entry, a
+licence text unlike its source or unlike its PROVENANCE.json entry, a source
+file that is absent (even where the copy under vendor/ equals its entry), a
 missing file, a PROVENANCE.json unlike what this tool writes, and a file
 under vendor/ that no table names.
 """

@@ -1027,7 +1027,9 @@ impl SphinxBuilder {
 
     /// The build runs for the native subcommand, which takes no `-D`: an
     /// error that offers an override spells it in the sphinx-build form of
-    /// the command ([`Self::check_source_filetypes`]).
+    /// the command ([`Self::check_source_filetypes`]), and the messages
+    /// about a theme this crate does not render name the configuration file
+    /// ([`HtmlWriteStep::init`]).
     pub fn native_cli(&mut self) {
         self.native_cli = true;
     }
@@ -1215,7 +1217,7 @@ impl SphinxBuilder {
                     confdir: self.confdir.clone(),
                     outdir: self.output_dir.clone(),
                 };
-                Some(HtmlWriteStep::init(&self.config, dirs)?)
+                Some(HtmlWriteStep::init(&self.config, dirs, self.native_cli)?)
             }
             BuilderKind::Dummy => None,
         };

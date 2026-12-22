@@ -13605,7 +13605,9 @@ fn a_native_build_that_ends_in_a_configuration_error_keeps_its_records() {
             "html_theme = 'classic'\n",
             logo.to_string(),
             "logo file 'missing.png' does not exist",
-            "Error: html_theme 'classic' is a theme Sphinx 9.1.0 ships",
+            "Error: html_theme 'classic' is a theme Sphinx 9.1.0 ships that sphinx-ultra has not \
+             ported: sphinx-ultra renders 'alabaster' and 'basic'. Set html_theme to alabaster in \
+             the configuration file to use a built-in theme.\n",
         ),
     ] {
         let conf = format!("html_logo = 'missing.png'\n{line}");
@@ -13626,4 +13628,34 @@ fn a_native_build_that_ends_in_a_configuration_error_keeps_its_records() {
         assert!(before.contains(last), "{test}: {stderr}");
         assert!(!after.contains("WARN"), "{test}: {stderr}");
     }
+}
+
+/// The native subcommand takes no `-D`: the NOTICE of a theme this crate
+/// does not render names the configuration file instead, on stderr only,
+/// before Sphinx's theme error.
+#[test]
+fn a_native_theme_notice_names_the_configuration_file() {
+    let test = "5b1-native-theme-notice";
+    let src = temp_source(
+        test,
+        &[
+            ("sphinx-ultra.yaml", "html_theme: furo\n"),
+            ("index.rst", "Title\n=====\n"),
+        ],
+    );
+    // `conf.py` would be read in the file's place.
+    std::fs::remove_file(src.join("conf.py")).unwrap();
+    let (result, written) = native_warning_stream(&src, &out_dir(test));
+    let stderr = stderr_of(&result);
+    assert_eq!(result.status.code(), Some(2), "{stderr}");
+    let report = "\nTheme error!\n\n    sphinx.errors.ThemeError: no theme named 'furo' found \
+                  (missing theme.toml?)\n";
+    let notice = "NOTICE: html_theme 'furo': sphinx-ultra renders only the themes alabaster and \
+                  basic; a theme installed as a Python package or found through html_theme_path \
+                  is not loaded; set html_theme to alabaster in the configuration file to use a \
+                  built-in theme\n";
+    assert_eq!(written, report);
+    let (_, after) = stderr.split_once(notice).expect(&stderr);
+    assert!(after.ends_with(report), "{stderr}");
+    assert!(!stderr.contains("-D "), "{stderr}");
 }

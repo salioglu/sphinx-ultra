@@ -887,6 +887,7 @@ fn committed_ledgers_load_and_validate() {
             "{profile} has no runnable case"
         );
     }
+    check_gate_case_counts(&suite.profiles["core"].cases);
     let core = &suite.profiles["core"].profiles["core"];
     assert_eq!(core.docutils, "0.22.4");
     assert_eq!(core.needs_version, None);
@@ -2245,6 +2246,32 @@ fn gate_cases() -> &'static [GateCase] {
     &GATE_CASES
 }
 
+/// The cases the core ledger holds, by status: built, build-error and
+/// reference-crash (T1b's ledger). A case the gates do not run differs from
+/// nothing, so a case that leaves the ledger, or that is marked excluded,
+/// must change these numbers.
+const CORE_BUILT_CASES: usize = 1_687;
+const CORE_BUILD_ERROR_CASES: usize = 1;
+const CORE_REFERENCE_CRASH_CASES: usize = 3;
+
+/// Checks the numbers of gate cases among the core ledger's.
+fn check_gate_case_counts(cases: &[CaseRecord]) {
+    let count = |status: CaseStatus| cases.iter().filter(|case| case.status == status).count();
+    assert_eq!(
+        [
+            count(CaseStatus::Built),
+            count(CaseStatus::BuildError),
+            count(CaseStatus::ReferenceCrash),
+        ],
+        [
+            CORE_BUILT_CASES,
+            CORE_BUILD_ERROR_CASES,
+            CORE_REFERENCE_CRASH_CASES,
+        ],
+        "the core ledger's built, build-error and reference-crash cases"
+    );
+}
+
 fn run_gate_cases() -> Vec<GateCase> {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let profile_root = manifest_dir.join("tests/fixtures/html_oracle/core");
@@ -2260,6 +2287,7 @@ fn run_gate_cases() -> Vec<GateCase> {
         .into_iter()
         .filter(|case| case.status.runs_in_aux_gate())
         .collect::<Vec<_>>();
+    check_gate_case_counts(&cases);
     let run_root = canonical_run_root("gate-runs");
     let workers = std::thread::available_parallelism()
         .map(std::num::NonZeroUsize::get)
@@ -2831,8 +2859,8 @@ struct PageGapRow {
 
 /// Reads tests/html_page_gaps.tsv: the header line, then rows of exactly four
 /// non-empty tab-separated fields, the component a `PageComponent` name and
-/// the owner a name of `GAP_OWNERS` that is no wave-5a task. An error names
-/// the 1-based line.
+/// the owner a name of `GAP_OWNERS` that is open. An error names the 1-based
+/// line.
 fn parse_page_gaps(text: &str) -> Result<Vec<PageGapRow>, String> {
     let mut lines = text.lines();
     match lines.next() {
@@ -2863,8 +2891,15 @@ fn parse_page_gaps(text: &str) -> Result<Vec<PageGapRow>, String> {
             }
             let component = PageComponent::parse(component)
                 .ok_or_else(|| format!("line {number}: unknown component {component:?}"))?;
-            if !GAP_OWNERS.contains(&owner) || owner.starts_with("5a-") {
+            if !GAP_OWNERS.contains(&owner) {
                 return Err(format!("line {number}: unknown owner {owner:?}"));
+            }
+            if is_closed(owner) {
+                return Err(format!(
+                    "line {number}: {case} {}: {}",
+                    component.name(),
+                    closed_owner_error(owner)
+                ));
             }
             Ok(PageGapRow {
                 case: case.to_string(),
@@ -2877,7 +2912,8 @@ fn parse_page_gaps(text: &str) -> Result<Vec<PageGapRow>, String> {
 }
 
 /// The owners of gap rows in the order their tasks land: a row is owned by
-/// the latest task that fixes one of its families.
+/// the latest task that fixes one of its families. The owners before
+/// `FIRST_OPEN_OWNER` are closed; their names stay for the order.
 const GAP_OWNERS: &[&str] = &[
     "5a-T3",
     "5a-T4",
@@ -2967,6 +3003,68 @@ const GAP_OWNERS: &[&str] = &[
     "post-5b (lexers)",
 ];
 
+/// The first owner of `GAP_OWNERS` whose task is open: every owner before it
+/// is closed. A row of a gap table with a closed owner would list a
+/// regression of finished work, so the tables refuse it and the censuses
+/// leave such a difference unexplained. The pull request that closes tasks
+/// moves this name on.
+const FIRST_OPEN_OWNER: &str = "5b-T14";
+
+/// The place of `owner` in `GAP_OWNERS`.
+fn owner_rank(owner: &str) -> usize {
+    GAP_OWNERS
+        .iter()
+        .position(|known| *known == owner)
+        .unwrap_or_else(|| panic!("unknown gap owner {owner:?}"))
+}
+
+/// Whether the task of `owner` is done.
+fn is_closed(owner: &str) -> bool {
+    owner_rank(owner) < owner_rank(FIRST_OPEN_OWNER)
+}
+
+/// The error of a table row whose owner is closed, after the row's name.
+fn closed_owner_error(owner: &str) -> String {
+    format!(
+        "the owner {owner:?} is closed: its work is done, so this difference is a regression to \
+         fix, not a row to list"
+    )
+}
+
+/// The note of a difference that a closed owner's rule matches.
+fn closed_rule_note(difference: &str, fix: GapFix) -> String {
+    format!(
+        "{difference} (the rule {} names the closed owner {})",
+        fix.family, fix.owner
+    )
+}
+
+/// Checks the owner of every row of `KNOWN_AUX_GAPS`: a name of
+/// `GAP_OWNERS` that is open, and no `?` family, which the census prints for
+/// a row it explains in part. An error names the row.
+fn check_aux_owners(table: &[(&str, AuxComponent, &str)]) -> Result<(), String> {
+    for (case, component, reason) in table {
+        let (families, owner) = reason
+            .rsplit_once(": ")
+            .ok_or_else(|| format!("{case} {component:?}: no owner in {reason:?}"))?;
+        if !GAP_OWNERS.contains(&owner) {
+            return Err(format!("{case} {component:?}: unknown owner {owner:?}"));
+        }
+        if is_closed(owner) {
+            return Err(format!(
+                "{case} {component:?}: {}",
+                closed_owner_error(owner)
+            ));
+        }
+        if families.split('+').any(|family| family == "?") {
+            return Err(format!(
+                "{case} {component:?}: an unexplained difference in {reason:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// One fix family of a gap row and the task that fixes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct GapFix {
@@ -2995,6 +3093,16 @@ impl GapCensus {
         }
     }
 
+    /// Gives `difference` to the rule `fix`, or leaves it unexplained when the
+    /// rule's owner is closed.
+    fn explain(&mut self, fix: GapFix, difference: &str) {
+        if is_closed(fix.owner) {
+            self.unexplained.push(closed_rule_note(difference, fix));
+        } else {
+            self.fixes.insert(fix);
+        }
+    }
+
     /// `"<families>: <owner>"`, the families in `F1`…`F19`, `INV:`, `SI:`
     /// order, a `?` family for anything unexplained.
     fn reason(&self) -> String {
@@ -3008,12 +3116,7 @@ impl GapCensus {
             .fixes
             .iter()
             .map(|fix| fix.owner)
-            .max_by_key(|owner| {
-                GAP_OWNERS
-                    .iter()
-                    .position(|known| known == owner)
-                    .unwrap_or_else(|| panic!("unknown gap owner {owner:?}"))
-            })
+            .max_by_key(|owner| owner_rank(owner))
             .unwrap_or("?");
         format!("{}: {owner}", families.join("+"))
     }
@@ -3131,22 +3234,20 @@ fn warning_census(case: &CaseRecord, diagnostics: &[Diagnostic]) -> GapCensus {
     };
     let mut census = GapCensus::default();
     for record in &expected_only {
+        let message = warning_record_message(record).unwrap_or(record);
+        let difference = format!("expected only: {message}");
         match expected_only_fix(record) {
-            Some(fix) => {
-                census.fixes.insert(fix);
-            }
-            None => {
-                let message = warning_record_message(record).unwrap_or(record);
-                census.unexplained.push(format!("expected only: {message}"));
-            }
+            Some(fix) => census.explain(fix, &difference),
+            None => census.unexplained.push(difference),
         }
     }
     for record in &actual_only {
         let message = warning_record_message(record).unwrap_or(record);
+        let difference = format!("actual only: {record}");
         if M1.is_match(message) {
-            census.fixes.insert(gap_fix("F2", "5a-T3"));
+            census.explain(gap_fix("F2", "5a-T3"), &difference);
         } else {
-            census.unexplained.push(format!("actual only: {record}"));
+            census.unexplained.push(difference);
         }
     }
     census
@@ -3278,20 +3379,21 @@ fn warning_record_message(line: &str) -> Option<&str> {
 fn inventory_census(diagnostics: &[Diagnostic]) -> GapCensus {
     let mut census = GapCensus::default();
     for diagnostic in diagnostics {
+        let difference = format!(
+            "{}: expected {:?}, actual {:?}",
+            diagnostic.category, diagnostic.expected, diagnostic.actual
+        );
         if only_project_lines_differ(&diagnostic.expected, &diagnostic.actual) {
-            census.fixes.insert(gap_fix("INV:project", "5b-T10b"));
+            census.explain(gap_fix("INV:project", "5b-T10b"), &difference);
         } else if diagnostic.category == "inventory-missing-record"
             && diagnostic
                 .expected
                 .split_once(" std:label ")
                 .is_some_and(|(_, rest)| rest.ends_with(" -"))
         {
-            census.fixes.insert(gap_fix("INV:anon-label", "5b-T1c"));
+            census.explain(gap_fix("INV:anon-label", "5b-T1c"), &difference);
         } else {
-            census.unexplained.push(format!(
-                "{}: expected {:?}, actual {:?}",
-                diagnostic.category, diagnostic.expected, diagnostic.actual
-            ));
+            census.unexplained.push(difference);
         }
     }
     census
@@ -3330,15 +3432,17 @@ const REFERENCE_CRASH_FIXES: &[(&str, GapFix)] = &[
 /// its crash by `REFERENCE_CRASH_FIXES`; a crash no row names is unexplained.
 fn reference_crash_census(case: &CaseRecord) -> GapCensus {
     let exception_type = case.exception_type.as_deref().unwrap_or_default();
+    let difference = format!("reference crash {exception_type}");
     match REFERENCE_CRASH_FIXES
         .iter()
         .find(|(known, _)| *known == exception_type)
     {
-        Some((_, fix)) => GapCensus {
-            fixes: BTreeSet::from([*fix]),
-            unexplained: Vec::new(),
-        },
-        None => GapCensus::unattributed([format!("reference crash {exception_type}")]),
+        Some((_, fix)) => {
+            let mut census = GapCensus::default();
+            census.explain(*fix, &difference);
+            census
+        }
+        None => GapCensus::unattributed([difference]),
     }
 }
 
@@ -3506,6 +3610,22 @@ struct PageCensus {
 }
 
 impl PageCensus {
+    /// Gives `finding` to `causes`, the features that may each be its cause.
+    /// While the owner of one of them is open the finding may be that
+    /// owner's; when all of them are closed it is unexplained.
+    fn explain(&mut self, causes: &[GapFix], finding: &PageFinding) {
+        if causes.iter().any(|cause| !is_closed(cause.owner)) {
+            self.features.extend(causes);
+            return;
+        }
+        let difference = format!("{} {}", finding.category, finding.path);
+        self.unexplained.extend(
+            causes
+                .iter()
+                .map(|&cause| closed_rule_note(&difference, cause)),
+        );
+    }
+
     /// The feature owner that comes last in GAP_OWNERS; "?" when a difference is unexplained
     /// or no feature was found.
     fn owner(&self) -> &'static str {
@@ -3513,12 +3633,7 @@ impl PageCensus {
             .features
             .iter()
             .map(|feature| feature.owner)
-            .max_by_key(|owner| {
-                GAP_OWNERS
-                    .iter()
-                    .position(|known| known == owner)
-                    .unwrap_or_else(|| panic!("unknown gap owner {owner:?}"))
-            });
+            .max_by_key(|owner| owner_rank(owner));
         match owner {
             Some(owner) if self.unexplained.is_empty() => owner,
             _ => "?",
@@ -3566,8 +3681,9 @@ fn matching_features<'a>(
 
 /// The census of one page-gate row: the features of the reference that the row's component
 /// needs, by the rules of T2b (the feature tables above). A finding of `Media` or `Other` no
-/// rule names, a highlight language `HIGHLIGHT_LANGUAGES` lacks and a `.buildinfo` difference
-/// without a conf feature are unexplained.
+/// rule names, a highlight language `HIGHLIGHT_LANGUAGES` lacks, a `.buildinfo` difference
+/// without a conf feature and a difference only rules of closed owners match are unexplained.
+/// `findings` holds one or more.
 fn page_census(
     component: PageComponent,
     findings: &[&PageFinding],
@@ -3592,12 +3708,13 @@ fn page_census(
     });
 
     let mut census = PageCensus::default();
+    // The rules that read the reference alone speak of the whole row: its first finding stands
+    // for it.
+    let first = findings[0];
     match component {
         PageComponent::Body => {
-            census.features.insert(gap_fix("page", "5b-T18b"));
-            census
-                .features
-                .extend(matching_features(&BODY, &inputs.body));
+            let mut causes = vec![gap_fix("page", "5b-T18b")];
+            causes.extend(matching_features(&BODY, &inputs.body));
             let languages = WRAPPER
                 .captures_iter(&inputs.body)
                 .map(|captures| captures.get(1).expect("one group").as_str())
@@ -3607,46 +3724,44 @@ fn page_census(
                     .iter()
                     .find(|(known, _, _)| *known == language)
                 {
-                    Some(&(_, tag, owner)) => {
-                        census.features.insert(gap_fix(tag, owner));
-                    }
+                    Some(&(_, tag, owner)) => causes.push(gap_fix(tag, owner)),
                     None => census
                         .unexplained
                         .push(format!("highlight language {language}")),
                 }
             }
+            census.explain(&causes, first);
         }
         PageComponent::Chrome => {
-            census.features.insert(gap_fix("page", "5b-T18b"));
-            census
-                .features
-                .extend(matching_features(&CHROME, &inputs.chrome));
+            let mut causes = vec![gap_fix("page", "5b-T18b")];
+            causes.extend(matching_features(&CHROME, &inputs.chrome));
+            census.explain(&causes, first);
         }
         PageComponent::IndexPages => {
-            census.features.insert(gap_fix("index-pages", "5b-T17"));
-            census
-                .features
-                .extend(matching_features(&INDEX, &inputs.index_pages));
+            let mut causes = vec![gap_fix("index-pages", "5b-T17")];
+            causes.extend(matching_features(&INDEX, &inputs.index_pages));
+            census.explain(&causes, first);
         }
         PageComponent::Static => {
-            census.features.insert(gap_fix("theme-static", "5b-T12b2"));
+            let mut causes = vec![gap_fix("theme-static", "5b-T12b2")];
             let theme_file = |path: &str| {
                 path.strip_prefix("_static/")
                     .is_some_and(|name| THEME_STATIC_FILES.contains(&name))
             };
             if inputs.static_paths.iter().any(|path| !theme_file(path)) {
-                census.features.insert(gap_fix("project-static", "5b-T12c"));
+                causes.push(gap_fix("project-static", "5b-T12c"));
             }
+            census.explain(&causes, first);
         }
         PageComponent::Sources => {
-            census.features.insert(gap_fix("sources", "5b-T18b"));
+            census.explain(&[gap_fix("sources", "5b-T18b")], first);
         }
         PageComponent::Media => {
             for finding in findings {
                 if finding.path.starts_with("_images/") {
-                    census.features.insert(gap_fix("images", "5b-T25a"));
+                    census.explain(&[gap_fix("images", "5b-T25a")], finding);
                 } else if finding.path.starts_with("_downloads/") {
-                    census.features.insert(gap_fix("downloads", "5b-T26"));
+                    census.explain(&[gap_fix("downloads", "5b-T26")], finding);
                 } else {
                     census
                         .unexplained
@@ -3669,16 +3784,14 @@ fn page_census(
                             .unexplained
                             .push(".buildinfo differs and no rule names the cause".to_string());
                     }
-                    census.features.extend(causes);
+                    census.explain(&causes, finding);
                 } else if finding.category == "unexpected-file"
                     && finding.path.starts_with("_templates/")
                 {
                     // M1's template copy copied the project's templates.
-                    census
-                        .features
-                        .insert(gap_fix("m1-templates-copy", "5b-T3"));
+                    census.explain(&[gap_fix("m1-templates-copy", "5b-T3")], finding);
                 } else if finding.category == "missing-file" {
-                    census.features.insert(gap_fix("extra-path", "5b-T12c"));
+                    census.explain(&[gap_fix("extra-path", "5b-T12c")], finding);
                 } else {
                     census
                         .unexplained
@@ -4091,6 +4204,15 @@ fn page_gap_table_parser_reads_rows_and_rejects_bad_ones() {
         (format!("{HEADER}core/s/a\tHead\t5b-T19\tx\n"), "component"),
         (format!("{HEADER}core/s/a\tBody\t5b\tx\n"), "owner"), // the retired bare owner
         (format!("{HEADER}core/s/a\tBody\t5a-T3\tx\n"), "owner"), // no 5a task owns a page row
+        // Closed owners: the last one and the first one of the pull request.
+        (
+            format!("{HEADER}core/s/a\tStatic\t5b-T13\tx\n"),
+            "line 2: core/s/a Static: the owner \"5b-T13\" is closed",
+        ),
+        (
+            format!("{HEADER}core/s/a\tOther\t5b-T1a\tx\n"),
+            "line 2: core/s/a Other: the owner \"5b-T1a\" is closed",
+        ),
         (format!("{HEADER}core/s/a\tBody\t?\tx\n"), "owner"),
         (format!("{HEADER}\tBody\t5b-T19\tx\n"), "line 2"), // an empty case
         (format!("{HEADER}core/s/a\tBody\t5b-T19\t\n"), "line 2"), // empty features
@@ -4136,6 +4258,29 @@ fn page_gate_diff_reports_regressions_fixed_and_duplicate_rows() {
     assert_eq!(diff.duplicate_rows, [key("core/s/red", Body)]);
     assert!(!diff.is_clean());
     assert!(gate_diff(&observed, observed.iter().cloned()).is_clean());
+}
+
+/// One gate case fewer, of whichever status, fails the check.
+#[test]
+fn a_gate_case_that_is_gone_fails_the_count_check() {
+    let case: CaseRecord = serde_json::from_value(minimal_case()).unwrap();
+    let cases = |status: CaseStatus, count: usize| {
+        let mut case = case.clone();
+        case.status = status;
+        std::iter::repeat_n(case, count)
+    };
+    let ledger = |built: usize, build_errors: usize, crashes: usize| {
+        cases(CaseStatus::Built, built)
+            .chain(cases(CaseStatus::BuildError, build_errors))
+            .chain(cases(CaseStatus::ReferenceCrash, crashes))
+            .collect::<Vec<_>>()
+    };
+    check_gate_case_counts(&ledger(1_687, 1, 3));
+    for (built, build_errors, crashes) in [(1_686, 1, 3), (1_687, 0, 3), (1_687, 1, 2)] {
+        let cases = ledger(built, build_errors, crashes);
+        let check = std::panic::catch_unwind(|| check_gate_case_counts(&cases));
+        assert!(check.is_err(), "{built} {build_errors} {crashes}");
+    }
 }
 
 #[test]
@@ -4317,20 +4462,6 @@ fn page_census_gives_each_row_to_its_last_task() {
             "5b-T28",
             "index-pages,sidebar-toctree",
         ),
-        (
-            Static,
-            vec![&basic_css],
-            static_paths(&["_static/basic.css", "_static/pygments.css"]),
-            "5b-T12b2",
-            "theme-static",
-        ),
-        (
-            Static,
-            vec![&basic_css],
-            static_paths(&["_static/basic.css", "_static/logo.png"]),
-            "5b-T12c",
-            "project-static,theme-static",
-        ),
         (Sources, vec![&sources], none(), "5b-T18b", "sources"),
         (Media, vec![&image], none(), "5b-T25a", "images"),
         (
@@ -4343,34 +4474,10 @@ fn page_census_gives_each_row_to_its_last_task() {
         (
             Other,
             vec![&buildinfo],
-            conf_py(""),
-            "5b-T10b",
-            "buildinfo:project-default",
-        ),
-        (
-            Other,
-            vec![&buildinfo],
-            conf_py("project = 'L'\ncopyright = '2001-%Y, The Authors'\n"),
-            "5b-T10c",
-            "buildinfo:copyright",
-        ),
-        (
-            Other,
-            vec![&buildinfo, &robots],
-            conf_py(
-                "project = 'S'\nhtml_static_path = ['_static']\nhtml_extra_path = ['_extra']\n",
-            ),
-            "5b-T12c",
-            "buildinfo:validated-paths,extra-path",
-        ),
-        (
-            Other,
-            vec![&buildinfo],
             conf_py("project = 'P'\n"),
             "?",
             "?",
         ),
-        (Other, vec![&layout], none(), "5b-T3", "m1-templates-copy"),
         (Other, vec![&stray], none(), "?", "?"),
     ];
     for (component, findings, inputs, owner, features) in rows {
@@ -4386,6 +4493,80 @@ fn page_census_gives_each_row_to_its_last_task() {
                 .collect::<Vec<_>>()
         );
     }
+
+    // The rules of closed owners: a difference one matches is unexplained,
+    // and its note names the rule.
+    let rows: Vec<(PageComponent, Vec<&PageFinding>, CensusInputs, &[&str])> = vec![
+        (
+            Static,
+            vec![&basic_css],
+            static_paths(&["_static/basic.css", "_static/pygments.css"]),
+            &["missing-file _static/basic.css (the rule theme-static names the closed owner 5b-T12b2)"],
+        ),
+        (
+            Static,
+            vec![&basic_css],
+            static_paths(&["_static/basic.css", "_static/logo.png"]),
+            &[
+                "missing-file _static/basic.css (the rule theme-static names the closed owner 5b-T12b2)",
+                "missing-file _static/basic.css (the rule project-static names the closed owner 5b-T12c)",
+            ],
+        ),
+        (
+            Other,
+            vec![&buildinfo],
+            conf_py(""),
+            &["bytes-value .buildinfo (the rule buildinfo:project-default names the closed owner 5b-T10b)"],
+        ),
+        (
+            Other,
+            vec![&buildinfo],
+            conf_py("project = 'L'\ncopyright = '2001-%Y, The Authors'\n"),
+            &["bytes-value .buildinfo (the rule buildinfo:copyright names the closed owner 5b-T10c)"],
+        ),
+        (
+            Other,
+            vec![&buildinfo, &robots],
+            conf_py(
+                "project = 'S'\nhtml_static_path = ['_static']\nhtml_extra_path = ['_extra']\n",
+            ),
+            &[
+                "bytes-value .buildinfo (the rule buildinfo:validated-paths names the closed owner 5b-T12c)",
+                "missing-file robots.txt (the rule extra-path names the closed owner 5b-T12c)",
+            ],
+        ),
+        (
+            Other,
+            vec![&layout],
+            none(),
+            &["unexpected-file _templates/layout.html (the rule m1-templates-copy names the closed owner 5b-T3)"],
+        ),
+    ];
+    for (component, findings, inputs, notes) in rows {
+        let census = page_census(component, &findings, &inputs);
+        assert_eq!(census.unexplained, notes, "{} {inputs:?}", component.name());
+        assert_eq!((census.owner(), census.features().as_str()), ("?", "?"));
+    }
+}
+
+/// The features of a page are the causes its difference may have, not the
+/// ones it has: a closed one beside an open one explains nothing away.
+#[test]
+fn a_page_difference_is_unexplained_when_every_cause_is_closed() {
+    let findings = page_findings(&[aux_diagnostic("missing-file", "_static/a.css")]);
+    let closed = [gap_fix("a", "5b-T3"), gap_fix("b", "5b-T12c")];
+    let mut census = PageCensus::default();
+    census.explain(&closed, &findings[0]);
+    assert_eq!((census.owner(), census.features().as_str()), ("?", "?"));
+    assert_eq!(census.unexplained.len(), 2);
+
+    let mut census = PageCensus::default();
+    census.explain(&[closed[0], gap_fix("c", "5b-T38")], &findings[0]);
+    assert_eq!(
+        (census.owner(), census.features().as_str()),
+        ("5b-T38", "a,c")
+    );
+    assert!(census.unexplained.is_empty());
 }
 
 #[test]
@@ -4509,9 +4690,14 @@ fn the_census_attributes_the_5b_records() {
     let mut diagnostic = aux_diagnostic("objects-inventory-value", "objects.inv");
     diagnostic.expected = header("Project name not set");
     diagnostic.actual = header("Sphinx Ultra Project");
-    assert_eq!(
-        inventory_census(&[diagnostic.clone()]).reason(),
-        "INV:project: 5b-T10b"
+    let census = inventory_census(&[diagnostic.clone()]);
+    assert_eq!(census.reason(), "?: ?");
+    let [note] = &census.unexplained[..] else {
+        panic!("one note: {:?}", census.unexplained);
+    };
+    assert!(
+        note.ends_with("(the rule INV:project names the closed owner 5b-T10b)"),
+        "{note}"
     );
     diagnostic.actual = header("Sphinx Ultra Project").replace("Title", "Other");
     assert_eq!(inventory_census(&[diagnostic]).reason(), "?: ?");
@@ -4521,27 +4707,34 @@ fn the_census_attributes_the_5b_records() {
 fn the_census_gives_an_anonymous_label_only_the_reference_lists_to_t1c() {
     let mut diagnostic = aux_diagnostic("inventory-missing-record", "objects.inv");
     diagnostic.expected = "t std:label -1 index.html#$ -".to_string();
-    assert_eq!(
-        inventory_census(&[diagnostic.clone()]).reason(),
-        "INV:anon-label: 5b-T1c"
+    let rule = "(the rule INV:anon-label names the closed owner 5b-T1c)";
+    let census = inventory_census(&[diagnostic.clone()]);
+    assert_eq!(census.reason(), "?: ?");
+    assert!(
+        census.unexplained[0].ends_with(rule),
+        "{:?}",
+        census.unexplained
     );
     // A titled label, or an anonymous one only Ultra lists, is not that cause.
+    let no_rule = |diagnostic: &Diagnostic| {
+        let census = inventory_census(std::slice::from_ref(diagnostic));
+        assert_eq!(census.reason(), "?: ?");
+        assert!(
+            !census.unexplained[0].contains("the rule"),
+            "{:?}",
+            census.unexplained
+        );
+    };
     diagnostic.expected = "t std:label -1 index.html#$ Title".to_string();
-    assert_eq!(inventory_census(&[diagnostic.clone()]).reason(), "?: ?");
+    no_rule(&diagnostic);
     diagnostic.category = "inventory-extra-record".to_string();
     diagnostic.actual = std::mem::take(&mut diagnostic.expected).replace("Title", "-");
-    assert_eq!(inventory_census(&[diagnostic]).reason(), "?: ?");
+    no_rule(&diagnostic);
 }
 
 #[test]
 fn the_aux_table_names_known_owners_and_the_list_is_in_plan_order() {
-    for (case, _, reason) in KNOWN_AUX_GAPS {
-        let owner = reason
-            .rsplit_once(": ")
-            .map(|(_, owner)| owner)
-            .unwrap_or_else(|| panic!("{case}"));
-        assert!(GAP_OWNERS.contains(&owner), "{case}: {owner}");
-    }
+    check_aux_owners(KNOWN_AUX_GAPS).unwrap_or_else(|error| panic!("KNOWN_AUX_GAPS: {error}"));
     let at = |name: &str| {
         GAP_OWNERS
             .iter()
@@ -4569,6 +4762,99 @@ fn the_aux_table_names_known_owners_and_the_list_is_in_plan_order() {
     assert!(GAP_OWNERS.iter().all(|owner| owner.starts_with("5a-T")
         || owner.starts_with("5b-T")
         || matches!(*owner, "M5 (c/cpp domains)" | "5c" | "post-5b (lexers)")));
+}
+
+#[test]
+fn the_aux_table_refuses_a_closed_owner() {
+    use AuxComponent::{ObjectsInv, Warnings};
+    let row = |component, reason| check_aux_owners(&[("core/s/a", component, reason)]);
+    for (component, reason, error) in [
+        (Warnings, "F8: 5b-T25c", None),
+        (Warnings, "F19: M5 (c/cpp domains)", None),
+        (
+            Warnings,
+            "F14: 5b-T12c",
+            Some("core/s/a Warnings: the owner \"5b-T12c\" is closed"),
+        ),
+        (
+            ObjectsInv,
+            "INV:project: 5b-T10b",
+            Some("core/s/a ObjectsInv: the owner \"5b-T10b\" is closed"),
+        ),
+        (
+            Warnings,
+            "F2: 5a-T3",
+            Some("core/s/a Warnings: the owner \"5a-T3\" is closed"),
+        ),
+        (
+            Warnings,
+            "F8: 5z",
+            Some("core/s/a Warnings: unknown owner \"5z\""),
+        ),
+        // What the census prints for a row it explains in part.
+        (
+            Warnings,
+            "F8+?: 5b-T25c",
+            Some("core/s/a Warnings: an unexplained difference"),
+        ),
+    ] {
+        match (row(component, reason), error) {
+            (Ok(()), None) => {}
+            (Err(found), Some(error)) => assert!(found.starts_with(error), "{reason}: {found}"),
+            (found, _) => panic!("{reason}: {found:?}"),
+        }
+    }
+}
+
+/// The closed owners are those before `FIRST_OPEN_OWNER`.
+#[test]
+fn every_owner_before_the_first_open_one_is_closed() {
+    for owner in ["5a-T3", "5a-T18c", "5b-T1a", "5b-T3", "5b-T12b2", "5b-T13"] {
+        assert!(is_closed(owner), "{owner}");
+    }
+    for owner in ["5b-T14", "5b-T30a", "5b-T42", "5c", "post-5b (lexers)"] {
+        assert!(!is_closed(owner), "{owner}");
+    }
+}
+
+/// A difference only a closed owner's rule matches is a regression of
+/// finished work: unexplained, beside what an open owner's rule explains.
+#[test]
+fn the_aux_censuses_leave_a_closed_owners_difference_unexplained() {
+    let expected = [
+        "WARNING: Could not obtain image size. :scale: option is ignored.",
+        "WARNING: html_static_path entry 'gone' does not exist",
+    ];
+    let case = case_with_warnings(&format!("{}\n", expected.join("\n")));
+    let missing =
+        |line: usize| line_diagnostic("warning-missing-line", line, expected[line - 1], "");
+    let census = warning_census(&case, &[missing(1), missing(2)]);
+    assert_eq!(census.fixes, BTreeSet::from([gap_fix("F8", "5b-T25c")]));
+    assert_eq!(
+        census.unexplained,
+        [
+            "expected only: html_static_path entry 'gone' does not exist (the rule F14 names the \
+             closed owner 5b-T12c)"
+        ]
+    );
+    assert_eq!(census.reason(), "F8+?: 5b-T25c");
+
+    let case = case_with_warnings("");
+    let extra = line_diagnostic(
+        "warning-extra-line",
+        1,
+        "",
+        "WARNING: Scale must be a number",
+    );
+    let census = warning_census(&case, &[extra]);
+    assert_eq!(census.reason(), "?: ?");
+    assert_eq!(
+        census.unexplained,
+        [
+            "actual only: WARNING: Scale must be a number (the rule F2 names the closed owner \
+             5a-T3)"
+        ]
+    );
 }
 
 #[test]

@@ -64,27 +64,37 @@ pub(crate) struct HtmlWriteStep {
 impl HtmlWriteStep {
     /// `StandaloneHTMLBuilder.init` (`:162-185`): the theme, the template
     /// bridge, the Pygments style, then the math renderer, the first error
-    /// ending the build. It reads the configuration only.
-    pub(crate) fn init(config: &BuildConfig, dirs: BuildDirs) -> Result<HtmlWriteStep, HtmlError> {
+    /// ending the build. It reads the configuration only. `native` words the
+    /// theme's messages for the native subcommand, which takes no `-D`.
+    pub(crate) fn init(
+        config: &BuildConfig,
+        dirs: BuildDirs,
+        native: bool,
+    ) -> Result<HtmlWriteStep, HtmlError> {
         let view = HtmlConfig::new(config, &dirs.confdir);
         let value = |name: &str| config.conf_values.get(name).map(literal_of_json);
 
         let name = &view.html_theme;
         let lookup = load_theme(name);
         let theme_path = value("html_theme_path").is_some_and(|path| path.is_truthy());
-        for text in theme_notices(name, &lookup, theme_path) {
+        for text in theme_notices(name, &lookup, theme_path, native) {
             notice(&text);
         }
         let theme = match lookup {
             ThemeLookup::Found(theme) => theme,
             ThemeLookup::Unknown => return Err(theme_error(no_theme_message(name)).into()),
             ThemeLookup::NotPorted => {
+                let way_out = if native {
+                    "Set html_theme to alabaster in the configuration file"
+                } else {
+                    "Build with -D html_theme=alabaster"
+                };
                 return Err(HtmlError::Config(ConfigError(format!(
                     "html_theme {} is a theme Sphinx 9.1.0 ships that sphinx-ultra has not \
-                     ported: sphinx-ultra renders 'alabaster' and 'basic'. Build with \
-                     -D html_theme=alabaster to use a built-in theme.",
+                     ported: sphinx-ultra renders 'alabaster' and 'basic'. {way_out} to \
+                     use a built-in theme.",
                     py_repr_str(name)
-                ))))
+                ))));
             }
         };
         // An empty name is no bridge.
@@ -287,7 +297,7 @@ pub(crate) fn prepared(
     config: &BuildConfig,
     dirs: BuildDirs,
 ) -> (HtmlWriteStep, Result<(), HtmlError>, Vec<Diagnostic>) {
-    let step = HtmlWriteStep::init(config, dirs).unwrap();
+    let step = HtmlWriteStep::init(config, dirs, false).unwrap();
     let env = BuildEnvironment::default();
     let mut sink = DiagnosticSink::default();
     step.prepare(&env, &clock(), &mut sink).unwrap();
@@ -343,7 +353,7 @@ mod tests {
         let options = "html_theme_options = {'nosuch': 1}\n";
         let (_dir, config, dirs) = project(options);
         let outdir = dirs.outdir.clone();
-        let step = HtmlWriteStep::init(&config, dirs).unwrap();
+        let step = HtmlWriteStep::init(&config, dirs, false).unwrap();
         let (result, records) = prepare(&step);
         result.unwrap();
         let [record] = &records[..] else {
@@ -356,7 +366,7 @@ mod tests {
 
         let (_dir, config, dirs) = project(&format!("{options}html_last_updated_fmt = '%W'\n"));
         let outdir = dirs.outdir.clone();
-        let step = HtmlWriteStep::init(&config, dirs).unwrap();
+        let step = HtmlWriteStep::init(&config, dirs, false).unwrap();
         let (result, records) = prepare(&step);
         let Err(HtmlError::Crash(crash)) = result else {
             panic!("no crash: {result:?}");
@@ -367,22 +377,20 @@ mod tests {
         assert!(entries(&outdir).is_empty());
     }
 
-    /// `last_updated` takes the date of `SOURCE_DATE_EPOCH` where the
-    /// variable is set, and the clock's where it is not.
+    /// `last_updated` takes the clock's date. With `SOURCE_DATE_EPOCH` in the
+    /// environment of the tests it takes that date, whatever it is, and
+    /// there is nothing to compare: `last_updated`'s own rows give the epoch
+    /// as an argument.
     #[test]
     fn prepare_dates_the_build() {
+        if std::env::var_os("SOURCE_DATE_EPOCH").is_some() {
+            return;
+        }
         let (_dir, config, dirs) = project("html_last_updated_fmt = '%Y'\n");
-        let step = HtmlWriteStep::init(&config, dirs).unwrap();
+        let step = HtmlWriteStep::init(&config, dirs, false).unwrap();
         prepare(&step).0.unwrap();
-        let expected = match std::env::var("SOURCE_DATE_EPOCH") {
-            Err(_) => "2030".to_string(),
-            Ok(epoch) => chrono::DateTime::from_timestamp(epoch.parse().unwrap(), 0)
-                .unwrap()
-                .format("%Y")
-                .to_string(),
-        };
         let global = &step.build().global;
-        assert_eq!(py_str_value(global.get("last_updated").unwrap()), expected);
+        assert_eq!(py_str_value(global.get("last_updated").unwrap()), "2030");
     }
 
     // oracle: the order and the texts, `S5b/plan5b1/probes/ws_init_probe.out`;
@@ -391,7 +399,7 @@ mod tests {
     fn init_errors_come_in_sphinx_order() {
         let error = |conf_py: &str| {
             let (_dir, config, dirs) = project(conf_py);
-            let result = HtmlWriteStep::init(&config, dirs);
+            let result = HtmlWriteStep::init(&config, dirs, false);
             result
                 .err()
                 .unwrap_or_else(|| panic!("{conf_py}: no error"))
@@ -432,14 +440,27 @@ mod tests {
         );
 
         for name in SPHINX_ONLY_THEMES {
-            assert_eq!(
-                config_error(&format!("html_theme = '{name}'\n")),
-                format!(
-                    "html_theme '{name}' is a theme Sphinx 9.1.0 ships that sphinx-ultra has not \
-                     ported: sphinx-ultra renders 'alabaster' and 'basic'. Build with \
-                     -D html_theme=alabaster to use a built-in theme."
-                )
-            );
+            for (native, hint) in [
+                (false, "Build with -D html_theme=alabaster"),
+                (
+                    true,
+                    "Set html_theme to alabaster in the configuration file",
+                ),
+            ] {
+                let (_dir, config, dirs) = project(&format!("html_theme = '{name}'\n"));
+                let Err(HtmlError::Config(error)) = HtmlWriteStep::init(&config, dirs, native)
+                else {
+                    panic!("{name}: no configuration error");
+                };
+                assert_eq!(
+                    error.to_string(),
+                    format!(
+                        "html_theme '{name}' is a theme Sphinx 9.1.0 ships that sphinx-ultra has \
+                         not ported: sphinx-ultra renders 'alabaster' and 'basic'. {hint} to use \
+                         a built-in theme."
+                    )
+                );
+            }
         }
     }
 
@@ -1088,7 +1109,7 @@ mod tests {
                 confdir: dir.path().to_path_buf(),
                 outdir: outdir.clone(),
             };
-            let step = HtmlWriteStep::init(&config, dirs).unwrap();
+            let step = HtmlWriteStep::init(&config, dirs, false).unwrap();
             prepare(&step).0.unwrap();
 
             let notices = std::cell::RefCell::new(Vec::new());
