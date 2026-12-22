@@ -17,6 +17,7 @@ import argparse
 import hashlib
 import json
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -35,6 +36,7 @@ class Check(NamedTuple):
     name: str
     command: str
     paths: list[str]
+    line: int
 
 
 class ListError(Exception):
@@ -54,8 +56,16 @@ def read_list(path):
             or not fields[2].split()
         ):
             raise ListError(f"{path}:{number}: not name<TAB>command<TAB>paths")
-        checks.append(Check(fields[0], fields[1], fields[2].split()))
+        checks.append(Check(fields[0], fields[1], fields[2].split(), number))
     return checks
+
+
+def require_paths(root, list_path, checks):
+    """A mistyped path would have an empty snapshot and let a rewrite pass."""
+    for check in checks:
+        for path in check.paths:
+            if not (root / path).exists():
+                raise ListError(f"{list_path}:{check.line}: path does not exist: {path}")
 
 
 def files_below(path):
@@ -130,6 +140,9 @@ def licence_problems(root):
         return [f"cannot read vendor/PROVENANCE.json: {error!r}"]
     problems = []
     for entry in entries:
+        if not posixpath.normpath(entry["path"]).startswith("LICENSES/"):
+            problems.append(f"not below vendor/LICENSES: {entry['path']}")
+            continue
         path = vendor / entry["path"]
         if not path.is_file():
             problems.append(f"missing: {entry['path']}")
@@ -157,7 +170,7 @@ def report(name, started, why, output=""):
     return 1
 
 
-def main(argv=None):
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--list", type=Path, help="default: tools/generators.list below --root")
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent)
@@ -165,8 +178,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
     root = args.root.resolve()
 
+    list_path = args.list or root / "tools" / "generators.list"
     try:
-        checks = read_list(args.list or root / "tools" / "generators.list")
+        checks = read_list(list_path)
+        require_paths(root, list_path, checks)
     except (ListError, OSError) as error:
         print(error, file=sys.stderr)
         return 2

@@ -140,6 +140,29 @@ def test_licence_hashes(tmp_path, capsys):
         assert text in capsys.readouterr().out
 
 
+def test_a_licence_entry_outside_the_licence_directory_fails(tmp_path, capsys):
+    root = make_root(tmp_path)
+    (root / "vendor" / "other").mkdir()
+    (root / "vendor" / "LICENSES" / "one.txt").rename(root / "vendor" / "other" / "x.txt")
+    entry = {
+        "path": "other/x.txt",
+        "sha256": hashlib.sha256(LICENCE).hexdigest(),
+        "size": len(LICENCE),
+    }
+    (root / "vendor" / "PROVENANCE.json").write_text(json.dumps({"licenses": [entry]}))
+    assert run(root) == 1
+    assert "not below vendor/LICENSES: other/x.txt" in capsys.readouterr().out
+
+
+def test_a_listed_path_that_does_not_exist_is_an_error(tmp_path, capsys):
+    root = make_root(tmp_path, check_line("ok", write("marker", "x"), "nope.txt"))
+    assert run(root) == 2
+    err = capsys.readouterr().err
+    assert "generators.list:1" in err
+    assert "path does not exist: nope.txt" in err
+    assert not (root / "marker").exists()
+
+
 def test_the_committed_list_is_well_formed():
     checks = check_generators.read_list(REPO_ROOT / "tools" / "generators.list")
     names = [check.name for check in checks]
