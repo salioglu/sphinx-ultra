@@ -52,7 +52,7 @@ A list of glob-style patterns that determine which files to exclude from the bui
 exclude_patterns = [
     '_build/**',         # Build output directory
     'drafts/**',         # Draft documentation
-    '**/.git',           # Version control
+    '.git',              # Git directory at the top level
     'Thumbs.db',         # Windows thumbnails
     '.DS_Store'          # macOS metadata
 ]
@@ -153,13 +153,13 @@ exclude_patterns = [
 
 ### Migration from Sphinx
 
-The patterns of an existing `conf.py` work without modification, as long as they are written as plain lists:
+The patterns of an existing `conf.py` work without modification, as long as each setting is one plain list assigned at the top level of the file, not inside an `if` and not changed later:
 
 ```python
 # The patterns of your conf.py work as they are
 project = 'Existing Project'
 extensions = ['sphinx.ext.autodoc', 'sphinx.ext.viewcode']
-html_theme = 'alabaster'  # other themes stop the build, see configuration.md
+html_theme = 'alabaster'  # or 'basic'; any other theme stops the build, see configuration.md
 
 # These patterns will work identically in sphinx-ultra
 include_patterns = ['**']
@@ -183,7 +183,7 @@ include_patterns:
 exclude_patterns:
   - "_build/**"
   - "drafts/**"
-  - "**/.git"
+  - ".git"
 ```
 
 ## Compatibility Notes
@@ -210,7 +210,10 @@ exclude_patterns:
 
 - 🚀 **Cached patterns** - Each pattern is compiled once
 - 🚀 **Built-in excludes** - The native `build` subcommand also excludes
-  common artifacts (`_build/`, hidden and VCS directories). sphinx-build mode
+  common artifacts at the top level of the source directory (`_build/`, hidden
+  and version-control directories, and the others [listed
+  above](#built-in-exclusions)); the same directories further down are read.
+  sphinx-build mode
   excludes exactly what Sphinx's `find_files` excludes: `exclude_patterns`,
   `templates_path`, `html_static_path`, `html_extra_path`, `**/_sources`,
   `.#*`, `**/.#*` and `*.lproj/**`
@@ -222,6 +225,8 @@ exclude_patterns:
   and `source_suffix` (default `.rst`) decides which of them are documents.
 - **A backslash in a file name on Unix**: Sphinx matches the name as it is;
   sphinx-ultra's patterns see a `/` there.
+- **Text after a class that `[!]` closes early** (`[!]a+].rst`): Python reads
+  the rest as a regular expression; sphinx-ultra reads it as literal text.
 - **Performance**: no comparison with Sphinx has been measured yet.
 
 ## Testing Your Patterns
@@ -266,7 +271,7 @@ pattern left a file out.
 
 ### From Standard Sphinx
 
-1. **The patterns need no change** when they are plain lists; other settings may, a theme above all (see [configuration.md](configuration.md))
+1. **The patterns need no change** when each is one plain list at the top level of `conf.py`, not inside an `if` and not changed later; other settings may, a theme above all (see [configuration.md](configuration.md))
 2. **Optional**: With the native `build` subcommand, review its built-in exclusions
 
 ## Example project

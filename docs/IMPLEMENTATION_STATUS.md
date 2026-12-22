@@ -298,8 +298,10 @@ caller sets them with `apply_override`, not through the typed fields.
   wrong type (`html_title = 5`, `html_show_sphinx = 'yes'`) and mostly uses
   the value; sphinx-ultra checks some keys only and reads the others as the
   default. A `-W` build can so pass here and fail in Sphinx. A string for
-  `html_css_files` or `html_js_files` is read by Sphinx as one file per
-  character, without a warning; here it is read as the default.
+  `html_css_files` or `html_js_files` in `conf.py` is read by Sphinx as one
+  file per character, without a type warning, and a name with a dot
+  (`'a.css'`) then ends the build with a `Theme error!`; here it is read as
+  the default. (In a YAML file it is an error here.)
 - **`-D` of a name Sphinx registers for another builder** (`epub_*`,
   `latex_*`, `man_*`) warns `unknown config value`, which fails a `-W` build
   that passes in Sphinx.
