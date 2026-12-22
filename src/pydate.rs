@@ -172,8 +172,9 @@ const MONTHS: [&str; 12] = [
 /// `h:mm:ss a` and `{1}, {0}` with a narrow no-break space before the
 /// period. Every field is one of the date's own wall clock. A zone's name
 /// is `UTC` without an offset and its offset otherwise: a date does not
-/// hold the name, and babel prints another text for the zones the host
-/// names `GMT`, `WET`, `EST`, `MST` and `HST` (a documented divergence).
+/// hold the name. babel prints another text for a zero offset the host does
+/// not name `UTC` (`GMT` for `GMT`, `+0000` for `WET` or `+00`) and the name
+/// for `EST`, `MST` and `HST` (a documented divergence).
 /// `None` for a pattern babel rejects.
 fn babel_en(field: DateField, date: DateTime<FixedOffset>) -> Option<String> {
     let weekday = date.weekday().num_days_from_monday() as usize;

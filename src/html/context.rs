@@ -96,7 +96,8 @@ pub(crate) struct GlobalInputs<'a> {
 
 /// `builder.globalcontext` (`SP/sphinx/builders/html/__init__.py:518-558`):
 /// the builder's 33 names in Sphinx's order, a `theme_<option>` per option
-/// of the theme, then `html_context`, which may set any of them again.
+/// of the theme, then `html_context`, which may set any of them again but
+/// `css_files` and `script_files` (a documented divergence).
 pub(crate) fn global_context(inputs: &GlobalInputs<'_>) -> Context {
     let GlobalInputs {
         config,
@@ -171,7 +172,10 @@ pub(crate) fn global_context(inputs: &GlobalInputs<'_>) -> Context {
         set(&format!("theme_{option}"), to_value(value));
     }
     for (key, value) in &config.html_context {
-        set(key, to_value(value));
+        // Not supported: `config::notices` says that they are ignored.
+        if !matches!(key.as_str(), "css_files" | "script_files") {
+            set(key, to_value(value));
+        }
     }
     context
 }
@@ -712,6 +716,46 @@ mod tests {
         assert_eq!(printed(&context, "flag"), "1");
         assert_eq!(context.get("n").unwrap().kind(), ValueKind::Number);
         assert_eq!(printed(&context, "n"), "7");
+    }
+
+    /// `css_files` and `script_files` of `html_context` never replace the
+    /// lists of assets, wherever they come from: a documented divergence.
+    //
+    // Sphinx's pages: `S5b/t12a/fix1/probe_keys.out`.
+    #[test]
+    fn html_context_does_not_replace_the_asset_lists() {
+        let assets = |context: &Context| {
+            let items = |key: &str| context.get(key).unwrap().try_iter().unwrap();
+            let styles: Vec<String> = items("css_files")
+                .map(|file| format!("{:?}", file.downcast_object_ref::<CssFile>()))
+                .collect();
+            let scripts: Vec<String> = items("script_files")
+                .map(|file| format!("{:?}", file.downcast_object_ref::<JsFile>()))
+                .collect();
+            (styles, scripts)
+        };
+        let default = global("");
+        let mut keys: Vec<&str> = default.keys().collect();
+        keys.push("extra");
+
+        let conf_py = "html_context = {'css_files': ['_static/theme_overrides.css'], \
+                       'script_files': ['x.js'], 'extra': 1}\n";
+        let (dir, from_conf_py) = test_config(conf_py, &[]);
+        let (_, mut from_d) = test_config("", &[]);
+        for name in ["css_files", "script_files", "extra"] {
+            let key = format!("html_context.{name}");
+            from_d.apply_override(&key, "1").unwrap();
+        }
+        let (_, mut from_a) = test_config("", &[]);
+        for name in ["css_files", "script_files", "extra"] {
+            from_a.define_html_context(name, "1");
+        }
+        for (route, config) in [("conf.py", from_conf_py), ("-D", from_d), ("-A", from_a)] {
+            let context = context_of(&config, dir.path(), &[]);
+            assert_eq!(assets(&context), assets(&default), "{route}");
+            assert_eq!(context.keys().collect::<Vec<_>>(), keys, "{route}");
+            assert_eq!(printed(&context, "extra"), "1", "{route}");
+        }
     }
 
     fn templates(theme: &Theme) -> CompatEnv {
