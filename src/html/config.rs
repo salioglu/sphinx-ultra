@@ -612,20 +612,38 @@ fn items(value: Option<PyLiteral>) -> Option<Vec<(String, PyLiteral)>> {
     }
 }
 
+/// The settings with two names. `check_confval_types` reads the first of a
+/// pair first, and what either `-D` or `conf.py` gives it, the second takes
+/// too (`Config.__setattr__`, `SP/sphinx/config.py:434-444`): the first name
+/// wins however it is set, a `conf.py` value of it over a `-D` of the second
+/// too (`S5b/t10c/two_names.out`).
+const ALIASES: [(&str, &str); 2] = [
+    ("project_copyright", "copyright"),
+    ("master_doc", "root_doc"),
+];
+
 /// The NOTICE lines of a configuration, without their prefix, the overrides
 /// in: one for each value of [`BuildConfig::unevaluated_html_keys`] no
 /// whole override sets (an entry of a dict, from a dotted `-D` or a `-A`,
-/// is not the dict `conf.py` gives), then one for each value of [`CLASSIFICATION`] this module
-/// answers for that is set to something this crate does not support, in
-/// table order, then one for each key of
+/// is not the dict `conf.py` gives) and that Sphinx reads (not one its
+/// setting's other name wins over, [`ALIASES`]), then one for each value of
+/// [`CLASSIFICATION`] this module answers for that is set to something this
+/// crate does not support, in table order, then one for each key of
 /// [`BuildConfig::native_table_keys`]. `native` words the first for the
 /// native subcommand, which takes no `-D`.
 pub(crate) fn notices(config: &BuildConfig, native: bool) -> Vec<String> {
+    let is_set = |name: &str| config.conf_values.contains_key(name);
     let values = Values(config);
     let ignored = |name: &str| format!("{name} is not supported by sphinx-ultra and is ignored");
     let mut lines = Vec::new();
     for (key, place) in &config.unevaluated_html_keys {
         if config.raw_under_overrides.contains_key(key) {
+            continue;
+        }
+        if ALIASES
+            .iter()
+            .any(|(winner, name)| name == key && is_set(winner))
+        {
             continue;
         }
         let (entries, set, entry) = if config
@@ -650,8 +668,12 @@ pub(crate) fn notices(config: &BuildConfig, native: bool) -> Vec<String> {
         } else {
             format!("-D {key}{entry}=<value>")
         };
+        let used = match ALIASES.iter().find(|(winner, _)| winner == key) {
+            Some((_, name)) if entries.is_empty() && is_set(name) => format!("the value of {name}"),
+            _ => "Sphinx's default".to_string(),
+        };
         lines.push(format!(
-            "{place}: sphinx-ultra cannot evaluate {key}; the build uses Sphinx's default for \
+            "{place}: sphinx-ultra cannot evaluate {key}; the build uses {used} for \
              it{entries}; set {set} with {form}"
         ));
     }
@@ -928,6 +950,9 @@ pub(crate) fn correct_copyright_year(
     let Some(mut value) = copyright_value(config) else {
         return;
     };
+    if matches!(value, PyLiteral::Dict(_)) {
+        return;
+    }
     let current = i64::from(chrono::Datelike::year(&clock.now()));
     let replacement = epoch
         .and_then(|epoch| {
@@ -1692,6 +1717,89 @@ mod tests {
             yaml("html_use_opensearch: false\nhtml_search_options: null\n"),
             [""; 0]
         );
+    }
+
+    /// A setting with two names is one value: an unevaluable name that
+    /// loses to the other has no line, and one that wins says whose value
+    /// the build takes. Which wins: `S5b/t10c/two_names.out`.
+    #[test]
+    fn an_unevaluated_name_yields_to_its_settings_other_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("conf.py");
+        let lines = |conf_py: &str, overrides: &[(&str, &str)], native: bool| {
+            std::fs::write(&path, conf_py).unwrap();
+            let mut config = BuildConfig::from_conf_py(&path).unwrap();
+            for (key, value) in overrides {
+                assert_eq!(config.apply_override(key, value).unwrap(), None);
+            }
+            let read = notices(&config, native);
+            // The rewrites set `copyright` under both its names.
+            inited(&mut config);
+            correct_copyright_year(&mut config, None, &clock_in_2030());
+            assert_eq!(notices(&config, native), read, "{conf_py}");
+            read
+        };
+        let line = |line: usize, key: &str, used: &str, native: bool| {
+            let form = if native {
+                format!(
+                    "`sphinx-ultra SOURCEDIR OUTPUTDIR -D {key}=<value>` (`sphinx-ultra build` \
+                     takes no -D)"
+                )
+            } else {
+                format!("-D {key}=<value>")
+            };
+            format!(
+                "{}:{line}: sphinx-ultra cannot evaluate {key}; the build uses {used} for it; \
+                 set the value with {form}",
+                path.display()
+            )
+        };
+        let default = "Sphinx's default";
+        for (winner, loser) in ALIASES {
+            let of_loser = format!("the value of {loser}");
+            let unevaluable = |name: &str| format!("{name} = str('x')\n");
+            let literal = |name: &str| format!("{name} = 'y'\n");
+            for native in [false, true] {
+                let nothing: [String; 0] = [];
+                // The losing name.
+                let conf_py = unevaluable(loser);
+                assert_eq!(
+                    lines(&conf_py, &[], native),
+                    [line(1, loser, default, native)]
+                );
+                assert_eq!(lines(&conf_py, &[(winner, "z")], native), nothing);
+                assert_eq!(lines(&conf_py, &[(loser, "z")], native), nothing);
+                let conf_py = unevaluable(loser) + &literal(winner);
+                assert_eq!(lines(&conf_py, &[], native), nothing);
+                assert_eq!(lines(&conf_py, &[(winner, "z")], native), nothing);
+
+                // The winning one.
+                let conf_py = unevaluable(winner);
+                assert_eq!(
+                    lines(&conf_py, &[], native),
+                    [line(1, winner, default, native)]
+                );
+                let taken = [line(1, winner, &of_loser, native)];
+                assert_eq!(lines(&conf_py, &[(loser, "z")], native), taken);
+                assert_eq!(lines(&conf_py, &[(winner, "z")], native), nothing);
+                let conf_py = unevaluable(winner) + &literal(loser);
+                assert_eq!(lines(&conf_py, &[], native), taken);
+                assert_eq!(lines(&conf_py, &[(loser, "z")], native), taken);
+                assert_eq!(lines(&conf_py, &[(winner, "z")], native), nothing);
+
+                // Both: neither has a value to take.
+                let conf_py = unevaluable(winner) + &unevaluable(loser);
+                assert_eq!(
+                    lines(&conf_py, &[], native),
+                    [
+                        line(1, winner, default, native),
+                        line(2, loser, default, native)
+                    ]
+                );
+                assert_eq!(lines(&conf_py, &[(winner, "z")], native), nothing);
+                assert_eq!(lines(&conf_py, &[(loser, "z")], native), taken);
+            }
+        }
     }
 
     /// Ruling 5's lines: a value `conf.py` computes reads as its default and

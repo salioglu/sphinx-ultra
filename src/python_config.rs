@@ -35,8 +35,9 @@ pub struct PythonConfigParser {
     /// key, does not keep: `source_suffix`'s first key is data
     /// ([`crate::config::SourceSuffix`]).
     dict_key_orders: HashMap<String, Vec<String>>,
-    /// For a key of [`ORDERED_KEYS`], and `project_copyright`, that the
-    /// namespace holds: the literal with its order and its types, unless
+    /// For a key of [`ORDERED_KEYS`] or
+    /// [`crate::config::HTML_TYPE_CHECKED_KEYS`], and `project_copyright`,
+    /// that the namespace holds: the literal with its order and its types, unless
     /// [`parse_python_literal_ordered`] rejects it.
     ordered_literals: BTreeMap<String, PyLiteral>,
     /// The names whose latest binding is a top-level dict literal this
@@ -516,7 +517,9 @@ pub struct ConfPyConfig {
 
     /// The ordered literal of each key of `ORDERED_KEYS`, and of
     /// `project_copyright`, that `raw_values` holds, where the ordered
-    /// reader reads it. Carried into [`BuildConfig::conf_literals`].
+    /// reader reads it. Carried into [`BuildConfig::conf_literals`], which
+    /// has no place for the others here, the literals whose type
+    /// `check_confval_types` checks.
     pub raw_literals: BTreeMap<String, PyLiteral>,
 }
 
@@ -746,7 +749,10 @@ impl PythonConfigParser {
                             Some(order) => self.dict_key_orders.insert(name.to_string(), order),
                             None => self.dict_key_orders.remove(name),
                         };
-                        if name == "project_copyright" || ORDERED_KEYS.contains(&name) {
+                        if name == "project_copyright"
+                            || crate::config::HTML_TYPE_CHECKED_KEYS.contains(&name)
+                            || ORDERED_KEYS.contains(&name)
+                        {
                             match parse_python_literal_ordered(value_src) {
                                 Ok(literal) => {
                                     self.ordered_literals.insert(name.to_string(), literal)
@@ -1409,6 +1415,17 @@ impl PythonConfigParser {
             extract_none_default_int("maximum_signature_line_length");
         config.python_maximum_signature_line_length =
             extract_none_default_int("python_maximum_signature_line_length");
+        for key in crate::config::HTML_TYPE_CHECKED_KEYS {
+            if let Some(value) = self.conf_namespace.get(key) {
+                // The ordered reader gives every type but `bytes`.
+                let (literal, type_name) = match self.ordered_literals.get(key) {
+                    Some(literal) => (literal.clone(), literal.type_name()),
+                    None => (crate::config::literal_of_json(value), type_of(key, value)),
+                };
+                let found = crate::config::html_type_mismatch(key, &literal, type_name);
+                mismatches.extend(found.map(|found| (key.to_string(), found)));
+            }
+        }
         config.confval_type_mismatches = mismatches;
         config.source_encoding = extract_string("source_encoding");
         config.python_trailing_comma_in_multi_line_signatures =

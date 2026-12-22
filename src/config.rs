@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 use crate::html::config as html_config;
-use crate::html::pytext::PyLiteral;
+use crate::html::pytext::{py_str, PyLiteral};
 use crate::python_config::{PythonConfigParser, ORDERED_KEYS};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -621,8 +621,11 @@ const NONE_DEFAULT_INT_KEYS: [&str; 2] = [
 /// is the one [`SmartquotesExcludes::not_a_dict`] holds. `epub_copyright`,
 /// which the EPUB builder registers between the two, is reported for the
 /// list [`BuildConfig::correct_copyright_year`] leaves in it, not for a
-/// value of `conf.py`'s.
-const CONFVAL_TYPE_CHECKED_KEYS: [(&str, &str); 10] = [
+/// value of `conf.py`'s. After it come the values of
+/// [`HTML_TYPE_CHECKED_KEYS`], of the HTML builder, its math renderer and
+/// the C, C++ and JavaScript domains (`S5b/t10c/types_b.after.out`); an
+/// enum's row holds its candidates instead, as its warning prints them.
+const CONFVAL_TYPE_CHECKED_KEYS: [(&str, &str); 19] = [
     ("exclude_patterns", "`str'"),
     ("include_patterns", "`str'"),
     ("templates_path", "`list'"),
@@ -633,10 +636,84 @@ const CONFVAL_TYPE_CHECKED_KEYS: [(&str, &str); 10] = [
     ("smartquotes_excludes", "`dict'"),
     ("epub_copyright", "`str'"),
     (
+        "html_domain_indices",
+        "`frozenset', `list', `set', or `tuple'",
+    ),
+    (LINENOS_STYLE, "frozenset({'table', 'inline'})"),
+    ("mathjax_config", "`NoneType' or `dict'"),
+    ("mathjax2_config", "`NoneType' or `dict'"),
+    ("mathjax3_config", "`NoneType' or `dict'"),
+    ("mathjax4_config", "`NoneType' or `dict'"),
+    ("c_maximum_signature_line_length", "`NoneType' or `int'"),
+    ("cpp_maximum_signature_line_length", "`NoneType' or `int'"),
+    (
+        "javascript_maximum_signature_line_length",
+        "`NoneType' or `int'",
+    ),
+    (
         "python_maximum_signature_line_length",
         "`NoneType' or `int'",
     ),
 ];
+
+/// The keys of [`CONFVAL_TYPE_CHECKED_KEYS`] no field types: a value of
+/// one is checked as it is set, by `conf.py`, a configuration file or a
+/// `-D` ([`html_type_mismatch`]).
+pub(crate) const HTML_TYPE_CHECKED_KEYS: [&str; 9] = [
+    "html_domain_indices",
+    LINENOS_STYLE,
+    "mathjax_config",
+    "mathjax2_config",
+    "mathjax3_config",
+    "mathjax4_config",
+    "c_maximum_signature_line_length",
+    "cpp_maximum_signature_line_length",
+    "javascript_maximum_signature_line_length",
+];
+
+/// The one enum among them, whose warning prints the value given.
+const LINENOS_STYLE: &str = "html_codeblock_linenos_style";
+
+/// What `check_confval_types` names in its warning about `value`, of the
+/// Python type `type_name`, given to `key`, one of
+/// [`HTML_TYPE_CHECKED_KEYS`]: its type, or for the enum its `str()`.
+/// `None` for a value the check accepts, and for one it crashes on: a
+/// number given to the enum, or a list whose first item that is no
+/// candidate cannot be hashed (`ENUM.match`, `SP/sphinx/config.py:88-91`).
+///
+/// A `bytes` is read as the `str` of its bytes' code points, and only the
+/// whole value is told from one.
+pub(crate) fn html_type_mismatch(key: &str, value: &PyLiteral, type_name: &str) -> Option<String> {
+    let (_, permitted) = CONFVAL_TYPE_CHECKED_KEYS
+        .iter()
+        .find(|(checked, _)| *checked == key)?;
+    if key != LINENOS_STYLE {
+        // An `int` where the default is a `bool` shares its base.
+        let accepted = permitted.contains(&format!("`{type_name}'"))
+            || key == "html_domain_indices" && matches!(type_name, "bool" | "int");
+        return (!accepted).then(|| type_name.to_string());
+    }
+    let candidate = |text: &str| matches!(text, "table" | "inline");
+    let refused = match value {
+        PyLiteral::Str(text) if type_name == "bytes" => {
+            let repr = crate::utils::py_repr_str(text);
+            let repr = repr.chars().map(|c| match c {
+                c if c.is_ascii() => c.to_string(),
+                c => format!("\\x{:02x}", u32::from(c)),
+            });
+            return (!text.is_empty()).then(|| format!("b{}", repr.collect::<String>()));
+        }
+        PyLiteral::Str(text) => !candidate(text),
+        PyLiteral::Bool(_) | PyLiteral::None => true,
+        PyLiteral::Int(_) | PyLiteral::BigInt(_) | PyLiteral::Float(_) => false,
+        PyLiteral::Dict(items) => items.iter().any(|(text, _)| !candidate(text)),
+        PyLiteral::List(items) | PyLiteral::Tuple(items) => items
+            .iter()
+            .find(|item| !matches!(item, PyLiteral::Str(text) if candidate(text)))
+            .is_some_and(|item| !matches!(item, PyLiteral::List(_) | PyLiteral::Dict(_))),
+    };
+    refused.then(|| py_str(value))
+}
 
 /// The config keys whose only valid type is `bool` and that this crate
 /// types, whose `-D` value takes Sphinx's bool grammar: `convert_overrides`
@@ -1585,6 +1662,12 @@ impl BuildConfig {
         // (`config.py:251`) stands between `include_patterns` (`:246`) and
         // `templates_path` (`:259`).
         for (key, permitted) in CONFVAL_TYPE_CHECKED_KEYS {
+            let outside_enum = |key: &str, candidates: &str, given: &str| {
+                format!(
+                    "The config value `{key}` has to be a one of {candidates}, but `{given}` is \
+                     given."
+                )
+            };
             if key == "templates_path"
                 && !TOC_OBJECT_ENTRIES_SHOW_PARENTS
                     .contains(&self.toc_object_entries_show_parents.as_str())
@@ -1594,26 +1677,37 @@ impl BuildConfig {
                     .map(|value| format!("'{value}'"))
                     .collect::<Vec<_>>()
                     .join(", ");
-                warnings.push(format!(
-                    "The config value `toc_object_entries_show_parents` has to be a one of \
-                     frozenset({{{candidates}}}), but `{}` is given.",
-                    self.toc_object_entries_show_parents
+                warnings.push(outside_enum(
+                    "toc_object_entries_show_parents",
+                    &format!("frozenset({{{candidates}}})"),
+                    &self.toc_object_entries_show_parents,
                 ));
             }
-            let mismatch = self
-                .confval_type_mismatches
-                .iter()
-                .find(|(mismatched, _)| mismatched == key)
-                .map(|(_, type_name)| type_name.as_str())
-                .or_else(|| {
-                    (key == "smartquotes_excludes")
-                        .then_some(self.smartquotes_excludes.not_a_dict.as_deref())
-                        .flatten()
+            let noted = |key: &str| {
+                self.confval_type_mismatches
+                    .iter()
+                    .find(|(mismatched, _)| mismatched == key)
+                    .map(|(_, type_name)| type_name.as_str())
+            };
+            // `mathjax2_config`'s default is `mathjax_config`, whose type,
+            // whatever it is, it so may have.
+            if key == "mathjax2_config" {
+                let types = (noted("mathjax_config"), noted(key));
+                if types.0 == types.1 || types == (Some("bool"), Some("int")) {
+                    continue;
+                }
+            }
+            let mismatch = noted(key).or_else(|| {
+                (key == "smartquotes_excludes")
+                    .then_some(self.smartquotes_excludes.not_a_dict.as_deref())
+                    .flatten()
+            });
+            if let Some(given) = mismatch {
+                warnings.push(if key == LINENOS_STYLE {
+                    outside_enum(key, permitted, given)
+                } else {
+                    format!("The config value `{key}' has type `{given}'; expected {permitted}.")
                 });
-            if let Some(type_name) = mismatch {
-                warnings.push(format!(
-                    "The config value `{key}' has type `{type_name}'; expected {permitted}."
-                ));
             }
         }
         // config-inited @800: `check_primary_domain`, registered after
@@ -1813,7 +1907,8 @@ impl BuildConfig {
     }
 
     /// Record that `key` (one of [`CONFVAL_TYPE_CHECKED_KEYS`]) received a
-    /// value of python type `type_name`, for [`Self::validate`] to report.
+    /// value of python type `type_name` (for an enum, the value itself), for
+    /// [`Self::validate`] to report.
     /// One entry per key, like sphinx's `once=True`.
     pub fn note_confval_type_mismatch(&mut self, key: &str, type_name: &str) {
         if !self
@@ -1823,6 +1918,19 @@ impl BuildConfig {
         {
             self.confval_type_mismatches
                 .push((key.to_string(), type_name.to_string()));
+        }
+    }
+
+    /// Records what the type check finds in `value`, just set for `key`,
+    /// in place of what it found in the value it replaces.
+    fn check_html_value_type(&mut self, key: &str, value: &PyLiteral) {
+        if !HTML_TYPE_CHECKED_KEYS.contains(&key) {
+            return;
+        }
+        self.confval_type_mismatches
+            .retain(|(mismatched, _)| mismatched != key);
+        if let Some(found) = html_type_mismatch(key, value, value.type_name()) {
+            self.note_confval_type_mismatch(key, &found);
         }
     }
 
@@ -2217,6 +2325,7 @@ impl BuildConfig {
             return started;
         };
         raw.insert(entry.to_string(), value.to_json());
+        self.check_html_value_type(name, &literal_of_json(&self.conf_values[name]));
         let Some(key) = self.literal_key(name) else {
             return started;
         };
@@ -2418,6 +2527,7 @@ impl BuildConfig {
     /// [`Self::literal_key`] names a place for it, in
     /// [`Self::conf_literals`]; gives the one `conf_values` held.
     fn set_conf_literal(&mut self, name: &str, literal: PyLiteral) -> Option<serde_json::Value> {
+        self.check_html_value_type(name, &literal);
         let held = self.conf_values.insert(name.to_string(), literal.to_json());
         if let Some(key) = self.literal_key(name) {
             self.conf_literals.insert(key.to_string(), literal);
@@ -4710,6 +4820,187 @@ output:
     /// `conf_literals` follows every kind of command-line override as
     /// `conf_values` does: the value a `-D` replaces, the entry a dotted
     /// `-D` or an `-A` adds, in the place Python's dict gives it.
+    /// `check_confval_types` over the HTML builder's and the C-like
+    /// domains' values, from `conf.py`, from a `-D` over it and from a YAML
+    /// file. Every record is Sphinx 9.1.0's (`S5b/t10c/types_b.after.out`),
+    /// but for the order in which it prints a frozenset, which is hash
+    /// order.
+    #[test]
+    fn html_values_of_another_type_warn_as_in_sphinx() {
+        let mistyped = |key: &str, type_name: &str, expected: &str| {
+            vec![format!(
+                "The config value `{key}' has type `{type_name}'; expected {expected}."
+            )]
+        };
+        let overridden = |conf: &str, key: &str, value: &str| {
+            let mut config = configured(conf);
+            assert_eq!(config.apply_override(key, value).unwrap(), None);
+            config.validate_confval_types()
+        };
+        let nothing: Vec<String> = Vec::new();
+        for (keys, expected, valid, others) in [
+            (
+                &[
+                    "mathjax_config",
+                    "mathjax2_config",
+                    "mathjax3_config",
+                    "mathjax4_config",
+                ][..],
+                "`NoneType' or `dict'",
+                "{'a': 1}",
+                &[("5", "int"), ("True", "bool")][..],
+            ),
+            (
+                &[
+                    "c_maximum_signature_line_length",
+                    "cpp_maximum_signature_line_length",
+                    "javascript_maximum_signature_line_length",
+                ][..],
+                "`NoneType' or `int'",
+                "9223372036854775808",
+                &[("True", "bool"), ("{'a': 1}", "dict")][..],
+            ),
+        ] {
+            for key in keys {
+                let read = |value: &str| {
+                    configured(&format!("{key} = {value}\n")).validate_confval_types()
+                };
+                for (value, type_name) in others.iter().chain(&[
+                    ("1.5", "float"),
+                    ("'x'", "str"),
+                    ("''", "str"),
+                    ("b'x'", "bytes"),
+                    ("[]", "list"),
+                    ("('a',)", "tuple"),
+                ]) {
+                    let record = mistyped(key, type_name, expected);
+                    assert_eq!(read(value), record, "{key} = {value}");
+                }
+                for value in ["None", valid] {
+                    assert_eq!(read(value), nothing, "{key} = {value}");
+                }
+                let record = mistyped(key, "str", expected);
+                for value in ["0", "x", ""] {
+                    assert_eq!(overridden("", key, value), record, "-D {key}={value}");
+                }
+                let conf = format!("{key} = 1.5\n");
+                assert_eq!(overridden(&conf, key, "x"), record, "{key}");
+            }
+        }
+        let entry = |key: &str| overridden("", &format!("{key}.x"), "1");
+        assert_eq!(entry("mathjax_config"), nothing);
+        assert_eq!(
+            entry("cpp_maximum_signature_line_length"),
+            mistyped(
+                "cpp_maximum_signature_line_length",
+                "dict",
+                "`NoneType' or `int'"
+            )
+        );
+
+        // Its default is a `bool`, so an `int` passes.
+        let key = "html_domain_indices";
+        let expected = "`frozenset', `list', `set', or `tuple'";
+        let read = |value: &str| configured(&format!("{key} = {value}\n")).validate_confval_types();
+        for (value, type_name) in [
+            ("'x'", "str"),
+            ("None", "NoneType"),
+            ("1.5", "float"),
+            ("{'a': 1}", "dict"),
+        ] {
+            assert_eq!(read(value), mistyped(key, type_name, expected), "{value}");
+        }
+        for value in ["True", "0", "['a']", "('a',)", "[]"] {
+            assert_eq!(read(value), nothing, "{value}");
+        }
+        assert_eq!(overridden("", key, "x"), mistyped(key, "str", expected));
+        assert_eq!(overridden("", key, "0"), nothing);
+        assert_eq!(overridden("html_domain_indices = 'x'\n", key, "1"), nothing);
+        assert_eq!(entry(key), mistyped(key, "dict", expected));
+
+        let key = "html_codeblock_linenos_style";
+        let refused = |given: &str| {
+            vec![format!(
+                "The config value `{key}` has to be a one of frozenset({{'table', 'inline'}}), \
+                 but `{given}` is given."
+            )]
+        };
+        let read = |value: &str| configured(&format!("{key} = {value}\n")).validate_confval_types();
+        for (value, given) in [
+            ("'x'", "x"),
+            ("''", ""),
+            ("True", "True"),
+            ("None", "None"),
+            ("['a']", "['a']"),
+            ("('a',)", "('a',)"),
+            ("{'a': 1}", "{'a': 1}"),
+            ("b'x'", "b'x'"),
+            ("b'\\xffx'", "b'\\xffx'"),
+        ] {
+            assert_eq!(read(value), refused(given), "{value}");
+        }
+        for value in ["'table'", "'inline'", "[]", "('table',)"] {
+            assert_eq!(read(value), nothing, "{value}");
+        }
+        assert_eq!(overridden("", key, "x"), refused("x"));
+        assert_eq!(
+            overridden("html_codeblock_linenos_style = 5\n", key, "table"),
+            nothing
+        );
+        assert_eq!(entry(key), refused("{'x': '1'}"));
+
+        // `mathjax2_config`'s default is `mathjax_config`: a value of its
+        // type passes, and an `int` where it is a `bool`.
+        for (first, second, records) in [
+            ("5", "6", 1),
+            ("'x'", "'y'", 1),
+            ("True", "5", 1),
+            ("5", "True", 2),
+            ("5", "'x'", 2),
+        ] {
+            let conf = format!("mathjax_config = {first}\nmathjax2_config = {second}\n");
+            let warnings = configured(&conf).validate_confval_types();
+            assert_eq!(warnings.len(), records, "{conf}: {warnings:?}");
+        }
+
+        // Sphinx's order of registration, whatever the file's.
+        let config = configured(
+            "python_maximum_signature_line_length = 'x'\n\
+             javascript_maximum_signature_line_length = 'x'\n\
+             cpp_maximum_signature_line_length = 'x'\nc_maximum_signature_line_length = 'x'\n\
+             mathjax4_config = 'x'\nmathjax3_config = 'x'\nmathjax2_config = 5\n\
+             mathjax_config = 'x'\nhtml_codeblock_linenos_style = 'x'\n\
+             html_domain_indices = 'x'\nsmartquotes = 'x'\n",
+        );
+        let order: Vec<String> = config
+            .validate_confval_types()
+            .iter()
+            .map(|warning| warning.split(['`', '\'']).nth(1).unwrap().to_string())
+            .collect();
+        assert_eq!(
+            order,
+            [
+                "smartquotes",
+                "html_domain_indices",
+                "html_codeblock_linenos_style",
+                "mathjax_config",
+                "mathjax2_config",
+                "mathjax3_config",
+                "mathjax4_config",
+                "c_maximum_signature_line_length",
+                "cpp_maximum_signature_line_length",
+                "javascript_maximum_signature_line_length",
+                "python_maximum_signature_line_length",
+            ]
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sphinx-ultra.yaml");
+        std::fs::write(&path, "mathjax_config: 5\nhtml_domain_indices: x\n").unwrap();
+        let config = BuildConfig::from_file(&path).unwrap();
+        assert_eq!(config.validate_confval_types().len(), 2);
+    }
+
     /// Sphinx 9.1.0's behaviour: `S5b/t10c/pins_a.after.out`. The record is
     /// about what `conf.py` assigned, the crash about the value in effect.
     #[test]

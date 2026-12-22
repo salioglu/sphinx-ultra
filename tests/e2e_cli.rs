@@ -9776,6 +9776,104 @@ fn a_non_string_language_crashes_while_translations_load() {
     );
 }
 
+/// Sphinx's type warnings for the values only the HTML builder and the
+/// C-like domains read, from `conf.py` and from a `-D`: they count for
+/// `-W`. Records and hashes are Sphinx 9.1.0's
+/// (`S5b/t10c/types_b.after.out`); it prints the enum's candidates in hash
+/// order.
+#[test]
+fn html_values_of_another_type_warn_in_the_stream() {
+    let mathjax = "WARNING: The config value `mathjax3_config' has type `str'; expected \
+                   `NoneType' or `dict'.\n";
+    let signature = "WARNING: The config value `cpp_maximum_signature_line_length' has type \
+                     `float'; expected `NoneType' or `int'.\n";
+    let style = "WARNING: The config value `html_codeblock_linenos_style` has to be a one of \
+                 frozenset({'table', 'inline'}), but `x` is given.\n";
+    for (test, conf, extra, status, stream, hash) in [
+        (
+            "t10c-type-conf",
+            "cpp_maximum_signature_line_length = 1.5\n",
+            &[][..],
+            0,
+            signature,
+            "d7b4a57640e4c26090239007aa237f4a",
+        ),
+        (
+            "t10c-type-d",
+            "",
+            &["-D", "html_codeblock_linenos_style=x"][..],
+            0,
+            style,
+            "cb050753dcc10d13b0a20d0b32e42587",
+        ),
+        (
+            "t10c-type-w",
+            "",
+            &["-D", "mathjax3_config=x", "-W"][..],
+            1,
+            mathjax,
+            "cc228b5affd50cd8d441a6294f436681",
+        ),
+    ] {
+        let src = temp_source(test, &[("conf.py", conf), ("index.rst", "Title\n=====\n")]);
+        let out = out_dir(test);
+        let (result, written) = warning_stream(&src, &out, extra);
+        assert_eq!(result.status.code(), Some(status), "{test}");
+        assert_eq!(written, stream, "{test}");
+        assert_eq!(stderr_of(&result), stream, "{test}");
+        assert_eq!(buildinfo_config_hash(&out), hash, "{test}");
+    }
+}
+
+/// `copyright` and `project_copyright`, `root_doc` and `master_doc` are two
+/// names of one setting each, and the second wins in Sphinx
+/// (`S5b/t10c/two_names.out`): a value of the first this crate cannot
+/// evaluate has no NOTICE when the second is set, and one of the second
+/// names whose value the build takes.
+#[test]
+fn an_unevaluable_name_yields_to_its_settings_other_name() {
+    for (test, conf, extra, noticed) in [
+        (
+            "t10c-names-copyright",
+            "copyright = str('A')\nproject_copyright = 'P'\n",
+            &[][..],
+            None,
+        ),
+        (
+            "t10c-names-project-copyright",
+            "project_copyright = str('A')\ncopyright = 'P'\n",
+            &[][..],
+            Some(("project_copyright", "copyright")),
+        ),
+        (
+            "t10c-names-root-doc",
+            "root_doc = str('index')\n",
+            &["-D", "master_doc=index"][..],
+            None,
+        ),
+        // Sphinx reads conf.py's `master_doc`, not the `-D root_doc`.
+        (
+            "t10c-names-master-doc",
+            "master_doc = str('index')\n",
+            &["-D", "root_doc=index"][..],
+            Some(("master_doc", "root_doc")),
+        ),
+    ] {
+        let src = temp_source(test, &[("conf.py", conf), ("index.rst", "Title\n=====\n")]);
+        let (result, written) = warning_stream(&src, &out_dir(test), extra);
+        assert_eq!(result.status.code(), Some(0), "{test}");
+        assert_eq!(written, "", "{test}");
+        let expected = noticed.map_or(String::new(), |(key, other)| {
+            format!(
+                "NOTICE: {}:1: sphinx-ultra cannot evaluate {key}; the build uses the value of \
+                 {other} for it; set the value with -D {key}=<value>\n",
+                src.join("conf.py").display()
+            )
+        });
+        assert_eq!(stderr_of(&result), expected, "{test}");
+    }
+}
+
 /// `-D html_compact_lists=0` turns `RefOnlyBulletListTransform` on as
 /// `html_compact_lists = False` does: the read gives the items of a list of
 /// single references `compact_paragraph`s, and crashes on an item that
