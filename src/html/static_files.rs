@@ -315,7 +315,14 @@ impl AssetCopy<'_> {
     /// directories among them; `reldir` is its path below the entry, `.` for
     /// the entry itself. Each kind goes in the order of the names, where
     /// Sphinx follows the file system's. A directory that cannot be read is
-    /// left out, as `os.walk` does.
+    /// left out, as `os.walk` does. A name that is not UTF-8 is a record.
+    ///
+    /// Below an entry with `..` in it, Sphinx resolves a link to a directory
+    /// before it takes its path (`_relative_path`,
+    /// `SP/sphinx/util/osutil.py:173-189`), so the files are left out or land
+    /// at the path of the link's target, which can be outside the output
+    /// directory. Here they land under the link's name, as they do without
+    /// the `..`.
     fn walk(&self, dir: &Path, reldir: &str, sink: &mut DiagnosticSink) -> Result<(), CopyError> {
         let entries = std::fs::read_dir(dir).and_then(|entries| entries.collect());
         let mut entries: Vec<std::fs::DirEntry> = entries.unwrap_or_default();
@@ -334,18 +341,36 @@ impl AssetCopy<'_> {
             "." => name.to_string(),
             _ => format!("{reldir}/{name}"),
         };
+        // `posixpath.join(root, filename)`: a `/` on Windows too.
+        let failed = |path: &Path, error: String| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            warning(format!(
+                "Failed to copy a file in html_static_file: {}/{name}: {error}",
+                dir.display()
+            ))
+        };
         let mut subdirs = Vec::new();
         for path in dirs {
-            let reldir = below(utf8_name(&path)?);
+            let reldir = match utf8_name(&path) {
+                Ok(name) => below(name),
+                Err(error) => {
+                    sink.push_next(failed(&path, error.to_string()));
+                    continue;
+                }
+            };
             let target = format!("{}{reldir}", self.target);
             std::fs::create_dir_all(output_path(self.build, &target))?;
             subdirs.push((path, reldir));
         }
         for path in files {
-            let copied = utf8_name(&path).map_err(CopyError::from).and_then(|name| {
-                self.copy_file(&path, &format!("{}{}", self.target, below(name)), sink)
-            });
-            let error = match copied {
+            let relpath = match utf8_name(&path) {
+                Ok(name) => format!("{}{}", self.target, below(name)),
+                Err(error) => {
+                    sink.push_next(failed(&path, error.to_string()));
+                    continue;
+                }
+            };
+            let error = match self.copy_file(&path, &relpath, sink) {
                 Ok(()) => continue,
                 Err(error) if self.context.is_none() => return Err(error),
                 // Jinja2 renders it.
@@ -355,11 +380,7 @@ impl AssetCopy<'_> {
                 Err(CopyError::Template(error)) => error.message(),
                 Err(CopyError::Io(error)) => error.to_string(),
             };
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            sink.push_next(warning(format!(
-                "Failed to copy a file in html_static_file: {}/{name}: {error}",
-                dir.display()
-            )));
+            sink.push_next(failed(&path, error));
         }
         for (path, reldir) in subdirs {
             self.walk(&path, &reldir, sink)?;

@@ -831,6 +831,7 @@ mod tests {
         assert_eq!(records.len(), dirs.len(), "{records:?}");
         for (record, dir) in records.iter().zip(dirs) {
             let dir = canonicalize_simplified(dir).unwrap();
+            // Sphinx joins the two with a `/` on Windows too.
             let text = format!(
                 "Failed to copy a file in html_static_file: {}/{name}: ",
                 dir.display()
@@ -1042,5 +1043,118 @@ mod tests {
         );
         assert!(at(&outdir, "_static/empty/below").is_dir());
         assert!(!at(&outdir, "_static/broken").exists());
+    }
+
+    /// Below an entry with `..`, the files of a link to a directory land
+    /// under the link's name, and nothing outside the output directory. A
+    /// divergence: Sphinx leaves `latest/` empty and writes the files of
+    /// `link` to `site/other/` for `html_static_path`
+    /// (`S5b/t12c/review/r1.out`, `r2.out`).
+    #[cfg(unix)]
+    #[test]
+    fn a_link_below_an_entry_with_dots_stays_in_the_output_directory() {
+        use std::os::unix::fs::symlink;
+
+        for (key, target) in [("html_static_path", "_static/"), ("html_extra_path", "")] {
+            let dir = tempfile::tempdir().unwrap();
+            write_files(
+                dir.path(),
+                &[
+                    (
+                        "w/docs/conf.py",
+                        format!("{key} = ['../shared']\n").as_bytes(),
+                    ),
+                    ("w/shared/a.txt", b"a\n"),
+                    ("w/shared/v1/r.txt", b"r\n"),
+                    ("other/n/q.txt", b"q\n"),
+                    ("other/s.txt", b"s\n"),
+                ],
+            );
+            let shared = at(dir.path(), "w/shared");
+            symlink("v1", shared.join("latest")).unwrap();
+            symlink("../../other", shared.join("link")).unwrap();
+            let docs = at(dir.path(), "w/docs");
+            let outdir = at(dir.path(), "site/out");
+            std::fs::create_dir_all(&outdir).unwrap();
+            let outside = || {
+                let mut files = all_files(dir.path());
+                files.retain(|(name, _)| !name.starts_with("site/out/"));
+                files
+            };
+            let before = outside();
+
+            let mut config = BuildConfig::from_conf_py(docs.join("conf.py")).unwrap();
+            let end = config_inited(&mut config, &docs, &outdir, &clock());
+            assert!(end.records.is_empty(), "{:?}", end.records);
+            let dirs = BuildDirs {
+                srcdir: docs.clone(),
+                confdir: docs,
+                outdir: outdir.clone(),
+            };
+            let (_step, result, records) = prepared(&config, dirs);
+            result.unwrap();
+            assert!(records.is_empty(), "{records:?}");
+            let expected = [
+                "a.txt",
+                "latest/r.txt",
+                "link/n/q.txt",
+                "link/s.txt",
+                "v1/r.txt",
+            ];
+            assert_eq!(
+                project_files(&outdir),
+                expected.map(|name| format!("{target}{name}")),
+                "{key}"
+            );
+            assert!(outside() == before, "{key}: a file outside the output");
+        }
+    }
+
+    /// A file and a directory whose names are not UTF-8 are a record each;
+    /// what comes after them is copied.
+    #[cfg(unix)]
+    #[test]
+    fn a_name_that_is_not_utf8_does_not_end_the_copy() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let (dir, config) = test_config(
+            "html_static_path = ['a', 'b']\nhtml_extra_path = ['a', 'b']\n\
+             html_logo = 'logo.png'\nhtml_favicon = 'fav.ico'\n",
+            &[
+                ("a/ok.txt", b"ok\n"),
+                ("b/late.txt", b"late\n"),
+                ("logo.png", b"png"),
+                ("fav.ico", b"ico"),
+            ],
+        );
+        let a = dir.path().join("a");
+        let odd_dir = a.join(OsStr::from_bytes(b"dir\xff"));
+        if let Err(error) = std::fs::create_dir(&odd_dir) {
+            eprintln!("skipped: the file system refuses the name: {error}");
+            return;
+        }
+        std::fs::write(odd_dir.join("in.txt"), "in\n").unwrap();
+        std::fs::write(a.join(OsStr::from_bytes(b"bad\xff.txt")), "bad\n").unwrap();
+
+        let (outdir, _step, result, records) = copy_from(dir.path(), &config);
+        result.unwrap();
+        // Those of `html_static_path`, then those of `html_extra_path`.
+        assert_eq!(records.len(), 4, "{records:?}");
+        for records in records.chunks(2) {
+            assert_failed_copies(&records[..1], &[&a], "dir\u{fffd}");
+            assert_failed_copies(&records[1..], &[&a], "bad\u{fffd}.txt");
+        }
+        assert_eq!(
+            project_files(&outdir),
+            [
+                "_static/fav.ico",
+                "_static/late.txt",
+                "_static/logo.png",
+                "_static/ok.txt",
+                "late.txt",
+                "ok.txt",
+            ]
+        );
     }
 }

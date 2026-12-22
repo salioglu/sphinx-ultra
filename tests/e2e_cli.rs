@@ -3574,7 +3574,7 @@ fn temp_source(test_name: &str, files: &[(&str, &str)]) -> PathBuf {
     let dir = out_dir(&format!("{test_name}-src"));
     std::fs::create_dir_all(&dir).unwrap();
     for (name, content) in files {
-        let path = dir.join(name);
+        let path = dir.join(name.split('/').collect::<PathBuf>());
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).unwrap();
         }
@@ -13180,6 +13180,18 @@ fn html_path_validators_keep_their_place_in_the_stream() {
          WARNING: html_static_path entry '_build/keep' is placed inside outdir\n"
     );
 
+    // Into one that does not exist yet (`S5b/t12c/fix1/validators.before.out`).
+    let test = "t12c-validators-fresh";
+    let conf = "html_static_path = ['_build']\nhtml_extra_path = ['_build']\n";
+    let src = temp_source(test, &[("conf.py", conf), index]);
+    let (result, written) = warning_stream(&src, &src.join("_build"), &[]);
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(
+        written,
+        "WARNING: html_extra_path entry '_build' is placed inside outdir\n\
+         WARNING: html_static_path entry '_build' is placed inside outdir\n"
+    );
+
     let report = |key: &str, cause: &str| {
         crash_report(
             Some("Extension error (sphinx.builders.html)"),
@@ -13233,6 +13245,28 @@ fn html_path_validators_keep_their_place_in_the_stream() {
         let out = std::env::temp_dir().join(format!("sphinx-ultra-e2e-{test}"));
         assert!(!out.join("_static").exists(), "{test}");
     }
+}
+
+/// A `str` is read one character at a time, so `'/x'` names the root of the
+/// file system. Sphinx copies the whole of it; here it is left out with a
+/// NOTICE, and the rest is Sphinx's (`S5b/t12c/fix1/root_sphinx.out`).
+#[test]
+fn a_file_system_root_is_not_copied() {
+    let test = "t12c-root";
+    let conf = "html_theme = 'basic'\nhtml_static_path = '/x'\n";
+    let index = ("index.rst", "Title\n=====\n");
+    let src = temp_source(test, &[("conf.py", conf), index]);
+    let (result, written, out) = sphinx_build_warnings(test, &src, &[]);
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    let record = "WARNING: html_static_path entry 'x' does not exist\n";
+    assert_eq!(written, record);
+    let notice = "NOTICE: html_static_path entry '/' is a file-system root and is not copied\n";
+    assert_eq!(stderr_of(&result), format!("{notice}{record}"));
+    let theme = quiet_build("t12c-root-theme", "html_theme = 'basic'\n", &[]);
+    assert_eq!(
+        sorted_names(&out.join("_static")),
+        sorted_names(&theme.join("_static"))
+    );
 }
 
 /// The files of `html_static_path` and the logo reach `_static/`, those of
@@ -13324,6 +13358,8 @@ fn project_static_and_extra_files_reach_the_output() {
     let (result, written) = warning_stream(&src, &out, &[]);
     assert!(result.status.success(), "{}", stderr_of(&result));
     assert!(!out.join("_static").join("do.css").exists());
+    // The second `/` too on Windows: `posixpath.join(root, filename)`
+    // (`SP/sphinx/util/fileutil.py`).
     let record = "WARNING: Failed to copy a file in html_static_file: <SRCDIR>/_static/do.css_t: ";
     assert!(written.starts_with(record), "{written}");
     assert_eq!(written.lines().count(), 1, "{written}");
