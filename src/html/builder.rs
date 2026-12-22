@@ -1054,6 +1054,8 @@ mod tests {
     fn a_root_entry_is_not_copied() {
         for (key, target) in [("html_static_path", "_static/"), ("html_extra_path", "")] {
             let dir = tempfile::tempdir().unwrap();
+            // Only the unix block below grows the list.
+            #[cfg_attr(not(unix), allow(unused_mut, clippy::useless_vec))]
             let mut roots = vec!["/"];
             #[cfg(unix)]
             {

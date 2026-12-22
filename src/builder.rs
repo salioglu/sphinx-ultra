@@ -5057,6 +5057,8 @@ mod tests {
         for key in ["html_static_path", "html_extra_path"] {
             let dir = TempDir::new().unwrap();
             let conf_py = dir.path().join("conf.py");
+            // Only the unix block below grows the list.
+            #[cfg_attr(not(unix), allow(unused_mut, clippy::useless_vec))]
             let mut entries = vec!["/"];
             #[cfg(unix)]
             {
