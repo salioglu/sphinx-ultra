@@ -853,14 +853,56 @@ fn copyright_placeholders(config: &mut BuildConfig, clock: &dyn Clock) -> Result
     Ok(())
 }
 
-/// `convert_html_css_files`: the records of the entries it drops.
-fn css_file_records(_config: &BuildConfig) -> Vec<String> {
-    Vec::new() // 5b-T11
+/// An entry of `html_css_files` or `html_js_files` as Sphinx's handlers
+/// unpack it (`SP/sphinx/builders/html/__init__.py:1295-1326`): the name
+/// and the attributes. `None` for one they drop: neither a `str` nor a pair,
+/// which a dict of two names is too.
+pub(crate) fn asset_entry(entry: &PyLiteral) -> Option<(PyLiteral, PyLiteral)> {
+    match entry {
+        PyLiteral::Str(_) => Some((entry.clone(), PyLiteral::Dict(Vec::new()))),
+        PyLiteral::List(items) | PyLiteral::Tuple(items) => match items.as_slice() {
+            [filename, attributes] => Some((filename.clone(), attributes.clone())),
+            _ => None,
+        },
+        PyLiteral::Dict(items) => match items.as_slice() {
+            [(first, _), (second, _)] => {
+                let name = |name: &String| PyLiteral::Str(name.clone());
+                Some((name(first), name(second)))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// One record for each entry of `entries` that [`asset_entry`] drops.
+fn dropped_assets(kind: &str, entries: &[PyLiteral]) -> Vec<String> {
+    entries
+        .iter()
+        .filter(|entry| asset_entry(entry).is_none())
+        .map(|entry| format!("invalid {kind}: {}, ignored", py_repr(entry)))
+        .collect()
+}
+
+/// `convert_epub_css_files` (`SP/sphinx/builders/epub3.py:270-284`), then
+/// `convert_html_css_files`: the records of the entries they drop. The
+/// first runs in every build, over `epub_css_files`, whose default is
+/// `html_css_files`.
+fn css_file_records(config: &BuildConfig) -> Vec<String> {
+    let values = Values(config);
+    let html = values.entries("html_css_files");
+    let mut records = if config.conf_values.contains_key("epub_css_files") {
+        dropped_assets("css_file", &values.entries("epub_css_files"))
+    } else {
+        dropped_assets("css_file", &html)
+    };
+    records.extend(dropped_assets("css_file", &html));
+    records
 }
 
 /// `convert_html_js_files`: the records of the entries it drops.
-fn js_file_records(_config: &BuildConfig) -> Vec<String> {
-    Vec::new() // 5b-T11
+fn js_file_records(config: &BuildConfig) -> Vec<String> {
+    dropped_assets("js_file", &Values(config).entries("html_js_files"))
 }
 
 /// `validate_html_extra_path`: the records of the entries it drops, and the
@@ -1385,6 +1427,35 @@ mod tests {
         assert_eq!(config.copyright, Copyright::Str(String::new()));
         assert!(config.html_static_path.is_empty());
         assert!(config.html_theme_options.is_empty());
+    }
+
+    #[test]
+    fn css_and_js_records_match_sphinx() {
+        let rows = unit_rows("asset_records");
+        assert_eq!(rows.len(), 7);
+        for row in &rows {
+            let config = from_conf(row["conf"].as_str().unwrap());
+            let mut records = css_file_records(&config);
+            records.extend(js_file_records(&config));
+            assert_eq!(serde_json::json!(records), row["records"], "{row}");
+        }
+    }
+
+    /// Two names of a dict are a pair, as Python unpacks it; a value that is
+    /// no list has no entries (`S5b/t11/shapes.out`).
+    #[test]
+    fn asset_entries_unpack_as_in_python() {
+        let pair = Some((s("a"), s("b")));
+        assert_eq!(asset_entry(&s("ab")), Some((s("ab"), d([]))));
+        assert_eq!(asset_entry(&l([s("a"), s("b")])), pair);
+        assert_eq!(asset_entry(&t([s("a"), s("b")])), pair);
+        assert_eq!(asset_entry(&d([("a", i(1)), ("b", i(2))])), pair);
+        assert_eq!(asset_entry(&d([("a", i(1))])), None);
+        assert_eq!(asset_entry(&PyLiteral::None), None);
+        for value in ["'ab'", "{'a': 1}", "None", "5"] {
+            let config = from_conf(&format!("html_css_files = {value}\n"));
+            assert_eq!(css_file_records(&config), [""; 0], "{value}");
+        }
     }
 
     #[test]

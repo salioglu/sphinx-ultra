@@ -9598,6 +9598,60 @@ fn a_string_sidebar_value_is_a_configuration_error() {
     );
 }
 
+/// Entries of `html_css_files` and `html_js_files` that are neither a name
+/// nor a pair, where Sphinx 9.1.0 reports them: `epub3`'s handler reads
+/// `html_css_files` too while `epub_css_files` is not set, and both run
+/// between `source_encoding`'s record and the favicon's (`S5b/t11/e2e.out`).
+#[test]
+fn invalid_css_and_js_entries_warn_where_sphinx_does() {
+    const ENCODING: &str = "WARNING: Support for source encodings other than UTF-8 is \
+                            deprecated and will be removed in Sphinx 10. Please comment at \
+                            https://github.com/sphinx-doc/sphinx/issues/13665 if this causes a \
+                            problem.\n";
+    let conf = "html_css_files = [1, 'ok.css', (2, 3, 4)]\nhtml_js_files = [None, 'ok.js']\n";
+    let css = "WARNING: invalid css_file: 1, ignored\n\
+               WARNING: invalid css_file: (2, 3, 4), ignored\n";
+    let js = "WARNING: invalid js_file: None, ignored\n";
+    let conf_epub = format!("{conf}epub_css_files = []\n");
+    let conf_order = "html_js_files = [3]\nhtml_favicon = 'no.ico'\nsource_encoding = 'latin-1'\n";
+    let twice = format!("{css}{css}{js}");
+    for (test, conf, extra, status, records) in [
+        ("t11-invalid", conf, &[][..], 0, twice.clone()),
+        ("t11-invalid-w", conf, &["-W"][..], 1, twice),
+        (
+            "t11-invalid-epub",
+            conf_epub.as_str(),
+            &[][..],
+            0,
+            format!("{css}{js}"),
+        ),
+        (
+            "t11-invalid-order",
+            conf_order,
+            &[][..],
+            0,
+            format!(
+                "{ENCODING}WARNING: invalid js_file: 3, ignored\n\
+                 WARNING: favicon file 'no.ico' does not exist\n"
+            ),
+        ),
+    ] {
+        let files = [("conf.py", conf), ("index.rst", "Title\n=====\n")];
+        let src = temp_source(test, &files);
+        let out = out_dir(test);
+        let (result, written) = warning_stream(&src, &out, extra);
+        assert_eq!(result.status.code(), Some(status), "{test}");
+        assert_eq!(written, records, "{test}");
+        assert_eq!(stderr_of(&result), written, "{test}");
+        if test == "t11-invalid" {
+            assert_eq!(
+                buildinfo_config_hash(&out),
+                "4383741ffcf380396caf349a44b0e94f"
+            );
+        }
+    }
+}
+
 /// A true `html4_writer` is Sphinx's `ConfigError`, before the type checks
 /// and `check_primary_domain` (`S5b/t10c/pins_a.after.out`).
 #[test]

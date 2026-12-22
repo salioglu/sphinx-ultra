@@ -2,6 +2,7 @@
 //! `StandaloneHTMLBuilder` and of the pieces it is built from, each pinned
 //! against Sphinx 9.1.0.
 
+pub(crate) mod assets;
 pub(crate) mod config;
 pub(crate) mod entities;
 pub(crate) mod jinja;

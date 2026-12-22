@@ -34,8 +34,19 @@ tools/gen_pytext_fixture.py. The fixture's sections:
   `copyright` and `project_copyright`.
 - `highlight_options`: the value `convert_highlight_options` leaves for a
   `conf.py`.
+- `asset_records`: the records an application logs for a `conf.py` with
+  `html_css_files`, `html_js_files` or `epub_css_files`, without their
+  `WARNING: `.
+- `asset_lists`: the style sheets, the scripts and the theme's or
+  `html_style`'s names the builder holds for a `conf.py` once it is
+  initialized. An asset is `{"filename", "priority", "attributes"}`.
+- `asset_tags`: `files` are the static files of a project of two pages, at
+  their place in the output directory; a row of `rows` is what a page's
+  `css_tag` or `js_tag` gives for an asset, or the `error` it raises: a
+  `ThemeError`'s message, another exception's `repr`.
 
-The last three run in the year `LOCAL_YEAR`: the clock is not read.
+`copyright`, `copyright_alias` and `highlight_options` run in the year
+`LOCAL_YEAR`: the clock is not read.
 
 A section is a function of `SECTIONS`; the fixture holds them in that order.
 Sections and rows are only appended.
@@ -58,7 +69,11 @@ from typing import Any
 import sphinx
 import sphinx.config
 from sphinx.application import Sphinx
+from sphinx.builders.html._assets import _CascadingStyleSheet, _JavaScript
 from sphinx.config import ENUM, Config
+from sphinx.errors import ThemeError
+from sphinx.testing.util import _clean_up_global_state
+from sphinx.util.console import nocolor
 
 from gen_pytext_fixture import py_json
 
@@ -166,6 +181,109 @@ HIGHLIGHT_OPTIONS = [
     "highlight_options = {'a': {}, 'b': {}}\n",
 ]
 
+INVALID_ASSETS = "html_css_files = [1, 'ok.css', (2, 3, 4)]\nhtml_js_files = [None, 'ok.js']\n"
+
+ASSET_RECORDS = [
+    INVALID_ASSETS,
+    INVALID_ASSETS + "epub_css_files = []\n",
+    "html_css_files = [1]\nepub_css_files = [9.5]\n",
+    "html_css_files = [('a',), ['a', {}, 3], 1.5, True, {'a': 1}]\n",
+    "html_js_files = [3, ('a.js',), {'x': 1}]\n",
+    "html_css_files = ['a.css', ('b.css', {'media': 'print'}), ['c.css', {}]]\n",
+    # An int outside i64.
+    "html_css_files = [9223372036854775808, 'ok.css']\n"
+    "html_js_files = [-9223372036854775809, 'ok.js']\n",
+]
+
+FIXTURES = Path(__file__).resolve().parent.parent / "tests" / "fixtures"
+
+
+def without_path_lists(project):
+    """The `conf.py` of a fixture project without its two lists of paths."""
+    lines = (FIXTURES / project / "conf.py").read_text(encoding="utf-8").splitlines(True)
+    paths = ("html_static_path = [", "html_extra_path = [")
+    kept = [line for line in lines if not line.startswith(paths)]
+    assert len(kept) == len(lines) - 2, project
+    return "".join(kept)
+
+
+ASSET_LISTS = [
+    "",
+    "html_theme = 'basic'\n",
+    "html_style = 'mine.css'\n",
+    "html_style = ['a.css', 'b.css']\n",
+    "html_style = ('t.css',)\n",
+    "html_style = []\n",
+    "html_style = 'https://x.example/y.css'\n",
+    "html_css_files = ['a.css', 'a.css', ('a.css', {'priority': 800}), "
+    "('a.css', {'media': 'print'}), 'pygments.css']\n",
+    "html_css_files = [('a.css', {'rel': 'alternate stylesheet', 'type': 'text/x', "
+    "'title': 'T'})]\n",
+    "html_js_files = ['a.js', 'a.js', 'doctools.js']\n",
+    "html_css_files = ('t.css',)\n",
+    "html_js_files = [(None, {'body': 'x'}), ('', {'body': 'y'}), "
+    "('https://example.org/a.js', {'async': 'async'})]\n",
+    without_path_lists("html_static_files"),
+    "html_css_files = [1, 'ok.css']\n",
+    # Empty names, and an int outside i64 as an entry and as a priority.
+    "html_style = ''\nhtml_css_files = ['']\nhtml_js_files = ['']\n",
+    "html_style = ['']\n",
+    "html_css_files = [9223372036854775808, ('a.css', {'priority': 9223372036854775808})]\n"
+    "html_js_files = [9223372036854775808, ('a.js', {'priority': -9223372036854775809})]\n",
+    # A dict's order does not tell two assets apart; a bool is an int.
+    "html_css_files = [('a.css', {'title': 'T', 'media': 'M'}), "
+    "('a.css', {'media': 'M', 'title': 'T'}), ('a.css', {'priority': True, 'media': None})]\n",
+    "html_css_files = ['/abs.css', '../up.css']\nhtml_js_files = ['/abs.js', '../up.js']\n",
+]
+
+STATIC_FILES = [
+    ("_static/print.css", "@media print { body { color: black; } }\n"),
+    ("_static/extra.css", "p { margin: 0; }\r\n"),
+    ("_static/custom.js", "console.log('custom');\n"),
+    ("_static/empty.css", ""),
+    ("_static/cr-only.css", "\r\r"),
+]
+
+TAGGED_ASSETS = [
+    _CascadingStyleSheet("_static/print.css", priority=100, media="print"),
+    _CascadingStyleSheet("_static/extra.css", priority=800),
+    _CascadingStyleSheet("https://cdn.example/x.css", priority=800,
+                         **{"data": "a\"b<c>&'", "data-foo": "y", "id": "z"}),
+    _CascadingStyleSheet("_static/empty.css", priority=800),
+    _CascadingStyleSheet("_static/cr-only.css", priority=800),
+    _CascadingStyleSheet("_static/missing.css", priority=800),
+    _JavaScript("_static/custom.js", priority=800),
+    _JavaScript("https://example.org/a.js", priority=800, **{"async": "async"}),
+    _JavaScript("", priority=800, body="var x = 1;"),
+    _JavaScript("https://cdn.example/y.js", priority=800,
+                **{"data": "1", "data-foo": "2", "defer": ""}),
+    _CascadingStyleSheet("_static/print.css", priority=100, media="print"),
+    _CascadingStyleSheet("_static/q.css?x=1"),
+    _CascadingStyleSheet("_static/extra.css", rel="alternate stylesheet", title="Alt"),
+    _CascadingStyleSheet("_static/extra.css", media=None),
+    _JavaScript("_static/custom.js"),
+    _JavaScript("_static/custom.js", defer="defer", priority=1),
+    _JavaScript("https://cdn.example/MathJax.js?config=TeX"),
+    _JavaScript("_static/MathJax.js?config=TeX"),
+    _JavaScript("_static/q.js?x=1"),
+    _JavaScript("", body="if (a < b && c) {}", id="i"),
+    _JavaScript("", body="x", nothing=None),
+    _JavaScript("_static/custom.js", body="ignored?"),
+    _CascadingStyleSheet("_static/empty.css"),
+    _CascadingStyleSheet("_static/cr-only.css"),
+    _CascadingStyleSheet("_static/extra.css", rel=None, type=None),
+    # An empty name in `html_css_files` or `html_style` is the directory.
+    _CascadingStyleSheet("_static/"),
+    _JavaScript("_static/"),
+    _JavaScript(""),
+    _JavaScript("", body=None),
+    # What the name of a file resolves to.
+    _CascadingStyleSheet("_static/extra.css/"),
+    _CascadingStyleSheet("_static/missing/../extra.css"),
+    _CascadingStyleSheet("_static/extra.css#fragment"),
+    _CascadingStyleSheet("/_static/missing.css"),
+]
+
 
 def header():
     return {"sphinx": "9.1.0", "python": "3.12.2", "local_year": LOCAL_YEAR}
@@ -184,7 +302,7 @@ def type_names(valid_types):
 
 
 @contextlib.contextmanager
-def application(conf_py, overrides=None):
+def application(conf_py, overrides=None, files=()):
     """An application of the `html` builder for a project with `conf_py`."""
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
@@ -192,6 +310,9 @@ def application(conf_py, overrides=None):
         src.mkdir()
         (src / "conf.py").write_text(conf_py, encoding="utf-8")
         (src / "index.rst").write_text("Title\n=====\n", encoding="utf-8")
+        for path, text in files:
+            (src / path).parent.mkdir(exist_ok=True)
+            (src / path).write_bytes(text.encode("utf-8"))
         yield Sphinx(src, src, root / "out", root / "doctrees", "html",
                      confoverrides=overrides, status=None, warning=io.StringIO(), freshenv=True)
 
@@ -274,7 +395,70 @@ def highlight_options():
     return rows
 
 
-SECTIONS = [header, literals, defaults, copyright, copyright_alias, highlight_options]
+def asset_records():
+    rows = []
+    nocolor()
+    for conf_py in ASSET_RECORDS:
+        # A second application in one process warns of what the first registered.
+        _clean_up_global_state()
+        with application(conf_py) as app:
+            lines = app._warning.getvalue().splitlines()
+        assert all(line.startswith("WARNING: ") for line in lines), lines
+        records = [line.removeprefix("WARNING: ") for line in lines]
+        rows.append({"conf": conf_py, "records": records})
+    return rows
+
+
+def asset_fields(asset):
+    return {
+        "filename": asset.filename,
+        "priority": py_json(asset.priority),
+        "attributes": py_json(asset.attributes),
+    }
+
+
+def asset_lists():
+    rows = []
+    for conf_py in ASSET_LISTS:
+        with application(conf_py) as app:
+            rows.append({
+                "conf": conf_py,
+                "css_files": [asset_fields(asset) for asset in app.builder._css_files],
+                "script_files": [asset_fields(asset) for asset in app.builder._js_files],
+                "styles": list(app.builder._get_style_filenames()),
+            })
+    return rows
+
+
+def asset_tags():
+    rows = []
+
+    def tag_assets(app, pagename, templatename, context, doctree):
+        if pagename not in {"index", "sub/page"}:
+            return
+        for asset in TAGGED_ASSETS:
+            kind = "css" if isinstance(asset, _CascadingStyleSheet) else "js"
+            row = {"page": pagename, "kind": kind} | asset_fields(asset)
+            try:
+                row["result"] = context[f"{kind}_tag"](asset)
+            except ThemeError as error:
+                row["error"] = str(error)
+            except OSError as error:
+                row["error"] = repr(error)
+            rows.append(row)
+
+    files = [*STATIC_FILES, ("sub/page.rst", "Page\n====\n")]
+    with application("html_static_path = ['_static']\n", files=files) as app:
+        app.connect("html-page-context", tag_assets)
+        app.build()
+    assert len(rows) == 2 * len(TAGGED_ASSETS)
+    return {"files": [{"path": path, "text": text} for path, text in STATIC_FILES], "rows": rows}
+
+
+SECTIONS = [
+    header, literals, defaults, copyright, copyright_alias, highlight_options,
+    asset_records, asset_lists, asset_tags,
+]
 
 
 def main() -> int:
@@ -294,7 +478,10 @@ def main() -> int:
         return 0
 
     args.out.write_bytes(want)
-    counts = ", ".join(f"{len(rows)} {name}" for name, rows in fixture.items() if name != "header")
+    sections = [(name, rows) for name, rows in fixture.items() if name != "header"]
+    counts = ", ".join(
+        f"{len(rows['rows'] if isinstance(rows, dict) else rows)} {name}" for name, rows in sections
+    )
     print(f"wrote {args.out}: {counts} rows")
     return 0
 

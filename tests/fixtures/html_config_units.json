@@ -4521,5 +4521,3258 @@
     ]
    }
   }
- ]
+ ],
+ "asset_records": [
+  {
+   "conf": "html_css_files = [1, 'ok.css', (2, 3, 4)]\nhtml_js_files = [None, 'ok.js']\n",
+   "records": [
+    "invalid css_file: 1, ignored",
+    "invalid css_file: (2, 3, 4), ignored",
+    "invalid css_file: 1, ignored",
+    "invalid css_file: (2, 3, 4), ignored",
+    "invalid js_file: None, ignored"
+   ]
+  },
+  {
+   "conf": "html_css_files = [1, 'ok.css', (2, 3, 4)]\nhtml_js_files = [None, 'ok.js']\nepub_css_files = []\n",
+   "records": [
+    "invalid css_file: 1, ignored",
+    "invalid css_file: (2, 3, 4), ignored",
+    "invalid js_file: None, ignored"
+   ]
+  },
+  {
+   "conf": "html_css_files = [1]\nepub_css_files = [9.5]\n",
+   "records": [
+    "invalid css_file: 9.5, ignored",
+    "invalid css_file: 1, ignored"
+   ]
+  },
+  {
+   "conf": "html_css_files = [('a',), ['a', {}, 3], 1.5, True, {'a': 1}]\n",
+   "records": [
+    "invalid css_file: ('a',), ignored",
+    "invalid css_file: ['a', {}, 3], ignored",
+    "invalid css_file: 1.5, ignored",
+    "invalid css_file: True, ignored",
+    "invalid css_file: {'a': 1}, ignored",
+    "invalid css_file: ('a',), ignored",
+    "invalid css_file: ['a', {}, 3], ignored",
+    "invalid css_file: 1.5, ignored",
+    "invalid css_file: True, ignored",
+    "invalid css_file: {'a': 1}, ignored"
+   ]
+  },
+  {
+   "conf": "html_js_files = [3, ('a.js',), {'x': 1}]\n",
+   "records": [
+    "invalid js_file: 3, ignored",
+    "invalid js_file: ('a.js',), ignored",
+    "invalid js_file: {'x': 1}, ignored"
+   ]
+  },
+  {
+   "conf": "html_css_files = ['a.css', ('b.css', {'media': 'print'}), ['c.css', {}]]\n",
+   "records": []
+  },
+  {
+   "conf": "html_css_files = [9223372036854775808, 'ok.css']\nhtml_js_files = [-9223372036854775809, 'ok.js']\n",
+   "records": [
+    "invalid css_file: 9223372036854775808, ignored",
+    "invalid css_file: 9223372036854775808, ignored",
+    "invalid js_file: -9223372036854775809, ignored"
+   ]
+  }
+ ],
+ "asset_lists": [
+  {
+   "conf": "",
+   "css_files": [
+    {
+     "filename": "_static/pygments.css",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "_static/basic.css",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "_static/alabaster.css",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    }
+   ],
+   "script_files": [
+    {
+     "filename": "_static/documentation_options.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    },
+    {
+     "filename": "_static/doctools.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    },
+    {
+     "filename": "_static/sphinx_highlight.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    }
+   ],
+   "styles": [
+    "basic.css",
+    "alabaster.css"
+   ]
+  },
+  {
+   "conf": "html_theme = 'basic'\n",
+   "css_files": [
+    {
+     "filename": "_static/pygments.css",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "_static/basic.css",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    }
+   ],
+   "script_files": [
+    {
+     "filename": "_static/documentation_options.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    },
+    {
+     "filename": "_static/doctools.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    },
+    {
+     "filename": "_static/sphinx_highlight.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    }
+   ],
+   "styles": [
+    "basic.css"
+   ]
+  },
+  {
+   "conf": "html_style = 'mine.css'\n",
+   "css_files": [
+    {
+     "filename": "_static/pygments.css",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "_static/mine.css",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    }
+   ],
+   "script_files": [
+    {
+     "filename": "_static/documentation_options.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    },
+    {
+     "filename": "_static/doctools.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    },
+    {
+     "filename": "_static/sphinx_highlight.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    }
+   ],
+   "styles": [
+    "mine.css"
+   ]
+  },
+  {
+   "conf": "html_style = ['a.css', 'b.css']\n",
+   "css_files": [
+    {
+     "filename": "_static/pygments.css",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "_static/a.css",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "_static/b.css",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    }
+   ],
+   "script_files": [
+    {
+     "filename": "_static/documentation_options.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    },
+    {
+     "filename": "_static/doctools.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    },
+    {
+     "filename": "_static/sphinx_highlight.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    }
+   ],
+   "styles": [
+    "a.css",
+    "b.css"
+   ]
+  },
+  {
+   "conf": "html_style = ('t.css',)\n",
+   "css_files": [
+    {
+     "filename": "_static/pygments.css",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "_static/t.css",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    }
+   ],
+   "script_files": [
+    {
+     "filename": "_static/documentation_options.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    },
+    {
+     "filename": "_static/doctools.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    },
+    {
+     "filename": "_static/sphinx_highlight.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    }
+   ],
+   "styles": [
+    "t.css"
+   ]
+  },
+  {
+   "conf": "html_style = []\n",
+   "css_files": [
+    {
+     "filename": "_static/pygments.css",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    }
+   ],
+   "script_files": [
+    {
+     "filename": "_static/documentation_options.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    },
+    {
+     "filename": "_static/doctools.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    },
+    {
+     "filename": "_static/sphinx_highlight.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    }
+   ],
+   "styles": []
+  },
+  {
+   "conf": "html_style = 'https://x.example/y.css'\n",
+   "css_files": [
+    {
+     "filename": "_static/pygments.css",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "https://x.example/y.css",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    }
+   ],
+   "script_files": [
+    {
+     "filename": "_static/documentation_options.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    },
+    {
+     "filename": "_static/doctools.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    },
+    {
+     "filename": "_static/sphinx_highlight.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    }
+   ],
+   "styles": [
+    "https://x.example/y.css"
+   ]
+  },
+  {
+   "conf": "html_css_files = ['a.css', 'a.css', ('a.css', {'priority': 800}), ('a.css', {'media': 'print'}), 'pygments.css']\n",
+   "css_files": [
+    {
+     "filename": "_static/pygments.css",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "_static/basic.css",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "_static/alabaster.css",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "_static/a.css",
+     "priority": 800,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "_static/a.css",
+     "priority": 800,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ],
+       [
+        "media",
+        "print"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "_static/pygments.css",
+     "priority": 800,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    }
+   ],
+   "script_files": [
+    {
+     "filename": "_static/documentation_options.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    },
+    {
+     "filename": "_static/doctools.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    },
+    {
+     "filename": "_static/sphinx_highlight.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    }
+   ],
+   "styles": [
+    "basic.css",
+    "alabaster.css"
+   ]
+  },
+  {
+   "conf": "html_css_files = [('a.css', {'rel': 'alternate stylesheet', 'type': 'text/x', 'title': 'T'})]\n",
+   "css_files": [
+    {
+     "filename": "_static/pygments.css",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "_static/basic.css",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "_static/alabaster.css",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "_static/a.css",
+     "priority": 800,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "alternate stylesheet"
+       ],
+       [
+        "type",
+        "text/x"
+       ],
+       [
+        "title",
+        "T"
+       ]
+      ]
+     }
+    }
+   ],
+   "script_files": [
+    {
+     "filename": "_static/documentation_options.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    },
+    {
+     "filename": "_static/doctools.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    },
+    {
+     "filename": "_static/sphinx_highlight.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    }
+   ],
+   "styles": [
+    "basic.css",
+    "alabaster.css"
+   ]
+  },
+  {
+   "conf": "html_js_files = ['a.js', 'a.js', 'doctools.js']\n",
+   "css_files": [
+    {
+     "filename": "_static/pygments.css",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "_static/basic.css",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "_static/alabaster.css",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    }
+   ],
+   "script_files": [
+    {
+     "filename": "_static/documentation_options.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    },
+    {
+     "filename": "_static/doctools.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    },
+    {
+     "filename": "_static/sphinx_highlight.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    },
+    {
+     "filename": "_static/a.js",
+     "priority": 800,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    },
+    {
+     "filename": "_static/doctools.js",
+     "priority": 800,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    }
+   ],
+   "styles": [
+    "basic.css",
+    "alabaster.css"
+   ]
+  },
+  {
+   "conf": "html_css_files = ('t.css',)\n",
+   "css_files": [
+    {
+     "filename": "_static/pygments.css",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "_static/basic.css",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "_static/alabaster.css",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "_static/t.css",
+     "priority": 800,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    }
+   ],
+   "script_files": [
+    {
+     "filename": "_static/documentation_options.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    },
+    {
+     "filename": "_static/doctools.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    },
+    {
+     "filename": "_static/sphinx_highlight.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    }
+   ],
+   "styles": [
+    "basic.css",
+    "alabaster.css"
+   ]
+  },
+  {
+   "conf": "html_js_files = [(None, {'body': 'x'}), ('', {'body': 'y'}), ('https://example.org/a.js', {'async': 'async'})]\n",
+   "css_files": [
+    {
+     "filename": "_static/pygments.css",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "_static/basic.css",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "_static/alabaster.css",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    }
+   ],
+   "script_files": [
+    {
+     "filename": "_static/documentation_options.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    },
+    {
+     "filename": "_static/doctools.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    },
+    {
+     "filename": "_static/sphinx_highlight.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    },
+    {
+     "filename": "",
+     "priority": 800,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "body",
+        "x"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "",
+     "priority": 800,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "body",
+        "y"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "https://example.org/a.js",
+     "priority": 800,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "async",
+        "async"
+       ]
+      ]
+     }
+    }
+   ],
+   "styles": [
+    "basic.css",
+    "alabaster.css"
+   ]
+  },
+  {
+   "conf": "project = 'Static Files'\nrelease = '0.9'\nhtml_theme = 'basic'\nexclude_patterns = ['skip-me.*', 'nested/omit.txt']\nhtml_css_files = [\n    'site.css',\n    ('print.css', {'media': 'print'}),\n    ('late.css', {'priority': 900}),\n    ('early.css', {'priority': 100, 'title': 'Early <one>'}),\n    'https://example.org/remote.css',\n]\nhtml_js_files = [\n    'site.js',\n    ('deferred.js', {'defer': 'defer'}),\n    ('module.js', {'type': 'module', 'priority': 150}),\n    ('https://example.org/remote.js', {'async': 'async', 'crossorigin': 'anonymous'}),\n    (None, {'body': 'var inlineFixture = \"<1 & 2>\";'}),\n]\nhtml_logo = '_static/logo.png'\nhtml_favicon = '_static/favicon.ico'\nhtml_copy_source = False\nhtml_show_copyright = False\nhtml_show_sphinx = False\nhtml_use_index = False\nhtml_domain_indices = False\n",
+   "css_files": [
+    {
+     "filename": "_static/pygments.css",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "_static/basic.css",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "_static/site.css",
+     "priority": 800,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "_static/print.css",
+     "priority": 800,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ],
+       [
+        "media",
+        "print"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "_static/late.css",
+     "priority": 900,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "_static/early.css",
+     "priority": 100,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ],
+       [
+        "title",
+        "Early <one>"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "https://example.org/remote.css",
+     "priority": 800,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    }
+   ],
+   "script_files": [
+    {
+     "filename": "_static/documentation_options.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    },
+    {
+     "filename": "_static/doctools.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    },
+    {
+     "filename": "_static/sphinx_highlight.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    },
+    {
+     "filename": "_static/site.js",
+     "priority": 800,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    },
+    {
+     "filename": "_static/deferred.js",
+     "priority": 800,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "defer",
+        "defer"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "_static/module.js",
+     "priority": 150,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "type",
+        "module"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "https://example.org/remote.js",
+     "priority": 800,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "async",
+        "async"
+       ],
+       [
+        "crossorigin",
+        "anonymous"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "",
+     "priority": 800,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "body",
+        "var inlineFixture = \"<1 & 2>\";"
+       ]
+      ]
+     }
+    }
+   ],
+   "styles": [
+    "basic.css"
+   ]
+  },
+  {
+   "conf": "html_css_files = [1, 'ok.css']\n",
+   "css_files": [
+    {
+     "filename": "_static/pygments.css",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "_static/basic.css",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "_static/alabaster.css",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "_static/ok.css",
+     "priority": 800,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    }
+   ],
+   "script_files": [
+    {
+     "filename": "_static/documentation_options.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    },
+    {
+     "filename": "_static/doctools.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    },
+    {
+     "filename": "_static/sphinx_highlight.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    }
+   ],
+   "styles": [
+    "basic.css",
+    "alabaster.css"
+   ]
+  },
+  {
+   "conf": "html_style = ''\nhtml_css_files = ['']\nhtml_js_files = ['']\n",
+   "css_files": [
+    {
+     "filename": "_static/pygments.css",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "_static/",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "_static/",
+     "priority": 800,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    }
+   ],
+   "script_files": [
+    {
+     "filename": "_static/documentation_options.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    },
+    {
+     "filename": "_static/doctools.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    },
+    {
+     "filename": "_static/sphinx_highlight.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    },
+    {
+     "filename": "",
+     "priority": 800,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    }
+   ],
+   "styles": [
+    ""
+   ]
+  },
+  {
+   "conf": "html_style = ['']\n",
+   "css_files": [
+    {
+     "filename": "_static/pygments.css",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "_static/",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    }
+   ],
+   "script_files": [
+    {
+     "filename": "_static/documentation_options.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    },
+    {
+     "filename": "_static/doctools.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    },
+    {
+     "filename": "_static/sphinx_highlight.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    }
+   ],
+   "styles": [
+    ""
+   ]
+  },
+  {
+   "conf": "html_css_files = [9223372036854775808, ('a.css', {'priority': 9223372036854775808})]\nhtml_js_files = [9223372036854775808, ('a.js', {'priority': -9223372036854775809})]\n",
+   "css_files": [
+    {
+     "filename": "_static/pygments.css",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "_static/basic.css",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "_static/alabaster.css",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "_static/a.css",
+     "priority": {
+      "__py__": "int",
+      "digits": "9223372036854775808"
+     },
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    }
+   ],
+   "script_files": [
+    {
+     "filename": "_static/documentation_options.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    },
+    {
+     "filename": "_static/doctools.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    },
+    {
+     "filename": "_static/sphinx_highlight.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    },
+    {
+     "filename": "_static/a.js",
+     "priority": {
+      "__py__": "int",
+      "digits": "-9223372036854775809"
+     },
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    }
+   ],
+   "styles": [
+    "basic.css",
+    "alabaster.css"
+   ]
+  },
+  {
+   "conf": "html_css_files = [('a.css', {'title': 'T', 'media': 'M'}), ('a.css', {'media': 'M', 'title': 'T'}), ('a.css', {'priority': True, 'media': None})]\n",
+   "css_files": [
+    {
+     "filename": "_static/pygments.css",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "_static/basic.css",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "_static/alabaster.css",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "_static/a.css",
+     "priority": 800,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ],
+       [
+        "title",
+        "T"
+       ],
+       [
+        "media",
+        "M"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "_static/a.css",
+     "priority": true,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ],
+       [
+        "media",
+        null
+       ]
+      ]
+     }
+    }
+   ],
+   "script_files": [
+    {
+     "filename": "_static/documentation_options.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    },
+    {
+     "filename": "_static/doctools.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    },
+    {
+     "filename": "_static/sphinx_highlight.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    }
+   ],
+   "styles": [
+    "basic.css",
+    "alabaster.css"
+   ]
+  },
+  {
+   "conf": "html_css_files = ['/abs.css', '../up.css']\nhtml_js_files = ['/abs.js', '../up.js']\n",
+   "css_files": [
+    {
+     "filename": "_static/pygments.css",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "_static/basic.css",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "_static/alabaster.css",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "/abs.css",
+     "priority": 800,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    },
+    {
+     "filename": "_static/../up.css",
+     "priority": 800,
+     "attributes": {
+      "__py__": "dict",
+      "items": [
+       [
+        "rel",
+        "stylesheet"
+       ],
+       [
+        "type",
+        "text/css"
+       ]
+      ]
+     }
+    }
+   ],
+   "script_files": [
+    {
+     "filename": "_static/documentation_options.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    },
+    {
+     "filename": "_static/doctools.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    },
+    {
+     "filename": "_static/sphinx_highlight.js",
+     "priority": 200,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    },
+    {
+     "filename": "/abs.js",
+     "priority": 800,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    },
+    {
+     "filename": "_static/../up.js",
+     "priority": 800,
+     "attributes": {
+      "__py__": "dict",
+      "items": []
+     }
+    }
+   ],
+   "styles": [
+    "basic.css",
+    "alabaster.css"
+   ]
+  }
+ ],
+ "asset_tags": {
+  "files": [
+   {
+    "path": "_static/print.css",
+    "text": "@media print { body { color: black; } }\n"
+   },
+   {
+    "path": "_static/extra.css",
+    "text": "p { margin: 0; }\r\n"
+   },
+   {
+    "path": "_static/custom.js",
+    "text": "console.log('custom');\n"
+   },
+   {
+    "path": "_static/empty.css",
+    "text": ""
+   },
+   {
+    "path": "_static/cr-only.css",
+    "text": "\r\r"
+   }
+  ],
+  "rows": [
+   {
+    "page": "index",
+    "kind": "css",
+    "filename": "_static/print.css",
+    "priority": 100,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "rel",
+       "stylesheet"
+      ],
+      [
+       "type",
+       "text/css"
+      ],
+      [
+       "media",
+       "print"
+      ]
+     ]
+    },
+    "result": "<link media=\"print\" rel=\"stylesheet\" type=\"text/css\" href=\"_static/print.css?v=d605aee7\" />"
+   },
+   {
+    "page": "index",
+    "kind": "css",
+    "filename": "_static/extra.css",
+    "priority": 800,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "rel",
+       "stylesheet"
+      ],
+      [
+       "type",
+       "text/css"
+      ]
+     ]
+    },
+    "result": "<link rel=\"stylesheet\" type=\"text/css\" href=\"_static/extra.css?v=3ae93b7a\" />"
+   },
+   {
+    "page": "index",
+    "kind": "css",
+    "filename": "https://cdn.example/x.css",
+    "priority": 800,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "rel",
+       "stylesheet"
+      ],
+      [
+       "type",
+       "text/css"
+      ],
+      [
+       "data",
+       "a\"b<c>&'"
+      ],
+      [
+       "data-foo",
+       "y"
+      ],
+      [
+       "id",
+       "z"
+      ]
+     ]
+    },
+    "result": "<link data-foo=\"y\" data=\"a&quot;b&lt;c&gt;&amp;&#x27;\" id=\"z\" rel=\"stylesheet\" type=\"text/css\" href=\"https://cdn.example/x.css\" />"
+   },
+   {
+    "page": "index",
+    "kind": "css",
+    "filename": "_static/empty.css",
+    "priority": 800,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "rel",
+       "stylesheet"
+      ],
+      [
+       "type",
+       "text/css"
+      ]
+     ]
+    },
+    "result": "<link rel=\"stylesheet\" type=\"text/css\" href=\"_static/empty.css\" />"
+   },
+   {
+    "page": "index",
+    "kind": "css",
+    "filename": "_static/cr-only.css",
+    "priority": 800,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "rel",
+       "stylesheet"
+      ],
+      [
+       "type",
+       "text/css"
+      ]
+     ]
+    },
+    "result": "<link rel=\"stylesheet\" type=\"text/css\" href=\"_static/cr-only.css\" />"
+   },
+   {
+    "page": "index",
+    "kind": "css",
+    "filename": "_static/missing.css",
+    "priority": 800,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "rel",
+       "stylesheet"
+      ],
+      [
+       "type",
+       "text/css"
+      ]
+     ]
+    },
+    "result": "<link rel=\"stylesheet\" type=\"text/css\" href=\"_static/missing.css\" />"
+   },
+   {
+    "page": "index",
+    "kind": "js",
+    "filename": "_static/custom.js",
+    "priority": 800,
+    "attributes": {
+     "__py__": "dict",
+     "items": []
+    },
+    "result": "<script src=\"_static/custom.js?v=c5e1dd91\"></script>"
+   },
+   {
+    "page": "index",
+    "kind": "js",
+    "filename": "https://example.org/a.js",
+    "priority": 800,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "async",
+       "async"
+      ]
+     ]
+    },
+    "result": "<script async=\"async\" src=\"https://example.org/a.js\"></script>"
+   },
+   {
+    "page": "index",
+    "kind": "js",
+    "filename": "",
+    "priority": 800,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "body",
+       "var x = 1;"
+      ]
+     ]
+    },
+    "result": "<script>var x = 1;</script>"
+   },
+   {
+    "page": "index",
+    "kind": "js",
+    "filename": "https://cdn.example/y.js",
+    "priority": 800,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "data",
+       "1"
+      ],
+      [
+       "data-foo",
+       "2"
+      ],
+      [
+       "defer",
+       ""
+      ]
+     ]
+    },
+    "result": "<script data-foo=\"2\" data=\"1\" defer=\"\" src=\"https://cdn.example/y.js\"></script>"
+   },
+   {
+    "page": "index",
+    "kind": "css",
+    "filename": "_static/print.css",
+    "priority": 100,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "rel",
+       "stylesheet"
+      ],
+      [
+       "type",
+       "text/css"
+      ],
+      [
+       "media",
+       "print"
+      ]
+     ]
+    },
+    "result": "<link media=\"print\" rel=\"stylesheet\" type=\"text/css\" href=\"_static/print.css?v=d605aee7\" />"
+   },
+   {
+    "page": "index",
+    "kind": "css",
+    "filename": "_static/q.css?x=1",
+    "priority": 500,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "rel",
+       "stylesheet"
+      ],
+      [
+       "type",
+       "text/css"
+      ]
+     ]
+    },
+    "error": "Local asset file paths must not contain query strings: '_static/q.css?x=1'"
+   },
+   {
+    "page": "index",
+    "kind": "css",
+    "filename": "_static/extra.css",
+    "priority": 500,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "rel",
+       "alternate stylesheet"
+      ],
+      [
+       "type",
+       "text/css"
+      ],
+      [
+       "title",
+       "Alt"
+      ]
+     ]
+    },
+    "result": "<link rel=\"alternate stylesheet\" title=\"Alt\" type=\"text/css\" href=\"_static/extra.css?v=3ae93b7a\" />"
+   },
+   {
+    "page": "index",
+    "kind": "css",
+    "filename": "_static/extra.css",
+    "priority": 500,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "rel",
+       "stylesheet"
+      ],
+      [
+       "type",
+       "text/css"
+      ],
+      [
+       "media",
+       null
+      ]
+     ]
+    },
+    "result": "<link rel=\"stylesheet\" type=\"text/css\" href=\"_static/extra.css?v=3ae93b7a\" />"
+   },
+   {
+    "page": "index",
+    "kind": "js",
+    "filename": "_static/custom.js",
+    "priority": 500,
+    "attributes": {
+     "__py__": "dict",
+     "items": []
+    },
+    "result": "<script src=\"_static/custom.js?v=c5e1dd91\"></script>"
+   },
+   {
+    "page": "index",
+    "kind": "js",
+    "filename": "_static/custom.js",
+    "priority": 1,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "defer",
+       "defer"
+      ]
+     ]
+    },
+    "result": "<script defer=\"defer\" src=\"_static/custom.js?v=c5e1dd91\"></script>"
+   },
+   {
+    "page": "index",
+    "kind": "js",
+    "filename": "https://cdn.example/MathJax.js?config=TeX",
+    "priority": 500,
+    "attributes": {
+     "__py__": "dict",
+     "items": []
+    },
+    "result": "<script src=\"https://cdn.example/MathJax.js?config=TeX\"></script>"
+   },
+   {
+    "page": "index",
+    "kind": "js",
+    "filename": "_static/MathJax.js?config=TeX",
+    "priority": 500,
+    "attributes": {
+     "__py__": "dict",
+     "items": []
+    },
+    "result": "<script src=\"_static/MathJax.js?config=TeX\"></script>"
+   },
+   {
+    "page": "index",
+    "kind": "js",
+    "filename": "_static/q.js?x=1",
+    "priority": 500,
+    "attributes": {
+     "__py__": "dict",
+     "items": []
+    },
+    "error": "Local asset file paths must not contain query strings: '_static/q.js?x=1'"
+   },
+   {
+    "page": "index",
+    "kind": "js",
+    "filename": "",
+    "priority": 500,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "body",
+       "if (a < b && c) {}"
+      ],
+      [
+       "id",
+       "i"
+      ]
+     ]
+    },
+    "result": "<script id=\"i\">if (a < b && c) {}</script>"
+   },
+   {
+    "page": "index",
+    "kind": "js",
+    "filename": "",
+    "priority": 500,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "body",
+       "x"
+      ],
+      [
+       "nothing",
+       null
+      ]
+     ]
+    },
+    "result": "<script>x</script>"
+   },
+   {
+    "page": "index",
+    "kind": "js",
+    "filename": "_static/custom.js",
+    "priority": 500,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "body",
+       "ignored?"
+      ]
+     ]
+    },
+    "result": "<script src=\"_static/custom.js?v=c5e1dd91\"></script>"
+   },
+   {
+    "page": "index",
+    "kind": "css",
+    "filename": "_static/empty.css",
+    "priority": 500,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "rel",
+       "stylesheet"
+      ],
+      [
+       "type",
+       "text/css"
+      ]
+     ]
+    },
+    "result": "<link rel=\"stylesheet\" type=\"text/css\" href=\"_static/empty.css\" />"
+   },
+   {
+    "page": "index",
+    "kind": "css",
+    "filename": "_static/cr-only.css",
+    "priority": 500,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "rel",
+       "stylesheet"
+      ],
+      [
+       "type",
+       "text/css"
+      ]
+     ]
+    },
+    "result": "<link rel=\"stylesheet\" type=\"text/css\" href=\"_static/cr-only.css\" />"
+   },
+   {
+    "page": "index",
+    "kind": "css",
+    "filename": "_static/extra.css",
+    "priority": 500,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "rel",
+       null
+      ],
+      [
+       "type",
+       null
+      ]
+     ]
+    },
+    "result": "<link  href=\"_static/extra.css?v=3ae93b7a\" />"
+   },
+   {
+    "page": "index",
+    "kind": "css",
+    "filename": "_static/",
+    "priority": 500,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "rel",
+       "stylesheet"
+      ],
+      [
+       "type",
+       "text/css"
+      ]
+     ]
+    },
+    "error": "IsADirectoryError(21, 'Is a directory')"
+   },
+   {
+    "page": "index",
+    "kind": "js",
+    "filename": "_static/",
+    "priority": 500,
+    "attributes": {
+     "__py__": "dict",
+     "items": []
+    },
+    "error": "IsADirectoryError(21, 'Is a directory')"
+   },
+   {
+    "page": "index",
+    "kind": "js",
+    "filename": "",
+    "priority": 500,
+    "attributes": {
+     "__py__": "dict",
+     "items": []
+    },
+    "result": "<script></script>"
+   },
+   {
+    "page": "index",
+    "kind": "js",
+    "filename": "",
+    "priority": 500,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "body",
+       null
+      ]
+     ]
+    },
+    "result": "<script>None</script>"
+   },
+   {
+    "page": "index",
+    "kind": "css",
+    "filename": "_static/extra.css/",
+    "priority": 500,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "rel",
+       "stylesheet"
+      ],
+      [
+       "type",
+       "text/css"
+      ]
+     ]
+    },
+    "result": "<link rel=\"stylesheet\" type=\"text/css\" href=\"_static/extra.css/?v=3ae93b7a\" />"
+   },
+   {
+    "page": "index",
+    "kind": "css",
+    "filename": "_static/missing/../extra.css",
+    "priority": 500,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "rel",
+       "stylesheet"
+      ],
+      [
+       "type",
+       "text/css"
+      ]
+     ]
+    },
+    "result": "<link rel=\"stylesheet\" type=\"text/css\" href=\"_static/missing/../extra.css?v=3ae93b7a\" />"
+   },
+   {
+    "page": "index",
+    "kind": "css",
+    "filename": "_static/extra.css#fragment",
+    "priority": 500,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "rel",
+       "stylesheet"
+      ],
+      [
+       "type",
+       "text/css"
+      ]
+     ]
+    },
+    "result": "<link rel=\"stylesheet\" type=\"text/css\" href=\"_static/extra.css\" />"
+   },
+   {
+    "page": "index",
+    "kind": "css",
+    "filename": "/_static/missing.css",
+    "priority": 500,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "rel",
+       "stylesheet"
+      ],
+      [
+       "type",
+       "text/css"
+      ]
+     ]
+    },
+    "result": "<link rel=\"stylesheet\" type=\"text/css\" href=\"/_static/missing.css\" />"
+   },
+   {
+    "page": "sub/page",
+    "kind": "css",
+    "filename": "_static/print.css",
+    "priority": 100,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "rel",
+       "stylesheet"
+      ],
+      [
+       "type",
+       "text/css"
+      ],
+      [
+       "media",
+       "print"
+      ]
+     ]
+    },
+    "result": "<link media=\"print\" rel=\"stylesheet\" type=\"text/css\" href=\"../_static/print.css?v=d605aee7\" />"
+   },
+   {
+    "page": "sub/page",
+    "kind": "css",
+    "filename": "_static/extra.css",
+    "priority": 800,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "rel",
+       "stylesheet"
+      ],
+      [
+       "type",
+       "text/css"
+      ]
+     ]
+    },
+    "result": "<link rel=\"stylesheet\" type=\"text/css\" href=\"../_static/extra.css?v=3ae93b7a\" />"
+   },
+   {
+    "page": "sub/page",
+    "kind": "css",
+    "filename": "https://cdn.example/x.css",
+    "priority": 800,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "rel",
+       "stylesheet"
+      ],
+      [
+       "type",
+       "text/css"
+      ],
+      [
+       "data",
+       "a\"b<c>&'"
+      ],
+      [
+       "data-foo",
+       "y"
+      ],
+      [
+       "id",
+       "z"
+      ]
+     ]
+    },
+    "result": "<link data-foo=\"y\" data=\"a&quot;b&lt;c&gt;&amp;&#x27;\" id=\"z\" rel=\"stylesheet\" type=\"text/css\" href=\"https://cdn.example/x.css\" />"
+   },
+   {
+    "page": "sub/page",
+    "kind": "css",
+    "filename": "_static/empty.css",
+    "priority": 800,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "rel",
+       "stylesheet"
+      ],
+      [
+       "type",
+       "text/css"
+      ]
+     ]
+    },
+    "result": "<link rel=\"stylesheet\" type=\"text/css\" href=\"../_static/empty.css\" />"
+   },
+   {
+    "page": "sub/page",
+    "kind": "css",
+    "filename": "_static/cr-only.css",
+    "priority": 800,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "rel",
+       "stylesheet"
+      ],
+      [
+       "type",
+       "text/css"
+      ]
+     ]
+    },
+    "result": "<link rel=\"stylesheet\" type=\"text/css\" href=\"../_static/cr-only.css\" />"
+   },
+   {
+    "page": "sub/page",
+    "kind": "css",
+    "filename": "_static/missing.css",
+    "priority": 800,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "rel",
+       "stylesheet"
+      ],
+      [
+       "type",
+       "text/css"
+      ]
+     ]
+    },
+    "result": "<link rel=\"stylesheet\" type=\"text/css\" href=\"../_static/missing.css\" />"
+   },
+   {
+    "page": "sub/page",
+    "kind": "js",
+    "filename": "_static/custom.js",
+    "priority": 800,
+    "attributes": {
+     "__py__": "dict",
+     "items": []
+    },
+    "result": "<script src=\"../_static/custom.js?v=c5e1dd91\"></script>"
+   },
+   {
+    "page": "sub/page",
+    "kind": "js",
+    "filename": "https://example.org/a.js",
+    "priority": 800,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "async",
+       "async"
+      ]
+     ]
+    },
+    "result": "<script async=\"async\" src=\"https://example.org/a.js\"></script>"
+   },
+   {
+    "page": "sub/page",
+    "kind": "js",
+    "filename": "",
+    "priority": 800,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "body",
+       "var x = 1;"
+      ]
+     ]
+    },
+    "result": "<script>var x = 1;</script>"
+   },
+   {
+    "page": "sub/page",
+    "kind": "js",
+    "filename": "https://cdn.example/y.js",
+    "priority": 800,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "data",
+       "1"
+      ],
+      [
+       "data-foo",
+       "2"
+      ],
+      [
+       "defer",
+       ""
+      ]
+     ]
+    },
+    "result": "<script data-foo=\"2\" data=\"1\" defer=\"\" src=\"https://cdn.example/y.js\"></script>"
+   },
+   {
+    "page": "sub/page",
+    "kind": "css",
+    "filename": "_static/print.css",
+    "priority": 100,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "rel",
+       "stylesheet"
+      ],
+      [
+       "type",
+       "text/css"
+      ],
+      [
+       "media",
+       "print"
+      ]
+     ]
+    },
+    "result": "<link media=\"print\" rel=\"stylesheet\" type=\"text/css\" href=\"../_static/print.css?v=d605aee7\" />"
+   },
+   {
+    "page": "sub/page",
+    "kind": "css",
+    "filename": "_static/q.css?x=1",
+    "priority": 500,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "rel",
+       "stylesheet"
+      ],
+      [
+       "type",
+       "text/css"
+      ]
+     ]
+    },
+    "error": "Local asset file paths must not contain query strings: '_static/q.css?x=1'"
+   },
+   {
+    "page": "sub/page",
+    "kind": "css",
+    "filename": "_static/extra.css",
+    "priority": 500,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "rel",
+       "alternate stylesheet"
+      ],
+      [
+       "type",
+       "text/css"
+      ],
+      [
+       "title",
+       "Alt"
+      ]
+     ]
+    },
+    "result": "<link rel=\"alternate stylesheet\" title=\"Alt\" type=\"text/css\" href=\"../_static/extra.css?v=3ae93b7a\" />"
+   },
+   {
+    "page": "sub/page",
+    "kind": "css",
+    "filename": "_static/extra.css",
+    "priority": 500,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "rel",
+       "stylesheet"
+      ],
+      [
+       "type",
+       "text/css"
+      ],
+      [
+       "media",
+       null
+      ]
+     ]
+    },
+    "result": "<link rel=\"stylesheet\" type=\"text/css\" href=\"../_static/extra.css?v=3ae93b7a\" />"
+   },
+   {
+    "page": "sub/page",
+    "kind": "js",
+    "filename": "_static/custom.js",
+    "priority": 500,
+    "attributes": {
+     "__py__": "dict",
+     "items": []
+    },
+    "result": "<script src=\"../_static/custom.js?v=c5e1dd91\"></script>"
+   },
+   {
+    "page": "sub/page",
+    "kind": "js",
+    "filename": "_static/custom.js",
+    "priority": 1,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "defer",
+       "defer"
+      ]
+     ]
+    },
+    "result": "<script defer=\"defer\" src=\"../_static/custom.js?v=c5e1dd91\"></script>"
+   },
+   {
+    "page": "sub/page",
+    "kind": "js",
+    "filename": "https://cdn.example/MathJax.js?config=TeX",
+    "priority": 500,
+    "attributes": {
+     "__py__": "dict",
+     "items": []
+    },
+    "result": "<script src=\"https://cdn.example/MathJax.js?config=TeX\"></script>"
+   },
+   {
+    "page": "sub/page",
+    "kind": "js",
+    "filename": "_static/MathJax.js?config=TeX",
+    "priority": 500,
+    "attributes": {
+     "__py__": "dict",
+     "items": []
+    },
+    "result": "<script src=\"../_static/MathJax.js?config=TeX\"></script>"
+   },
+   {
+    "page": "sub/page",
+    "kind": "js",
+    "filename": "_static/q.js?x=1",
+    "priority": 500,
+    "attributes": {
+     "__py__": "dict",
+     "items": []
+    },
+    "error": "Local asset file paths must not contain query strings: '_static/q.js?x=1'"
+   },
+   {
+    "page": "sub/page",
+    "kind": "js",
+    "filename": "",
+    "priority": 500,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "body",
+       "if (a < b && c) {}"
+      ],
+      [
+       "id",
+       "i"
+      ]
+     ]
+    },
+    "result": "<script id=\"i\">if (a < b && c) {}</script>"
+   },
+   {
+    "page": "sub/page",
+    "kind": "js",
+    "filename": "",
+    "priority": 500,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "body",
+       "x"
+      ],
+      [
+       "nothing",
+       null
+      ]
+     ]
+    },
+    "result": "<script>x</script>"
+   },
+   {
+    "page": "sub/page",
+    "kind": "js",
+    "filename": "_static/custom.js",
+    "priority": 500,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "body",
+       "ignored?"
+      ]
+     ]
+    },
+    "result": "<script src=\"../_static/custom.js?v=c5e1dd91\"></script>"
+   },
+   {
+    "page": "sub/page",
+    "kind": "css",
+    "filename": "_static/empty.css",
+    "priority": 500,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "rel",
+       "stylesheet"
+      ],
+      [
+       "type",
+       "text/css"
+      ]
+     ]
+    },
+    "result": "<link rel=\"stylesheet\" type=\"text/css\" href=\"../_static/empty.css\" />"
+   },
+   {
+    "page": "sub/page",
+    "kind": "css",
+    "filename": "_static/cr-only.css",
+    "priority": 500,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "rel",
+       "stylesheet"
+      ],
+      [
+       "type",
+       "text/css"
+      ]
+     ]
+    },
+    "result": "<link rel=\"stylesheet\" type=\"text/css\" href=\"../_static/cr-only.css\" />"
+   },
+   {
+    "page": "sub/page",
+    "kind": "css",
+    "filename": "_static/extra.css",
+    "priority": 500,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "rel",
+       null
+      ],
+      [
+       "type",
+       null
+      ]
+     ]
+    },
+    "result": "<link  href=\"../_static/extra.css?v=3ae93b7a\" />"
+   },
+   {
+    "page": "sub/page",
+    "kind": "css",
+    "filename": "_static/",
+    "priority": 500,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "rel",
+       "stylesheet"
+      ],
+      [
+       "type",
+       "text/css"
+      ]
+     ]
+    },
+    "error": "IsADirectoryError(21, 'Is a directory')"
+   },
+   {
+    "page": "sub/page",
+    "kind": "js",
+    "filename": "_static/",
+    "priority": 500,
+    "attributes": {
+     "__py__": "dict",
+     "items": []
+    },
+    "error": "IsADirectoryError(21, 'Is a directory')"
+   },
+   {
+    "page": "sub/page",
+    "kind": "js",
+    "filename": "",
+    "priority": 500,
+    "attributes": {
+     "__py__": "dict",
+     "items": []
+    },
+    "result": "<script></script>"
+   },
+   {
+    "page": "sub/page",
+    "kind": "js",
+    "filename": "",
+    "priority": 500,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "body",
+       null
+      ]
+     ]
+    },
+    "result": "<script>None</script>"
+   },
+   {
+    "page": "sub/page",
+    "kind": "css",
+    "filename": "_static/extra.css/",
+    "priority": 500,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "rel",
+       "stylesheet"
+      ],
+      [
+       "type",
+       "text/css"
+      ]
+     ]
+    },
+    "result": "<link rel=\"stylesheet\" type=\"text/css\" href=\"../_static/extra.css/?v=3ae93b7a\" />"
+   },
+   {
+    "page": "sub/page",
+    "kind": "css",
+    "filename": "_static/missing/../extra.css",
+    "priority": 500,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "rel",
+       "stylesheet"
+      ],
+      [
+       "type",
+       "text/css"
+      ]
+     ]
+    },
+    "result": "<link rel=\"stylesheet\" type=\"text/css\" href=\"../_static/missing/../extra.css?v=3ae93b7a\" />"
+   },
+   {
+    "page": "sub/page",
+    "kind": "css",
+    "filename": "_static/extra.css#fragment",
+    "priority": 500,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "rel",
+       "stylesheet"
+      ],
+      [
+       "type",
+       "text/css"
+      ]
+     ]
+    },
+    "result": "<link rel=\"stylesheet\" type=\"text/css\" href=\"../_static/extra.css\" />"
+   },
+   {
+    "page": "sub/page",
+    "kind": "css",
+    "filename": "/_static/missing.css",
+    "priority": 500,
+    "attributes": {
+     "__py__": "dict",
+     "items": [
+      [
+       "rel",
+       "stylesheet"
+      ],
+      [
+       "type",
+       "text/css"
+      ]
+     ]
+    },
+    "result": "<link rel=\"stylesheet\" type=\"text/css\" href=\"/_static/missing.css\" />"
+   }
+  ]
+ }
 }
