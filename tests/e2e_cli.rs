@@ -9443,6 +9443,339 @@ fn unevaluable_html_keys_use_sphinx_defaults_with_one_notice_each() {
     assert!(!stderr.contains("NOTICE"), "{stderr}");
 }
 
+/// The report of the `ExtensionError` Sphinx 9.1.0 crashes with when
+/// `evaluate_copyright_placeholders` raises `cause`.
+fn copyright_crash(cause: &str) -> String {
+    crash_report(
+        Some("Extension error (sphinx.config)"),
+        &format!(
+            "sphinx.errors.ExtensionError: Handler <function evaluate_copyright_placeholders at \
+             0x...> for event 'config-inited' threw an exception (exception: {cause})"
+        ),
+        None,
+    )
+}
+
+/// The report of a `ConfigError` of Sphinx's.
+fn configuration_error(message: &str) -> String {
+    format!("\nConfiguration error!\n\n    sphinx.errors.ConfigError: {message}\n")
+}
+
+/// The `.buildinfo` hash covers `copyright` as Sphinx rewrites it: `%Y` is
+/// the current year, which a past `SOURCE_DATE_EPOCH` then corrects. For a
+/// list the correction leaves one in `epub_copyright`, which Sphinx's type
+/// check reports. The hashes and the record are Sphinx 9.1.0's
+/// (`S5b/plan5b1/probes/config_probe3.out`).
+#[test]
+fn a_percent_y_copyright_hashes_as_its_rewritten_value() {
+    let record = "WARNING: The config value `epub_copyright' has type `list'; expected `str'.\n";
+    for (test, copyright, hash, stream) in [
+        (
+            "t10c-percent-y",
+            "'%Y, A'",
+            "3466f97e7997babaf4d2cdaf9120f689",
+            "",
+        ),
+        (
+            "t10c-percent-y-list",
+            "['%Y, A', 'plain']",
+            "ae11a8694ab05cad7234063a9f11a9c6",
+            record,
+        ),
+        (
+            "t10c-percent-y-tuple",
+            "('%Y, A', 'plain')",
+            "ae11a8694ab05cad7234063a9f11a9c6",
+            "",
+        ),
+    ] {
+        let conf = format!("project = 'Fixture'\ncopyright = {copyright}\n");
+        let src = temp_source(
+            test,
+            &[("conf.py", conf.as_str()), ("index.rst", "Title\n=====\n")],
+        );
+        let out = out_dir(test);
+        let log = out.with_extension("w");
+        let result = bin()
+            .arg(&src)
+            .arg(&out)
+            .args(["-q", "-w"])
+            .arg(&log)
+            .env("SOURCE_DATE_EPOCH", "1622505600")
+            .output()
+            .expect("binary should run");
+        assert_eq!(result.status.code(), Some(0), "{test}");
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), stream, "{test}");
+        assert_eq!(stderr_of(&result), stream, "{test}");
+        assert_eq!(buildinfo_config_hash(&out), hash, "{test}");
+    }
+}
+
+/// A `copyright` that is neither a string nor lines of strings crashes
+/// Sphinx 9.1.0 at `config-inited`, after `deprecate_source_encoding`'s
+/// record and before the logo's (`S5b/t10c/pins_a.after.out`).
+#[test]
+fn a_non_string_copyright_crashes_as_sphinx_does() {
+    let files = |conf: &'static str| [("conf.py", conf), ("index.rst", "Title\n=====\n")];
+    let conf = "copyright = 2026\nsource_encoding = 'latin-1'\nhtml_logo = 'nope.png'\n";
+    let expected = format!(
+        "WARNING: Support for source encodings other than UTF-8 is deprecated and will be \
+         removed in Sphinx 10. Please comment at \
+         https://github.com/sphinx-doc/sphinx/issues/13665 if this causes a problem.\n{}",
+        copyright_crash("'int' object is not iterable")
+    );
+    let test = "t10c-copyright-int";
+    assert_eq!(crash_stream(test, &files(conf), &[], &[]), expected);
+    let out = std::env::temp_dir().join(format!("sphinx-ultra-e2e-{test}"));
+    assert!(!out.join(".buildinfo").exists());
+    assert_eq!(
+        native_crash_stream("t10c-copyright-int-native", &files(conf), &[]),
+        expected
+    );
+    for (test, conf, cause) in [
+        (
+            "t10c-copyright-none",
+            "copyright = None\n",
+            "'NoneType' object is not iterable",
+        ),
+        (
+            "t10c-copyright-int-line",
+            "copyright = ['2030, A', 7]\n",
+            "argument of type 'int' is not iterable",
+        ),
+        (
+            "t10c-copyright-int-replace",
+            "copyright = ('%Y', 7)\n",
+            "'int' object has no attribute 'replace'",
+        ),
+        // An int no `i64` holds.
+        (
+            "t10c-copyright-big-int",
+            "copyright = 9223372036854775808\n",
+            "'int' object is not iterable",
+        ),
+        (
+            "t10c-copyright-big-int-line",
+            "copyright = ('a', 9223372036854775808)\n",
+            "argument of type 'int' is not iterable",
+        ),
+    ] {
+        assert_eq!(
+            crash_stream(test, &files(conf), &[], &[]),
+            copyright_crash(cause),
+            "{test}"
+        );
+    }
+}
+
+/// A pattern of `html_sidebars` whose value is a string is Sphinx's
+/// `ConfigError`, after the favicon's record and before `html4_writer`'s
+/// error (`S5b/t10c/pins_a.after.out`). A dotted `-D` gives a string.
+#[test]
+fn a_string_sidebar_value_is_a_configuration_error() {
+    let error = configuration_error(
+        "Values in 'html_sidebars' must be a list of strings. At least one pattern has a string \
+         value: 'a'. Change to `html_sidebars = {'a': ['x.html']}`.",
+    );
+    let conf = "html_sidebars = {'a': 'x.html'}\nhtml4_writer = True\nhtml_favicon = 'no.ico'\n";
+    assert_eq!(
+        crash_stream(
+            "t10c-sidebars",
+            &[("conf.py", conf), ("index.rst", "Title\n=====\n")],
+            &[],
+            &[],
+        ),
+        format!("WARNING: favicon file 'no.ico' does not exist\n{error}")
+    );
+    assert_eq!(
+        crash_stream(
+            "t10c-sidebars-d",
+            &[("conf.py", ""), ("index.rst", "Title\n=====\n")],
+            &[],
+            &["-D", "html_sidebars.a=x.html"],
+        ),
+        error
+    );
+}
+
+/// A true `html4_writer` is Sphinx's `ConfigError`, before the type checks
+/// and `check_primary_domain` (`S5b/t10c/pins_a.after.out`).
+#[test]
+fn html4_writer_is_a_configuration_error() {
+    assert_eq!(
+        crash_stream(
+            "t10c-html4",
+            &[
+                (
+                    "conf.py",
+                    "html4_writer = True\nprimary_domain = 'nosuch'\n"
+                ),
+                ("index.rst", "Title\n=====\n"),
+            ],
+            &[],
+            &[],
+        ),
+        configuration_error(HTML4_ERROR)
+    );
+    quiet_build(
+        "t10c-html4-d",
+        "html4_writer = True\n",
+        &["-D", "html4_writer=0"],
+    );
+}
+
+const HTML4_ERROR: &str = "HTML 4 is no longer supported by Sphinx. (\"html4_writer=True\" \
+                           detected in configuration options)";
+
+const LANGUAGE_NONE: &str = "\
+WARNING: Invalid configuration value found: 'language = None'. Update your configuration to a \
+valid language code. Falling back to 'en' (English).
+";
+
+/// `language = None` in `conf.py` is Sphinx's first record, whatever a `-D`
+/// gives and however the configuration ends (`S5b/t10c/pins_a.after.out`).
+#[test]
+fn language_none_warns_first() {
+    let unknown = "WARNING: unknown config value 'nosuch' in override, ignoring\n";
+    for (test, extra, status, rest) in [
+        ("t10c-language-none", &["-D", "nosuch=1"][..], 0, unknown),
+        (
+            "t10c-language-none-d",
+            &["-D", "language=en", "-D", "nosuch=1"][..],
+            0,
+            unknown,
+        ),
+        ("t10c-language-none-w", &["-W"][..], 1, ""),
+    ] {
+        let src = temp_source(
+            test,
+            &[
+                ("conf.py", "language = None\n"),
+                ("index.rst", "Title\n=====\n"),
+            ],
+        );
+        let out = out_dir(test);
+        let (result, written) = warning_stream(&src, &out, extra);
+        assert_eq!(result.status.code(), Some(status), "{test}");
+        assert_eq!(written, format!("{LANGUAGE_NONE}{rest}"), "{test}");
+        assert_eq!(stderr_of(&result), written, "{test}");
+        assert_eq!(
+            buildinfo_config_hash(&out),
+            "d7b4a57640e4c26090239007aa237f4a",
+            "{test}"
+        );
+    }
+
+    for (test, conf, env, extra, rest) in [
+        (
+            "t10c-language-none-dotted",
+            "language = None\nhtml_context = [1]\n",
+            &[][..],
+            &["-D", "html_context.a=b"][..],
+            crash_report(
+                None,
+                "TypeError: list indices must be integers or slices, not str",
+                None,
+            ),
+        ),
+        (
+            "t10c-language-none-html4",
+            "language = None\nhtml4_writer = True\n",
+            &[][..],
+            &[][..],
+            configuration_error(HTML4_ERROR),
+        ),
+        // Sphinx reads the bool after it has reported every unknown name.
+        (
+            "t10c-language-none-bool",
+            "language = None\n",
+            &[][..],
+            &["-D", "keep_warnings=x", "-D", "nosuch=1"][..],
+            format!(
+                "{unknown}{}",
+                configuration_error("'keep_warnings' must be '0' or '1', got 'x'")
+            ),
+        ),
+        (
+            "t10c-language-none-epoch",
+            "language = None\n",
+            &[("SOURCE_DATE_EPOCH", "soon")][..],
+            &[][..],
+            crash_report(
+                None,
+                "ValueError: could not convert string to float: 'soon'",
+                None,
+            ),
+        ),
+    ] {
+        let files = [("conf.py", conf), ("index.rst", "Title\n=====\n")];
+        assert_eq!(
+            crash_stream(test, &files, env, extra),
+            format!("{LANGUAGE_NONE}{rest}"),
+            "{test}"
+        );
+    }
+}
+
+/// A true `language` that is no string crashes Sphinx 9.1.0 while it loads
+/// its translations, before any record about the configuration, unless a
+/// `-D` replaces it (`S5b/t10c/pins_a.after.out`).
+#[test]
+fn a_non_string_language_crashes_while_translations_load() {
+    for (test, conf, extra, type_name) in [
+        (
+            "t10c-language-int",
+            "language = 5\n",
+            &["-D", "nosuch=1"][..],
+            "int",
+        ),
+        ("t10c-language-float", "language = 5.5\n", &[][..], "float"),
+        ("t10c-language-list", "language = ['en']\n", &[][..], "list"),
+        (
+            "t10c-language-dotted",
+            "",
+            &["-D", "language.a=b"][..],
+            "dict",
+        ),
+    ] {
+        let files = [("conf.py", conf), ("index.rst", "Title\n=====\n")];
+        assert_eq!(
+            crash_stream(test, &files, &[], extra),
+            crash_report(
+                None,
+                &format!(
+                    "TypeError: unsupported operand type(s) for /: '_StrPath' and '{type_name}'"
+                ),
+                None,
+            ),
+            "{test}"
+        );
+    }
+    // The directories are the ones an override leaves.
+    let test = "t10c-language-locale-dirs";
+    let conf = "language = 5\nlocale_dirs = []\n";
+    let src = temp_source(test, &[("conf.py", conf), ("index.rst", "Title\n=====\n")]);
+    let (result, written) = warning_stream(&src, &out_dir(test), &["-D", "locale_dirs=x"]);
+    assert_eq!(result.status.code(), Some(2));
+    assert_eq!(
+        written,
+        crash_report(
+            None,
+            "TypeError: unsupported operand type(s) for /: '_StrPath' and 'int'",
+            None,
+        )
+    );
+    let out = quiet_build(
+        "t10c-language-int-d",
+        "language = 5\n",
+        &["-D", "language=en"],
+    );
+    assert_eq!(
+        buildinfo_config_hash(&out),
+        "d7b4a57640e4c26090239007aa237f4a"
+    );
+}
+
 /// `-D html_compact_lists=0` turns `RefOnlyBulletListTransform` on as
 /// `html_compact_lists = False` does: the read gives the items of a list of
 /// single references `compact_paragraph`s, and crashes on an item that

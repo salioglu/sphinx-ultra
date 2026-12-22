@@ -170,6 +170,10 @@ pub struct BuildConfig {
     /// it was assigned: Sphinx's `Config` namespace before any defaults.
     /// A YAML or JSON configuration file's top-level keys that carry the
     /// name of a value the HTML builder has are here as `conf.py`'s are.
+    /// [`Self::html_config_inited`] and [`Self::correct_copyright_year`]
+    /// then rewrite `copyright` (under both its names), a missing
+    /// `html_logo` or `html_favicon` and `highlight_options`, as Sphinx's
+    /// `config-inited` handlers do.
     ///
     /// The typed fields above can't tell "unset" from "set to the default"
     /// (`html_static_path = ['_static']` is both sphinx-quickstart's
@@ -614,8 +618,11 @@ const NONE_DEFAULT_INT_KEYS: [&str; 2] = [
 /// those, `smartquotes` and `smartquotes_excludes` (`config.py:289-295`),
 /// core keys, where the python domain registers the second when it is set
 /// up (S/t19b8a/specs/types_order.json). `smartquotes_excludes`' mismatch
-/// is the one [`SmartquotesExcludes::not_a_dict`] holds.
-const CONFVAL_TYPE_CHECKED_KEYS: [(&str, &str); 9] = [
+/// is the one [`SmartquotesExcludes::not_a_dict`] holds. `epub_copyright`,
+/// which the EPUB builder registers between the two, is reported for the
+/// list [`BuildConfig::correct_copyright_year`] leaves in it, not for a
+/// value of `conf.py`'s.
+const CONFVAL_TYPE_CHECKED_KEYS: [(&str, &str); 10] = [
     ("exclude_patterns", "`str'"),
     ("include_patterns", "`str'"),
     ("templates_path", "`list'"),
@@ -624,6 +631,7 @@ const CONFVAL_TYPE_CHECKED_KEYS: [(&str, &str); 9] = [
     ("maximum_signature_line_length", "`NoneType' or `int'"),
     ("smartquotes", "`bool'"),
     ("smartquotes_excludes", "`dict'"),
+    ("epub_copyright", "`str'"),
     (
         "python_maximum_signature_line_length",
         "`NoneType' or `int'",
@@ -657,6 +665,18 @@ const STRICT_BOOL_KEYS: [&str; 18] = [
     "python_display_short_literal_types",
     "add_module_names",
 ];
+
+/// What [`BuildConfig::html_config_inited`] leaves: the records in the
+/// handlers' order, then at most one of the two ends.
+#[derive(Debug)]
+pub struct ConfigInited {
+    /// Records with neither a location nor a type.
+    pub records: Vec<String>,
+    /// A handler's `ConfigError`.
+    pub error: Option<anyhow::Error>,
+    /// The `ExtensionError` of a handler that crashes Sphinx.
+    pub crash: Option<crate::rst::SphinxCrash>,
+}
 
 /// `smartquotes_excludes` as `SphinxSmartQuotes.is_available` reads it
 /// (`SP/sphinx/transforms/__init__.py:383-397`): the two keys of a dict,
@@ -1636,6 +1656,80 @@ impl BuildConfig {
             Some(binding) => Err(anyhow::anyhow!("{binding}")),
             None => Ok(()),
         }
+    }
+
+    /// The value `conf.py` gave `name`, whatever override replaced it.
+    fn conf_py_value(&self, name: &str) -> Option<&serde_json::Value> {
+        match self.raw_under_overrides.get(name) {
+            Some(raw) => raw.as_ref(),
+            None => self.conf_values.get(name),
+        }
+    }
+
+    /// The record Sphinx logs as it reads a `conf.py` that assigns `language
+    /// = None` (`SP/sphinx/config.py:573-581`), before every other one and
+    /// whatever a `-D` gives. A YAML or JSON file's null reads as `None`.
+    pub fn language_none_record(&self) -> Option<String> {
+        self.conf_py_value("language")?.is_null().then(|| {
+            "Invalid configuration value found: 'language = None'. Update your configuration to \
+             a valid language code. Falling back to 'en' (English)."
+                .to_string()
+        })
+    }
+
+    /// The `TypeError` of Sphinx's `_init_i18n` (`SP/sphinx/application.py`)
+    /// for a true `language` of `conf.py`'s that is no `str` and that no
+    /// override replaces: it joins the value to each directory of
+    /// `locale_dirs`, before `conf.py`'s `setup(app)` runs and before any
+    /// record about the configuration. Ask once the overrides of the two
+    /// values are in. The type is its JSON form's: a tuple is named `list`,
+    /// and a `bytes` reads as a `str`.
+    ///
+    /// Not modelled: a false `language` that is no `str`, or any with an
+    /// empty `locale_dirs`, on which Sphinx crashes later, in its type
+    /// check.
+    pub fn language_crash(&self) -> Option<crate::rst::SphinxCrash> {
+        use serde_json::Value;
+        if self.raw_under_overrides.contains_key("language") {
+            return None;
+        }
+        let language = self.conf_values.get("language")?;
+        let joined = match self.conf_values.get("locale_dirs") {
+            None => true,
+            Some(Value::Array(dirs)) => !dirs.is_empty(),
+            Some(Value::String(dirs)) => !dirs.is_empty(),
+            Some(_) => false,
+        };
+        if !joined || language.is_string() || !literal_of_json(language).is_truthy() {
+            return None;
+        }
+        Some(crate::rst::SphinxCrash::python(
+            "TypeError",
+            format!(
+                "unsupported operand type(s) for /: '_StrPath' and '{}'",
+                crate::python_config::python_type_name(language)
+            ),
+            crate::rst::LogLocation::None,
+        ))
+    }
+
+    /// Sphinx's `config-inited` handlers between `deprecate_source_encoding`
+    /// and `convert_source_suffix`, over the finished configuration: the
+    /// placeholders of `copyright`, then the HTML builder's checks. The
+    /// values they rewrite are rewritten here.
+    pub fn html_config_inited(&mut self, confdir: &Path, outdir: &Path) -> ConfigInited {
+        html_config::config_inited(self, confdir, outdir, &crate::pydate::SystemClock)
+    }
+
+    /// Sphinx's `correct_copyright_year` with the environment's
+    /// `SOURCE_DATE_EPOCH`, and its type check's rewrite of a list
+    /// `copyright` into a tuple. It runs before
+    /// [`Self::validate_confval_types`], which reports the `epub_copyright`
+    /// it leaves.
+    pub fn correct_copyright_year(&mut self) {
+        let epoch = std::env::var_os("SOURCE_DATE_EPOCH");
+        let epoch = epoch.as_ref().map(|value| value.to_string_lossy());
+        html_config::correct_copyright_year(self, epoch.as_deref(), &crate::pydate::SystemClock);
     }
 
     /// The crash of a statement of `conf.py`'s `setup(app)`
@@ -4616,6 +4710,47 @@ output:
     /// `conf_literals` follows every kind of command-line override as
     /// `conf_values` does: the value a `-D` replaces, the entry a dotted
     /// `-D` or an `-A` adds, in the place Python's dict gives it.
+    /// Sphinx 9.1.0's behaviour: `S5b/t10c/pins_a.after.out`. The record is
+    /// about what `conf.py` assigned, the crash about the value in effect.
+    #[test]
+    fn a_language_that_is_no_string_warns_or_crashes() {
+        let crash = |config: &BuildConfig| config.language_crash().map(|crash| crash.to_string());
+        let joined = |type_name: &str| {
+            Some(format!(
+                "TypeError: unsupported operand type(s) for /: '_StrPath' and '{type_name}'"
+            ))
+        };
+        let mut config = configured("language = None\n");
+        assert!(config.language_none_record().is_some());
+        assert_eq!(crash(&config), None);
+        config.apply_override("language", "de").unwrap();
+        assert!(config.language_none_record().is_some());
+        for conf in ["", "language = 'en'\n", "language = 5\n"] {
+            assert_eq!(configured(conf).language_none_record(), None, "{conf}");
+        }
+
+        for (conf, expected) in [
+            ("language = 5\n", joined("int")),
+            ("language = {'a': 1}\n", joined("dict")),
+            ("language = 5\nlocale_dirs = 'x'\n", joined("int")),
+            ("language = 5\nlocale_dirs = ['x']\n", joined("int")),
+            ("language = 5\nlocale_dirs = []\n", None),
+            ("language = 0\n", None),
+            ("language = 'de'\n", None),
+        ] {
+            assert_eq!(crash(&configured(conf)), expected, "{conf}");
+        }
+        let mut config = configured("language = 5\n");
+        config.apply_override("language", "en").unwrap();
+        assert_eq!(crash(&config), None);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sphinx-ultra.yaml");
+        std::fs::write(&path, "language: null\n").unwrap();
+        let config = BuildConfig::from_file(&path).unwrap();
+        assert!(config.language_none_record().is_some());
+    }
+
     #[test]
     fn overrides_keep_the_ordered_literals_in_step() {
         use super::test_literals::{big, d, i, l, s, t};

@@ -8,8 +8,10 @@
 
 use std::path::{Path, PathBuf};
 
-use super::pytext::PyLiteral;
-use crate::config::{literal_of_json, BuildConfig};
+use super::pytext::{py_repr, PyLiteral};
+use crate::config::{literal_of_json, BuildConfig, ConfigInited};
+use crate::pydate::Clock;
+use crate::rst::SphinxCrash;
 
 /// What this crate does with a configuration value of Sphinx's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -626,7 +628,11 @@ pub(crate) fn notices(config: &BuildConfig, native: bool) -> Vec<String> {
         if config.raw_under_overrides.contains_key(key) {
             continue;
         }
-        let (entries, set, entry) = if config.conf_values.contains_key(key) {
+        let (entries, set, entry) = if config
+            .conf_values
+            .get(key)
+            .is_some_and(serde_json::Value::is_object)
+        {
             // Its `conf.py` value is not there: these are the entries the
             // command line gives, whatever the default is.
             let entries = " with the entries the command line gives";
@@ -700,10 +706,284 @@ pub(crate) fn notices(config: &BuildConfig, native: bool) -> Vec<String> {
     lines
 }
 
+/// Sphinx's `config-inited` handlers that read the HTML builder's values,
+/// in the order they run: `evaluate_copyright_placeholders` (795), then the
+/// ones `sphinx.builders.html` registers at 800
+/// (`SP/sphinx/builders/html/__init__.py:1536-1543`), then
+/// `convert_highlight_options`, which prints nothing. A handler that ends
+/// Sphinx's build ends the sequence, after the records logged before it.
+pub(crate) fn config_inited(
+    config: &mut BuildConfig,
+    confdir: &Path,
+    outdir: &Path,
+    clock: &dyn Clock,
+) -> ConfigInited {
+    let mut end = ConfigInited {
+        records: Vec::new(),
+        error: None,
+        crash: None,
+    };
+    if let Err(crash) = copyright_placeholders(config, clock) {
+        end.crash = Some(crash);
+        return end;
+    }
+    end.records.extend(css_file_records(config));
+    end.records.extend(js_file_records(config));
+    for validate in [validate_extra_path, validate_static_path] {
+        let (records, crash) = validate(config, confdir, outdir);
+        end.records.extend(records);
+        if crash.is_some() {
+            end.crash = crash;
+            return end;
+        }
+    }
+    end.records
+        .extend(config.validate_html_logo_and_favicon(confdir));
+    if let Some(message) = sidebars_string_error(config).or_else(|| html4_error(config)) {
+        end.error = Some(anyhow::anyhow!(message));
+        return end;
+    }
+    convert_highlight_options(config);
+    end
+}
+
+/// The value of `copyright`, which `project_copyright` is another name of
+/// and wins over ([`BuildConfig::literal_key`]); `None` when neither is set.
+fn copyright_value(config: &BuildConfig) -> Option<PyLiteral> {
+    config.conf_literals.get("copyright").cloned().or_else(|| {
+        ["project_copyright", "copyright"]
+            .into_iter()
+            .find_map(|name| config.conf_values.get(name))
+            .map(literal_of_json)
+    })
+}
+
+/// Sets `copyright` under both its names.
+fn set_copyright(config: &mut BuildConfig, value: PyLiteral) {
+    for name in ["copyright", "project_copyright"] {
+        config.conf_values.insert(name.to_string(), value.to_json());
+    }
+    config.conf_literals.insert("copyright".to_string(), value);
+}
+
+/// `evaluate_copyright_placeholders` (`SP/sphinx/config.py:695-708`): each
+/// `%Y` of `copyright` becomes the current year. A value that is neither a
+/// `str` nor lines of `str` crashes Sphinx, with the exception Python
+/// raises first; a dict, which Sphinx reads as its keys, is left alone.
+fn copyright_placeholders(config: &mut BuildConfig, clock: &dyn Clock) -> Result<(), SphinxCrash> {
+    const PLACEHOLDER: &str = "%Y";
+    let Some(mut value) = copyright_value(config) else {
+        return Ok(());
+    };
+    let raised = |cause: String| {
+        SphinxCrash::extension_error(
+            "Extension error (sphinx.config)",
+            "evaluate_copyright_placeholders",
+            "config-inited",
+            &cause,
+        )
+    };
+    let year = chrono::Datelike::year(&clock.now()).to_string();
+    match &mut value {
+        PyLiteral::Str(line) => *line = line.replace(PLACEHOLDER, &year),
+        PyLiteral::List(lines) | PyLiteral::Tuple(lines) => {
+            // `any('%Y' in line for line in value)`
+            let mut found = false;
+            for line in lines.iter() {
+                found = match line {
+                    PyLiteral::Str(text) => text.contains(PLACEHOLDER),
+                    PyLiteral::List(items) | PyLiteral::Tuple(items) => items
+                        .iter()
+                        .any(|item| matches!(item, PyLiteral::Str(text) if text == PLACEHOLDER)),
+                    PyLiteral::Dict(_) => line.get(PLACEHOLDER).is_some(),
+                    scalar => {
+                        return Err(raised(format!(
+                            "argument of type '{}' is not iterable",
+                            scalar.type_name()
+                        )))
+                    }
+                };
+                if found {
+                    break;
+                }
+            }
+            if found {
+                for line in lines {
+                    let PyLiteral::Str(text) = line else {
+                        return Err(raised(format!(
+                            "'{}' object has no attribute 'replace'",
+                            line.type_name()
+                        )));
+                    };
+                    *text = text.replace(PLACEHOLDER, &year);
+                }
+            }
+        }
+        PyLiteral::Dict(_) => return Ok(()),
+        scalar => {
+            return Err(raised(format!(
+                "'{}' object is not iterable",
+                scalar.type_name()
+            )))
+        }
+    }
+    set_copyright(config, value);
+    Ok(())
+}
+
+/// `convert_html_css_files`: the records of the entries it drops.
+fn css_file_records(_config: &BuildConfig) -> Vec<String> {
+    Vec::new() // 5b-T11
+}
+
+/// `convert_html_js_files`: the records of the entries it drops.
+fn js_file_records(_config: &BuildConfig) -> Vec<String> {
+    Vec::new() // 5b-T11
+}
+
+/// `validate_html_extra_path`: the records of the entries it drops, and the
+/// crash on one that is no path.
+fn validate_extra_path(
+    _config: &mut BuildConfig,
+    _confdir: &Path,
+    _outdir: &Path,
+) -> (Vec<String>, Option<SphinxCrash>) {
+    (Vec::new(), None) // 5b-T12c
+}
+
+/// `validate_html_static_path`: the records of the entries it drops, and
+/// the crash on one that is no path.
+fn validate_static_path(
+    _config: &mut BuildConfig,
+    _confdir: &Path,
+    _outdir: &Path,
+) -> (Vec<String>, Option<SphinxCrash>) {
+    (Vec::new(), None) // 5b-T12c
+}
+
+/// `error_on_html_sidebars_string_values`
+/// (`SP/sphinx/builders/html/__init__.py:1425-1441`): the `ConfigError` of
+/// an `html_sidebars` with a pattern whose value is a `str`.
+fn sidebars_string_error(config: &BuildConfig) -> Option<String> {
+    let mut fixed = Values(config).dict("html_sidebars");
+    let mut patterns = Vec::new();
+    for (pattern, names) in &mut fixed {
+        if matches!(names, PyLiteral::Str(_)) {
+            patterns.push(crate::utils::py_repr_str(pattern));
+            *names = PyLiteral::List(vec![names.clone()]);
+        }
+    }
+    if patterns.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "Values in 'html_sidebars' must be a list of strings. At least one pattern has a string \
+         value: {}. Change to `html_sidebars = {}`.",
+        patterns.join(", "),
+        py_repr(&PyLiteral::Dict(fixed))
+    ))
+}
+
+/// `error_on_html_4` (`SP/sphinx/builders/html/__init__.py:1444-1451`): the
+/// `ConfigError` of a true `html4_writer`.
+fn html4_error(config: &BuildConfig) -> Option<String> {
+    Values(config).flag("html4_writer").then(|| {
+        "HTML 4 is no longer supported by Sphinx. (\"html4_writer=True\" detected in \
+         configuration options)"
+            .to_string()
+    })
+}
+
+/// `convert_highlight_options` (`SP/sphinx/config.py:670-679`): the options
+/// of one lexer, given without its language, are those of
+/// `highlight_language`.
+fn convert_highlight_options(config: &mut BuildConfig) {
+    let values = Values(config);
+    let options = values.dict("highlight_options");
+    if options
+        .iter()
+        .all(|(_, value)| matches!(value, PyLiteral::Dict(_)))
+    {
+        return;
+    }
+    let language = values.text("highlight_language");
+    let converted = PyLiteral::Dict(vec![(language, PyLiteral::Dict(options))]);
+    let name = "highlight_options".to_string();
+    config.conf_values.insert(name.clone(), converted.to_json());
+    config.conf_literals.insert(name, converted);
+}
+
+/// `correct_copyright_year` (`SP/sphinx/config.py:711-774`) under `epoch`,
+/// the value of `SOURCE_DATE_EPOCH`: when its year is a past one, the
+/// current year at the start of a line of `copyright`, or at the end of a
+/// range there, becomes that year. Then `check_confval_types`' own rewrite
+/// of `copyright` (`:817-818`), a list into a tuple. The correction sets
+/// `epub_copyright`, whose default is `copyright`, to what it makes of the
+/// list, which the type check then reports: it takes a `str`.
+pub(crate) fn correct_copyright_year(
+    config: &mut BuildConfig,
+    epoch: Option<&str>,
+    clock: &dyn Clock,
+) {
+    let Some(mut value) = copyright_value(config) else {
+        return;
+    };
+    let current = i64::from(chrono::Datelike::year(&clock.now()));
+    let replacement = epoch
+        .and_then(|epoch| {
+            let (negative, digits) = crate::pyformat::int(epoch).ok()?;
+            let seconds: i64 = digits.parse().ok()?;
+            (seconds != 0).then_some(if negative { -seconds } else { seconds })
+        })
+        .map(crate::source_date_epoch::civil_year)
+        .filter(|year| *year < current);
+    if let Some(replacement) = replacement {
+        let (current, replacement) = (current.to_string(), replacement.to_string());
+        let correct = |line: &mut PyLiteral| {
+            if let PyLiteral::Str(text) = line {
+                *text = substitute_copyright_year(text, &current, &replacement);
+            }
+        };
+        match &mut value {
+            PyLiteral::List(lines) | PyLiteral::Tuple(lines) => lines.iter_mut().for_each(correct),
+            line => correct(line),
+        }
+        if matches!(value, PyLiteral::List(_)) && !config.conf_values.contains_key("epub_copyright")
+        {
+            config.note_confval_type_mismatch("epub_copyright", "list");
+        }
+    }
+    if let PyLiteral::List(lines) = value {
+        value = PyLiteral::Tuple(lines);
+    }
+    set_copyright(config, value);
+}
+
+/// `_substitute_copyright_year` (`SP/sphinx/config.py:742-774`): `YYYY` or
+/// `YYYY-YYYY` at the start of `line`, then its end, a space or a comma.
+fn substitute_copyright_year(line: &str, current: &str, replacement: &str) -> String {
+    let characters: Vec<char> = line.chars().collect();
+    let slice =
+        |start: usize, end: usize| -> String { characters.iter().take(end).skip(start).collect() };
+    let ends_at = |index: usize| matches!(characters.get(index), None | Some(' ' | ','));
+    let first = slice(0, 4);
+    if characters.len() < 4 || !crate::search::is_digit_word(&first) {
+        return line.to_string();
+    }
+    if first == current && ends_at(4) {
+        return format!("{replacement}{}", slice(4, characters.len()));
+    }
+    if characters.get(4) == Some(&'-') && slice(5, 9) == current && ends_at(9) {
+        return format!("{first}-{replacement}{}", slice(9, characters.len()));
+    }
+    line.to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::test_literals::{d, i, l, s, t};
+    use crate::pydate::FixedClock;
 
     fn from_conf(conf_py: &str) -> BuildConfig {
         let dir = tempfile::tempdir().unwrap();
@@ -716,13 +996,39 @@ mod tests {
         HtmlConfig::new(&from_conf(conf_py), Path::new("conf"))
     }
 
-    /// The rows of the fixture's section `defaults`: the name, the default
-    /// and whether Sphinx computes it from other values.
-    fn defaults() -> Vec<(String, PyLiteral, bool)> {
+    /// The rows of a section of the fixture.
+    fn unit_rows(section: &str) -> Vec<serde_json::Value> {
         let units: serde_json::Value =
             serde_json::from_str(include_str!("../../tests/fixtures/html_config_units.json"))
                 .unwrap();
-        let rows = units["defaults"].as_array().unwrap();
+        units[section].as_array().unwrap().clone()
+    }
+
+    /// The year the fixture is generated for.
+    fn clock_in_2030() -> FixedClock {
+        FixedClock(chrono::DateTime::parse_from_rfc3339("2030-06-15T12:00:00+00:00").unwrap())
+    }
+
+    /// A configuration with `copyright` set as `conf.py` sets it.
+    fn with_copyright(value: PyLiteral) -> BuildConfig {
+        let mut config = BuildConfig::default();
+        config
+            .conf_values
+            .insert("copyright".to_string(), value.to_json());
+        config.conf_literals.insert("copyright".to_string(), value);
+        config
+    }
+
+    /// [`config_inited`] over directories no step of a test looks into.
+    fn inited(config: &mut BuildConfig) -> ConfigInited {
+        let dir = Path::new("no-such-directory");
+        config_inited(config, dir, dir, &clock_in_2030())
+    }
+
+    /// The rows of the fixture's section `defaults`: the name, the default
+    /// and whether Sphinx computes it from other values.
+    fn defaults() -> Vec<(String, PyLiteral, bool)> {
+        let rows = unit_rows("defaults");
         assert_eq!(rows.len(), 98);
         rows.iter()
             .map(|row| {
@@ -1054,6 +1360,239 @@ mod tests {
         assert_eq!(config.copyright, Copyright::Str(String::new()));
         assert!(config.html_static_path.is_empty());
         assert!(config.html_theme_options.is_empty());
+    }
+
+    #[test]
+    fn copyright_rewrites_match_sphinx() {
+        let rows = unit_rows("copyright");
+        assert_eq!(rows.len(), 289);
+        let mut mismatches = Vec::new();
+        for row in &rows {
+            let literal = |key: &str| PyLiteral::from_py_json(&row[key]).unwrap();
+            let mut config = if row["input"]["unset"] == true {
+                BuildConfig::default()
+            } else {
+                with_copyright(literal("input"))
+            };
+            let result = copyright_placeholders(&mut config, &clock_in_2030());
+            if let Some(cause) = row["after_placeholders"]["raises"].as_str() {
+                let crash = result.map_err(|crash| crash.to_string());
+                if !crash
+                    .as_ref()
+                    .is_err_and(|crash| crash.ends_with(&format!("(exception: {cause})")))
+                {
+                    mismatches.push(format!("{row}: {crash:?}"));
+                }
+                continue;
+            }
+            assert!(result.is_ok(), "{row}");
+            let unset = PyLiteral::Str(String::new());
+            let held = |config: &BuildConfig| {
+                let held = config.conf_literals.get("copyright");
+                for name in ["copyright", "project_copyright"] {
+                    let value = config.conf_values.get(name);
+                    assert_eq!(value, held.map(PyLiteral::to_json).as_ref(), "{row}");
+                }
+                held.cloned().unwrap_or(unset.clone())
+            };
+            let after_placeholders = held(&config);
+            correct_copyright_year(&mut config, row["epoch"].as_str(), &clock_in_2030());
+            let after_year = held(&config);
+            let record = [("epub_copyright".to_string(), "list".to_string())];
+            let records: &[_] = match row["epub_record"].as_bool().unwrap() {
+                true => &record,
+                false => &[],
+            };
+            if after_placeholders != literal("after_placeholders")
+                || after_year != literal("final")
+                || config.confval_type_mismatches != records
+            {
+                mismatches.push(format!("{row}: {after_placeholders:?}, {after_year:?}"));
+            }
+        }
+        assert_eq!(mismatches, [""; 0]);
+    }
+
+    #[test]
+    fn copyright_years_are_rewritten_by_sphinxs_rules() {
+        let epoch_2021 = Some("1622505600");
+        let record = "The config value `epub_copyright' has type `list'; expected `str'.";
+        let rows = [
+            (s("%Y, Author"), None, s("2030, Author"), false),
+            (s("%Y, Author"), epoch_2021, s("2021, Author"), false),
+            (
+                s("2020-%Y, Author"),
+                epoch_2021,
+                s("2020-2021, Author"),
+                false,
+            ),
+            (
+                s("Copyright %Y Author"),
+                epoch_2021,
+                s("Copyright 2030 Author"),
+                false,
+            ),
+            (s("%%Y, A"), None, s("%2030, A"), false),
+            (s("2030-2030, A"), epoch_2021, s("2030-2021, A"), false),
+            (s("2030Author"), epoch_2021, s("2030Author"), false),
+            (
+                l([s("2030, A"), s("%Y B")]),
+                epoch_2021,
+                t([s("2021, A"), s("2021 B")]),
+                true,
+            ),
+            (
+                t([s("2030, A"), s("%Y B")]),
+                epoch_2021,
+                t([s("2021, A"), s("2021 B")]),
+                false,
+            ),
+            (l([]), epoch_2021, t([]), true),
+            (l([]), None, t([]), false),
+            (s("2030, Author"), Some("-1"), s("1969, Author"), false),
+            // In 2030 and in 2031.
+            (s("2030, A"), Some("1893456000"), s("2030, A"), false),
+            (s("2030, A"), Some("1924992000"), s("2030, A"), false),
+        ];
+        for (value, epoch, expected, recorded) in rows {
+            let mut config = with_copyright(value.clone());
+            copyright_placeholders(&mut config, &clock_in_2030()).unwrap();
+            correct_copyright_year(&mut config, epoch, &clock_in_2030());
+            assert_eq!(config.conf_literals["copyright"], expected, "{value:?}");
+            let records: &[&str] = if recorded { &[record] } else { &[] };
+            assert_eq!(config.validate_confval_types(), records, "{value:?}");
+        }
+        // A project with an `epub_copyright` of its own: the correction
+        // leaves that value as it is.
+        let mut config = from_conf("copyright = ['2030, A']\nepub_copyright = 'E'\n");
+        correct_copyright_year(&mut config, epoch_2021, &clock_in_2030());
+        assert_eq!(config.conf_literals["copyright"], t([s("2021, A")]));
+        assert_eq!(config.validate_confval_types(), [""; 0]);
+        // A `bytes` has no literal: its text is rewritten.
+        let mut config = from_conf("copyright = b'%Y'\n");
+        copyright_placeholders(&mut config, &clock_in_2030()).unwrap();
+        let copyright = HtmlConfig::new(&config, Path::new("conf")).copyright;
+        assert_eq!(copyright, Copyright::Str("2030".to_string()));
+    }
+
+    #[test]
+    fn copyright_alias_matches_sphinx() {
+        let rows = unit_rows("copyright_alias");
+        assert_eq!(rows.len(), 11);
+        for row in &rows {
+            let mut config = from_conf(row["conf"].as_str().unwrap());
+            for pair in row["overrides"].as_array().unwrap() {
+                let (key, value) = (pair[0].as_str().unwrap(), pair[1].as_str().unwrap());
+                assert_eq!(config.apply_override(key, value).unwrap(), None);
+            }
+            let end = inited(&mut config);
+            assert!(end.records.is_empty() && end.error.is_none() && end.crash.is_none());
+            assert_eq!(
+                HtmlConfig::new(&config, Path::new("conf")).copyright,
+                Copyright::Str(row["copyright"].as_str().unwrap().to_string()),
+                "{row}"
+            );
+        }
+    }
+
+    #[test]
+    fn highlight_options_convert_as_in_sphinx() {
+        let rows = unit_rows("highlight_options");
+        assert_eq!(rows.len(), 6);
+        for row in &rows {
+            let mut config = from_conf(row["conf"].as_str().unwrap());
+            convert_highlight_options(&mut config);
+            let expected = PyLiteral::from_py_json(&row["value"]).unwrap();
+            assert_eq!(config.conf_literals["highlight_options"], expected, "{row}");
+            assert_eq!(
+                config.conf_values["highlight_options"],
+                expected.to_json(),
+                "{row}"
+            );
+        }
+        let mut config = from_conf("");
+        convert_highlight_options(&mut config);
+        assert_eq!(config, from_conf(""));
+    }
+
+    #[test]
+    fn sidebars_and_html4_errors() {
+        let sidebars =
+            |value: &str| sidebars_string_error(&from_conf(&format!("html_sidebars = {value}\n")));
+        let message = |patterns: &str, fixed: &str| {
+            Some(format!(
+                "Values in 'html_sidebars' must be a list of strings. At least one pattern has \
+                 a string value: {patterns}. Change to `html_sidebars = {fixed}`."
+            ))
+        };
+        assert_eq!(
+            sidebars("{'**': 'x.html'}"),
+            message("'**'", "{'**': ['x.html']}")
+        );
+        assert_eq!(
+            sidebars("{'**': 'x.html', 'index': ['a.html'], 'b*': 'y.html', 't': ('z.html',)}"),
+            message(
+                "'**', 'b*'",
+                "{'**': ['x.html'], 'index': ['a.html'], 'b*': ['y.html'], 't': ('z.html',)}"
+            )
+        );
+        assert_eq!(sidebars("{'**': ['x.html'], 'index': []}"), None);
+        assert_eq!(sidebars("{}"), None);
+
+        let html4 = |conf_py: &str| html4_error(&from_conf(conf_py));
+        for value in ["True", "1", "'yes'"] {
+            assert_eq!(
+                html4(&format!("html4_writer = {value}\n")).as_deref(),
+                Some(
+                    "HTML 4 is no longer supported by Sphinx. (\"html4_writer=True\" detected \
+                     in configuration options)"
+                ),
+                "{value}"
+            );
+        }
+        for conf_py in ["html4_writer = False\n", "html4_writer = 0\n", ""] {
+            assert_eq!(html4(conf_py), None, "{conf_py}");
+        }
+    }
+
+    #[test]
+    fn the_hook_runs_its_steps_in_sphinxs_order() {
+        let run = |conf_py: &str| {
+            let end = inited(&mut from_conf(conf_py));
+            (
+                end.records,
+                end.error.map(|error| error.to_string()),
+                end.crash.map(|crash| crash.to_string()),
+            )
+        };
+        let (records, error, crash) = run(
+            "copyright = 2026\nhtml_logo = 'nope.png'\nhtml_sidebars = {'a': 'x.html'}\n\
+             html4_writer = True\n",
+        );
+        assert_eq!((records.as_slice(), error), (&[][..], None));
+        assert!(crash.unwrap().contains("evaluate_copyright_placeholders"));
+
+        let logo = ["logo file 'nope.png' does not exist"];
+        let (records, error, crash) =
+            run("html_logo = 'nope.png'\nhtml_sidebars = {'a': 'x.html'}\nhtml4_writer = True\n");
+        assert_eq!(
+            (records.as_slice(), crash),
+            (&logo.map(String::from)[..], None)
+        );
+        assert!(error.unwrap().starts_with("Values in 'html_sidebars'"));
+
+        let (records, error, crash) = run("html_logo = 'nope.png'\nhtml4_writer = True\n");
+        assert_eq!(
+            (records.as_slice(), crash),
+            (&logo.map(String::from)[..], None)
+        );
+        assert!(error.unwrap().starts_with("HTML 4 is no longer supported"));
+
+        let (records, error, crash) = run("html_logo = 'nope.png'\n");
+        assert_eq!(
+            (records.as_slice(), error, crash),
+            (&logo.map(String::from)[..], None, None)
+        );
     }
 
     #[test]

@@ -510,7 +510,7 @@ fn stable_dict(entries: impl IntoIterator<Item = (String, StableValue)>) -> Stab
 /// ([`BuildConfig::conf_values`]); every other key is hashed at Sphinx's
 /// default ([`html_config::default_of`]), including the defaults Sphinx
 /// computes from other values (`html_title`, `html_short_title`,
-/// `singlehtml_sidebars`, `qthelp_basename`). `html_context` is the one key read from the typed
+/// `singlehtml_sidebars`, `mathjax2_config`, `qthelp_basename`). `html_context` is the one key read from the typed
 /// field, because `-A` adds to it the way `-D html_context.name=value` does.
 ///
 /// `html_css_files`/`html_js_files` are hashed as the `(filename, attrs)`
@@ -523,9 +523,10 @@ fn sphinx_html_config(config: &BuildConfig) -> StableValue {
     let empty_dict = || stable_dict([]);
 
     // `copyright` and `project_copyright` are two names for one value
-    // (`Config.__setattr__`); `copyright`'s default is `project_copyright`.
-    let copyright = conf("copyright")
-        .or_else(|| conf("project_copyright"))
+    // (`Config.__setattr__`), and `project_copyright`, which Sphinx reads
+    // first, wins.
+    let copyright = conf("project_copyright")
+        .or_else(|| conf("copyright"))
         .unwrap_or_else(|| string(""));
     let html_title = conf("html_title")
         .unwrap_or_else(|| StableValue::String(html_config::default_title(config)));
@@ -616,7 +617,9 @@ fn sphinx_html_config(config: &BuildConfig) -> StableValue {
         ("html_js_files", html_asset_files(config, "html_js_files")),
         (
             "mathjax2_config",
-            conf("mathjax2_config").unwrap_or(StableValue::None),
+            conf("mathjax2_config")
+                .or_else(|| conf("mathjax_config"))
+                .unwrap_or(StableValue::None),
         ),
     ];
     for (key, value) in computed {
@@ -4757,6 +4760,19 @@ mod tests {
             (
                 "project = 'Fixture'\nhtml_js_files = [9223372036854775808]\n",
                 "bc9d5af5c9b6d45a25e31a5ff598283a",
+            ),
+            // `mathjax2_config`'s default is `mathjax_config`.
+            (
+                "project = 'P'\nmathjax_config = {'a': 1}\n",
+                "97270f5b6fa5ee50d80c8df69b41cb49",
+            ),
+            (
+                "project = 'Fixture'\nmathjax_config = {'a': 1}\n",
+                "3f9889aa8c0eb010e2f40430d7ea673d",
+            ),
+            (
+                "project = 'Fixture'\ncopyright = 'A'\nproject_copyright = 'B'\n",
+                "d6464b3c73b35a1c44415deba8f3a3dd",
             ),
         ];
         let dir = tempfile::tempdir().unwrap();

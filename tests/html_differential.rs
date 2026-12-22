@@ -4884,7 +4884,6 @@ const KNOWN_AUX_GAPS: &[(&str, AuxComponent, &str)] = &[
     ("core/environment_projects/toctree_circular", AuxComponent::Warnings, "CRASH:toctree-cycle: 5b-T18a"),
     ("core/environment_projects/toctree_circular", AuxComponent::ExitClass, "CRASH:toctree-cycle: 5b-T18a"),
     ("core/html_projects/html_static_files", AuxComponent::Warnings, "F14: 5b-T12c"),
-    ("core/html_projects/html_theme_basic", AuxComponent::Warnings, "F18: 5b-T10c"),
     ("core/html_projects/html_theme_options", AuxComponent::Warnings, "F15: 5b-T12b"),
     ("core/html_projects/html_toctree_warnings", AuxComponent::Warnings, "F17: 5b-T28"),
     ("core/html_projects/html_user_templates", AuxComponent::Warnings, "F16: 5b-T18b"),

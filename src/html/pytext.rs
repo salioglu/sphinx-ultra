@@ -47,6 +47,20 @@ impl PyLiteral {
         }
     }
 
+    /// Python `type(value).__name__`.
+    pub(crate) fn type_name(&self) -> &'static str {
+        match self {
+            PyLiteral::None => "NoneType",
+            PyLiteral::Bool(_) => "bool",
+            PyLiteral::Int(_) | PyLiteral::BigInt(_) => "int",
+            PyLiteral::Float(_) => "float",
+            PyLiteral::Str(_) => "str",
+            PyLiteral::List(_) => "list",
+            PyLiteral::Tuple(_) => "tuple",
+            PyLiteral::Dict(_) => "dict",
+        }
+    }
+
     /// The value a `Dict` holds under `key`; `None` for any other value.
     pub(crate) fn get(&self, key: &str) -> Option<&PyLiteral> {
         match self {

@@ -548,7 +548,7 @@ fn english_word_filter(word: &str) -> bool {
 }
 
 /// Python `str.isdigit()`: non-empty and every character a digit.
-fn is_digit_word(word: &str) -> bool {
+pub(crate) fn is_digit_word(word: &str) -> bool {
     !word.is_empty() && word.chars().all(is_sphinx_digit)
 }
 

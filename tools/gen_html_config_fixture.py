@@ -23,6 +23,19 @@ tools/gen_pytext_fixture.py. The fixture's sections:
   says the registered default is a function of other values; `types` is
   the sorted names of the types the value may have, or the text `ENUM(...)`
   or `Any`.
+- `copyright`: a `copyright` value (`{"unset": true}` for none) under a
+  `SOURCE_DATE_EPOCH` (`null` for none), after each of the three
+  `config-inited` handlers that change it: `evaluate_copyright_placeholders`
+  (the exception's text when it raises, which ends the row),
+  `correct_copyright_year` and `check_confval_types`. `epub_record` says the
+  second left a list under `epub_copyright`, which the third reports.
+- `copyright_alias`: the `copyright` an application of the `html` builder
+  holds for a `conf.py` and command line overrides that set either of
+  `copyright` and `project_copyright`.
+- `highlight_options`: the value `convert_highlight_options` leaves for a
+  `conf.py`.
+
+The last three run in the year `LOCAL_YEAR`: the clock is not read.
 
 A section is a function of `SECTIONS`; the fixture holds them in that order.
 Sections and rows are only appended.
@@ -30,16 +43,22 @@ Sections and rows are only appended.
 
 import argparse
 import ast
+import calendar
+import contextlib
 import io
 import json
+import os
 import sys
 import tempfile
+import time
+import types
 from pathlib import Path
 from typing import Any
 
 import sphinx
+import sphinx.config
 from sphinx.application import Sphinx
-from sphinx.config import ENUM
+from sphinx.config import ENUM, Config
 
 from gen_pytext_fixture import py_json
 
@@ -93,6 +112,61 @@ exclude_patterns locale_dirs modindex_common_prefix master_doc add_module_names 
 """.split()
 
 
+EPOCHS = [
+    None, "0", "1622505600", str(calendar.timegm((2030, 1, 1, 0, 0, 0))),
+    str(calendar.timegm((2031, 1, 1, 0, 0, 0))), "1893455999", "-1",
+]
+
+UNSET = object()
+
+# Each under every value of EPOCHS.
+COPYRIGHTS = [
+    UNSET, "", "2030, Author", "2030 Author", "2030", "2030Author", "2030.", "2030-Author",
+    "2020-2030, Author", "2020-2030 Author", "2020-2030", "2020-2030x", "2020 - 2030, Author",
+    "2020\u20132030, Author", "2030-2030, A", "2030-2020, A", "2030, 2030 A", "2019-2030-2031, A",
+    "2025, Author", "2020-2025, Author", "Copyright 2030, Author", " 2030, Author", "%Y, Author",
+    "2020-%Y, Author", "Copyright %Y Author", "%Y-%Y, A", "%Y%Y", "%y, A", "%%Y, A", "abc", "20",
+    ("2030, A", "2020-2030, B", "C %Y", "plain"), ["2030, A", "%Y B"], ["plain", "2025, Z"], (), [],
+    2030, ["2030, A", 7], None,
+]
+
+# Each under the one `SOURCE_DATE_EPOCH` given.
+FURTHER_COPYRIGHTS = [
+    (("%Y", 7), None), (["a %Y", None], None), (["a", ["%Y"]], None), ([["x"], "a"], None),
+    ([True], None), ([1.5], None), (1.5, None), (True, None), (("a", None), None),
+    (2**63, None), (("a", 2**63), None), (["a %Y", -(2**63) - 1], None),
+    ([["x"], "2030, a"], "1622505600"),
+    # `str.isdigit` takes other digits than ASCII's.
+    ("\uff12\uff10\uff12\uff10-2030, A", "1622505600"),
+    ("\u00b2\u00b2\u00b2\u00b2-2030, A", "1622505600"),
+    ("2030, A", "-62200000000"),
+]
+
+# `conf.py` and the overrides, in the command line's order.
+ALIASES = [
+    ("copyright = 'A %Y'\nproject_copyright = 'B %Y'\n", []),
+    ("project_copyright = 'B %Y'\ncopyright = 'A %Y'\n", []),
+    ("project_copyright = 'B %Y'\n", []),
+    ("copyright = 'A %Y'\n", [("copyright", "O %Y")]),
+    ("copyright = 'A %Y'\n", [("project_copyright", "P %Y")]),
+    ("project_copyright = 'B %Y'\n", [("copyright", "O %Y")]),
+    ("project_copyright = 'B %Y'\n", [("project_copyright", "P %Y")]),
+    ("", [("project_copyright", "P %Y")]),
+    ("", [("copyright", "O %Y"), ("project_copyright", "P %Y")]),
+    ("", [("project_copyright", "P %Y"), ("copyright", "O %Y")]),
+    ("copyright = ('A %Y', 'A2 %Y')\n", [("copyright", "O %Y")]),
+]
+
+HIGHLIGHT_OPTIONS = [
+    "highlight_options = {'stripnl': False}\n",
+    "highlight_options = {'python': {'stripnl': False}}\n",
+    "highlight_options = {}\n",
+    "highlight_options = {'python': {'stripnl': False}, 'tabsize': 4}\n",
+    "highlight_options = {'stripnl': False}\nhighlight_language = 'c'\n",
+    "highlight_options = {'a': {}, 'b': {}}\n",
+]
+
+
 def header():
     return {"sphinx": "9.1.0", "python": "3.12.2", "local_year": LOCAL_YEAR}
 
@@ -109,15 +183,38 @@ def type_names(valid_types):
     return sorted(kind.__name__ for kind in valid_types)
 
 
-def defaults():
+@contextlib.contextmanager
+def application(conf_py, overrides=None):
+    """An application of the `html` builder for a project with `conf_py`."""
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
         src = root / "src"
         src.mkdir()
-        (src / "conf.py").write_text("", encoding="utf-8")
+        (src / "conf.py").write_text(conf_py, encoding="utf-8")
         (src / "index.rst").write_text("Title\n=====\n", encoding="utf-8")
-        app = Sphinx(src, src, root / "out", root / "doctrees", "html",
-                     status=None, warning=io.StringIO(), freshenv=True)
+        yield Sphinx(src, src, root / "out", root / "doctrees", "html",
+                     confoverrides=overrides, status=None, warning=io.StringIO(), freshenv=True)
+
+
+@contextlib.contextmanager
+def local_year(epoch):
+    """`sphinx.config` in the year LOCAL_YEAR, under `SOURCE_DATE_EPOCH`."""
+    now = time.struct_time((LOCAL_YEAR, 6, 15, 12, 0, 0, 5, 166, 0))
+    real, held = sphinx.config.time, os.environ.pop("SOURCE_DATE_EPOCH", None)
+    sphinx.config.time = types.SimpleNamespace(localtime=lambda: now, gmtime=time.gmtime)
+    if epoch is not None:
+        os.environ["SOURCE_DATE_EPOCH"] = epoch
+    try:
+        yield
+    finally:
+        sphinx.config.time = real
+        os.environ.pop("SOURCE_DATE_EPOCH", None)
+        if held is not None:
+            os.environ["SOURCE_DATE_EPOCH"] = held
+
+
+def defaults():
+    with application("") as app:
         rows = []
         for name in DEFAULTS:
             option = app.config._options[name]
@@ -131,7 +228,53 @@ def defaults():
     return rows
 
 
-SECTIONS = [header, literals, defaults]
+def copyright_row(value, epoch):
+    row = {"input": {"unset": True} if value is UNSET else py_json(value), "epoch": epoch}
+    config = Config({} if value is UNSET else {"copyright": value}, {})
+    # As `sphinx.builders.epub3.setup` registers it.
+    config.add("epub_copyright", lambda self: self.copyright, "epub", frozenset({str}))
+    with local_year(epoch):
+        try:
+            sphinx.config.evaluate_copyright_placeholders(None, config)
+        except (AttributeError, TypeError) as error:
+            return row | {"after_placeholders": {"raises": str(error)}}
+        row["after_placeholders"] = py_json(config.copyright)
+        sphinx.config.correct_copyright_year(None, config)
+        row["after_year"] = py_json(config.copyright)
+        epub_record = isinstance(config.__dict__.get("epub_copyright"), list)
+        sphinx.config.check_confval_types(None, config)
+    return row | {"final": py_json(config.copyright), "epub_record": epub_record}
+
+
+def copyright():
+    rows = [copyright_row(value, epoch) for value in COPYRIGHTS for epoch in EPOCHS]
+    return rows + [copyright_row(value, epoch) for value, epoch in FURTHER_COPYRIGHTS]
+
+
+def copyright_alias():
+    rows = []
+    for conf_py, overrides in ALIASES:
+        with local_year(None), application(conf_py, dict(overrides)) as app:
+            rows.append({
+                "conf": conf_py,
+                "overrides": [list(override) for override in overrides],
+                "copyright": py_json(app.config.copyright),
+            })
+    return rows
+
+
+def highlight_options():
+    rows = []
+    for conf_py in HIGHLIGHT_OPTIONS:
+        namespace = {}
+        exec(conf_py, namespace)  # noqa: S102
+        config = Config(namespace, {})
+        sphinx.config.convert_highlight_options(None, config)
+        rows.append({"conf": conf_py, "value": py_json(config.highlight_options)})
+    return rows
+
+
+SECTIONS = [header, literals, defaults, copyright, copyright_alias, highlight_options]
 
 
 def main() -> int:

@@ -4513,6 +4513,16 @@ mod tests {
         parser
     }
 
+    /// Sphinx turns `language = None` into `'en'`, with a record: the null
+    /// it was stays in `conf_values`.
+    #[test]
+    fn language_none_is_english() {
+        let conf = parse("language = None\n").extract_configuration().unwrap();
+        let config = conf.to_build_config().unwrap();
+        assert_eq!(config.conf_values["language"], serde_json::Value::Null);
+        assert_eq!(config.language.as_deref(), Some("en"));
+    }
+
     #[test]
     fn multiline_list_parses() {
         let p = parse("extensions = [\n    'sphinx.ext.autodoc',\n    'sphinx.ext.viewcode',\n]\n");

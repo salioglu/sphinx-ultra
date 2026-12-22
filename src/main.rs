@@ -366,22 +366,28 @@ fn to_stderr(text: &str) {
 }
 
 /// A loaded configuration, the directory it was read from, and the records
-/// Sphinx logs while setting it up: ignored `-D` overrides, then the
-/// `config-inited` checks, up to a `config-inited` handler that crashes
+/// Sphinx logs while setting it up: a `language = None`, ignored `-D`
+/// overrides, then the `config-inited` checks, up to a `config-inited` handler that crashes
 /// Sphinx (decision 13), if one does.
 struct Configured {
     config: BuildConfig,
     confdir: PathBuf,
     records: Vec<Diagnostic>,
-    /// The crash that ends the records: of conf.py's `setup(app)`, before
-    /// any ([`BuildConfig::setup_crash`]), or of a `config-inited` handler,
-    /// conf.py's ([`BuildConfig::config_inited_crash`]),
-    /// `convert_source_suffix`'s ([`BuildConfig::source_suffix_config_crash`])
-    /// or `correct_copyright_year`'s.
+    /// The crash that ends the records: of a dotted override
+    /// ([`BuildConfig::override_crash`]), of a `language` that is no string
+    /// ([`BuildConfig::language_crash`]) or of conf.py's `setup(app)`
+    /// ([`BuildConfig::setup_crash`]), before any but the first, or of a
+    /// `config-inited` handler, conf.py's
+    /// ([`BuildConfig::config_inited_crash`]), an HTML value's
+    /// ([`BuildConfig::html_config_inited`]), `convert_source_suffix`'s
+    /// ([`BuildConfig::source_suffix_config_crash`]) or
+    /// `correct_copyright_year`'s.
     crash: Option<SphinxCrash>,
-    /// The `ConfigError` of a `config-inited` handler, which ends the
-    /// records: `convert_source_suffix`'s
-    /// ([`BuildConfig::check_source_suffix`]).
+    /// The `ConfigError` that ends the records: a `config-inited`
+    /// handler's, for an HTML value ([`BuildConfig::html_config_inited`])
+    /// or `convert_source_suffix`'s ([`BuildConfig::check_source_suffix`]),
+    /// or, after the record of a `language = None`, an override's or a
+    /// value's this crate cannot evaluate.
     error: Option<anyhow::Error>,
 }
 
@@ -487,14 +493,37 @@ fn configure(args: &RunArgs) -> Result<Configured> {
         .iter()
         .map(|(name, value)| (format!("html_context.{name}"), value.clone()));
     let overrides: Vec<_> = args.overrides.iter().cloned().chain(html_defines).collect();
+    // Before all that comes the record of a `language = None`, which Sphinx
+    // logs as it reads conf.py: it opens the records, however the
+    // configuration ends.
+    let mut records: Vec<_> = config
+        .language_none_record()
+        .map(config_record)
+        .into_iter()
+        .collect();
+    let language_was_none = !records.is_empty();
+    // Between the two it loads its translations, which crashes it on a
+    // `language` that is no string: the value an override leaves, looked
+    // for in the `locale_dirs` one leaves.
+    let language_crash = || {
+        let mut read = config.clone();
+        for (key, value) in &args.overrides {
+            if let Some("language" | "locale_dirs") = key.split('.').next() {
+                // Neither has a value `-D` cannot give it.
+                let _ = read.apply_override(key, value);
+            }
+        }
+        read.language_crash()
+    };
     if let Some(crash) = config
         .override_crash(&overrides)
+        .or_else(language_crash)
         .or_else(|| config.setup_crash())
     {
         return Ok(Configured {
             config,
             confdir,
-            records: Vec::new(),
+            records,
             crash: Some(crash),
             error: None,
         });
@@ -521,8 +550,8 @@ fn configure(args: &RunArgs) -> Result<Configured> {
     // emitted, after the unknown-override warnings, in the settings'
     // registration order, once per setting
     // (`BuildConfig::whole_dict_override_rank`).
-    let mut records = Vec::new();
     let mut dict_records = std::collections::BTreeMap::new();
+    let mut override_error = None;
     for (key, value) in &args.overrides {
         match config.apply_override(key, value) {
             Ok(Some(message)) => match config.whole_dict_override_rank(key) {
@@ -533,10 +562,22 @@ fn configure(args: &RunArgs) -> Result<Configured> {
             },
             Ok(None) => {}
             Err(_) if inited_crash.is_some() => {}
+            Err(error) if language_was_none => {
+                override_error.get_or_insert(error);
+            }
             Err(error) => return Err(error),
         }
     }
     records.extend(dict_records.into_values().map(config_record));
+    if override_error.is_some() {
+        return Ok(Configured {
+            config,
+            confdir,
+            records,
+            crash: None,
+            error: override_error,
+        });
+    }
     if let Some(crash) = inited_crash {
         return Ok(Configured {
             config,
@@ -549,7 +590,19 @@ fn configure(args: &RunArgs) -> Result<Configured> {
     // A `conf.py` prolog, epilog or source_suffix this crate could not
     // evaluate fails the configuration, unless an override replaced it:
     // Sphinx never reads a value `-D` overrides.
-    config.check_evaluated(!args.sphinx_build_mode)?;
+    match config.check_evaluated(!args.sphinx_build_mode) {
+        Ok(()) => {}
+        Err(error) if language_was_none => {
+            return Ok(Configured {
+                config,
+                confdir,
+                records,
+                crash: None,
+                error: Some(error),
+            });
+        }
+        Err(error) => return Err(error),
+    }
     for (key, value) in &args.html_defines {
         config.define_html_context(key, value);
     }
@@ -567,22 +620,27 @@ fn configure(args: &RunArgs) -> Result<Configured> {
     // The `config-inited` handlers, in Sphinx's order (priority, then
     // registration), over the finished configuration — after conf.py AND
     // after every override; a rejected value only warns, and the build
-    // continues with it: `deprecate_source_encoding` (790), then, at 800,
-    // the HTML builder's logo and favicon checks, which drop a missing
-    // file's setting (`sphinx.builders.html` registers them before
-    // `sphinx.config` registers its own), ...
+    // continues with it: `deprecate_source_encoding` (790), then the
+    // copyright's placeholders (795) and, at 800, the HTML builder's checks
+    // (`sphinx.builders.html` registers them before `sphinx.config`
+    // registers its own), any of which may end them, ...
     records.extend(
         config
             .validate_source_encoding()
             .into_iter()
             .map(config_record),
     );
-    records.extend(
-        config
-            .validate_html_logo_and_favicon(&confdir)
-            .into_iter()
-            .map(config_record),
-    );
+    let inited = config.html_config_inited(&confdir, &args.output);
+    records.extend(inited.records.into_iter().map(config_record));
+    if inited.error.is_some() || inited.crash.is_some() {
+        return Ok(Configured {
+            config,
+            confdir,
+            records,
+            crash: inited.crash,
+            error: inited.error,
+        });
+    }
     // ... then `convert_source_suffix`, `sphinx.config`'s first at 800,
     // whose `ConfigError` ends them, or whose crash does ...
     if let Err(error) = config.check_source_suffix() {
@@ -601,8 +659,10 @@ fn configure(args: &RunArgs) -> Result<Configured> {
             .as_deref()
             .and_then(sphinx_ultra::source_date_epoch::source_date_epoch_config_crash)
     });
-    // ... then the type checks and `check_primary_domain`.
+    // ... and otherwise rewrites the copyright's year, then the type checks
+    // and `check_primary_domain`.
     if crash.is_none() {
+        config.correct_copyright_year();
         records.extend(
             config
                 .validate_confval_types()
@@ -654,6 +714,10 @@ async fn run_build(args: RunArgs) -> Result<i32> {
     {
         if !sphinx_mode {
             stream.open(args.warning_file.as_deref())?;
+        }
+        // But for the one it logs as it reads conf.py.
+        if let Some(message) = config.language_none_record() {
+            stream.record(&config_record(message))?;
         }
         stream.raw(&crash.report())?;
         return Ok(2);

@@ -1343,5 +1343,3183 @@
     "str"
    ]
   }
+ ],
+ "copyright": [
+  {
+   "input": {
+    "unset": true
+   },
+   "epoch": null,
+   "after_placeholders": "",
+   "after_year": "",
+   "final": "",
+   "epub_record": false
+  },
+  {
+   "input": {
+    "unset": true
+   },
+   "epoch": "0",
+   "after_placeholders": "",
+   "after_year": "",
+   "final": "",
+   "epub_record": false
+  },
+  {
+   "input": {
+    "unset": true
+   },
+   "epoch": "1622505600",
+   "after_placeholders": "",
+   "after_year": "",
+   "final": "",
+   "epub_record": false
+  },
+  {
+   "input": {
+    "unset": true
+   },
+   "epoch": "1893456000",
+   "after_placeholders": "",
+   "after_year": "",
+   "final": "",
+   "epub_record": false
+  },
+  {
+   "input": {
+    "unset": true
+   },
+   "epoch": "1924992000",
+   "after_placeholders": "",
+   "after_year": "",
+   "final": "",
+   "epub_record": false
+  },
+  {
+   "input": {
+    "unset": true
+   },
+   "epoch": "1893455999",
+   "after_placeholders": "",
+   "after_year": "",
+   "final": "",
+   "epub_record": false
+  },
+  {
+   "input": {
+    "unset": true
+   },
+   "epoch": "-1",
+   "after_placeholders": "",
+   "after_year": "",
+   "final": "",
+   "epub_record": false
+  },
+  {
+   "input": "",
+   "epoch": null,
+   "after_placeholders": "",
+   "after_year": "",
+   "final": "",
+   "epub_record": false
+  },
+  {
+   "input": "",
+   "epoch": "0",
+   "after_placeholders": "",
+   "after_year": "",
+   "final": "",
+   "epub_record": false
+  },
+  {
+   "input": "",
+   "epoch": "1622505600",
+   "after_placeholders": "",
+   "after_year": "",
+   "final": "",
+   "epub_record": false
+  },
+  {
+   "input": "",
+   "epoch": "1893456000",
+   "after_placeholders": "",
+   "after_year": "",
+   "final": "",
+   "epub_record": false
+  },
+  {
+   "input": "",
+   "epoch": "1924992000",
+   "after_placeholders": "",
+   "after_year": "",
+   "final": "",
+   "epub_record": false
+  },
+  {
+   "input": "",
+   "epoch": "1893455999",
+   "after_placeholders": "",
+   "after_year": "",
+   "final": "",
+   "epub_record": false
+  },
+  {
+   "input": "",
+   "epoch": "-1",
+   "after_placeholders": "",
+   "after_year": "",
+   "final": "",
+   "epub_record": false
+  },
+  {
+   "input": "2030, Author",
+   "epoch": null,
+   "after_placeholders": "2030, Author",
+   "after_year": "2030, Author",
+   "final": "2030, Author",
+   "epub_record": false
+  },
+  {
+   "input": "2030, Author",
+   "epoch": "0",
+   "after_placeholders": "2030, Author",
+   "after_year": "2030, Author",
+   "final": "2030, Author",
+   "epub_record": false
+  },
+  {
+   "input": "2030, Author",
+   "epoch": "1622505600",
+   "after_placeholders": "2030, Author",
+   "after_year": "2021, Author",
+   "final": "2021, Author",
+   "epub_record": false
+  },
+  {
+   "input": "2030, Author",
+   "epoch": "1893456000",
+   "after_placeholders": "2030, Author",
+   "after_year": "2030, Author",
+   "final": "2030, Author",
+   "epub_record": false
+  },
+  {
+   "input": "2030, Author",
+   "epoch": "1924992000",
+   "after_placeholders": "2030, Author",
+   "after_year": "2030, Author",
+   "final": "2030, Author",
+   "epub_record": false
+  },
+  {
+   "input": "2030, Author",
+   "epoch": "1893455999",
+   "after_placeholders": "2030, Author",
+   "after_year": "2029, Author",
+   "final": "2029, Author",
+   "epub_record": false
+  },
+  {
+   "input": "2030, Author",
+   "epoch": "-1",
+   "after_placeholders": "2030, Author",
+   "after_year": "1969, Author",
+   "final": "1969, Author",
+   "epub_record": false
+  },
+  {
+   "input": "2030 Author",
+   "epoch": null,
+   "after_placeholders": "2030 Author",
+   "after_year": "2030 Author",
+   "final": "2030 Author",
+   "epub_record": false
+  },
+  {
+   "input": "2030 Author",
+   "epoch": "0",
+   "after_placeholders": "2030 Author",
+   "after_year": "2030 Author",
+   "final": "2030 Author",
+   "epub_record": false
+  },
+  {
+   "input": "2030 Author",
+   "epoch": "1622505600",
+   "after_placeholders": "2030 Author",
+   "after_year": "2021 Author",
+   "final": "2021 Author",
+   "epub_record": false
+  },
+  {
+   "input": "2030 Author",
+   "epoch": "1893456000",
+   "after_placeholders": "2030 Author",
+   "after_year": "2030 Author",
+   "final": "2030 Author",
+   "epub_record": false
+  },
+  {
+   "input": "2030 Author",
+   "epoch": "1924992000",
+   "after_placeholders": "2030 Author",
+   "after_year": "2030 Author",
+   "final": "2030 Author",
+   "epub_record": false
+  },
+  {
+   "input": "2030 Author",
+   "epoch": "1893455999",
+   "after_placeholders": "2030 Author",
+   "after_year": "2029 Author",
+   "final": "2029 Author",
+   "epub_record": false
+  },
+  {
+   "input": "2030 Author",
+   "epoch": "-1",
+   "after_placeholders": "2030 Author",
+   "after_year": "1969 Author",
+   "final": "1969 Author",
+   "epub_record": false
+  },
+  {
+   "input": "2030",
+   "epoch": null,
+   "after_placeholders": "2030",
+   "after_year": "2030",
+   "final": "2030",
+   "epub_record": false
+  },
+  {
+   "input": "2030",
+   "epoch": "0",
+   "after_placeholders": "2030",
+   "after_year": "2030",
+   "final": "2030",
+   "epub_record": false
+  },
+  {
+   "input": "2030",
+   "epoch": "1622505600",
+   "after_placeholders": "2030",
+   "after_year": "2021",
+   "final": "2021",
+   "epub_record": false
+  },
+  {
+   "input": "2030",
+   "epoch": "1893456000",
+   "after_placeholders": "2030",
+   "after_year": "2030",
+   "final": "2030",
+   "epub_record": false
+  },
+  {
+   "input": "2030",
+   "epoch": "1924992000",
+   "after_placeholders": "2030",
+   "after_year": "2030",
+   "final": "2030",
+   "epub_record": false
+  },
+  {
+   "input": "2030",
+   "epoch": "1893455999",
+   "after_placeholders": "2030",
+   "after_year": "2029",
+   "final": "2029",
+   "epub_record": false
+  },
+  {
+   "input": "2030",
+   "epoch": "-1",
+   "after_placeholders": "2030",
+   "after_year": "1969",
+   "final": "1969",
+   "epub_record": false
+  },
+  {
+   "input": "2030Author",
+   "epoch": null,
+   "after_placeholders": "2030Author",
+   "after_year": "2030Author",
+   "final": "2030Author",
+   "epub_record": false
+  },
+  {
+   "input": "2030Author",
+   "epoch": "0",
+   "after_placeholders": "2030Author",
+   "after_year": "2030Author",
+   "final": "2030Author",
+   "epub_record": false
+  },
+  {
+   "input": "2030Author",
+   "epoch": "1622505600",
+   "after_placeholders": "2030Author",
+   "after_year": "2030Author",
+   "final": "2030Author",
+   "epub_record": false
+  },
+  {
+   "input": "2030Author",
+   "epoch": "1893456000",
+   "after_placeholders": "2030Author",
+   "after_year": "2030Author",
+   "final": "2030Author",
+   "epub_record": false
+  },
+  {
+   "input": "2030Author",
+   "epoch": "1924992000",
+   "after_placeholders": "2030Author",
+   "after_year": "2030Author",
+   "final": "2030Author",
+   "epub_record": false
+  },
+  {
+   "input": "2030Author",
+   "epoch": "1893455999",
+   "after_placeholders": "2030Author",
+   "after_year": "2030Author",
+   "final": "2030Author",
+   "epub_record": false
+  },
+  {
+   "input": "2030Author",
+   "epoch": "-1",
+   "after_placeholders": "2030Author",
+   "after_year": "2030Author",
+   "final": "2030Author",
+   "epub_record": false
+  },
+  {
+   "input": "2030.",
+   "epoch": null,
+   "after_placeholders": "2030.",
+   "after_year": "2030.",
+   "final": "2030.",
+   "epub_record": false
+  },
+  {
+   "input": "2030.",
+   "epoch": "0",
+   "after_placeholders": "2030.",
+   "after_year": "2030.",
+   "final": "2030.",
+   "epub_record": false
+  },
+  {
+   "input": "2030.",
+   "epoch": "1622505600",
+   "after_placeholders": "2030.",
+   "after_year": "2030.",
+   "final": "2030.",
+   "epub_record": false
+  },
+  {
+   "input": "2030.",
+   "epoch": "1893456000",
+   "after_placeholders": "2030.",
+   "after_year": "2030.",
+   "final": "2030.",
+   "epub_record": false
+  },
+  {
+   "input": "2030.",
+   "epoch": "1924992000",
+   "after_placeholders": "2030.",
+   "after_year": "2030.",
+   "final": "2030.",
+   "epub_record": false
+  },
+  {
+   "input": "2030.",
+   "epoch": "1893455999",
+   "after_placeholders": "2030.",
+   "after_year": "2030.",
+   "final": "2030.",
+   "epub_record": false
+  },
+  {
+   "input": "2030.",
+   "epoch": "-1",
+   "after_placeholders": "2030.",
+   "after_year": "2030.",
+   "final": "2030.",
+   "epub_record": false
+  },
+  {
+   "input": "2030-Author",
+   "epoch": null,
+   "after_placeholders": "2030-Author",
+   "after_year": "2030-Author",
+   "final": "2030-Author",
+   "epub_record": false
+  },
+  {
+   "input": "2030-Author",
+   "epoch": "0",
+   "after_placeholders": "2030-Author",
+   "after_year": "2030-Author",
+   "final": "2030-Author",
+   "epub_record": false
+  },
+  {
+   "input": "2030-Author",
+   "epoch": "1622505600",
+   "after_placeholders": "2030-Author",
+   "after_year": "2030-Author",
+   "final": "2030-Author",
+   "epub_record": false
+  },
+  {
+   "input": "2030-Author",
+   "epoch": "1893456000",
+   "after_placeholders": "2030-Author",
+   "after_year": "2030-Author",
+   "final": "2030-Author",
+   "epub_record": false
+  },
+  {
+   "input": "2030-Author",
+   "epoch": "1924992000",
+   "after_placeholders": "2030-Author",
+   "after_year": "2030-Author",
+   "final": "2030-Author",
+   "epub_record": false
+  },
+  {
+   "input": "2030-Author",
+   "epoch": "1893455999",
+   "after_placeholders": "2030-Author",
+   "after_year": "2030-Author",
+   "final": "2030-Author",
+   "epub_record": false
+  },
+  {
+   "input": "2030-Author",
+   "epoch": "-1",
+   "after_placeholders": "2030-Author",
+   "after_year": "2030-Author",
+   "final": "2030-Author",
+   "epub_record": false
+  },
+  {
+   "input": "2020-2030, Author",
+   "epoch": null,
+   "after_placeholders": "2020-2030, Author",
+   "after_year": "2020-2030, Author",
+   "final": "2020-2030, Author",
+   "epub_record": false
+  },
+  {
+   "input": "2020-2030, Author",
+   "epoch": "0",
+   "after_placeholders": "2020-2030, Author",
+   "after_year": "2020-2030, Author",
+   "final": "2020-2030, Author",
+   "epub_record": false
+  },
+  {
+   "input": "2020-2030, Author",
+   "epoch": "1622505600",
+   "after_placeholders": "2020-2030, Author",
+   "after_year": "2020-2021, Author",
+   "final": "2020-2021, Author",
+   "epub_record": false
+  },
+  {
+   "input": "2020-2030, Author",
+   "epoch": "1893456000",
+   "after_placeholders": "2020-2030, Author",
+   "after_year": "2020-2030, Author",
+   "final": "2020-2030, Author",
+   "epub_record": false
+  },
+  {
+   "input": "2020-2030, Author",
+   "epoch": "1924992000",
+   "after_placeholders": "2020-2030, Author",
+   "after_year": "2020-2030, Author",
+   "final": "2020-2030, Author",
+   "epub_record": false
+  },
+  {
+   "input": "2020-2030, Author",
+   "epoch": "1893455999",
+   "after_placeholders": "2020-2030, Author",
+   "after_year": "2020-2029, Author",
+   "final": "2020-2029, Author",
+   "epub_record": false
+  },
+  {
+   "input": "2020-2030, Author",
+   "epoch": "-1",
+   "after_placeholders": "2020-2030, Author",
+   "after_year": "2020-1969, Author",
+   "final": "2020-1969, Author",
+   "epub_record": false
+  },
+  {
+   "input": "2020-2030 Author",
+   "epoch": null,
+   "after_placeholders": "2020-2030 Author",
+   "after_year": "2020-2030 Author",
+   "final": "2020-2030 Author",
+   "epub_record": false
+  },
+  {
+   "input": "2020-2030 Author",
+   "epoch": "0",
+   "after_placeholders": "2020-2030 Author",
+   "after_year": "2020-2030 Author",
+   "final": "2020-2030 Author",
+   "epub_record": false
+  },
+  {
+   "input": "2020-2030 Author",
+   "epoch": "1622505600",
+   "after_placeholders": "2020-2030 Author",
+   "after_year": "2020-2021 Author",
+   "final": "2020-2021 Author",
+   "epub_record": false
+  },
+  {
+   "input": "2020-2030 Author",
+   "epoch": "1893456000",
+   "after_placeholders": "2020-2030 Author",
+   "after_year": "2020-2030 Author",
+   "final": "2020-2030 Author",
+   "epub_record": false
+  },
+  {
+   "input": "2020-2030 Author",
+   "epoch": "1924992000",
+   "after_placeholders": "2020-2030 Author",
+   "after_year": "2020-2030 Author",
+   "final": "2020-2030 Author",
+   "epub_record": false
+  },
+  {
+   "input": "2020-2030 Author",
+   "epoch": "1893455999",
+   "after_placeholders": "2020-2030 Author",
+   "after_year": "2020-2029 Author",
+   "final": "2020-2029 Author",
+   "epub_record": false
+  },
+  {
+   "input": "2020-2030 Author",
+   "epoch": "-1",
+   "after_placeholders": "2020-2030 Author",
+   "after_year": "2020-1969 Author",
+   "final": "2020-1969 Author",
+   "epub_record": false
+  },
+  {
+   "input": "2020-2030",
+   "epoch": null,
+   "after_placeholders": "2020-2030",
+   "after_year": "2020-2030",
+   "final": "2020-2030",
+   "epub_record": false
+  },
+  {
+   "input": "2020-2030",
+   "epoch": "0",
+   "after_placeholders": "2020-2030",
+   "after_year": "2020-2030",
+   "final": "2020-2030",
+   "epub_record": false
+  },
+  {
+   "input": "2020-2030",
+   "epoch": "1622505600",
+   "after_placeholders": "2020-2030",
+   "after_year": "2020-2021",
+   "final": "2020-2021",
+   "epub_record": false
+  },
+  {
+   "input": "2020-2030",
+   "epoch": "1893456000",
+   "after_placeholders": "2020-2030",
+   "after_year": "2020-2030",
+   "final": "2020-2030",
+   "epub_record": false
+  },
+  {
+   "input": "2020-2030",
+   "epoch": "1924992000",
+   "after_placeholders": "2020-2030",
+   "after_year": "2020-2030",
+   "final": "2020-2030",
+   "epub_record": false
+  },
+  {
+   "input": "2020-2030",
+   "epoch": "1893455999",
+   "after_placeholders": "2020-2030",
+   "after_year": "2020-2029",
+   "final": "2020-2029",
+   "epub_record": false
+  },
+  {
+   "input": "2020-2030",
+   "epoch": "-1",
+   "after_placeholders": "2020-2030",
+   "after_year": "2020-1969",
+   "final": "2020-1969",
+   "epub_record": false
+  },
+  {
+   "input": "2020-2030x",
+   "epoch": null,
+   "after_placeholders": "2020-2030x",
+   "after_year": "2020-2030x",
+   "final": "2020-2030x",
+   "epub_record": false
+  },
+  {
+   "input": "2020-2030x",
+   "epoch": "0",
+   "after_placeholders": "2020-2030x",
+   "after_year": "2020-2030x",
+   "final": "2020-2030x",
+   "epub_record": false
+  },
+  {
+   "input": "2020-2030x",
+   "epoch": "1622505600",
+   "after_placeholders": "2020-2030x",
+   "after_year": "2020-2030x",
+   "final": "2020-2030x",
+   "epub_record": false
+  },
+  {
+   "input": "2020-2030x",
+   "epoch": "1893456000",
+   "after_placeholders": "2020-2030x",
+   "after_year": "2020-2030x",
+   "final": "2020-2030x",
+   "epub_record": false
+  },
+  {
+   "input": "2020-2030x",
+   "epoch": "1924992000",
+   "after_placeholders": "2020-2030x",
+   "after_year": "2020-2030x",
+   "final": "2020-2030x",
+   "epub_record": false
+  },
+  {
+   "input": "2020-2030x",
+   "epoch": "1893455999",
+   "after_placeholders": "2020-2030x",
+   "after_year": "2020-2030x",
+   "final": "2020-2030x",
+   "epub_record": false
+  },
+  {
+   "input": "2020-2030x",
+   "epoch": "-1",
+   "after_placeholders": "2020-2030x",
+   "after_year": "2020-2030x",
+   "final": "2020-2030x",
+   "epub_record": false
+  },
+  {
+   "input": "2020 - 2030, Author",
+   "epoch": null,
+   "after_placeholders": "2020 - 2030, Author",
+   "after_year": "2020 - 2030, Author",
+   "final": "2020 - 2030, Author",
+   "epub_record": false
+  },
+  {
+   "input": "2020 - 2030, Author",
+   "epoch": "0",
+   "after_placeholders": "2020 - 2030, Author",
+   "after_year": "2020 - 2030, Author",
+   "final": "2020 - 2030, Author",
+   "epub_record": false
+  },
+  {
+   "input": "2020 - 2030, Author",
+   "epoch": "1622505600",
+   "after_placeholders": "2020 - 2030, Author",
+   "after_year": "2020 - 2030, Author",
+   "final": "2020 - 2030, Author",
+   "epub_record": false
+  },
+  {
+   "input": "2020 - 2030, Author",
+   "epoch": "1893456000",
+   "after_placeholders": "2020 - 2030, Author",
+   "after_year": "2020 - 2030, Author",
+   "final": "2020 - 2030, Author",
+   "epub_record": false
+  },
+  {
+   "input": "2020 - 2030, Author",
+   "epoch": "1924992000",
+   "after_placeholders": "2020 - 2030, Author",
+   "after_year": "2020 - 2030, Author",
+   "final": "2020 - 2030, Author",
+   "epub_record": false
+  },
+  {
+   "input": "2020 - 2030, Author",
+   "epoch": "1893455999",
+   "after_placeholders": "2020 - 2030, Author",
+   "after_year": "2020 - 2030, Author",
+   "final": "2020 - 2030, Author",
+   "epub_record": false
+  },
+  {
+   "input": "2020 - 2030, Author",
+   "epoch": "-1",
+   "after_placeholders": "2020 - 2030, Author",
+   "after_year": "2020 - 2030, Author",
+   "final": "2020 - 2030, Author",
+   "epub_record": false
+  },
+  {
+   "input": "2020–2030, Author",
+   "epoch": null,
+   "after_placeholders": "2020–2030, Author",
+   "after_year": "2020–2030, Author",
+   "final": "2020–2030, Author",
+   "epub_record": false
+  },
+  {
+   "input": "2020–2030, Author",
+   "epoch": "0",
+   "after_placeholders": "2020–2030, Author",
+   "after_year": "2020–2030, Author",
+   "final": "2020–2030, Author",
+   "epub_record": false
+  },
+  {
+   "input": "2020–2030, Author",
+   "epoch": "1622505600",
+   "after_placeholders": "2020–2030, Author",
+   "after_year": "2020–2030, Author",
+   "final": "2020–2030, Author",
+   "epub_record": false
+  },
+  {
+   "input": "2020–2030, Author",
+   "epoch": "1893456000",
+   "after_placeholders": "2020–2030, Author",
+   "after_year": "2020–2030, Author",
+   "final": "2020–2030, Author",
+   "epub_record": false
+  },
+  {
+   "input": "2020–2030, Author",
+   "epoch": "1924992000",
+   "after_placeholders": "2020–2030, Author",
+   "after_year": "2020–2030, Author",
+   "final": "2020–2030, Author",
+   "epub_record": false
+  },
+  {
+   "input": "2020–2030, Author",
+   "epoch": "1893455999",
+   "after_placeholders": "2020–2030, Author",
+   "after_year": "2020–2030, Author",
+   "final": "2020–2030, Author",
+   "epub_record": false
+  },
+  {
+   "input": "2020–2030, Author",
+   "epoch": "-1",
+   "after_placeholders": "2020–2030, Author",
+   "after_year": "2020–2030, Author",
+   "final": "2020–2030, Author",
+   "epub_record": false
+  },
+  {
+   "input": "2030-2030, A",
+   "epoch": null,
+   "after_placeholders": "2030-2030, A",
+   "after_year": "2030-2030, A",
+   "final": "2030-2030, A",
+   "epub_record": false
+  },
+  {
+   "input": "2030-2030, A",
+   "epoch": "0",
+   "after_placeholders": "2030-2030, A",
+   "after_year": "2030-2030, A",
+   "final": "2030-2030, A",
+   "epub_record": false
+  },
+  {
+   "input": "2030-2030, A",
+   "epoch": "1622505600",
+   "after_placeholders": "2030-2030, A",
+   "after_year": "2030-2021, A",
+   "final": "2030-2021, A",
+   "epub_record": false
+  },
+  {
+   "input": "2030-2030, A",
+   "epoch": "1893456000",
+   "after_placeholders": "2030-2030, A",
+   "after_year": "2030-2030, A",
+   "final": "2030-2030, A",
+   "epub_record": false
+  },
+  {
+   "input": "2030-2030, A",
+   "epoch": "1924992000",
+   "after_placeholders": "2030-2030, A",
+   "after_year": "2030-2030, A",
+   "final": "2030-2030, A",
+   "epub_record": false
+  },
+  {
+   "input": "2030-2030, A",
+   "epoch": "1893455999",
+   "after_placeholders": "2030-2030, A",
+   "after_year": "2030-2029, A",
+   "final": "2030-2029, A",
+   "epub_record": false
+  },
+  {
+   "input": "2030-2030, A",
+   "epoch": "-1",
+   "after_placeholders": "2030-2030, A",
+   "after_year": "2030-1969, A",
+   "final": "2030-1969, A",
+   "epub_record": false
+  },
+  {
+   "input": "2030-2020, A",
+   "epoch": null,
+   "after_placeholders": "2030-2020, A",
+   "after_year": "2030-2020, A",
+   "final": "2030-2020, A",
+   "epub_record": false
+  },
+  {
+   "input": "2030-2020, A",
+   "epoch": "0",
+   "after_placeholders": "2030-2020, A",
+   "after_year": "2030-2020, A",
+   "final": "2030-2020, A",
+   "epub_record": false
+  },
+  {
+   "input": "2030-2020, A",
+   "epoch": "1622505600",
+   "after_placeholders": "2030-2020, A",
+   "after_year": "2030-2020, A",
+   "final": "2030-2020, A",
+   "epub_record": false
+  },
+  {
+   "input": "2030-2020, A",
+   "epoch": "1893456000",
+   "after_placeholders": "2030-2020, A",
+   "after_year": "2030-2020, A",
+   "final": "2030-2020, A",
+   "epub_record": false
+  },
+  {
+   "input": "2030-2020, A",
+   "epoch": "1924992000",
+   "after_placeholders": "2030-2020, A",
+   "after_year": "2030-2020, A",
+   "final": "2030-2020, A",
+   "epub_record": false
+  },
+  {
+   "input": "2030-2020, A",
+   "epoch": "1893455999",
+   "after_placeholders": "2030-2020, A",
+   "after_year": "2030-2020, A",
+   "final": "2030-2020, A",
+   "epub_record": false
+  },
+  {
+   "input": "2030-2020, A",
+   "epoch": "-1",
+   "after_placeholders": "2030-2020, A",
+   "after_year": "2030-2020, A",
+   "final": "2030-2020, A",
+   "epub_record": false
+  },
+  {
+   "input": "2030, 2030 A",
+   "epoch": null,
+   "after_placeholders": "2030, 2030 A",
+   "after_year": "2030, 2030 A",
+   "final": "2030, 2030 A",
+   "epub_record": false
+  },
+  {
+   "input": "2030, 2030 A",
+   "epoch": "0",
+   "after_placeholders": "2030, 2030 A",
+   "after_year": "2030, 2030 A",
+   "final": "2030, 2030 A",
+   "epub_record": false
+  },
+  {
+   "input": "2030, 2030 A",
+   "epoch": "1622505600",
+   "after_placeholders": "2030, 2030 A",
+   "after_year": "2021, 2030 A",
+   "final": "2021, 2030 A",
+   "epub_record": false
+  },
+  {
+   "input": "2030, 2030 A",
+   "epoch": "1893456000",
+   "after_placeholders": "2030, 2030 A",
+   "after_year": "2030, 2030 A",
+   "final": "2030, 2030 A",
+   "epub_record": false
+  },
+  {
+   "input": "2030, 2030 A",
+   "epoch": "1924992000",
+   "after_placeholders": "2030, 2030 A",
+   "after_year": "2030, 2030 A",
+   "final": "2030, 2030 A",
+   "epub_record": false
+  },
+  {
+   "input": "2030, 2030 A",
+   "epoch": "1893455999",
+   "after_placeholders": "2030, 2030 A",
+   "after_year": "2029, 2030 A",
+   "final": "2029, 2030 A",
+   "epub_record": false
+  },
+  {
+   "input": "2030, 2030 A",
+   "epoch": "-1",
+   "after_placeholders": "2030, 2030 A",
+   "after_year": "1969, 2030 A",
+   "final": "1969, 2030 A",
+   "epub_record": false
+  },
+  {
+   "input": "2019-2030-2031, A",
+   "epoch": null,
+   "after_placeholders": "2019-2030-2031, A",
+   "after_year": "2019-2030-2031, A",
+   "final": "2019-2030-2031, A",
+   "epub_record": false
+  },
+  {
+   "input": "2019-2030-2031, A",
+   "epoch": "0",
+   "after_placeholders": "2019-2030-2031, A",
+   "after_year": "2019-2030-2031, A",
+   "final": "2019-2030-2031, A",
+   "epub_record": false
+  },
+  {
+   "input": "2019-2030-2031, A",
+   "epoch": "1622505600",
+   "after_placeholders": "2019-2030-2031, A",
+   "after_year": "2019-2030-2031, A",
+   "final": "2019-2030-2031, A",
+   "epub_record": false
+  },
+  {
+   "input": "2019-2030-2031, A",
+   "epoch": "1893456000",
+   "after_placeholders": "2019-2030-2031, A",
+   "after_year": "2019-2030-2031, A",
+   "final": "2019-2030-2031, A",
+   "epub_record": false
+  },
+  {
+   "input": "2019-2030-2031, A",
+   "epoch": "1924992000",
+   "after_placeholders": "2019-2030-2031, A",
+   "after_year": "2019-2030-2031, A",
+   "final": "2019-2030-2031, A",
+   "epub_record": false
+  },
+  {
+   "input": "2019-2030-2031, A",
+   "epoch": "1893455999",
+   "after_placeholders": "2019-2030-2031, A",
+   "after_year": "2019-2030-2031, A",
+   "final": "2019-2030-2031, A",
+   "epub_record": false
+  },
+  {
+   "input": "2019-2030-2031, A",
+   "epoch": "-1",
+   "after_placeholders": "2019-2030-2031, A",
+   "after_year": "2019-2030-2031, A",
+   "final": "2019-2030-2031, A",
+   "epub_record": false
+  },
+  {
+   "input": "2025, Author",
+   "epoch": null,
+   "after_placeholders": "2025, Author",
+   "after_year": "2025, Author",
+   "final": "2025, Author",
+   "epub_record": false
+  },
+  {
+   "input": "2025, Author",
+   "epoch": "0",
+   "after_placeholders": "2025, Author",
+   "after_year": "2025, Author",
+   "final": "2025, Author",
+   "epub_record": false
+  },
+  {
+   "input": "2025, Author",
+   "epoch": "1622505600",
+   "after_placeholders": "2025, Author",
+   "after_year": "2025, Author",
+   "final": "2025, Author",
+   "epub_record": false
+  },
+  {
+   "input": "2025, Author",
+   "epoch": "1893456000",
+   "after_placeholders": "2025, Author",
+   "after_year": "2025, Author",
+   "final": "2025, Author",
+   "epub_record": false
+  },
+  {
+   "input": "2025, Author",
+   "epoch": "1924992000",
+   "after_placeholders": "2025, Author",
+   "after_year": "2025, Author",
+   "final": "2025, Author",
+   "epub_record": false
+  },
+  {
+   "input": "2025, Author",
+   "epoch": "1893455999",
+   "after_placeholders": "2025, Author",
+   "after_year": "2025, Author",
+   "final": "2025, Author",
+   "epub_record": false
+  },
+  {
+   "input": "2025, Author",
+   "epoch": "-1",
+   "after_placeholders": "2025, Author",
+   "after_year": "2025, Author",
+   "final": "2025, Author",
+   "epub_record": false
+  },
+  {
+   "input": "2020-2025, Author",
+   "epoch": null,
+   "after_placeholders": "2020-2025, Author",
+   "after_year": "2020-2025, Author",
+   "final": "2020-2025, Author",
+   "epub_record": false
+  },
+  {
+   "input": "2020-2025, Author",
+   "epoch": "0",
+   "after_placeholders": "2020-2025, Author",
+   "after_year": "2020-2025, Author",
+   "final": "2020-2025, Author",
+   "epub_record": false
+  },
+  {
+   "input": "2020-2025, Author",
+   "epoch": "1622505600",
+   "after_placeholders": "2020-2025, Author",
+   "after_year": "2020-2025, Author",
+   "final": "2020-2025, Author",
+   "epub_record": false
+  },
+  {
+   "input": "2020-2025, Author",
+   "epoch": "1893456000",
+   "after_placeholders": "2020-2025, Author",
+   "after_year": "2020-2025, Author",
+   "final": "2020-2025, Author",
+   "epub_record": false
+  },
+  {
+   "input": "2020-2025, Author",
+   "epoch": "1924992000",
+   "after_placeholders": "2020-2025, Author",
+   "after_year": "2020-2025, Author",
+   "final": "2020-2025, Author",
+   "epub_record": false
+  },
+  {
+   "input": "2020-2025, Author",
+   "epoch": "1893455999",
+   "after_placeholders": "2020-2025, Author",
+   "after_year": "2020-2025, Author",
+   "final": "2020-2025, Author",
+   "epub_record": false
+  },
+  {
+   "input": "2020-2025, Author",
+   "epoch": "-1",
+   "after_placeholders": "2020-2025, Author",
+   "after_year": "2020-2025, Author",
+   "final": "2020-2025, Author",
+   "epub_record": false
+  },
+  {
+   "input": "Copyright 2030, Author",
+   "epoch": null,
+   "after_placeholders": "Copyright 2030, Author",
+   "after_year": "Copyright 2030, Author",
+   "final": "Copyright 2030, Author",
+   "epub_record": false
+  },
+  {
+   "input": "Copyright 2030, Author",
+   "epoch": "0",
+   "after_placeholders": "Copyright 2030, Author",
+   "after_year": "Copyright 2030, Author",
+   "final": "Copyright 2030, Author",
+   "epub_record": false
+  },
+  {
+   "input": "Copyright 2030, Author",
+   "epoch": "1622505600",
+   "after_placeholders": "Copyright 2030, Author",
+   "after_year": "Copyright 2030, Author",
+   "final": "Copyright 2030, Author",
+   "epub_record": false
+  },
+  {
+   "input": "Copyright 2030, Author",
+   "epoch": "1893456000",
+   "after_placeholders": "Copyright 2030, Author",
+   "after_year": "Copyright 2030, Author",
+   "final": "Copyright 2030, Author",
+   "epub_record": false
+  },
+  {
+   "input": "Copyright 2030, Author",
+   "epoch": "1924992000",
+   "after_placeholders": "Copyright 2030, Author",
+   "after_year": "Copyright 2030, Author",
+   "final": "Copyright 2030, Author",
+   "epub_record": false
+  },
+  {
+   "input": "Copyright 2030, Author",
+   "epoch": "1893455999",
+   "after_placeholders": "Copyright 2030, Author",
+   "after_year": "Copyright 2030, Author",
+   "final": "Copyright 2030, Author",
+   "epub_record": false
+  },
+  {
+   "input": "Copyright 2030, Author",
+   "epoch": "-1",
+   "after_placeholders": "Copyright 2030, Author",
+   "after_year": "Copyright 2030, Author",
+   "final": "Copyright 2030, Author",
+   "epub_record": false
+  },
+  {
+   "input": " 2030, Author",
+   "epoch": null,
+   "after_placeholders": " 2030, Author",
+   "after_year": " 2030, Author",
+   "final": " 2030, Author",
+   "epub_record": false
+  },
+  {
+   "input": " 2030, Author",
+   "epoch": "0",
+   "after_placeholders": " 2030, Author",
+   "after_year": " 2030, Author",
+   "final": " 2030, Author",
+   "epub_record": false
+  },
+  {
+   "input": " 2030, Author",
+   "epoch": "1622505600",
+   "after_placeholders": " 2030, Author",
+   "after_year": " 2030, Author",
+   "final": " 2030, Author",
+   "epub_record": false
+  },
+  {
+   "input": " 2030, Author",
+   "epoch": "1893456000",
+   "after_placeholders": " 2030, Author",
+   "after_year": " 2030, Author",
+   "final": " 2030, Author",
+   "epub_record": false
+  },
+  {
+   "input": " 2030, Author",
+   "epoch": "1924992000",
+   "after_placeholders": " 2030, Author",
+   "after_year": " 2030, Author",
+   "final": " 2030, Author",
+   "epub_record": false
+  },
+  {
+   "input": " 2030, Author",
+   "epoch": "1893455999",
+   "after_placeholders": " 2030, Author",
+   "after_year": " 2030, Author",
+   "final": " 2030, Author",
+   "epub_record": false
+  },
+  {
+   "input": " 2030, Author",
+   "epoch": "-1",
+   "after_placeholders": " 2030, Author",
+   "after_year": " 2030, Author",
+   "final": " 2030, Author",
+   "epub_record": false
+  },
+  {
+   "input": "%Y, Author",
+   "epoch": null,
+   "after_placeholders": "2030, Author",
+   "after_year": "2030, Author",
+   "final": "2030, Author",
+   "epub_record": false
+  },
+  {
+   "input": "%Y, Author",
+   "epoch": "0",
+   "after_placeholders": "2030, Author",
+   "after_year": "2030, Author",
+   "final": "2030, Author",
+   "epub_record": false
+  },
+  {
+   "input": "%Y, Author",
+   "epoch": "1622505600",
+   "after_placeholders": "2030, Author",
+   "after_year": "2021, Author",
+   "final": "2021, Author",
+   "epub_record": false
+  },
+  {
+   "input": "%Y, Author",
+   "epoch": "1893456000",
+   "after_placeholders": "2030, Author",
+   "after_year": "2030, Author",
+   "final": "2030, Author",
+   "epub_record": false
+  },
+  {
+   "input": "%Y, Author",
+   "epoch": "1924992000",
+   "after_placeholders": "2030, Author",
+   "after_year": "2030, Author",
+   "final": "2030, Author",
+   "epub_record": false
+  },
+  {
+   "input": "%Y, Author",
+   "epoch": "1893455999",
+   "after_placeholders": "2030, Author",
+   "after_year": "2029, Author",
+   "final": "2029, Author",
+   "epub_record": false
+  },
+  {
+   "input": "%Y, Author",
+   "epoch": "-1",
+   "after_placeholders": "2030, Author",
+   "after_year": "1969, Author",
+   "final": "1969, Author",
+   "epub_record": false
+  },
+  {
+   "input": "2020-%Y, Author",
+   "epoch": null,
+   "after_placeholders": "2020-2030, Author",
+   "after_year": "2020-2030, Author",
+   "final": "2020-2030, Author",
+   "epub_record": false
+  },
+  {
+   "input": "2020-%Y, Author",
+   "epoch": "0",
+   "after_placeholders": "2020-2030, Author",
+   "after_year": "2020-2030, Author",
+   "final": "2020-2030, Author",
+   "epub_record": false
+  },
+  {
+   "input": "2020-%Y, Author",
+   "epoch": "1622505600",
+   "after_placeholders": "2020-2030, Author",
+   "after_year": "2020-2021, Author",
+   "final": "2020-2021, Author",
+   "epub_record": false
+  },
+  {
+   "input": "2020-%Y, Author",
+   "epoch": "1893456000",
+   "after_placeholders": "2020-2030, Author",
+   "after_year": "2020-2030, Author",
+   "final": "2020-2030, Author",
+   "epub_record": false
+  },
+  {
+   "input": "2020-%Y, Author",
+   "epoch": "1924992000",
+   "after_placeholders": "2020-2030, Author",
+   "after_year": "2020-2030, Author",
+   "final": "2020-2030, Author",
+   "epub_record": false
+  },
+  {
+   "input": "2020-%Y, Author",
+   "epoch": "1893455999",
+   "after_placeholders": "2020-2030, Author",
+   "after_year": "2020-2029, Author",
+   "final": "2020-2029, Author",
+   "epub_record": false
+  },
+  {
+   "input": "2020-%Y, Author",
+   "epoch": "-1",
+   "after_placeholders": "2020-2030, Author",
+   "after_year": "2020-1969, Author",
+   "final": "2020-1969, Author",
+   "epub_record": false
+  },
+  {
+   "input": "Copyright %Y Author",
+   "epoch": null,
+   "after_placeholders": "Copyright 2030 Author",
+   "after_year": "Copyright 2030 Author",
+   "final": "Copyright 2030 Author",
+   "epub_record": false
+  },
+  {
+   "input": "Copyright %Y Author",
+   "epoch": "0",
+   "after_placeholders": "Copyright 2030 Author",
+   "after_year": "Copyright 2030 Author",
+   "final": "Copyright 2030 Author",
+   "epub_record": false
+  },
+  {
+   "input": "Copyright %Y Author",
+   "epoch": "1622505600",
+   "after_placeholders": "Copyright 2030 Author",
+   "after_year": "Copyright 2030 Author",
+   "final": "Copyright 2030 Author",
+   "epub_record": false
+  },
+  {
+   "input": "Copyright %Y Author",
+   "epoch": "1893456000",
+   "after_placeholders": "Copyright 2030 Author",
+   "after_year": "Copyright 2030 Author",
+   "final": "Copyright 2030 Author",
+   "epub_record": false
+  },
+  {
+   "input": "Copyright %Y Author",
+   "epoch": "1924992000",
+   "after_placeholders": "Copyright 2030 Author",
+   "after_year": "Copyright 2030 Author",
+   "final": "Copyright 2030 Author",
+   "epub_record": false
+  },
+  {
+   "input": "Copyright %Y Author",
+   "epoch": "1893455999",
+   "after_placeholders": "Copyright 2030 Author",
+   "after_year": "Copyright 2030 Author",
+   "final": "Copyright 2030 Author",
+   "epub_record": false
+  },
+  {
+   "input": "Copyright %Y Author",
+   "epoch": "-1",
+   "after_placeholders": "Copyright 2030 Author",
+   "after_year": "Copyright 2030 Author",
+   "final": "Copyright 2030 Author",
+   "epub_record": false
+  },
+  {
+   "input": "%Y-%Y, A",
+   "epoch": null,
+   "after_placeholders": "2030-2030, A",
+   "after_year": "2030-2030, A",
+   "final": "2030-2030, A",
+   "epub_record": false
+  },
+  {
+   "input": "%Y-%Y, A",
+   "epoch": "0",
+   "after_placeholders": "2030-2030, A",
+   "after_year": "2030-2030, A",
+   "final": "2030-2030, A",
+   "epub_record": false
+  },
+  {
+   "input": "%Y-%Y, A",
+   "epoch": "1622505600",
+   "after_placeholders": "2030-2030, A",
+   "after_year": "2030-2021, A",
+   "final": "2030-2021, A",
+   "epub_record": false
+  },
+  {
+   "input": "%Y-%Y, A",
+   "epoch": "1893456000",
+   "after_placeholders": "2030-2030, A",
+   "after_year": "2030-2030, A",
+   "final": "2030-2030, A",
+   "epub_record": false
+  },
+  {
+   "input": "%Y-%Y, A",
+   "epoch": "1924992000",
+   "after_placeholders": "2030-2030, A",
+   "after_year": "2030-2030, A",
+   "final": "2030-2030, A",
+   "epub_record": false
+  },
+  {
+   "input": "%Y-%Y, A",
+   "epoch": "1893455999",
+   "after_placeholders": "2030-2030, A",
+   "after_year": "2030-2029, A",
+   "final": "2030-2029, A",
+   "epub_record": false
+  },
+  {
+   "input": "%Y-%Y, A",
+   "epoch": "-1",
+   "after_placeholders": "2030-2030, A",
+   "after_year": "2030-1969, A",
+   "final": "2030-1969, A",
+   "epub_record": false
+  },
+  {
+   "input": "%Y%Y",
+   "epoch": null,
+   "after_placeholders": "20302030",
+   "after_year": "20302030",
+   "final": "20302030",
+   "epub_record": false
+  },
+  {
+   "input": "%Y%Y",
+   "epoch": "0",
+   "after_placeholders": "20302030",
+   "after_year": "20302030",
+   "final": "20302030",
+   "epub_record": false
+  },
+  {
+   "input": "%Y%Y",
+   "epoch": "1622505600",
+   "after_placeholders": "20302030",
+   "after_year": "20302030",
+   "final": "20302030",
+   "epub_record": false
+  },
+  {
+   "input": "%Y%Y",
+   "epoch": "1893456000",
+   "after_placeholders": "20302030",
+   "after_year": "20302030",
+   "final": "20302030",
+   "epub_record": false
+  },
+  {
+   "input": "%Y%Y",
+   "epoch": "1924992000",
+   "after_placeholders": "20302030",
+   "after_year": "20302030",
+   "final": "20302030",
+   "epub_record": false
+  },
+  {
+   "input": "%Y%Y",
+   "epoch": "1893455999",
+   "after_placeholders": "20302030",
+   "after_year": "20302030",
+   "final": "20302030",
+   "epub_record": false
+  },
+  {
+   "input": "%Y%Y",
+   "epoch": "-1",
+   "after_placeholders": "20302030",
+   "after_year": "20302030",
+   "final": "20302030",
+   "epub_record": false
+  },
+  {
+   "input": "%y, A",
+   "epoch": null,
+   "after_placeholders": "%y, A",
+   "after_year": "%y, A",
+   "final": "%y, A",
+   "epub_record": false
+  },
+  {
+   "input": "%y, A",
+   "epoch": "0",
+   "after_placeholders": "%y, A",
+   "after_year": "%y, A",
+   "final": "%y, A",
+   "epub_record": false
+  },
+  {
+   "input": "%y, A",
+   "epoch": "1622505600",
+   "after_placeholders": "%y, A",
+   "after_year": "%y, A",
+   "final": "%y, A",
+   "epub_record": false
+  },
+  {
+   "input": "%y, A",
+   "epoch": "1893456000",
+   "after_placeholders": "%y, A",
+   "after_year": "%y, A",
+   "final": "%y, A",
+   "epub_record": false
+  },
+  {
+   "input": "%y, A",
+   "epoch": "1924992000",
+   "after_placeholders": "%y, A",
+   "after_year": "%y, A",
+   "final": "%y, A",
+   "epub_record": false
+  },
+  {
+   "input": "%y, A",
+   "epoch": "1893455999",
+   "after_placeholders": "%y, A",
+   "after_year": "%y, A",
+   "final": "%y, A",
+   "epub_record": false
+  },
+  {
+   "input": "%y, A",
+   "epoch": "-1",
+   "after_placeholders": "%y, A",
+   "after_year": "%y, A",
+   "final": "%y, A",
+   "epub_record": false
+  },
+  {
+   "input": "%%Y, A",
+   "epoch": null,
+   "after_placeholders": "%2030, A",
+   "after_year": "%2030, A",
+   "final": "%2030, A",
+   "epub_record": false
+  },
+  {
+   "input": "%%Y, A",
+   "epoch": "0",
+   "after_placeholders": "%2030, A",
+   "after_year": "%2030, A",
+   "final": "%2030, A",
+   "epub_record": false
+  },
+  {
+   "input": "%%Y, A",
+   "epoch": "1622505600",
+   "after_placeholders": "%2030, A",
+   "after_year": "%2030, A",
+   "final": "%2030, A",
+   "epub_record": false
+  },
+  {
+   "input": "%%Y, A",
+   "epoch": "1893456000",
+   "after_placeholders": "%2030, A",
+   "after_year": "%2030, A",
+   "final": "%2030, A",
+   "epub_record": false
+  },
+  {
+   "input": "%%Y, A",
+   "epoch": "1924992000",
+   "after_placeholders": "%2030, A",
+   "after_year": "%2030, A",
+   "final": "%2030, A",
+   "epub_record": false
+  },
+  {
+   "input": "%%Y, A",
+   "epoch": "1893455999",
+   "after_placeholders": "%2030, A",
+   "after_year": "%2030, A",
+   "final": "%2030, A",
+   "epub_record": false
+  },
+  {
+   "input": "%%Y, A",
+   "epoch": "-1",
+   "after_placeholders": "%2030, A",
+   "after_year": "%2030, A",
+   "final": "%2030, A",
+   "epub_record": false
+  },
+  {
+   "input": "abc",
+   "epoch": null,
+   "after_placeholders": "abc",
+   "after_year": "abc",
+   "final": "abc",
+   "epub_record": false
+  },
+  {
+   "input": "abc",
+   "epoch": "0",
+   "after_placeholders": "abc",
+   "after_year": "abc",
+   "final": "abc",
+   "epub_record": false
+  },
+  {
+   "input": "abc",
+   "epoch": "1622505600",
+   "after_placeholders": "abc",
+   "after_year": "abc",
+   "final": "abc",
+   "epub_record": false
+  },
+  {
+   "input": "abc",
+   "epoch": "1893456000",
+   "after_placeholders": "abc",
+   "after_year": "abc",
+   "final": "abc",
+   "epub_record": false
+  },
+  {
+   "input": "abc",
+   "epoch": "1924992000",
+   "after_placeholders": "abc",
+   "after_year": "abc",
+   "final": "abc",
+   "epub_record": false
+  },
+  {
+   "input": "abc",
+   "epoch": "1893455999",
+   "after_placeholders": "abc",
+   "after_year": "abc",
+   "final": "abc",
+   "epub_record": false
+  },
+  {
+   "input": "abc",
+   "epoch": "-1",
+   "after_placeholders": "abc",
+   "after_year": "abc",
+   "final": "abc",
+   "epub_record": false
+  },
+  {
+   "input": "20",
+   "epoch": null,
+   "after_placeholders": "20",
+   "after_year": "20",
+   "final": "20",
+   "epub_record": false
+  },
+  {
+   "input": "20",
+   "epoch": "0",
+   "after_placeholders": "20",
+   "after_year": "20",
+   "final": "20",
+   "epub_record": false
+  },
+  {
+   "input": "20",
+   "epoch": "1622505600",
+   "after_placeholders": "20",
+   "after_year": "20",
+   "final": "20",
+   "epub_record": false
+  },
+  {
+   "input": "20",
+   "epoch": "1893456000",
+   "after_placeholders": "20",
+   "after_year": "20",
+   "final": "20",
+   "epub_record": false
+  },
+  {
+   "input": "20",
+   "epoch": "1924992000",
+   "after_placeholders": "20",
+   "after_year": "20",
+   "final": "20",
+   "epub_record": false
+  },
+  {
+   "input": "20",
+   "epoch": "1893455999",
+   "after_placeholders": "20",
+   "after_year": "20",
+   "final": "20",
+   "epub_record": false
+  },
+  {
+   "input": "20",
+   "epoch": "-1",
+   "after_placeholders": "20",
+   "after_year": "20",
+   "final": "20",
+   "epub_record": false
+  },
+  {
+   "input": {
+    "__py__": "tuple",
+    "items": [
+     "2030, A",
+     "2020-2030, B",
+     "C %Y",
+     "plain"
+    ]
+   },
+   "epoch": null,
+   "after_placeholders": {
+    "__py__": "tuple",
+    "items": [
+     "2030, A",
+     "2020-2030, B",
+     "C 2030",
+     "plain"
+    ]
+   },
+   "after_year": {
+    "__py__": "tuple",
+    "items": [
+     "2030, A",
+     "2020-2030, B",
+     "C 2030",
+     "plain"
+    ]
+   },
+   "final": {
+    "__py__": "tuple",
+    "items": [
+     "2030, A",
+     "2020-2030, B",
+     "C 2030",
+     "plain"
+    ]
+   },
+   "epub_record": false
+  },
+  {
+   "input": {
+    "__py__": "tuple",
+    "items": [
+     "2030, A",
+     "2020-2030, B",
+     "C %Y",
+     "plain"
+    ]
+   },
+   "epoch": "0",
+   "after_placeholders": {
+    "__py__": "tuple",
+    "items": [
+     "2030, A",
+     "2020-2030, B",
+     "C 2030",
+     "plain"
+    ]
+   },
+   "after_year": {
+    "__py__": "tuple",
+    "items": [
+     "2030, A",
+     "2020-2030, B",
+     "C 2030",
+     "plain"
+    ]
+   },
+   "final": {
+    "__py__": "tuple",
+    "items": [
+     "2030, A",
+     "2020-2030, B",
+     "C 2030",
+     "plain"
+    ]
+   },
+   "epub_record": false
+  },
+  {
+   "input": {
+    "__py__": "tuple",
+    "items": [
+     "2030, A",
+     "2020-2030, B",
+     "C %Y",
+     "plain"
+    ]
+   },
+   "epoch": "1622505600",
+   "after_placeholders": {
+    "__py__": "tuple",
+    "items": [
+     "2030, A",
+     "2020-2030, B",
+     "C 2030",
+     "plain"
+    ]
+   },
+   "after_year": {
+    "__py__": "tuple",
+    "items": [
+     "2021, A",
+     "2020-2021, B",
+     "C 2030",
+     "plain"
+    ]
+   },
+   "final": {
+    "__py__": "tuple",
+    "items": [
+     "2021, A",
+     "2020-2021, B",
+     "C 2030",
+     "plain"
+    ]
+   },
+   "epub_record": false
+  },
+  {
+   "input": {
+    "__py__": "tuple",
+    "items": [
+     "2030, A",
+     "2020-2030, B",
+     "C %Y",
+     "plain"
+    ]
+   },
+   "epoch": "1893456000",
+   "after_placeholders": {
+    "__py__": "tuple",
+    "items": [
+     "2030, A",
+     "2020-2030, B",
+     "C 2030",
+     "plain"
+    ]
+   },
+   "after_year": {
+    "__py__": "tuple",
+    "items": [
+     "2030, A",
+     "2020-2030, B",
+     "C 2030",
+     "plain"
+    ]
+   },
+   "final": {
+    "__py__": "tuple",
+    "items": [
+     "2030, A",
+     "2020-2030, B",
+     "C 2030",
+     "plain"
+    ]
+   },
+   "epub_record": false
+  },
+  {
+   "input": {
+    "__py__": "tuple",
+    "items": [
+     "2030, A",
+     "2020-2030, B",
+     "C %Y",
+     "plain"
+    ]
+   },
+   "epoch": "1924992000",
+   "after_placeholders": {
+    "__py__": "tuple",
+    "items": [
+     "2030, A",
+     "2020-2030, B",
+     "C 2030",
+     "plain"
+    ]
+   },
+   "after_year": {
+    "__py__": "tuple",
+    "items": [
+     "2030, A",
+     "2020-2030, B",
+     "C 2030",
+     "plain"
+    ]
+   },
+   "final": {
+    "__py__": "tuple",
+    "items": [
+     "2030, A",
+     "2020-2030, B",
+     "C 2030",
+     "plain"
+    ]
+   },
+   "epub_record": false
+  },
+  {
+   "input": {
+    "__py__": "tuple",
+    "items": [
+     "2030, A",
+     "2020-2030, B",
+     "C %Y",
+     "plain"
+    ]
+   },
+   "epoch": "1893455999",
+   "after_placeholders": {
+    "__py__": "tuple",
+    "items": [
+     "2030, A",
+     "2020-2030, B",
+     "C 2030",
+     "plain"
+    ]
+   },
+   "after_year": {
+    "__py__": "tuple",
+    "items": [
+     "2029, A",
+     "2020-2029, B",
+     "C 2030",
+     "plain"
+    ]
+   },
+   "final": {
+    "__py__": "tuple",
+    "items": [
+     "2029, A",
+     "2020-2029, B",
+     "C 2030",
+     "plain"
+    ]
+   },
+   "epub_record": false
+  },
+  {
+   "input": {
+    "__py__": "tuple",
+    "items": [
+     "2030, A",
+     "2020-2030, B",
+     "C %Y",
+     "plain"
+    ]
+   },
+   "epoch": "-1",
+   "after_placeholders": {
+    "__py__": "tuple",
+    "items": [
+     "2030, A",
+     "2020-2030, B",
+     "C 2030",
+     "plain"
+    ]
+   },
+   "after_year": {
+    "__py__": "tuple",
+    "items": [
+     "1969, A",
+     "2020-1969, B",
+     "C 2030",
+     "plain"
+    ]
+   },
+   "final": {
+    "__py__": "tuple",
+    "items": [
+     "1969, A",
+     "2020-1969, B",
+     "C 2030",
+     "plain"
+    ]
+   },
+   "epub_record": false
+  },
+  {
+   "input": [
+    "2030, A",
+    "%Y B"
+   ],
+   "epoch": null,
+   "after_placeholders": [
+    "2030, A",
+    "2030 B"
+   ],
+   "after_year": [
+    "2030, A",
+    "2030 B"
+   ],
+   "final": {
+    "__py__": "tuple",
+    "items": [
+     "2030, A",
+     "2030 B"
+    ]
+   },
+   "epub_record": false
+  },
+  {
+   "input": [
+    "2030, A",
+    "%Y B"
+   ],
+   "epoch": "0",
+   "after_placeholders": [
+    "2030, A",
+    "2030 B"
+   ],
+   "after_year": [
+    "2030, A",
+    "2030 B"
+   ],
+   "final": {
+    "__py__": "tuple",
+    "items": [
+     "2030, A",
+     "2030 B"
+    ]
+   },
+   "epub_record": false
+  },
+  {
+   "input": [
+    "2030, A",
+    "%Y B"
+   ],
+   "epoch": "1622505600",
+   "after_placeholders": [
+    "2030, A",
+    "2030 B"
+   ],
+   "after_year": [
+    "2021, A",
+    "2021 B"
+   ],
+   "final": {
+    "__py__": "tuple",
+    "items": [
+     "2021, A",
+     "2021 B"
+    ]
+   },
+   "epub_record": true
+  },
+  {
+   "input": [
+    "2030, A",
+    "%Y B"
+   ],
+   "epoch": "1893456000",
+   "after_placeholders": [
+    "2030, A",
+    "2030 B"
+   ],
+   "after_year": [
+    "2030, A",
+    "2030 B"
+   ],
+   "final": {
+    "__py__": "tuple",
+    "items": [
+     "2030, A",
+     "2030 B"
+    ]
+   },
+   "epub_record": false
+  },
+  {
+   "input": [
+    "2030, A",
+    "%Y B"
+   ],
+   "epoch": "1924992000",
+   "after_placeholders": [
+    "2030, A",
+    "2030 B"
+   ],
+   "after_year": [
+    "2030, A",
+    "2030 B"
+   ],
+   "final": {
+    "__py__": "tuple",
+    "items": [
+     "2030, A",
+     "2030 B"
+    ]
+   },
+   "epub_record": false
+  },
+  {
+   "input": [
+    "2030, A",
+    "%Y B"
+   ],
+   "epoch": "1893455999",
+   "after_placeholders": [
+    "2030, A",
+    "2030 B"
+   ],
+   "after_year": [
+    "2029, A",
+    "2029 B"
+   ],
+   "final": {
+    "__py__": "tuple",
+    "items": [
+     "2029, A",
+     "2029 B"
+    ]
+   },
+   "epub_record": true
+  },
+  {
+   "input": [
+    "2030, A",
+    "%Y B"
+   ],
+   "epoch": "-1",
+   "after_placeholders": [
+    "2030, A",
+    "2030 B"
+   ],
+   "after_year": [
+    "1969, A",
+    "1969 B"
+   ],
+   "final": {
+    "__py__": "tuple",
+    "items": [
+     "1969, A",
+     "1969 B"
+    ]
+   },
+   "epub_record": true
+  },
+  {
+   "input": [
+    "plain",
+    "2025, Z"
+   ],
+   "epoch": null,
+   "after_placeholders": [
+    "plain",
+    "2025, Z"
+   ],
+   "after_year": [
+    "plain",
+    "2025, Z"
+   ],
+   "final": {
+    "__py__": "tuple",
+    "items": [
+     "plain",
+     "2025, Z"
+    ]
+   },
+   "epub_record": false
+  },
+  {
+   "input": [
+    "plain",
+    "2025, Z"
+   ],
+   "epoch": "0",
+   "after_placeholders": [
+    "plain",
+    "2025, Z"
+   ],
+   "after_year": [
+    "plain",
+    "2025, Z"
+   ],
+   "final": {
+    "__py__": "tuple",
+    "items": [
+     "plain",
+     "2025, Z"
+    ]
+   },
+   "epub_record": false
+  },
+  {
+   "input": [
+    "plain",
+    "2025, Z"
+   ],
+   "epoch": "1622505600",
+   "after_placeholders": [
+    "plain",
+    "2025, Z"
+   ],
+   "after_year": [
+    "plain",
+    "2025, Z"
+   ],
+   "final": {
+    "__py__": "tuple",
+    "items": [
+     "plain",
+     "2025, Z"
+    ]
+   },
+   "epub_record": true
+  },
+  {
+   "input": [
+    "plain",
+    "2025, Z"
+   ],
+   "epoch": "1893456000",
+   "after_placeholders": [
+    "plain",
+    "2025, Z"
+   ],
+   "after_year": [
+    "plain",
+    "2025, Z"
+   ],
+   "final": {
+    "__py__": "tuple",
+    "items": [
+     "plain",
+     "2025, Z"
+    ]
+   },
+   "epub_record": false
+  },
+  {
+   "input": [
+    "plain",
+    "2025, Z"
+   ],
+   "epoch": "1924992000",
+   "after_placeholders": [
+    "plain",
+    "2025, Z"
+   ],
+   "after_year": [
+    "plain",
+    "2025, Z"
+   ],
+   "final": {
+    "__py__": "tuple",
+    "items": [
+     "plain",
+     "2025, Z"
+    ]
+   },
+   "epub_record": false
+  },
+  {
+   "input": [
+    "plain",
+    "2025, Z"
+   ],
+   "epoch": "1893455999",
+   "after_placeholders": [
+    "plain",
+    "2025, Z"
+   ],
+   "after_year": [
+    "plain",
+    "2025, Z"
+   ],
+   "final": {
+    "__py__": "tuple",
+    "items": [
+     "plain",
+     "2025, Z"
+    ]
+   },
+   "epub_record": true
+  },
+  {
+   "input": [
+    "plain",
+    "2025, Z"
+   ],
+   "epoch": "-1",
+   "after_placeholders": [
+    "plain",
+    "2025, Z"
+   ],
+   "after_year": [
+    "plain",
+    "2025, Z"
+   ],
+   "final": {
+    "__py__": "tuple",
+    "items": [
+     "plain",
+     "2025, Z"
+    ]
+   },
+   "epub_record": true
+  },
+  {
+   "input": {
+    "__py__": "tuple",
+    "items": []
+   },
+   "epoch": null,
+   "after_placeholders": {
+    "__py__": "tuple",
+    "items": []
+   },
+   "after_year": {
+    "__py__": "tuple",
+    "items": []
+   },
+   "final": {
+    "__py__": "tuple",
+    "items": []
+   },
+   "epub_record": false
+  },
+  {
+   "input": {
+    "__py__": "tuple",
+    "items": []
+   },
+   "epoch": "0",
+   "after_placeholders": {
+    "__py__": "tuple",
+    "items": []
+   },
+   "after_year": {
+    "__py__": "tuple",
+    "items": []
+   },
+   "final": {
+    "__py__": "tuple",
+    "items": []
+   },
+   "epub_record": false
+  },
+  {
+   "input": {
+    "__py__": "tuple",
+    "items": []
+   },
+   "epoch": "1622505600",
+   "after_placeholders": {
+    "__py__": "tuple",
+    "items": []
+   },
+   "after_year": {
+    "__py__": "tuple",
+    "items": []
+   },
+   "final": {
+    "__py__": "tuple",
+    "items": []
+   },
+   "epub_record": false
+  },
+  {
+   "input": {
+    "__py__": "tuple",
+    "items": []
+   },
+   "epoch": "1893456000",
+   "after_placeholders": {
+    "__py__": "tuple",
+    "items": []
+   },
+   "after_year": {
+    "__py__": "tuple",
+    "items": []
+   },
+   "final": {
+    "__py__": "tuple",
+    "items": []
+   },
+   "epub_record": false
+  },
+  {
+   "input": {
+    "__py__": "tuple",
+    "items": []
+   },
+   "epoch": "1924992000",
+   "after_placeholders": {
+    "__py__": "tuple",
+    "items": []
+   },
+   "after_year": {
+    "__py__": "tuple",
+    "items": []
+   },
+   "final": {
+    "__py__": "tuple",
+    "items": []
+   },
+   "epub_record": false
+  },
+  {
+   "input": {
+    "__py__": "tuple",
+    "items": []
+   },
+   "epoch": "1893455999",
+   "after_placeholders": {
+    "__py__": "tuple",
+    "items": []
+   },
+   "after_year": {
+    "__py__": "tuple",
+    "items": []
+   },
+   "final": {
+    "__py__": "tuple",
+    "items": []
+   },
+   "epub_record": false
+  },
+  {
+   "input": {
+    "__py__": "tuple",
+    "items": []
+   },
+   "epoch": "-1",
+   "after_placeholders": {
+    "__py__": "tuple",
+    "items": []
+   },
+   "after_year": {
+    "__py__": "tuple",
+    "items": []
+   },
+   "final": {
+    "__py__": "tuple",
+    "items": []
+   },
+   "epub_record": false
+  },
+  {
+   "input": [],
+   "epoch": null,
+   "after_placeholders": [],
+   "after_year": [],
+   "final": {
+    "__py__": "tuple",
+    "items": []
+   },
+   "epub_record": false
+  },
+  {
+   "input": [],
+   "epoch": "0",
+   "after_placeholders": [],
+   "after_year": [],
+   "final": {
+    "__py__": "tuple",
+    "items": []
+   },
+   "epub_record": false
+  },
+  {
+   "input": [],
+   "epoch": "1622505600",
+   "after_placeholders": [],
+   "after_year": [],
+   "final": {
+    "__py__": "tuple",
+    "items": []
+   },
+   "epub_record": true
+  },
+  {
+   "input": [],
+   "epoch": "1893456000",
+   "after_placeholders": [],
+   "after_year": [],
+   "final": {
+    "__py__": "tuple",
+    "items": []
+   },
+   "epub_record": false
+  },
+  {
+   "input": [],
+   "epoch": "1924992000",
+   "after_placeholders": [],
+   "after_year": [],
+   "final": {
+    "__py__": "tuple",
+    "items": []
+   },
+   "epub_record": false
+  },
+  {
+   "input": [],
+   "epoch": "1893455999",
+   "after_placeholders": [],
+   "after_year": [],
+   "final": {
+    "__py__": "tuple",
+    "items": []
+   },
+   "epub_record": true
+  },
+  {
+   "input": [],
+   "epoch": "-1",
+   "after_placeholders": [],
+   "after_year": [],
+   "final": {
+    "__py__": "tuple",
+    "items": []
+   },
+   "epub_record": true
+  },
+  {
+   "input": 2030,
+   "epoch": null,
+   "after_placeholders": {
+    "raises": "'int' object is not iterable"
+   }
+  },
+  {
+   "input": 2030,
+   "epoch": "0",
+   "after_placeholders": {
+    "raises": "'int' object is not iterable"
+   }
+  },
+  {
+   "input": 2030,
+   "epoch": "1622505600",
+   "after_placeholders": {
+    "raises": "'int' object is not iterable"
+   }
+  },
+  {
+   "input": 2030,
+   "epoch": "1893456000",
+   "after_placeholders": {
+    "raises": "'int' object is not iterable"
+   }
+  },
+  {
+   "input": 2030,
+   "epoch": "1924992000",
+   "after_placeholders": {
+    "raises": "'int' object is not iterable"
+   }
+  },
+  {
+   "input": 2030,
+   "epoch": "1893455999",
+   "after_placeholders": {
+    "raises": "'int' object is not iterable"
+   }
+  },
+  {
+   "input": 2030,
+   "epoch": "-1",
+   "after_placeholders": {
+    "raises": "'int' object is not iterable"
+   }
+  },
+  {
+   "input": [
+    "2030, A",
+    7
+   ],
+   "epoch": null,
+   "after_placeholders": {
+    "raises": "argument of type 'int' is not iterable"
+   }
+  },
+  {
+   "input": [
+    "2030, A",
+    7
+   ],
+   "epoch": "0",
+   "after_placeholders": {
+    "raises": "argument of type 'int' is not iterable"
+   }
+  },
+  {
+   "input": [
+    "2030, A",
+    7
+   ],
+   "epoch": "1622505600",
+   "after_placeholders": {
+    "raises": "argument of type 'int' is not iterable"
+   }
+  },
+  {
+   "input": [
+    "2030, A",
+    7
+   ],
+   "epoch": "1893456000",
+   "after_placeholders": {
+    "raises": "argument of type 'int' is not iterable"
+   }
+  },
+  {
+   "input": [
+    "2030, A",
+    7
+   ],
+   "epoch": "1924992000",
+   "after_placeholders": {
+    "raises": "argument of type 'int' is not iterable"
+   }
+  },
+  {
+   "input": [
+    "2030, A",
+    7
+   ],
+   "epoch": "1893455999",
+   "after_placeholders": {
+    "raises": "argument of type 'int' is not iterable"
+   }
+  },
+  {
+   "input": [
+    "2030, A",
+    7
+   ],
+   "epoch": "-1",
+   "after_placeholders": {
+    "raises": "argument of type 'int' is not iterable"
+   }
+  },
+  {
+   "input": null,
+   "epoch": null,
+   "after_placeholders": {
+    "raises": "'NoneType' object is not iterable"
+   }
+  },
+  {
+   "input": null,
+   "epoch": "0",
+   "after_placeholders": {
+    "raises": "'NoneType' object is not iterable"
+   }
+  },
+  {
+   "input": null,
+   "epoch": "1622505600",
+   "after_placeholders": {
+    "raises": "'NoneType' object is not iterable"
+   }
+  },
+  {
+   "input": null,
+   "epoch": "1893456000",
+   "after_placeholders": {
+    "raises": "'NoneType' object is not iterable"
+   }
+  },
+  {
+   "input": null,
+   "epoch": "1924992000",
+   "after_placeholders": {
+    "raises": "'NoneType' object is not iterable"
+   }
+  },
+  {
+   "input": null,
+   "epoch": "1893455999",
+   "after_placeholders": {
+    "raises": "'NoneType' object is not iterable"
+   }
+  },
+  {
+   "input": null,
+   "epoch": "-1",
+   "after_placeholders": {
+    "raises": "'NoneType' object is not iterable"
+   }
+  },
+  {
+   "input": {
+    "__py__": "tuple",
+    "items": [
+     "%Y",
+     7
+    ]
+   },
+   "epoch": null,
+   "after_placeholders": {
+    "raises": "'int' object has no attribute 'replace'"
+   }
+  },
+  {
+   "input": [
+    "a %Y",
+    null
+   ],
+   "epoch": null,
+   "after_placeholders": {
+    "raises": "'NoneType' object has no attribute 'replace'"
+   }
+  },
+  {
+   "input": [
+    "a",
+    [
+     "%Y"
+    ]
+   ],
+   "epoch": null,
+   "after_placeholders": {
+    "raises": "'list' object has no attribute 'replace'"
+   }
+  },
+  {
+   "input": [
+    [
+     "x"
+    ],
+    "a"
+   ],
+   "epoch": null,
+   "after_placeholders": [
+    [
+     "x"
+    ],
+    "a"
+   ],
+   "after_year": [
+    [
+     "x"
+    ],
+    "a"
+   ],
+   "final": {
+    "__py__": "tuple",
+    "items": [
+     [
+      "x"
+     ],
+     "a"
+    ]
+   },
+   "epub_record": false
+  },
+  {
+   "input": [
+    true
+   ],
+   "epoch": null,
+   "after_placeholders": {
+    "raises": "argument of type 'bool' is not iterable"
+   }
+  },
+  {
+   "input": [
+    {
+     "__py__": "float",
+     "repr": "1.5"
+    }
+   ],
+   "epoch": null,
+   "after_placeholders": {
+    "raises": "argument of type 'float' is not iterable"
+   }
+  },
+  {
+   "input": {
+    "__py__": "float",
+    "repr": "1.5"
+   },
+   "epoch": null,
+   "after_placeholders": {
+    "raises": "'float' object is not iterable"
+   }
+  },
+  {
+   "input": true,
+   "epoch": null,
+   "after_placeholders": {
+    "raises": "'bool' object is not iterable"
+   }
+  },
+  {
+   "input": {
+    "__py__": "tuple",
+    "items": [
+     "a",
+     null
+    ]
+   },
+   "epoch": null,
+   "after_placeholders": {
+    "raises": "argument of type 'NoneType' is not iterable"
+   }
+  },
+  {
+   "input": {
+    "__py__": "int",
+    "digits": "9223372036854775808"
+   },
+   "epoch": null,
+   "after_placeholders": {
+    "raises": "'int' object is not iterable"
+   }
+  },
+  {
+   "input": {
+    "__py__": "tuple",
+    "items": [
+     "a",
+     {
+      "__py__": "int",
+      "digits": "9223372036854775808"
+     }
+    ]
+   },
+   "epoch": null,
+   "after_placeholders": {
+    "raises": "argument of type 'int' is not iterable"
+   }
+  },
+  {
+   "input": [
+    "a %Y",
+    {
+     "__py__": "int",
+     "digits": "-9223372036854775809"
+    }
+   ],
+   "epoch": null,
+   "after_placeholders": {
+    "raises": "'int' object has no attribute 'replace'"
+   }
+  },
+  {
+   "input": [
+    [
+     "x"
+    ],
+    "2030, a"
+   ],
+   "epoch": "1622505600",
+   "after_placeholders": [
+    [
+     "x"
+    ],
+    "2030, a"
+   ],
+   "after_year": [
+    [
+     "x"
+    ],
+    "2021, a"
+   ],
+   "final": {
+    "__py__": "tuple",
+    "items": [
+     [
+      "x"
+     ],
+     "2021, a"
+    ]
+   },
+   "epub_record": true
+  },
+  {
+   "input": "２０２０-2030, A",
+   "epoch": "1622505600",
+   "after_placeholders": "２０２０-2030, A",
+   "after_year": "２０２０-2021, A",
+   "final": "２０２０-2021, A",
+   "epub_record": false
+  },
+  {
+   "input": "²²²²-2030, A",
+   "epoch": "1622505600",
+   "after_placeholders": "²²²²-2030, A",
+   "after_year": "²²²²-2021, A",
+   "final": "²²²²-2021, A",
+   "epub_record": false
+  },
+  {
+   "input": "2030, A",
+   "epoch": "-62200000000",
+   "after_placeholders": "2030, A",
+   "after_year": "-2, A",
+   "final": "-2, A",
+   "epub_record": false
+  }
+ ],
+ "copyright_alias": [
+  {
+   "conf": "copyright = 'A %Y'\nproject_copyright = 'B %Y'\n",
+   "overrides": [],
+   "copyright": "B 2030"
+  },
+  {
+   "conf": "project_copyright = 'B %Y'\ncopyright = 'A %Y'\n",
+   "overrides": [],
+   "copyright": "B 2030"
+  },
+  {
+   "conf": "project_copyright = 'B %Y'\n",
+   "overrides": [],
+   "copyright": "B 2030"
+  },
+  {
+   "conf": "copyright = 'A %Y'\n",
+   "overrides": [
+    [
+     "copyright",
+     "O %Y"
+    ]
+   ],
+   "copyright": "O 2030"
+  },
+  {
+   "conf": "copyright = 'A %Y'\n",
+   "overrides": [
+    [
+     "project_copyright",
+     "P %Y"
+    ]
+   ],
+   "copyright": "P 2030"
+  },
+  {
+   "conf": "project_copyright = 'B %Y'\n",
+   "overrides": [
+    [
+     "copyright",
+     "O %Y"
+    ]
+   ],
+   "copyright": "B 2030"
+  },
+  {
+   "conf": "project_copyright = 'B %Y'\n",
+   "overrides": [
+    [
+     "project_copyright",
+     "P %Y"
+    ]
+   ],
+   "copyright": "P 2030"
+  },
+  {
+   "conf": "",
+   "overrides": [
+    [
+     "project_copyright",
+     "P %Y"
+    ]
+   ],
+   "copyright": "P 2030"
+  },
+  {
+   "conf": "",
+   "overrides": [
+    [
+     "copyright",
+     "O %Y"
+    ],
+    [
+     "project_copyright",
+     "P %Y"
+    ]
+   ],
+   "copyright": "P 2030"
+  },
+  {
+   "conf": "",
+   "overrides": [
+    [
+     "project_copyright",
+     "P %Y"
+    ],
+    [
+     "copyright",
+     "O %Y"
+    ]
+   ],
+   "copyright": "P 2030"
+  },
+  {
+   "conf": "copyright = ('A %Y', 'A2 %Y')\n",
+   "overrides": [
+    [
+     "copyright",
+     "O %Y"
+    ]
+   ],
+   "copyright": "O 2030"
+  }
+ ],
+ "highlight_options": [
+  {
+   "conf": "highlight_options = {'stripnl': False}\n",
+   "value": {
+    "__py__": "dict",
+    "items": [
+     [
+      "default",
+      {
+       "__py__": "dict",
+       "items": [
+        [
+         "stripnl",
+         false
+        ]
+       ]
+      }
+     ]
+    ]
+   }
+  },
+  {
+   "conf": "highlight_options = {'python': {'stripnl': False}}\n",
+   "value": {
+    "__py__": "dict",
+    "items": [
+     [
+      "python",
+      {
+       "__py__": "dict",
+       "items": [
+        [
+         "stripnl",
+         false
+        ]
+       ]
+      }
+     ]
+    ]
+   }
+  },
+  {
+   "conf": "highlight_options = {}\n",
+   "value": {
+    "__py__": "dict",
+    "items": []
+   }
+  },
+  {
+   "conf": "highlight_options = {'python': {'stripnl': False}, 'tabsize': 4}\n",
+   "value": {
+    "__py__": "dict",
+    "items": [
+     [
+      "default",
+      {
+       "__py__": "dict",
+       "items": [
+        [
+         "python",
+         {
+          "__py__": "dict",
+          "items": [
+           [
+            "stripnl",
+            false
+           ]
+          ]
+         }
+        ],
+        [
+         "tabsize",
+         4
+        ]
+       ]
+      }
+     ]
+    ]
+   }
+  },
+  {
+   "conf": "highlight_options = {'stripnl': False}\nhighlight_language = 'c'\n",
+   "value": {
+    "__py__": "dict",
+    "items": [
+     [
+      "c",
+      {
+       "__py__": "dict",
+       "items": [
+        [
+         "stripnl",
+         false
+        ]
+       ]
+      }
+     ]
+    ]
+   }
+  },
+  {
+   "conf": "highlight_options = {'a': {}, 'b': {}}\n",
+   "value": {
+    "__py__": "dict",
+    "items": [
+     [
+      "a",
+      {
+       "__py__": "dict",
+       "items": []
+      }
+     ],
+     [
+      "b",
+      {
+       "__py__": "dict",
+       "items": []
+      }
+     ]
+    ]
+   }
+  }
  ]
 }
