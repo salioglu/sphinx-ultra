@@ -1110,17 +1110,18 @@ mod tests {
         }
     }
 
-    /// A file and a directory whose names are not UTF-8 are a record each;
-    /// what comes after them is copied.
+    /// A file and a directory whose names are not UTF-8 are a record each
+    /// under `html_static_path`, and what comes after them is copied. Under
+    /// `html_extra_path` the first of them ends the copy, as a file that
+    /// cannot be copied does.
     #[cfg(unix)]
     #[test]
-    fn a_name_that_is_not_utf8_does_not_end_the_copy() {
+    fn a_name_that_is_not_utf8_is_a_failed_copy() {
         use std::ffi::OsStr;
         use std::os::unix::ffi::OsStrExt;
 
         let (dir, config) = test_config(
-            "html_static_path = ['a', 'b']\nhtml_extra_path = ['a', 'b']\n\
-             html_logo = 'logo.png'\nhtml_favicon = 'fav.ico'\n",
+            "html_static_path = ['a', 'b']\nhtml_logo = 'logo.png'\nhtml_favicon = 'fav.ico'\n",
             &[
                 ("a/ok.txt", b"ok\n"),
                 ("b/late.txt", b"late\n"),
@@ -1129,22 +1130,20 @@ mod tests {
             ],
         );
         let a = dir.path().join("a");
-        let odd_dir = a.join(OsStr::from_bytes(b"dir\xff"));
-        if let Err(error) = std::fs::create_dir(&odd_dir) {
+        let odd_dir = OsStr::from_bytes(b"dir\xff");
+        let odd_file = OsStr::from_bytes(b"bad\xff.txt");
+        if let Err(error) = std::fs::create_dir(a.join(odd_dir)) {
             eprintln!("skipped: the file system refuses the name: {error}");
             return;
         }
-        std::fs::write(odd_dir.join("in.txt"), "in\n").unwrap();
-        std::fs::write(a.join(OsStr::from_bytes(b"bad\xff.txt")), "bad\n").unwrap();
+        std::fs::write(a.join(odd_dir).join("in.txt"), "in\n").unwrap();
+        std::fs::write(a.join(odd_file), "bad\n").unwrap();
 
         let (outdir, _step, result, records) = copy_from(dir.path(), &config);
         result.unwrap();
-        // Those of `html_static_path`, then those of `html_extra_path`.
-        assert_eq!(records.len(), 4, "{records:?}");
-        for records in records.chunks(2) {
-            assert_failed_copies(&records[..1], &[&a], "dir\u{fffd}");
-            assert_failed_copies(&records[1..], &[&a], "bad\u{fffd}.txt");
-        }
+        assert_eq!(records.len(), 2, "{records:?}");
+        assert_failed_copies(&records[..1], &[&a], "dir\u{fffd}");
+        assert_failed_copies(&records[1..], &[&a], "bad\u{fffd}.txt");
         assert_eq!(
             project_files(&outdir),
             [
@@ -1152,9 +1151,33 @@ mod tests {
                 "_static/late.txt",
                 "_static/logo.png",
                 "_static/ok.txt",
-                "late.txt",
-                "ok.txt",
             ]
         );
+
+        for (odd, is_dir) in [(odd_dir, true), (odd_file, false)] {
+            let (dir, config) = test_config(
+                "html_extra_path = ['a', 'b']\n",
+                &[
+                    ("a/a.txt", b"a\n"),
+                    ("a/sub/in.txt", b"in\n"),
+                    ("b/late.txt", b"late\n"),
+                ],
+            );
+            let odd = dir.path().join("a").join(odd);
+            // The directories come first, then the files by name.
+            let expected: &[&str] = if is_dir {
+                std::fs::create_dir(&odd).unwrap();
+                &[]
+            } else {
+                std::fs::write(&odd, "bad\n").unwrap();
+                &["a.txt"]
+            };
+            let (outdir, _step, result, records) = copy_from(dir.path(), &config);
+            result.unwrap();
+            assert_eq!(records.len(), 1, "{records:?}");
+            let start = "cannot copy extra file the file name ";
+            assert!(records[0].starts_with(start), "{}", records[0]);
+            assert_eq!(project_files(&outdir), expected);
+        }
     }
 }

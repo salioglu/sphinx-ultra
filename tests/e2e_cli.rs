@@ -13269,6 +13269,53 @@ fn a_file_system_root_is_not_copied() {
     );
 }
 
+/// A link to the root below an entry, and a chain of links that ends there,
+/// are left out with a NOTICE each; the files beside them are copied. Sphinx
+/// follows both (`S5b/t12c/fix2/probe_links.out`). The patterns exclude what is
+/// below the links, not the links: if one is ever followed, its directory in
+/// the output fails the test, and no disk is copied.
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_file_system_root_is_not_followed() {
+    use std::os::unix::fs::symlink;
+
+    for (key, target) in [("html_static_path", "_static"), ("html_extra_path", "")] {
+        let test = format!("t12c-root-link-{target}");
+        let conf = format!(
+            "html_theme = 'basic'\n{key} = ['assets']\n\
+             exclude_patterns = ['assets', 'hop', 'disk/**', 'sub/deep/**']\n"
+        );
+        let src = temp_source(
+            &test,
+            &[
+                ("conf.py", &conf),
+                ("index.rst", "Title\n=====\n"),
+                ("assets/a.txt", "a\n"),
+                ("assets/sub/z.txt", "z\n"),
+            ],
+        );
+        symlink("/", src.join("hop")).unwrap();
+        symlink("/", src.join("assets").join("disk")).unwrap();
+        symlink("../../hop", src.join("assets").join("sub").join("deep")).unwrap();
+
+        let (result, written, out) = sphinx_build_warnings(&test, &src, &["-W"]);
+        assert!(result.status.success(), "{}", stderr_of(&result));
+        assert_eq!(written, "", "{key}");
+        let notice = |name: &str| {
+            format!(
+                "NOTICE: {key} entry 'assets': '{name}' is a link to a file-system root and is \
+                 not copied\n"
+            )
+        };
+        let notices = [notice("disk"), notice("sub/deep")].concat();
+        assert_eq!(stderr_of(&result), notices);
+        let copied = out.join(target);
+        assert!(copied.join("a.txt").is_file(), "{key}");
+        assert!(!copied.join("disk").exists(), "{key}");
+        assert_eq!(sorted_names(&copied.join("sub")), ["z.txt"], "{key}");
+    }
+}
+
 /// The files of `html_static_path` and the logo reach `_static/`, those of
 /// `html_extra_path` the output directory, in every build; under `-c` each
 /// path is relative to the configuration directory

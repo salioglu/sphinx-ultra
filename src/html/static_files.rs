@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 
 use regex::Regex;
 
-use super::config::{pygments_style, StyleChoice};
+use super::config::{is_file_system_root, pygments_style, resolved, StyleChoice};
 use super::context::Context;
 use super::jinja::{TemplateError, TemplateFailure, STRING_TEMPLATE, UNREADABLE_TEMPLATE};
 use super::{notice, HtmlBuild, HtmlError};
@@ -185,6 +185,7 @@ pub(crate) fn copy_project_static(
     let copy = AssetCopy {
         build,
         confdir: resolved_confdir(build),
+        key: "html_static_path",
         target: "_static/",
         excluded: matcher(&patterns)?,
         context: Some(static_context(&build.global)),
@@ -216,6 +217,7 @@ pub(crate) fn copy_extra_files(
     let copy = AssetCopy {
         build,
         confdir: resolved_confdir(build),
+        key: "html_extra_path",
         target: "",
         excluded: matcher(&config.exclude_patterns)?,
         context: None,
@@ -270,6 +272,8 @@ impl From<std::io::Error> for CopyError {
 struct AssetCopy<'a> {
     build: &'a HtmlBuild,
     confdir: PathBuf,
+    /// The name of the setting.
+    key: &'static str,
     /// Where the files go: empty, or a path with `/` at its end.
     target: &'static str,
     /// What a walk leaves out, by its path below the entry: `./<name>` at
@@ -293,7 +297,7 @@ impl AssetCopy<'_> {
             let name = utf8_name(&source)?;
             return self.copy_file(&source, &format!("{}{name}", self.target), sink);
         }
-        self.walk(&source, ".", sink)
+        self.walk(entry, &source, ".", sink)
     }
 
     /// Copies `html_logo` or `html_favicon`, unless it is a URL.
@@ -315,7 +319,13 @@ impl AssetCopy<'_> {
     /// directories among them; `reldir` is its path below the entry, `.` for
     /// the entry itself. Each kind goes in the order of the names, where
     /// Sphinx follows the file system's. A directory that cannot be read is
-    /// left out, as `os.walk` does. A name that is not UTF-8 is a record.
+    /// left out, as `os.walk` does. One that is the root of a file system is
+    /// left out with a NOTICE; Sphinx copies the whole of it.
+    ///
+    /// A name that is not UTF-8 is a failed copy: a record under
+    /// `html_static_path`, whose `copy_asset` has an `onerror`, and the end
+    /// of the copy under `html_extra_path`, whose has none
+    /// (`SP/sphinx/builders/html/__init__.py:877-948`).
     ///
     /// Below an entry with `..` in it, Sphinx resolves a link to a directory
     /// before it takes its path (`_relative_path`,
@@ -323,7 +333,13 @@ impl AssetCopy<'_> {
     /// at the path of the link's target, which can be outside the output
     /// directory. Here they land under the link's name, as they do without
     /// the `..`.
-    fn walk(&self, dir: &Path, reldir: &str, sink: &mut DiagnosticSink) -> Result<(), CopyError> {
+    fn walk(
+        &self,
+        entry: &str,
+        dir: &Path,
+        reldir: &str,
+        sink: &mut DiagnosticSink,
+    ) -> Result<(), CopyError> {
         let entries = std::fs::read_dir(dir).and_then(|entries| entries.collect());
         let mut entries: Vec<std::fs::DirEntry> = entries.unwrap_or_default();
         entries.sort_by_key(|entry| entry.file_name());
@@ -353,11 +369,21 @@ impl AssetCopy<'_> {
         for path in dirs {
             let reldir = match utf8_name(&path) {
                 Ok(name) => below(name),
+                Err(error) if self.context.is_none() => return Err(error.into()),
                 Err(error) => {
                     sink.push_next(failed(&path, error.to_string()));
                     continue;
                 }
             };
+            if is_file_system_root(&resolved(&path)) {
+                notice(&format!(
+                    "{} entry {}: {} is a link to a file-system root and is not copied",
+                    self.key,
+                    py_repr_str(entry),
+                    py_repr_str(&reldir)
+                ));
+                continue;
+            }
             let target = format!("{}{reldir}", self.target);
             std::fs::create_dir_all(output_path(self.build, &target))?;
             subdirs.push((path, reldir));
@@ -365,6 +391,7 @@ impl AssetCopy<'_> {
         for path in files {
             let relpath = match utf8_name(&path) {
                 Ok(name) => format!("{}{}", self.target, below(name)),
+                Err(error) if self.context.is_none() => return Err(error.into()),
                 Err(error) => {
                     sink.push_next(failed(&path, error.to_string()));
                     continue;
@@ -383,7 +410,7 @@ impl AssetCopy<'_> {
             sink.push_next(failed(&path, error));
         }
         for (path, reldir) in subdirs {
-            self.walk(&path, &reldir, sink)?;
+            self.walk(entry, &path, &reldir, sink)?;
         }
         Ok(())
     }

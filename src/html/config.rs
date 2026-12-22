@@ -980,12 +980,7 @@ fn validate_path_list(
         }
     };
 
-    // `Path.resolve()`, which a path need not exist for.
-    let resolve = |path: &Path| match std::path::absolute(path) {
-        Ok(path) => resolve_path(&path),
-        Err(_) => resolve_path(path),
-    };
-    let outdir = resolve(outdir);
+    let outdir = resolved(outdir);
     let mut records = Vec::new();
     let mut kept = Vec::new();
     for entry in entries {
@@ -996,8 +991,8 @@ fn validate_path_list(
                 return (records, Some(raised(cause)));
             }
         };
-        let path = resolve(&confdir.join(&entry));
-        if path.parent().is_none() {
+        let path = resolved(&confdir.join(&entry));
+        if is_file_system_root(&path) {
             let entry = py_repr_str(&entry);
             notice(&format!(
                 "{key} entry {entry} is a file-system root and is not copied"
@@ -1018,6 +1013,20 @@ fn validate_path_list(
     }
     config.set_validated_path_list(key, kept);
     (records, None)
+}
+
+/// `Path.resolve()`, which a path need not exist for.
+pub(super) fn resolved(path: &Path) -> PathBuf {
+    match std::path::absolute(path) {
+        Ok(path) => resolve_path(&path),
+        Err(_) => resolve_path(path),
+    }
+}
+
+/// Whether a [`resolved`] path is the root of a file system, which is never
+/// copied.
+pub(super) fn is_file_system_root(resolved: &Path) -> bool {
+    resolved.parent().is_none()
 }
 
 /// `error_on_html_sidebars_string_values`
