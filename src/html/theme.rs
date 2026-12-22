@@ -48,31 +48,15 @@ pub(crate) fn load_theme(name: &str) -> Option<Theme> {
 /// (`SP/sphinx/theming.py:258`).
 pub(crate) const EMPTY_NAME_MESSAGE: &str = "no theme named '' found (missing theme.toml?)";
 
-/// The NOTICE before the error of an empty name. It ends with the way out:
-/// `-D`, or for the native subcommand (`native`), which takes no `-D`, the
-/// configuration file.
-fn empty_name_notice(native: bool) -> String {
-    let way_out = if native {
-        "set html_theme to alabaster in the configuration file"
-    } else {
-        "build with -D html_theme=alabaster"
-    };
-    format!(
-        "html_theme '': sphinx-ultra renders only the themes alabaster and basic; a theme \
-         installed as a Python package or found through html_theme_path is not loaded; {way_out} \
-         to use a built-in theme"
-    )
-}
-
 /// The NOTICE lines about the theme `name` and what [`load_theme`] finds for
-/// it, in the order they print. `theme_path` is whether
-/// `html_theme_path` is set, `options` whether `html_theme_options` has any.
+/// it, in the order they print. `theme_path` is whether `html_theme_path`
+/// is set, `options` whether `html_theme_options` is. An empty name has no
+/// line of its own: it is an error in Sphinx too.
 pub(crate) fn theme_notices(
     name: &str,
     built_in: Option<&Theme>,
     theme_path: bool,
     options: bool,
-    native: bool,
 ) -> Vec<String> {
     let mut notices = Vec::new();
     if theme_path {
@@ -82,9 +66,7 @@ pub(crate) fn theme_notices(
         }
         notices.push(text);
     }
-    if name.is_empty() {
-        notices.push(empty_name_notice(native));
-    } else if built_in.is_none() {
+    if built_in.is_none() && !name.is_empty() {
         let mut text = format!(
             "html_theme '{name}' is not built into sphinx-ultra, which has alabaster and basic: \
              the build uses {FALLBACK_THEME}"
@@ -1063,43 +1045,30 @@ mod tests {
     #[test]
     fn theme_notices_follow_the_name_the_theme_path_and_the_options() {
         const PATH: &str = "html_theme_path is not read by sphinx-ultra";
-        for native in [false, true] {
-            let notices = |name: &str, theme_path, options| {
-                let built_in = load_theme(name);
-                theme_notices(name, built_in.as_ref(), theme_path, options, native)
-            };
-            for name in ["alabaster", "basic"] {
-                let path = format!("{PATH}: the theme '{name}' is built in");
-                for options in [false, true] {
-                    assert_eq!(notices(name, false, options), [""; 0]);
-                    assert_eq!(notices(name, true, options), [path.as_str()]);
-                }
-            }
-            for name in ["furo", "classic", "it's", "my theme"] {
-                let plain = format!(
-                    "html_theme '{name}' is not built into sphinx-ultra, which has alabaster and \
-                     basic: the build uses alabaster"
-                );
-                let ignored = format!("{plain} and ignores html_theme_options");
-                assert_eq!(notices(name, false, false), [plain.as_str()]);
-                assert_eq!(notices(name, false, true), [ignored.as_str()]);
-                assert_eq!(notices(name, true, false), [PATH, plain.as_str()]);
-                assert_eq!(notices(name, true, true), [PATH, ignored.as_str()]);
-            }
-            let hint = if native {
-                "set html_theme to alabaster in the configuration file"
-            } else {
-                "build with -D html_theme=alabaster"
-            };
-            let empty = format!(
-                "html_theme '': sphinx-ultra renders only the themes alabaster and basic; a theme \
-                 installed as a Python package or found through html_theme_path is not loaded; \
-                 {hint} to use a built-in theme"
-            );
+        let notices = |name: &str, theme_path, options| {
+            theme_notices(name, load_theme(name).as_ref(), theme_path, options)
+        };
+        for name in ["alabaster", "basic"] {
+            let path = format!("{PATH}: the theme '{name}' is built in");
             for options in [false, true] {
-                assert_eq!(notices("", false, options), [empty.as_str()]);
-                assert_eq!(notices("", true, options), [PATH, empty.as_str()]);
+                assert_eq!(notices(name, false, options), [""; 0]);
+                assert_eq!(notices(name, true, options), [path.as_str()]);
             }
+        }
+        for name in ["furo", "classic", "it's", "my theme"] {
+            let plain = format!(
+                "html_theme '{name}' is not built into sphinx-ultra, which has alabaster and \
+                 basic: the build uses alabaster"
+            );
+            let ignored = format!("{plain} and ignores html_theme_options");
+            assert_eq!(notices(name, false, false), [plain.as_str()]);
+            assert_eq!(notices(name, false, true), [ignored.as_str()]);
+            assert_eq!(notices(name, true, false), [PATH, plain.as_str()]);
+            assert_eq!(notices(name, true, true), [PATH, ignored.as_str()]);
+        }
+        for options in [false, true] {
+            assert_eq!(notices("", false, options), [""; 0]);
+            assert_eq!(notices("", true, options), [PATH]);
         }
     }
 }

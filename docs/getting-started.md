@@ -258,6 +258,12 @@ warning is Sphinx's and counts toward `-W`. If you pass `-D
 html_theme=alabaster` for a project with another theme, leave it out: the build
 then uses alabaster anyway and ignores the options.
 
+The same happens when `conf.py` computes the theme (`html_theme =
+os.environ['T']`): sphinx-ultra cannot evaluate the value and builds with
+Sphinx's default theme, alabaster, as if the project had chosen it. Pass `-D
+html_theme=furo`, with your theme's name, and the options are ignored with the
+notice above.
+
 **`html_static_path entry '_static' does not exist`.** The configuration names
 a directory the project does not have. Sphinx prints the same warning, which
 counts toward `-W`: create the directory or remove the entry.

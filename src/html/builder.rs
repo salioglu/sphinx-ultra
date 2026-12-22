@@ -65,22 +65,18 @@ impl HtmlWriteStep {
     /// `StandaloneHTMLBuilder.init` (`:162-185`): the theme, the template
     /// bridge, the Pygments style, then the math renderer, the first error
     /// ending the build. It reads the configuration only. A theme that is
-    /// not built in gives way to [`FALLBACK_THEME`]. `native` words the
-    /// NOTICE of an empty theme name for the native subcommand, which takes
-    /// no `-D`.
-    pub(crate) fn init(
-        config: &BuildConfig,
-        dirs: BuildDirs,
-        native: bool,
-    ) -> Result<HtmlWriteStep, HtmlError> {
+    /// not built in gives way to [`FALLBACK_THEME`].
+    pub(crate) fn init(config: &BuildConfig, dirs: BuildDirs) -> Result<HtmlWriteStep, HtmlError> {
         let mut view = HtmlConfig::new(config, &dirs.confdir);
         let value = |name: &str| config.conf_values.get(name).map(literal_of_json);
 
         let name = &view.html_theme;
         let built_in = load_theme(name);
         let theme_path = value("html_theme_path").is_some_and(|path| path.is_truthy());
-        let options = !view.html_theme_options.is_empty();
-        for text in theme_notices(name, built_in.as_ref(), theme_path, options, native) {
+        // Set, be it to a value `conf.py` computes.
+        let options = value("html_theme_options").is_some_and(|options| options.is_truthy())
+            || (config.unevaluated_html_keys.iter()).any(|(key, _)| key == "html_theme_options");
+        for text in theme_notices(name, built_in.as_ref(), theme_path, options) {
             notice(&text);
         }
         if name.is_empty() {
@@ -293,7 +289,7 @@ pub(crate) fn prepared(
     config: &BuildConfig,
     dirs: BuildDirs,
 ) -> (HtmlWriteStep, Result<(), HtmlError>, Vec<Diagnostic>) {
-    let step = HtmlWriteStep::init(config, dirs, false).unwrap();
+    let step = HtmlWriteStep::init(config, dirs).unwrap();
     let env = BuildEnvironment::default();
     let mut sink = DiagnosticSink::default();
     step.prepare(&env, &clock(), &mut sink).unwrap();
@@ -348,7 +344,7 @@ mod tests {
         let options = "html_theme_options = {'nosuch': 1}\n";
         let (_dir, config, dirs) = project(options);
         let outdir = dirs.outdir.clone();
-        let step = HtmlWriteStep::init(&config, dirs, false).unwrap();
+        let step = HtmlWriteStep::init(&config, dirs).unwrap();
         let (result, records) = prepare(&step);
         result.unwrap();
         let [record] = &records[..] else {
@@ -361,7 +357,7 @@ mod tests {
 
         let (_dir, config, dirs) = project(&format!("{options}html_last_updated_fmt = '%W'\n"));
         let outdir = dirs.outdir.clone();
-        let step = HtmlWriteStep::init(&config, dirs, false).unwrap();
+        let step = HtmlWriteStep::init(&config, dirs).unwrap();
         let (result, records) = prepare(&step);
         let Err(HtmlError::Crash(crash)) = result else {
             panic!("no crash: {result:?}");
@@ -382,7 +378,7 @@ mod tests {
             return;
         }
         let (_dir, config, dirs) = project("html_last_updated_fmt = '%Y'\n");
-        let step = HtmlWriteStep::init(&config, dirs, false).unwrap();
+        let step = HtmlWriteStep::init(&config, dirs).unwrap();
         prepare(&step).0.unwrap();
         let global = &step.build().global;
         assert_eq!(py_str_value(global.get("last_updated").unwrap()), "2030");
@@ -395,7 +391,7 @@ mod tests {
     fn init_errors_come_in_sphinx_order() {
         let error = |conf_py: &str| {
             let (_dir, config, dirs) = project(conf_py);
-            let result = HtmlWriteStep::init(&config, dirs, false);
+            let result = HtmlWriteStep::init(&config, dirs);
             result
                 .err()
                 .unwrap_or_else(|| panic!("{conf_py}: no error"))
@@ -446,7 +442,7 @@ mod tests {
             ("basic", "basic", 2),
         ] {
             let (_dir, config, dirs) = project(&format!("html_theme = '{name}'\n{options}"));
-            let step = HtmlWriteStep::init(&config, dirs, false).unwrap();
+            let step = HtmlWriteStep::init(&config, dirs).unwrap();
             assert_eq!(step.theme.name, theme, "{name}");
             assert_eq!(step.config.html_theme, name);
             assert_eq!(step.config.html_theme_options.len(), kept, "{name}");
@@ -1099,7 +1095,7 @@ mod tests {
                 confdir: dir.path().to_path_buf(),
                 outdir: outdir.clone(),
             };
-            let step = HtmlWriteStep::init(&config, dirs, false).unwrap();
+            let step = HtmlWriteStep::init(&config, dirs).unwrap();
             prepare(&step).0.unwrap();
 
             let notices = std::cell::RefCell::new(Vec::new());
