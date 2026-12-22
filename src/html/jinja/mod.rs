@@ -7,6 +7,9 @@
 //! construct; `tests/fixtures/jinja_compat.json` holds what each construct
 //! does.
 
+// `TemplateError` is large, and a render costs far more than its move.
+#![allow(clippy::result_large_err)]
+
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::fmt;
@@ -15,9 +18,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use minijinja::{AutoEscape, Environment, Error, ErrorKind, Value};
 
 use crate::html::pytext::markupsafe_escape;
-use crate::utils::py_repr_str;
+use crate::utils::{py_is_word, py_repr_str};
 use globals::py_str_value;
-use preprocess::{block_macro_names, Finding, SHARED_CONSTRUCTS};
+use preprocess::{
+    block_macro_names, extends_target, imported_or_set_names, Extends, Finding,
+    DEFAULT_BLOCK_MACROS, SHARED_CONSTRUCTS,
+};
 
 #[cfg(test)]
 pub(crate) mod capture;
@@ -32,12 +38,15 @@ pub(crate) trait TemplateSource: Send + Sync {
     /// the name), before any rewrite. `Ok(None)`: not found. `Err`: found,
     /// but unreadable or not UTF-8, with what is wrong.
     fn load(&self, name: &str) -> Result<Option<TemplateText>, String>;
+
+    /// The block-holding macros of the templates that `text`, the template
+    /// `name`, extends, as far as the `{% extends %}` names are literals.
+    fn inherited_block_macros(&self, name: &str, text: &str) -> Vec<String>;
 }
 
 pub(crate) struct TemplateText {
     pub(crate) text: String,
-    /// The block-holding macros of the templates this one extends, as far
-    /// as their `{% extends %}` names are literals.
+    /// [`TemplateSource::inherited_block_macros`] of this template.
     pub(crate) block_macros: Vec<String>,
 }
 
@@ -45,11 +54,19 @@ pub(crate) struct TemplateText {
 /// loaded, preprocessed and compiled by the first render that needs it.
 pub(crate) struct CompatEnv {
     env: Environment<'static>,
-    /// The macros that became blocks in the templates loaded so far.
-    block_names: Arc<BlockNames>,
+    source: Arc<dyn TemplateSource>,
+    names: Arc<Mutex<Names>>,
 }
 
-type BlockNames = Mutex<BTreeSet<String>>;
+/// Names in the templates loaded so far.
+#[derive(Default)]
+struct Names {
+    /// The macros that became blocks.
+    block_macros: BTreeSet<String>,
+    /// What an import or a `{% set %}` binds: a name that can be undefined
+    /// here and have a value in Jinja2.
+    bound: BTreeSet<String>,
+}
 
 #[derive(Debug)]
 pub(crate) struct Rendered {
@@ -67,7 +84,8 @@ pub(crate) struct Rendered {
 pub(crate) enum TemplateFailure {
     /// The static analysis or a guard refuses what Jinja2 renders.
     Rejected,
-    /// The template fails when it runs, and Jinja2 renders it.
+    /// The template fails when it runs, on a construct Jinja2 has. Jinja2
+    /// renders it, but for a few that fail there for another reason.
     LayerOnly,
     /// Jinja2 fails too.
     Shared,
@@ -81,6 +99,10 @@ pub(crate) struct TemplateError {
     pub(crate) line: Option<usize>,
     pub(crate) construct: String,
     pub(crate) detail: String,
+    /// As [`Rendered::warnings`], up to the failure.
+    pub(crate) warnings: Vec<String>,
+    /// As [`Rendered::notices`], up to the failure.
+    pub(crate) notices: Vec<String>,
 }
 
 impl TemplateError {
@@ -104,7 +126,7 @@ impl TemplateError {
 pub(crate) const STRING_TEMPLATE: &str = "<string>";
 
 pub(crate) const UNREACHABLE_BLOCK: &str =
-    "block-holding macro called from a macro or an included template";
+    "block-holding macro called from a macro, an included template or below a computed extends";
 pub(crate) const PYTHON_METHOD_OR_OPERATOR: &str = "Python method or operator";
 pub(crate) const JINJA2_ONLY: &str = "Jinja2 feature minijinja lacks";
 pub(crate) const TEMPLATE_SYNTAX: &str = "template syntax";
@@ -169,8 +191,8 @@ fn jinja2_only(
 struct Collected {
     warnings: Vec<String>,
     notices: Vec<String>,
-    /// The includes without context that are open.
-    include_depth: usize,
+    /// Where the stack was when the outermost render of the thread began.
+    stack_start: Option<usize>,
 }
 
 thread_local! {
@@ -179,8 +201,11 @@ thread_local! {
 
 impl CompatEnv {
     pub(crate) fn new(source: Arc<dyn TemplateSource>) -> CompatEnv {
-        let block_names = Arc::new(BlockNames::default());
+        let names = Arc::<Mutex<Names>>::default();
         let mut env = Environment::new();
+        // An error then has the text of its template; by default it has it
+        // in a debug build only.
+        env.set_debug(true);
         env.set_auto_escape_callback(|_| AutoEscape::None);
         env.set_formatter(|out, state, value| {
             let mut text = py_str_value(value);
@@ -191,10 +216,18 @@ impl CompatEnv {
         });
         filters::register(&mut env);
         globals::register(&mut env);
-        let names = Arc::clone(&block_names);
-        env.set_loader(move |name| match source.load(name) {
+        let (loader, loaded) = (Arc::clone(&source), Arc::clone(&names));
+        env.set_loader(move |name| match loader.load(name) {
             Ok(Some(template)) => {
-                prepare(name, &template.text, &template.block_macros, &names).map(Some)
+                let reserved = &DEFAULT_BLOCK_MACROS;
+                prepare(
+                    name,
+                    &template.text,
+                    &template.block_macros,
+                    reserved,
+                    &loaded,
+                )
+                .map(Some)
             }
             Ok(None) => Ok(None),
             Err(detail) => Err(LayerFailure {
@@ -205,7 +238,7 @@ impl CompatEnv {
             }
             .into()),
         });
-        CompatEnv { env, block_names }
+        CompatEnv { env, source, names }
     }
 
     #[allow(dead_code)] // 5b-T16b
@@ -222,7 +255,14 @@ impl CompatEnv {
         context: Value,
     ) -> Result<Rendered, TemplateError> {
         self.collect(STRING_TEMPLATE, || {
-            let text = prepare(STRING_TEMPLATE, source, &[], &self.block_names)?;
+            let inherited = self.source.inherited_block_macros(STRING_TEMPLATE, source);
+            // Without a parent it cannot have the macros of basic's layout,
+            // and their names are free.
+            let reserved = match extends_target(source) {
+                Extends::None => &[][..],
+                _ => &DEFAULT_BLOCK_MACROS,
+            };
+            let text = prepare(STRING_TEMPLATE, source, &inherited, reserved, &self.names)?;
             self.env.render_named_str(STRING_TEMPLATE, &text, context)
         })
     }
@@ -234,6 +274,8 @@ impl CompatEnv {
     ) -> Result<Rendered, TemplateError> {
         // A function of the context may render with another environment.
         let outer = COLLECTED.take();
+        let stack_start = outer.stack_start.or_else(|| Some(stack_address()));
+        COLLECTED.with_borrow_mut(|collected| collected.stack_start = stack_start);
         let result = render();
         let collected = COLLECTED.replace(outer);
         match result {
@@ -242,7 +284,11 @@ impl CompatEnv {
                 warnings: collected.warnings,
                 notices: collected.notices,
             }),
-            Err(error) => Err(self.report(template, &error)),
+            Err(error) => Err(TemplateError {
+                warnings: collected.warnings,
+                notices: collected.notices,
+                ..self.report(template, &error)
+            }),
         }
     }
 
@@ -254,10 +300,16 @@ impl CompatEnv {
         let mut innermost = error;
         let mut place = (template, None);
         let mut raised = None;
+        // What minijinja says of each include around the failure.
+        let mut includes = BTreeSet::new();
+        let mut includes_itself = false;
         let mut next: Option<&(dyn std::error::Error + 'static)> = Some(error);
         while let Some(current) = next {
             if let Some(error) = current.downcast_ref::<Error>() {
                 innermost = error;
+                if error.kind() == ErrorKind::BadInclude {
+                    includes_itself |= !includes.insert(error.detail());
+                }
                 if let Some(name) = error.name() {
                     place = (name, error.line());
                 }
@@ -276,13 +328,18 @@ impl CompatEnv {
                 failure.detail.clone(),
             ),
             None => {
-                let (kind, construct) = self.classify(innermost);
-                let detail = match innermost.detail() {
-                    // The template calls the block by its macro's name.
-                    Some(detail) => detail.replace("'__m_", "'"),
-                    None => innermost.kind().to_string(),
-                };
-                (kind, construct, detail)
+                if let Some(name) = self.undefined_name(innermost) {
+                    let detail = format!("{name} is unknown");
+                    (TemplateFailure::Shared, UNDEFINED_NAME, detail)
+                } else {
+                    let (kind, construct) = self.classify(innermost, includes_itself);
+                    let detail = match innermost.detail() {
+                        // The template calls the block by its macro's name.
+                        Some(detail) => detail.replace("'__m_", "'"),
+                        None => innermost.kind().to_string(),
+                    };
+                    (kind, construct, detail)
+                }
             }
         };
         TemplateError {
@@ -291,20 +348,62 @@ impl CompatEnv {
             line: place.1,
             construct: construct.to_string(),
             detail,
+            warnings: Vec::new(),
+            notices: Vec::new(),
         }
     }
 
-    /// Kind and construct of an error minijinja raised.
-    fn classify(&self, error: &Error) -> (TemplateFailure, &'static str) {
+    /// The name a call or a method call failed on because it is undefined,
+    /// where minijinja does not say it. `None` where Jinja2 may have the value
+    /// that is undefined here: the callee is no plain name, a tag binds it, it
+    /// is a macro that became a block, or a name Jinja2 defines in a block or
+    /// a macro.
+    fn undefined_name(&self, error: &Error) -> Option<String> {
+        let detail = error.detail()?;
+        let (source, range) = (error.template_source()?, error.range()?);
+        let name = if detail.starts_with(NO_METHOD_OF_UNDEFINED) {
+            // The range starts at the dot of the method.
+            let object = source.get(..range.start)?.trim_end();
+            let before = object.trim_end_matches(py_is_word);
+            if before.trim_end().ends_with('.') {
+                return None;
+            }
+            &object[before.len()..]
+        } else if detail == UNDEFINED_CALLED {
+            source.get(range)?.split('(').next()?.trim_end()
+        } else {
+            return None;
+        };
+        let names = lock(&self.names);
+        let certain = !name.is_empty()
+            && name.chars().all(py_is_word)
+            && !["super", "varargs", "kwargs"].contains(&name)
+            && !names.bound.contains(name)
+            && !names.block_macros.contains(name);
+        certain.then(|| name.to_string())
+    }
+
+    /// Kind and construct of an error minijinja raised. `includes_itself`: a
+    /// template around it is included in itself.
+    fn classify(&self, error: &Error, includes_itself: bool) -> (TemplateFailure, &'static str) {
         use TemplateFailure::{LayerOnly, Shared};
 
-        let name = unknown_name(error.detail().unwrap_or_default());
+        let detail = error.detail().unwrap_or_default();
+        let name = unknown_name(detail);
         match error.kind() {
             ErrorKind::TemplateNotFound => (Shared, MISSING_TEMPLATE),
             ErrorKind::SyntaxError => (Shared, TEMPLATE_SYNTAX),
             ErrorKind::UnknownBlock => (LayerOnly, UNREACHABLE_BLOCK),
-            ErrorKind::UnknownFunction if lock(&self.block_names).contains(name) => {
+            ErrorKind::UnknownFunction if lock(&self.names).block_macros.contains(name) => {
                 (LayerOnly, UNREACHABLE_BLOCK)
+            }
+            ErrorKind::InvalidOperation if detail.starts_with(EXTENDS_CYCLE) => {
+                (Shared, RENDER_FAILURE)
+            }
+            // Jinja2 may go deeper than minijinja into macros and blocks.
+            ErrorKind::InvalidOperation if detail == TOO_DEEP => {
+                let kind = if includes_itself { Shared } else { LayerOnly };
+                (kind, RENDER_FAILURE)
             }
             ErrorKind::UnknownMethod | ErrorKind::InvalidOperation => {
                 (LayerOnly, PYTHON_METHOD_OR_OPERATOR)
@@ -320,6 +419,19 @@ impl CompatEnv {
     }
 }
 
+/// Details of minijinja that tell more than the kind of their error.
+const EXTENDS_CYCLE: &str = "cycle in template inheritance";
+const TOO_DEEP: &str = "recursion limit exceeded";
+const NO_METHOD_OF_UNDEFINED: &str = "undefined has no method named ";
+const UNDEFINED_CALLED: &str = "value of type undefined is not callable";
+
+/// An address in the stack frame of a function called from here.
+#[inline(never)]
+pub(super) fn stack_address() -> usize {
+    let local = 0u8;
+    std::ptr::from_ref(std::hint::black_box(&local)) as usize
+}
+
 /// The name in a detail of minijinja: `filter NAME is unknown`, `test NAME
 /// is unknown` or, for a function, `NAME is unknown`.
 fn unknown_name(detail: &str) -> &str {
@@ -330,33 +442,40 @@ fn unknown_name(detail: &str) -> &str {
 }
 
 /// The names are whole after any panic, so a poisoned lock is no obstacle.
-fn lock(names: &BlockNames) -> std::sync::MutexGuard<'_, BTreeSet<String>> {
+fn lock(names: &Mutex<Names>) -> std::sync::MutexGuard<'_, Names> {
     names.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The text minijinja compiles for the template `name`. Its notices go to
-/// the current render, the names of its macros that became blocks to
-/// `block_names`.
+/// the current render, what [`Names`] keeps to `names`. `reserved` are the
+/// macros of basic's layout it may see, `block_macros` those of the templates
+/// it extends.
 fn prepare(
     name: &str,
     source: &str,
     block_macros: &[String],
-    block_names: &BlockNames,
+    reserved: &[&str],
+    names: &Mutex<Names>,
 ) -> Result<String, Error> {
-    let preprocessed = preprocess::preprocess(source, block_macros).map_err(|finding| {
-        let shared = SHARED_CONSTRUCTS.contains(&finding.construct);
-        LayerFailure {
-            kind: if shared {
-                TemplateFailure::Shared
-            } else {
-                TemplateFailure::Rejected
-            },
-            construct: finding.construct,
-            detail: finding.detail,
-            at: Some((name.to_string(), Some(finding.line))),
-        }
-    })?;
-    lock(block_names).extend(block_macro_names(source));
+    let preprocessed =
+        preprocess::preprocess(source, block_macros, reserved).map_err(|finding| {
+            let shared = SHARED_CONSTRUCTS.contains(&finding.construct);
+            LayerFailure {
+                kind: if shared {
+                    TemplateFailure::Shared
+                } else {
+                    TemplateFailure::Rejected
+                },
+                construct: finding.construct,
+                detail: finding.detail,
+                at: Some((name.to_string(), Some(finding.line))),
+            }
+        })?;
+    {
+        let mut names = lock(names);
+        names.block_macros.extend(block_macro_names(source));
+        names.bound.extend(imported_or_set_names(source));
+    }
     let notices = preprocessed
         .notices
         .iter()
@@ -384,13 +503,15 @@ mod tests {
     use serde_json::Value as Json;
 
     use super::globals::{markup, to_value};
-    use super::preprocess::{extends_target, Extends, DO_STATEMENT};
+    use super::preprocess::{
+        extends_target, Extends, BLOCK_MACRO_NAME_USED, BLOCK_MACRO_REDEFINED, DO_STATEMENT,
+    };
     use super::*;
     use crate::html::pytext::PyLiteral;
 
     /// The cases of the fixture that print another text than Jinja2: case,
     /// row of the design's table of template constructs, the text
-    /// sphinx-ultra prints. Only shrinks.
+    /// sphinx-ultra prints.
     const DOCUMENTED_DIVERGENCES: &[(&str, &str, &str)] = &[
         ("g5_m2b_base", "16", "\n<body>\n<ul>\n  <li>base x v=macro-local p= delim= > n=1</li>\n</ul>\n<ul>\n  <li>base x v=macro-local p= delim= > n=2</li>\n</ul>\n</body>"),
         ("g5_m2b_child", "16", "\n<body>\n<ul>\n  <li>child x v=macro-local p= delim= > n=1</li>[\n  <li>base x v=macro-local p= delim= > n=2</li>]\n</ul>\n<ul>\n  <li>child x v=macro-local p= delim= > n=3</li>[\n  <li>base x v=macro-local p= delim= > n=4</li>]\n</ul>\n</body>"),
@@ -494,21 +615,25 @@ mod tests {
             }
             Ok(self.texts.get(name).map(|text| TemplateText {
                 text: text.clone(),
-                block_macros: self.inherited_block_macros(text),
+                block_macros: self.inherited_block_macros(name, text),
             }))
         }
-    }
 
-    impl Templates {
-        fn inherited_block_macros(&self, text: &str) -> Vec<String> {
-            let Extends::Literal(parent) = extends_target(text) else {
-                return Vec::new();
-            };
-            let Some(parent) = self.texts.get(&parent) else {
-                return Vec::new();
-            };
-            let mut names = block_macro_names(parent);
-            names.extend(self.inherited_block_macros(parent));
+        /// Follows an extends cycle once.
+        fn inherited_block_macros(&self, _name: &str, text: &str) -> Vec<String> {
+            let mut names = Vec::new();
+            let mut visited = BTreeSet::new();
+            let mut target = extends_target(text);
+            while let Extends::Literal(parent) = target {
+                let Some(text) = self.texts.get(&parent) else {
+                    break;
+                };
+                if !visited.insert(parent) {
+                    break;
+                }
+                names.extend(block_macro_names(text));
+                target = extends_target(text);
+            }
             names
         }
     }
@@ -610,7 +735,7 @@ mod tests {
             ["3.1.6", "3.0.3", "9.1.0"]
         );
         assert_eq!(fixture.cases.len(), header.cases);
-        assert_eq!(header.cases, 458);
+        assert_eq!(header.cases, 464);
 
         let mut mismatches = Vec::new();
         let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
@@ -772,6 +897,8 @@ mod tests {
             line: Some(2),
             construct: "block in a macro with arguments".to_string(),
             detail: "macro bar".to_string(),
+            warnings: Vec::new(),
+            notices: Vec::new(),
         };
         assert_eq!(
             error.message(),
@@ -786,7 +913,7 @@ mod tests {
         );
     }
 
-    /// `unknown_name` reads these.
+    /// `CompatEnv::report` reads these.
     #[test]
     fn minijinja_error_details_keep_their_shape() {
         for (source, detail) in [
@@ -797,6 +924,26 @@ mod tests {
             let error = Environment::new().render_str(source, ()).unwrap_err();
             assert_eq!(error.detail(), Some(detail));
             assert_eq!(unknown_name(detail), "nope");
+        }
+
+        let mut env = Environment::new();
+        env.add_template("t", "{% extends 't' %}").unwrap();
+        for (source, detail) in [
+            ("{% include 't' %}", EXTENDS_CYCLE),
+            ("{% macro m() %}{{ m() }}{% endmacro %}{{ m() }}", TOO_DEEP),
+            ("{{ nope.x() }}", NO_METHOD_OF_UNDEFINED),
+            (
+                "{% macro m() %}{{ nope() }}{% endmacro %}{{ m() }}",
+                UNDEFINED_CALLED,
+            ),
+        ] {
+            let error = env.render_str(source, ()).unwrap_err();
+            let mut innermost = &error;
+            while let Some(source) = std::error::Error::source(innermost) {
+                innermost = source.downcast_ref().unwrap();
+            }
+            let innermost = innermost.detail().unwrap();
+            assert!(innermost.starts_with(detail), "{innermost}");
         }
     }
 
@@ -974,6 +1121,194 @@ mod tests {
             assert_eq!(error.construct, RENDER_FAILURE);
             assert_eq!((error.line, error.detail.as_str()), (Some(line), detail));
         }
+    }
+
+    // oracle: `scratch/final/fix-templates/probe_jinja.out`, as for the next
+    // four tests.
+    #[test]
+    fn a_string_template_knows_the_block_macros_of_its_extends_chain() {
+        let env = CompatEnv::new(templates(&[
+            (
+                "a",
+                "{% macro box() %}[{% block i %}base{% endblock %}]{% endmacro %}\
+                 <{% block c %}{% endblock %}{{ box() }}>",
+            ),
+            ("b", "{% extends \"a\" %}"),
+        ]));
+        for parent in ["a", "b"] {
+            let source = |rest: &str| format!("{{% extends \"{parent}\" %}}{rest}");
+            let called = source("{% block c %}{{ box() }}{% endblock %}");
+            let rendered = env.render_string(&called, ().into()).unwrap();
+            assert_eq!(rendered.text, "<[base][base]>");
+            for redefined in [
+                "{% macro box() %}CHILD{% block j %}{% endblock %}{% endmacro %}",
+                "{% macro box() %}CHILD{% endmacro %}{% block c %}{{ box() }}{% endblock %}",
+            ] {
+                let error = env.render_string(&source(redefined), ().into());
+                let error = error.unwrap_err();
+                assert_eq!(error.kind, TemplateFailure::Rejected);
+                assert_eq!(error.construct, BLOCK_MACRO_REDEFINED);
+                assert_eq!((error.template.as_str(), error.line), ("<string>", Some(1)));
+            }
+        }
+    }
+
+    #[test]
+    fn a_string_template_without_extends_may_use_the_names_of_basic() {
+        let env = CompatEnv::new(templates(&[("p", "")]));
+        for (source, expected) in [
+            ("{% if sidebar %}on{% endif %}", "on"),
+            ("{% for sidebar in [1, 2] %}{{ sidebar }}{% endfor %}", "12"),
+            ("{{ dict(relbar=2)[\"relbar\"] }}", "2"),
+            (
+                "{% macro sidebar(x) %}<{{ x }}>{% endmacro %}{{ sidebar(1) }}",
+                "<1>",
+            ),
+        ] {
+            let rendered = env.render_string(source, minijinja::context! { sidebar => true });
+            assert_eq!(rendered.unwrap().text, expected, "{source}");
+        }
+        // One that extends can inherit the macros.
+        let source = "{% extends \"p\" %}{% if sidebar %}on{% endif %}";
+        let error = env.render_string(source, ().into()).unwrap_err();
+        assert_eq!(error.construct, BLOCK_MACRO_NAME_USED);
+    }
+
+    /// Each include without context starts minijinja's count of the depth
+    /// again. Without a limit on the stack this test ends the process.
+    #[test]
+    fn includes_without_context_in_a_cycle_do_not_exhaust_the_stack() {
+        for nested in [0, 10, 60] {
+            let text = format!(
+                "{{% macro m(n) %}}{{% if n %}}{{{{ m(n-1) }}}}{{% else %}}\
+                 {{% include \"a\" without context %}}{{% endif %}}{{% endmacro %}}{{{{ m({nested}) }}}}"
+            );
+            let render = move || {
+                let env = CompatEnv::new(templates(&[("a", &text)]));
+                env.render("a", ().into()).unwrap_err()
+            };
+            let thread = std::thread::Builder::new().stack_size(8 * 1024 * 1024);
+            let error = thread.spawn(render).unwrap().join().unwrap();
+            assert_eq!(error.kind, TemplateFailure::Shared, "{nested}");
+            assert_eq!(error.construct, RENDER_FAILURE, "{nested}");
+            assert_eq!(error.detail, "too many includes in each other", "{nested}");
+        }
+    }
+
+    #[test]
+    fn a_cycle_of_templates_is_a_shared_failure() {
+        let env = CompatEnv::new(templates(&[
+            ("itself", "{% extends \"itself\" %}"),
+            ("one", "{% extends \"two\" %}"),
+            ("two", "{% extends \"one\" %}"),
+            ("included", "x{% include \"included\" %}"),
+        ]));
+        for (entry, detail) in [
+            ("itself", "cycle in template inheritance"),
+            ("one", "cycle in template inheritance"),
+            ("included", "recursion limit exceeded"),
+        ] {
+            let error = env.render(entry, ().into()).unwrap_err();
+            assert_eq!(error.kind, TemplateFailure::Shared, "{entry}");
+            assert_eq!(error.construct, RENDER_FAILURE, "{entry}");
+            assert!(error.detail.starts_with(detail), "{}", error.detail);
+        }
+        // Jinja2 renders this one.
+        let deep = "{% macro m(n) %}{% if n %}{{ m(n-1) }}{% else %}end{% endif %}{% endmacro %}\
+                    {{ m(150) }}";
+        let error = env.render_string(deep, ().into()).unwrap_err();
+        assert_eq!(error.kind, TemplateFailure::LayerOnly);
+        assert_eq!(error.construct, RENDER_FAILURE);
+        assert_eq!(error.detail, "recursion limit exceeded");
+    }
+
+    #[test]
+    fn a_call_on_an_undefined_name_is_an_undefined_name() {
+        use TemplateFailure::{LayerOnly, Shared};
+
+        let env = CompatEnv::new(templates(&[
+            (
+                "m",
+                "{% macro box() %}[{% block i %}base{% endblock %}]{% endmacro %}",
+            ),
+            ("i", "{% macro q() %}{{ box() }}{% endmacro %}{{ q() }}"),
+        ]));
+        let method = PYTHON_METHOD_OR_OPERATOR;
+        for (source, kind, construct, detail) in [
+            ("{{ nope.x() }}", Shared, UNDEFINED_NAME, "nope is unknown"),
+            (
+                "{% macro m() %}é{{ nope( 1 ) }}{% endmacro %}{{ m() }}",
+                Shared,
+                UNDEFINED_NAME,
+                "nope is unknown",
+            ),
+            ("{{ nope() }}", Shared, UNDEFINED_NAME, "nope is unknown"),
+            (
+                "{{ n() }}",
+                LayerOnly,
+                method,
+                "value of type number is not callable",
+            ),
+            // Jinja2 renders these: the layer lacks the value.
+            (
+                "{% from \"m\" import box as b %}{{ b() }}",
+                LayerOnly,
+                method,
+                "value of type undefined is not callable",
+            ),
+            (
+                "{% macro box() %}[{% block i %}base{% endblock %}]{% endmacro %}\
+                 {% include \"i\" %}",
+                LayerOnly,
+                method,
+                "value of type undefined is not callable",
+            ),
+            (
+                "{% macro m() %}{{ kwargs.get(1) }}{% endmacro %}{{ m() }}",
+                LayerOnly,
+                method,
+                "undefined has no method named get",
+            ),
+            (
+                "{% set up = \"x\".upper %}{{ up() }}",
+                LayerOnly,
+                method,
+                "value of type undefined is not callable",
+            ),
+            (
+                "{% import \"m\" as m %}{{ m[\"box\"]() }}",
+                LayerOnly,
+                method,
+                "value of type undefined is not callable",
+            ),
+        ] {
+            let error = env.render_string(source, minijinja::context! { n => 3 });
+            let error = error.unwrap_err();
+            assert_eq!(error.kind, kind, "{source}: {error:?}");
+            assert_eq!(error.construct, construct, "{source}");
+            assert_eq!(error.detail, detail, "{source}");
+        }
+    }
+
+    #[test]
+    fn a_failed_render_keeps_its_warnings_and_notices() {
+        let env = CompatEnv::new(templates(&[("i", "{% import \"m\" as m %}"), ("m", "")]));
+        let source = "{{ warning('seen') }}{% include \"i\" %}{{ nope() }}";
+        let notices = || {
+            let error = env.render_string(source, ().into()).unwrap_err();
+            assert_eq!(error.construct, UNDEFINED_NAME);
+            assert_eq!(error.warnings, ["seen"]);
+            error.notices
+        };
+        let first = notices();
+        assert_eq!(first.len(), 1);
+        assert!(
+            first[0].starts_with("template 'i', line 1: "),
+            "{}",
+            first[0]
+        );
+        // The included template is loaded once.
+        assert_eq!(notices(), [""; 0]);
     }
 
     #[test]

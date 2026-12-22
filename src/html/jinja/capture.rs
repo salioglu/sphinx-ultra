@@ -169,6 +169,7 @@ mod tests {
     use crate::html::jinja::{
         CompatEnv, Rendered, TemplateError, TemplateFailure, UNREADABLE_TEMPLATE,
     };
+    use crate::html::theme::VENDORED_THEMES;
     use crate::vendored;
 
     const LOCAL_CASE: &str = "local/html_template_constructs";
@@ -181,8 +182,8 @@ mod tests {
 
     /// The theme directories of a case as directories below `vendor/`.
     fn theme_dirs(case: &CapturedCase) -> Vec<&'static str> {
-        const THEMES: [&str; 2] = ["alabaster-1.0.0", "sphinx-9.1.0/themes/basic"];
-        let vendored = |dir: &String| THEMES.into_iter().find(|theme| theme == dir).unwrap();
+        let themes = VENDORED_THEMES.iter().map(|(_, path)| *path);
+        let vendored = |dir: &String| themes.clone().find(|path| path == dir).unwrap();
         case.theme_dirs.iter().map(vendored).collect()
     }
 

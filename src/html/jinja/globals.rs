@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use minijinja::value::{from_args, Enumerator, Kwargs, Object, ObjectRepr, ValueKind};
 use minijinja::{AutoEscape, Environment, Error, ErrorKind, State, Value};
 
-use super::{failure, jinja2_only, TemplateFailure, COLLECTED, JINJA2_ONLY, RENDER_FAILURE};
+use super::{
+    failure, jinja2_only, stack_address, TemplateFailure, COLLECTED, JINJA2_ONLY, RENDER_FAILURE,
+};
 use crate::html::pytext::{markupsafe_escape, PyLiteral};
 use crate::pyformat::float_repr;
 use crate::utils::py_repr_str;
@@ -303,8 +305,13 @@ fn format_message(state: &State, message: &str, variables: &Kwargs) -> Result<Va
     })
 }
 
-/// As many includes as minijinja lets a template nest.
-const INCLUDE_LIMIT: usize = 50;
+/// How much of the stack a render may have used where an include without
+/// context starts. Such an include is a render of its own, in which minijinja
+/// counts the depth from 0 to its limit of 500 again, so the depth of all the
+/// renders in each other is what the stack measures. The deepest single render
+/// (a block that calls itself) needs 6.5 MiB in a debug build and 1.6 MiB in a
+/// release build; with this much before it, it fits a stack of 8 MiB.
+const INCLUDE_STACK_LIMIT: usize = 512 * 1024;
 
 /// What `{% include … without context %}` became: the named template, or the
 /// first of a list that exists, rendered with an empty context.
@@ -328,19 +335,13 @@ fn include_without_context(state: &State, names: Value, options: Kwargs) -> Resu
             Err(error) if error.kind() == ErrorKind::TemplateNotFound => continue,
             Err(error) => return Err(error),
         };
-        let depth = COLLECTED.with_borrow_mut(|collected| {
-            collected.include_depth += 1;
-            collected.include_depth
-        });
-        let text = if depth > INCLUDE_LIMIT {
+        let start = COLLECTED.with_borrow(|collected| collected.stack_start);
+        if start.is_some_and(|start| start.abs_diff(stack_address()) > INCLUDE_STACK_LIMIT) {
             let detail = "too many includes in each other";
-            Err(failure(TemplateFailure::Shared, RENDER_FAILURE, detail))
-        } else {
-            template.render(())
-        };
-        COLLECTED.with_borrow_mut(|collected| collected.include_depth -= 1);
+            return Err(failure(TemplateFailure::Shared, RENDER_FAILURE, detail));
+        }
         // The included text is output, not a value to escape.
-        return text.map(markup);
+        return template.render(()).map(markup);
     }
     if ignore_missing {
         return Ok(Value::from(""));

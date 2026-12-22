@@ -762,6 +762,15 @@ CONTROLLER_CASES = [
     ('s_big_int', {'t': '{{ n }}'}, {'n': 2**63}),
     ('s_big_int_in_list', {'t': '{{ [n] }}'}, {'n': 2**63}),
     ('s_big_int_is_number', {'t': '{{ n is number }}'}, {'n': 2**63}),
+    ('x4_block_macro_under_computed_extends', {
+        'c': '{% extends p %}{% macro box() %}CHILD{% block j %}{% endblock %}{% endmacro %}',
+        'a': '{% macro box() %}[{% block i %}base{% endblock %}]{% endmacro %}<{{ box() }}>',
+    }, {'p': 'a'}),
+    ('err_extends_itself', {'t': '{% extends "t" %}'}),
+    ('err_extends_cycle', {'t': '{% extends "p" %}', 'p': '{% extends "t" %}'}),
+    ('err_include_itself', {'t': 'x{% include "t" %}'}),
+    ('err_undefined_method', {'t': '{{ nope.x() }}'}),
+    ('err_undefined_call_in_macro', {'t': '{% macro m() %}{{ nope() }}{% endmacro %}{{ m() }}'}),
 ]
 for name, templates, *context in CONTROLLER_CASES:
     add_case(name, templates, next(iter(templates)), *(context or [{}]))
@@ -771,7 +780,8 @@ for name, templates, *context in CONTROLLER_CASES:
 # src/html/jinja/), the cases. A case is reported at line 1 of its entry, or
 # at the template and line in AT.
 
-UNREACHABLE_BLOCK = "block-holding macro called from a macro or an included template"
+UNREACHABLE_BLOCK = (
+    "block-holding macro called from a macro, an included template or below a computed extends")
 PYTHON_METHOD_OR_OPERATOR = "Python method or operator"
 JINJA2_ONLY = "Jinja2 feature minijinja lacks"
 
@@ -787,6 +797,8 @@ EXPECT = [
     ("X:4", "name of a block-holding macro used other than as a call without arguments",
      "x4_block_macro_name_used"),
     ("X:4", "call to a block outside the blocks of an extending template", "x4_block_call_outside_block"),
+    ("X:4", "block-holding macro in a template with a computed extends",
+     "x4_block_macro_under_computed_extends"),
     ("X:12", "do statement", "B_do M_do_function_call M_do_expression"),
     ("X:13", "break or continue statement", "B_break B_continue"),
     ("X:18", "round or pprint filter",

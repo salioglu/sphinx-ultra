@@ -2,6 +2,9 @@
 //! (`copy_static_files` and `copy_extra_files`,
 //! `SP/sphinx/builders/html/__init__.py`).
 
+// `TemplateError` is large, and a render costs far more than its move.
+#![allow(clippy::result_large_err)]
+
 use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 
 use regex::Regex;
@@ -43,7 +46,7 @@ pub(crate) fn copy_theme_static(
             theme_files.push(match template_basename(name) {
                 Some(name) => {
                     let source = vendored::text(file.path).expect("a template is UTF-8");
-                    let text = render_static(build, source, &context, sink)?;
+                    let text = render_static(build, file.path, source, &context, sink)?;
                     (file, name, Some(text))
                 }
                 None => (file, name, None),
@@ -146,22 +149,36 @@ fn output_path(build: &HtmlBuild, relpath: &str) -> PathBuf {
     build.outdir.join(relpath.split('/').collect::<PathBuf>())
 }
 
-/// Renders the text of a static template. What its `warning()` calls say is
-/// recorded, and what renders with a documented difference is a NOTICE.
+/// Renders `source`, the text of the static template `name`. What its
+/// `warning()` calls say is recorded, and what renders with a documented
+/// difference is a NOTICE, also when the render then fails.
 pub(crate) fn render_static(
     build: &HtmlBuild,
+    name: &str,
     source: &str,
     context: &Context,
     sink: &mut DiagnosticSink,
 ) -> Result<String, TemplateError> {
-    let rendered = build.templates.render_string(source, context.to_value())?;
-    for message in rendered.warnings {
+    let rendered = build.templates.render_string(source, context.to_value());
+    let (text, warnings, notices) = match rendered {
+        Ok(rendered) => (Ok(rendered.text), rendered.warnings, rendered.notices),
+        Err(mut error) => {
+            // Not one it includes, which the line is of.
+            if error.template == STRING_TEMPLATE {
+                error.template = name.to_string();
+            }
+            let warnings = std::mem::take(&mut error.warnings);
+            let notices = std::mem::take(&mut error.notices);
+            (Err(error), warnings, notices)
+        }
+    };
+    for message in warnings {
         sink.push_next(warning(message));
     }
-    for text in &rendered.notices {
+    for text in &notices {
         notice(text);
     }
-    Ok(rendered.text)
+    text
 }
 
 /// A record with neither a location nor a type.
@@ -455,19 +472,17 @@ impl AssetCopy<'_> {
                 line: None,
                 construct: UNREADABLE_TEMPLATE.to_string(),
                 detail: detail.to_string(),
+                warnings: Vec::new(),
+                notices: Vec::new(),
             })
         };
         if output.is_empty() || output.ends_with('/') {
             return Err(unreadable("its name is only the suffix"));
         }
         let text = String::from_utf8(read(source)?).map_err(|_| unreadable("invalid utf-8"))?;
-        let rendered = render_static(self.build, &text, context, sink).map_err(|mut error| {
-            // Not one it includes, which the line is of.
-            if error.template == STRING_TEMPLATE {
-                error.template = self.template_name(source);
-            }
-            CopyError::Template(error)
-        })?;
+        let name = self.template_name(source);
+        let rendered =
+            render_static(self.build, &name, &text, context, sink).map_err(CopyError::Template)?;
         Ok(write_output(self.build, output, rendered.as_bytes())?)
     }
 
@@ -603,15 +618,16 @@ mod tests {
         context.set("name", "x".into());
         let mut sink = DiagnosticSink::default();
         let source = "a{{ warning('first') }}{{ name }}{{ warning('second') }}\n";
-        let text = render_static(step.build(), source, &context, &mut sink).unwrap();
+        let text = render_static(step.build(), "x_t", source, &context, &mut sink).unwrap();
         assert_eq!(text, "ax");
         let expected = ["first", "second"].map(|message| warning(message.to_string()));
         assert_eq!(sink.into_ordered(), expected);
 
         let mut sink = DiagnosticSink::default();
-        let error = render_static(step.build(), "{% if %}", &context, &mut sink).unwrap_err();
-        assert_eq!(error.template, "<string>");
-        assert!(sink.into_ordered().is_empty());
+        let source = "{{ warning('first') }}{{ warning('second') }}{{ nope() }}";
+        let result = render_static(step.build(), "theme/x_t", source, &context, &mut sink);
+        assert_eq!(result.unwrap_err().template, "theme/x_t");
+        assert_eq!(sink.into_ordered(), expected);
     }
 
     /// Writes the theme's files again; the messages of the records.

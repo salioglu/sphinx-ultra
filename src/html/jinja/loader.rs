@@ -7,15 +7,8 @@ use std::path::{Path, PathBuf};
 
 use super::preprocess::{block_macro_names, extends_target, Extends};
 use super::{TemplateSource, TemplateText};
+use crate::html::theme::VENDORED_THEMES;
 use crate::vendored;
-
-/// The directory name of each embedded theme where Sphinx finds it. Sphinx
-/// also searches the parents of the theme directories, which is how
-/// alabaster's `{% extends "basic/layout.html" %}` finds its parent.
-const THEME_NAMES: [(&str, &str); 2] = [
-    ("alabaster-1.0.0", "alabaster"),
-    ("sphinx-9.1.0/themes/basic", "basic"),
-];
 
 pub(crate) struct SphinxLoader {
     templates_path: Vec<PathBuf>,
@@ -65,9 +58,17 @@ impl SphinxLoader {
         }
         Ok(None)
     }
+}
 
-    /// The block-holding macros of the templates that `text`, the template
-    /// `name`, extends by literal names, those of the nearest parent first.
+impl TemplateSource for SphinxLoader {
+    fn load(&self, name: &str) -> Result<Option<TemplateText>, String> {
+        Ok(self.find(name)?.map(|text| TemplateText {
+            block_macros: self.inherited_block_macros(name, &text),
+            text,
+        }))
+    }
+
+    /// Those of the nearest parent first.
     fn inherited_block_macros(&self, name: &str, text: &str) -> Vec<String> {
         let mut macros: Vec<String> = Vec::new();
         let mut visited = vec![name.to_string()];
@@ -92,24 +93,20 @@ impl SphinxLoader {
     }
 }
 
-impl TemplateSource for SphinxLoader {
-    fn load(&self, name: &str) -> Result<Option<TemplateText>, String> {
-        Ok(self.find(name)?.map(|text| TemplateText {
-            block_macros: self.inherited_block_macros(name, &text),
-            text,
-        }))
-    }
-}
-
 fn read(path: &Path) -> Result<String, String> {
     let failed = |error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
     let bytes = fs::read(path).map_err(|error| failed(&error))?;
     String::from_utf8(bytes).map_err(|error| failed(&error))
 }
 
-/// The file `name` names from the parent of the theme directory `dir`.
+/// The file `name` names from the parent of the theme directory `dir`. Sphinx
+/// also searches the parents of the theme directories, which is how
+/// alabaster's `{% extends "basic/layout.html" %}` finds its parent. A
+/// template of a theme of Sphinx's that is not embedded (`classic/layout.html`)
+/// or a name with `..` is not found here, where Sphinx finds it: a recorded
+/// divergence, row 39 of the design's table of template constructs.
 fn below_parent(dir: &str, name: &str) -> Option<&'static str> {
-    let (_, theme) = THEME_NAMES.iter().find(|(prefix, _)| *prefix == dir)?;
+    let (theme, _) = VENDORED_THEMES.iter().find(|(_, path)| *path == dir)?;
     let name = name.strip_prefix(theme)?.strip_prefix('/')?;
     vendored::text(&format!("{dir}/{name}"))
 }
@@ -178,6 +175,9 @@ mod tests {
             ("static/basic.css_t", None),
             ("!only.html", None),
             ("nope.html", None),
+            // Sphinx finds these two.
+            ("classic/layout.html", None),
+            ("../basic/searchfield.html", None),
         ] {
             assert_eq!(text(&loader, name), expected, "{name}");
         }

@@ -42,7 +42,8 @@ pub(crate) enum Extends {
 }
 
 /// The macros of `basic/layout.html` that hold blocks. A call to one of these
-/// names is a call to that macro in every template.
+/// names is a call to that macro in every template but a string without
+/// `{% extends %}`.
 pub(crate) const DEFAULT_BLOCK_MACROS: [&str; 2] = ["relbar", "sidebar"];
 
 pub(crate) const TRANS_CONTEXT: &str = "trans with a context string";
@@ -54,6 +55,10 @@ pub(crate) const RESERVED_MACRO_NAME: &str = "macro named relbar or sidebar";
 /// A macro that becomes a block has one definition in its extends chain.
 pub(crate) const BLOCK_MACRO_REDEFINED: &str =
     "block-holding macro of an extended template defined again";
+/// The parent may define the macro too, and is known only when the template
+/// runs.
+pub(crate) const BLOCK_MACRO_UNDER_COMPUTED_EXTENDS: &str =
+    "block-holding macro in a template with a computed extends";
 /// The macro that became a block does not exist as a name any more.
 pub(crate) const BLOCK_MACRO_NAME_USED: &str =
     "name of a block-holding macro used other than as a call without arguments";
@@ -76,13 +81,18 @@ pub(crate) const SHARED_CONSTRUCTS: [&str; 3] = [MALFORMED_TRANS, DO_STATEMENT, 
 
 /// The four rewrites, then the static check. `Err` is the first construct
 /// that cannot render as Jinja2 renders it. `block_macros` are the
-/// block-holding macros of the templates this one extends.
+/// block-holding macros of the templates this one extends, `reserved` the
+/// names of [`DEFAULT_BLOCK_MACROS`] unless the template cannot see them.
 ///
 /// The text has as many line feeds as `source` has line ends, and what
 /// follows a rewritten tag is on the line it was on.
-pub(crate) fn preprocess(source: &str, block_macros: &[String]) -> Result<Preprocessed, Finding> {
+pub(crate) fn preprocess(
+    source: &str,
+    block_macros: &[String],
+    reserved: &[&str],
+) -> Result<Preprocessed, Finding> {
     let text = rewrite_trans(&normalize_newlines(source))?;
-    let text = macro_to_block(&text, block_macros)?;
+    let text = macro_to_block(&text, block_macros, reserved)?;
     let text = rewrite_include_without_context(&text);
     let notices = static_check(&text)?;
     Ok(Preprocessed { text, notices })
@@ -625,6 +635,24 @@ pub(crate) fn block_macro_names(source: &str) -> Vec<String> {
         .collect()
 }
 
+/// The names the `{% from %}` and `{% set %}` tags of a template bind, among
+/// other words of the tags.
+pub(crate) fn imported_or_set_names(source: &str) -> Vec<String> {
+    let tokens = tokenize(source);
+    let bound = tokens.iter().flat_map(|token| {
+        let (name, args) = token.statement();
+        let masked = mask_literals(args);
+        let bound = match name {
+            "from" => masked.find("import").map_or("", |at| &masked[at..]),
+            "set" => &masked[..find_top_level(&masked, b"=")],
+            _ => "",
+        };
+        let words = bound.split(|c| !py_is_word(c));
+        words.map(str::to_string).collect::<Vec<_>>()
+    });
+    bound.filter(|name| !name.is_empty()).collect()
+}
+
 /// A macro without parameters that holds blocks becomes a block parked in a
 /// dead branch, and its call sites become calls to that block:
 ///
@@ -636,15 +664,20 @@ pub(crate) fn block_macro_names(source: &str) -> Vec<String> {
 /// minijinja registers a block even in a branch that never runs, and
 /// `self.NAME()` outside a macro renders its most-derived override. In a
 /// macro `self` has no blocks, hence the constructs that end in `Err`. Call
-/// sites are matched by name: [`DEFAULT_BLOCK_MACROS`], `block_macros` and
+/// sites are matched by name: `reserved`, `block_macros` and
 /// the block-holding macros of this file. Such a name is reserved: a file
 /// defines it once, as the macro that becomes a block, and uses it only in
 /// calls without arguments.
-pub(crate) fn macro_to_block(source: &str, block_macros: &[String]) -> Result<String, Finding> {
+pub(crate) fn macro_to_block(
+    source: &str,
+    block_macros: &[String],
+    reserved: &[&str],
+) -> Result<String, Finding> {
     let tokens = tokenize(source);
     let (regions, enclosing) = regions(&tokens);
-    let names: BTreeSet<&str> = DEFAULT_BLOCK_MACROS
-        .into_iter()
+    let names: BTreeSet<&str> = reserved
+        .iter()
+        .copied()
         .chain(block_macros.iter().map(String::as_str))
         .chain(
             regions
@@ -653,7 +686,16 @@ pub(crate) fn macro_to_block(source: &str, block_macros: &[String]) -> Result<St
                 .filter_map(|region| Some(region.signature?.0)),
         )
         .collect();
-    check_macros(&tokens, &regions, &enclosing, &names, block_macros)?;
+    let computed = extends_target(source) == Extends::Computed;
+    check_macros(
+        &tokens,
+        &regions,
+        &enclosing,
+        &names,
+        block_macros,
+        reserved,
+        computed,
+    )?;
 
     let mut texts: Vec<String> = tokens
         .iter()
@@ -675,9 +717,10 @@ pub(crate) fn macro_to_block(source: &str, block_macros: &[String]) -> Result<St
 }
 
 /// What [`macro_to_block`] cannot rewrite: a macro, a call, or a use of one
-/// of `names`, of which the templates this one extends define `inherited`.
+/// of `names`, of which the templates this one extends define `inherited`;
+/// `computed`: which one it extends is known only when it runs.
 /// The first outermost macro or call with a finding decides (a tag outside
-/// them counts as one), and in it the order of the six checks, then the
+/// them counts as one), and in it the order of the checks, then the
 /// source order.
 fn check_macros(
     tokens: &[Token],
@@ -685,6 +728,8 @@ fn check_macros(
     enclosing: &[Option<usize>],
     names: &BTreeSet<&str>,
     inherited: &[String],
+    reserved: &[&str],
+    computed: bool,
 ) -> Result<(), Finding> {
     let extends = tokens.iter().any(|token| token.statement().0 == "extends");
     // The regions around a token, innermost first.
@@ -704,7 +749,7 @@ fn check_macros(
         let plain_block_macro = region.holds_block && parameters.is_empty();
         let is_first = defined.insert(name);
         let is_inherited = inherited.iter().any(|macro_name| macro_name == name);
-        if DEFAULT_BLOCK_MACROS.contains(&name) && (extends || !plain_block_macro) {
+        if reserved.contains(&name) && (extends || !plain_block_macro) {
             let finding = token.finding(RESERVED_MACRO_NAME, format!("macro {name}"));
             findings.push(((outermost(region.open), 1), finding));
         } else if is_inherited || (!is_first && names.contains(name)) {
@@ -712,6 +757,10 @@ fn check_macros(
             findings.push(((outermost(region.open), 2), finding));
         } else if region.holds_block && !parameters.is_empty() {
             let finding = token.finding(BLOCK_IN_MACRO_WITH_ARGS, format!("macro {name}"));
+            findings.push(((outermost(region.open), 3), finding));
+        } else if region.holds_block && computed {
+            let construct = BLOCK_MACRO_UNDER_COMPUTED_EXTENDS;
+            let finding = token.finding(construct, format!("macro {name}"));
             findings.push(((outermost(region.open), 3), finding));
         }
     }
@@ -1108,7 +1157,7 @@ mod tests {
             "../../../tests/fixtures/jinja_preprocess/units.json"
         ))
         .expect("units.json parses");
-        assert_eq!(units.rows.len(), 91);
+        assert_eq!(units.rows.len(), 92);
         units.rows
     }
 
@@ -1152,7 +1201,8 @@ mod tests {
             let golden = GOLDENS.iter().find(|golden| golden.0 == path);
             unchanged += usize::from(golden.is_none());
             let expected = golden.map_or(source, |golden| golden.1);
-            let actual = preprocess(source, &[]).unwrap_or_else(|err| panic!("{path}: {err:?}"));
+            let actual = preprocess(source, &[], &DEFAULT_BLOCK_MACROS)
+                .unwrap_or_else(|err| panic!("{path}: {err:?}"));
             assert_eq!(actual.text, expected, "{path}");
             assert_eq!(actual.notices, [], "{path}");
         }
@@ -1164,7 +1214,7 @@ mod tests {
         let mismatches: Vec<_> = unit_rows()
             .iter()
             .filter_map(|row| {
-                let actual = preprocess(&row.source, &row.block_macros);
+                let actual = preprocess(&row.source, &row.block_macros, &DEFAULT_BLOCK_MACROS);
                 (!row.matches(&actual)).then(|| format!("{}: {actual:?}", row.name))
             })
             .collect();
@@ -1175,7 +1225,7 @@ mod tests {
     fn preprocess_keeps_line_numbers() {
         let line_feeds = |text: &str| text.matches('\n').count();
         for (path, source) in vendored_templates() {
-            let text = preprocess(source, &[]).unwrap().text;
+            let text = preprocess(source, &[], &DEFAULT_BLOCK_MACROS).unwrap().text;
             assert_eq!(
                 line_feeds(&text),
                 line_feeds(&normalize_newlines(source)),
@@ -1183,7 +1233,9 @@ mod tests {
             );
         }
         for row in unit_rows().iter().filter(|row| row.text.is_some()) {
-            let text = preprocess(&row.source, &row.block_macros).unwrap().text;
+            let text = preprocess(&row.source, &row.block_macros, &DEFAULT_BLOCK_MACROS)
+                .unwrap()
+                .text;
             assert_eq!(
                 line_feeds(&text),
                 line_feeds(&normalize_newlines(&row.source)),
@@ -1197,7 +1249,7 @@ mod tests {
             "{% trans\nn=f(1,\n\"a\nb\")\n%}x\n{% pluralize\nn %}y{% endtrans\n%}",
             "{% include\n[\"a\",\n\"b\"]\nignore\nmissing\nwithout\ncontext\n%}",
         ] {
-            let text = preprocess(source, &[]).unwrap().text;
+            let text = preprocess(source, &[], &DEFAULT_BLOCK_MACROS).unwrap().text;
             assert_ne!(text, source);
             assert_eq!(line_feeds(&text), line_feeds(source), "{text}");
         }
@@ -1272,6 +1324,10 @@ mod tests {
                     block_macros: Vec::new(),
                 }))
             }
+
+            fn inherited_block_macros(&self, _name: &str, _text: &str) -> Vec<String> {
+                Vec::new()
+            }
         }
         let rendered = CompatEnv::new(std::sync::Arc::new(Included))
             .render_string(
@@ -1299,7 +1355,9 @@ mod tests {
             "{{ {\"a\": [1} }}{% trans %}x{% endtrans %}",
         ] {
             let source = format!("\n{tags}");
-            let text = preprocess(&source, &[]).unwrap().text;
+            let text = preprocess(&source, &[], &DEFAULT_BLOCK_MACROS)
+                .unwrap()
+                .text;
             assert_eq!(text, source);
             let err = minijinja::Environment::new()
                 .render_str(&text, ())

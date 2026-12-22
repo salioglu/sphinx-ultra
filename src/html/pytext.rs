@@ -318,7 +318,7 @@ mod tests {
             ("markupsafe_escape", markupsafe_escape, 7),
             ("html_escape_quote", html_escape_quote, 7),
             ("striptags", striptags, 21),
-            ("html_unescape", html_unescape, 54),
+            ("html_unescape", html_unescape, 55),
         ];
         for (section, port, at_least) in text_sections {
             let rows = fixture[section].as_array().unwrap();

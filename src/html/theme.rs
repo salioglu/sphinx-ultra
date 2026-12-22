@@ -9,7 +9,7 @@ use crate::vendored;
 
 /// The themes whose files are embedded, each with its directory below
 /// `vendor/`.
-const VENDORED_THEMES: [(&str, &str); 2] = [
+pub(crate) const VENDORED_THEMES: [(&str, &str); 2] = [
     ("alabaster", "alabaster-1.0.0"),
     ("basic", "sphinx-9.1.0/themes/basic"),
 ];
