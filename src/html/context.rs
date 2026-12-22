@@ -66,7 +66,6 @@ impl Context {
     }
 
     /// The context a template is rendered with, in the same order.
-    #[allow(dead_code)] // 5b-T12b2
     pub(crate) fn to_value(&self) -> Value {
         let items = self.0.iter();
         items

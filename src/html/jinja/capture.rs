@@ -27,6 +27,7 @@ pub(crate) struct CapturedCase {
     pub(crate) case: String,
     pub(crate) theme_dirs: Vec<String>,
     pub(crate) templates_path: Vec<String>,
+    #[allow(dead_code)] // 5b-T16b
     pub(crate) all_docs: Vec<String>,
     pub(crate) global: Json,
     pub(crate) static_context: Json,

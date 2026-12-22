@@ -76,28 +76,22 @@ pub(crate) fn theme_error(message: String) -> SphinxCrash {
 /// What the render of every page reads, made once by
 /// [`builder::HtmlWriteStep::prepare`].
 pub(crate) struct HtmlBuild {
-    #[allow(dead_code)] // 5b-T12b2
     pub(crate) config: HtmlConfig,
-    #[allow(dead_code)] // 5b-T12b2
     pub(crate) theme: Theme,
     /// The theme's options under `html_theme_options`.
     #[allow(dead_code)] // 5b-T16b
     pub(crate) theme_options: Vec<(String, PyLiteral)>,
-    #[allow(dead_code)] // 5b-T12b2
     pub(crate) templates: CompatEnv,
     #[allow(dead_code)] // 5b-T16b
     pub(crate) uris: UriPolicy,
     #[allow(dead_code)] // 5b-T16b
     pub(crate) assets: AssetLists,
-    #[allow(dead_code)] // 5b-T12b2
     pub(crate) global: Context,
-    #[allow(dead_code)] // 5b-T12b2
     pub(crate) checksums: Checksums,
     #[allow(dead_code)] // 5b-T16b
     pub(crate) srcdir: PathBuf,
     #[allow(dead_code)] // 5b-T12c
     pub(crate) confdir: PathBuf,
-    #[allow(dead_code)] // 5b-T12b2
     pub(crate) outdir: PathBuf,
 }
 

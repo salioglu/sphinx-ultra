@@ -653,7 +653,7 @@ fn is_english_stopword(word: &str) -> bool {
 
 /// Sphinx's `ENGLISH_STOPWORDS` (`search/en.py`), kept in byte order so
 /// [`is_english_stopword`] can bisect it.
-const ENGLISH_STOPWORDS: &[&str] = &[
+pub(crate) const ENGLISH_STOPWORDS: &[&str] = &[
     "a",
     "about",
     "above",

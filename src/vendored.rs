@@ -205,7 +205,6 @@ pub(crate) fn text(path: &str) -> Option<&'static str> {
 }
 
 /// The contiguous run of [`FILES`] whose paths start with `prefix`.
-#[allow(dead_code)] // 5b-T12b2
 pub(crate) fn under(prefix: &str) -> impl Iterator<Item = &'static VendoredFile> {
     let start = FILES.partition_point(|file| file.path < prefix);
     let len = FILES[start..].partition_point(|file| file.path.starts_with(prefix));

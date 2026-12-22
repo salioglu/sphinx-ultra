@@ -1,5 +1,3 @@
-#![allow(dead_code)] // 5b-T12b2: render_static is the first caller of the template layer outside tests
-
 //! The template layer: Sphinx's Jinja2 templates, the vendored themes' and
 //! the user's, rendered by minijinja.
 //!
@@ -78,6 +76,7 @@ pub(crate) enum TemplateFailure {
 /// Why a template has no text.
 #[derive(Debug, Clone)]
 pub(crate) struct TemplateError {
+    #[allow(dead_code)] // 5b-T12c
     pub(crate) kind: TemplateFailure,
     pub(crate) template: String,
     pub(crate) line: Option<usize>,
@@ -207,6 +206,7 @@ impl CompatEnv {
         CompatEnv { env, block_names }
     }
 
+    #[allow(dead_code)] // 5b-T16b
     pub(crate) fn render(&self, template: &str, context: Value) -> Result<Rendered, TemplateError> {
         self.collect(template, || {
             self.env.get_template(template)?.render(context)

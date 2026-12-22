@@ -273,12 +273,37 @@ fn copy_download_files(
 }
 
 #[cfg(test)]
+fn clock() -> crate::pydate::FixedClock {
+    let now = chrono::DateTime::parse_from_rfc3339("2030-06-01T12:00:00+00:00");
+    crate::pydate::FixedClock(now.unwrap())
+}
+
+/// `init`, `prepare` over an empty environment and `copy_assets`, the first
+/// two of which must succeed: the step, what `copy_assets` returned and the
+/// records of the two in order.
+#[cfg(test)]
+pub(crate) fn prepared(
+    config: &BuildConfig,
+    dirs: BuildDirs,
+) -> (HtmlWriteStep, Result<(), HtmlError>, Vec<Diagnostic>) {
+    let step = HtmlWriteStep::init(config, dirs).unwrap();
+    let env = BuildEnvironment::default();
+    let mut sink = DiagnosticSink::default();
+    step.prepare(&env, &clock(), &mut sink).unwrap();
+    let mut records = sink.into_ordered();
+    let mut sink = DiagnosticSink::default();
+    let result = step.copy_assets(&env, &mut sink);
+    records.extend(sink.into_ordered());
+    (step, result, records)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use crate::html::context::test_config;
+    use crate::html::context::{captured_case_config, test_config};
+    use crate::html::jinja::capture::{capture, reference_file};
     use crate::html::jinja::globals::py_str_value;
     use crate::html::theme::SPHINX_ONLY_THEMES;
-    use crate::pydate::FixedClock;
 
     /// A project with this `conf.py`: its directory, the configuration and
     /// the directories of its build, the output directory an empty one.
@@ -292,10 +317,6 @@ mod tests {
             outdir,
         };
         (dir, config, dirs)
-    }
-
-    fn clock() -> FixedClock {
-        FixedClock(chrono::DateTime::parse_from_rfc3339("2030-06-01T12:00:00+00:00").unwrap())
     }
 
     /// `prepare` over an empty environment, with the records it leaves.
@@ -416,5 +437,136 @@ mod tests {
                 )
             );
         }
+    }
+
+    /// The files `copy_assets` writes for a captured case: the name below
+    /// `_static/`, sorted, and the content of each.
+    fn case_statics(case: &str) -> (tempfile::TempDir, HtmlWriteStep, Vec<(String, Vec<u8>)>) {
+        let (config, srcdir) = captured_case_config(case);
+        let out = tempfile::tempdir().unwrap();
+        let dirs = BuildDirs {
+            confdir: srcdir.clone(),
+            srcdir,
+            outdir: out.path().to_path_buf(),
+        };
+        let (step, result, mut records) = prepared(&config, dirs);
+        result.unwrap_or_else(|error| panic!("{case}: {error:?}"));
+        // `prepare`'s: `html_theme_options` has an option no theme knows.
+        records.retain(|record| !record.message.starts_with("unsupported theme option"));
+        assert!(records.is_empty(), "{case}: {records:?}");
+        assert!(out.path().join("_sources").is_dir(), "{case}");
+        let mut files = Vec::new();
+        list_files(&out.path().join("_static"), "", &mut files);
+        files.sort();
+        (out, step, files)
+    }
+
+    fn list_files(dir: &Path, prefix: &str, files: &mut Vec<(String, Vec<u8>)>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let name = format!("{prefix}{}", path.file_name().unwrap().to_str().unwrap());
+            if path.is_dir() {
+                list_files(&path, &format!("{name}/"), files);
+            } else {
+                files.push((name, std::fs::read(&path).unwrap()));
+            }
+        }
+    }
+
+    fn assert_equals_references(case: &str, files: &[(String, Vec<u8>)]) {
+        for (name, bytes) in files {
+            let expected = reference_file(case, &format!("_static/{name}"));
+            assert!(*bytes == expected, "{case}: _static/{name} differs");
+        }
+    }
+
+    // oracle: the checksums, `S5b/plan5b1/probes/ws_docopts_probe.out`.
+    #[test]
+    fn default_static_set_equals_oracle_blobs() {
+        const ALABASTER_ONLY: [&str; 3] = ["alabaster.css", "custom.css", "github-banner.svg"];
+        const NAMES: [&str; 15] = [
+            "alabaster.css",
+            "base-stemmer.js",
+            "basic.css",
+            "custom.css",
+            "doctools.js",
+            "documentation_options.js",
+            "english-stemmer.js",
+            "file.png",
+            "github-banner.svg",
+            "language_data.js",
+            "minus.png",
+            "plus.png",
+            "pygments.css",
+            "searchtools.js",
+            "sphinx_highlight.js",
+        ];
+        let checksum = |step: &HtmlWriteStep, name: &str| {
+            let checksums = &step.build().checksums;
+            checksums.of(&format!("_static/{name}")).unwrap()
+        };
+
+        let case = "core/docutils_snippets/docutils-0001";
+        let (out, step, files) = case_statics(case);
+        let names: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(names, NAMES);
+        assert_equals_references(case, &files);
+        // Of the bytes written, not of what the disk holds by now.
+        std::fs::remove_dir_all(out.path().join("_static")).unwrap();
+        // The assets of a default page.
+        for (name, expected) in [
+            ("pygments.css", "5ecbeea2"),
+            ("basic.css", "b08954a9"),
+            ("alabaster.css", "27fed22d"),
+            ("documentation_options.js", "5929fcd5"),
+            ("doctools.js", "fd6eb6e6"),
+            ("sphinx_highlight.js", "6ffebe34"),
+        ] {
+            assert_eq!(checksum(&step, name), expected, "{name}");
+        }
+
+        let case = "core/html_projects/html_last_updated";
+        let (_out, step, files) = case_statics(case);
+        let names: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
+        let basic = NAMES.into_iter();
+        let basic: Vec<&str> = basic.filter(|n| !ALABASTER_ONLY.contains(n)).collect();
+        assert_eq!(names, basic);
+        assert_equals_references(case, &files);
+        assert_eq!(checksum(&step, "basic.css"), "29da98fa");
+        assert_eq!(checksum(&step, "pygments.css"), "8e8a900e");
+    }
+
+    #[test]
+    fn captured_cases_theme_static_files_equal_the_references() {
+        let cases = capture().cases.iter().map(|case| case.case.as_str());
+        let oracle: Vec<&str> = cases.filter(|case| case.starts_with("core/")).collect();
+        assert_eq!(oracle.len(), 16);
+        for case in oracle {
+            let (_out, _step, mut files) = case_statics(case);
+            assert!(files.len() >= 12, "{case}");
+            if case == "core/html_projects/html_theme_options" {
+                // The project's own file replaces the theme's (5b-T12c).
+                files.retain(|(name, _)| name != "custom.css");
+            }
+            assert_equals_references(case, &files);
+        }
+    }
+
+    /// A file that cannot be written is a record, and the build goes on.
+    #[test]
+    fn a_static_file_that_cannot_be_written_is_a_record() {
+        let (_dir, config, dirs) = project("");
+        let blocked = dirs.outdir.join("_static");
+        std::fs::write(&blocked, "").unwrap();
+        let (_step, result, records) = prepared(&config, dirs);
+        result.unwrap();
+        let [record] = &records[..] else {
+            panic!("one record: {records:?}");
+        };
+        let text = "cannot copy static file ";
+        assert!(record.message.starts_with(text), "{}", record.message);
+        assert_eq!(record.location, Location::None);
+        assert_eq!(record.category, Category::None);
+        assert!(blocked.is_file());
     }
 }

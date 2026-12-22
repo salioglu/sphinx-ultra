@@ -13056,3 +13056,87 @@ fn the_theme_option_record_follows_the_read_records() {
          <SRCDIR>/a.rst:6: WARNING: undefined label: 'nowhere' [ref.ref]\n"
     );
 }
+
+/// The names in `dir`, sorted.
+fn sorted_names(dir: &Path) -> Vec<String> {
+    let entries = std::fs::read_dir(dir).unwrap();
+    let mut names: Vec<String> = entries
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+/// `_static/` holds the style sheet of the Pygments style, the stemmer files
+/// and the static files of the theme, rendered with its options. The names
+/// and the sizes are Sphinx 9.1.0's
+/// (`S5b/plan5b1/probes/ws_docopts_probe.out`), but `monokai`'s: the style
+/// falls back to the theme's.
+#[test]
+fn theme_static_files_follow_the_style_and_the_theme() {
+    const BASIC: [&str; 12] = [
+        "base-stemmer.js",
+        "basic.css",
+        "doctools.js",
+        "documentation_options.js",
+        "english-stemmer.js",
+        "file.png",
+        "language_data.js",
+        "minus.png",
+        "plus.png",
+        "pygments.css",
+        "searchtools.js",
+        "sphinx_highlight.js",
+    ];
+    let mut alabaster = [
+        &BASIC[..],
+        &["alabaster.css", "custom.css", "github-banner.svg"],
+    ]
+    .concat();
+    alabaster.sort_unstable();
+    let check = |test: &str, out: &Path, names: &[&str], style_len: u64| {
+        let statics = out.join("_static");
+        assert_eq!(sorted_names(&statics), names, "{test}");
+        let style = std::fs::metadata(statics.join("pygments.css")).unwrap();
+        assert_eq!(style.len(), style_len, "{test}");
+        assert!(sorted_names(&out.join("_sources")).is_empty(), "{test}");
+    };
+    for (test, conf, names, style_len) in [
+        ("t12b2-default", "", &alabaster[..], 5_263),
+        (
+            "t12b2-empty-style",
+            "pygments_style = ''\n",
+            &alabaster,
+            4_908,
+        ),
+        (
+            "t12b2-none-style",
+            "pygments_style = 'none'\n",
+            &alabaster,
+            533,
+        ),
+        ("t12b2-basic", "html_theme = 'basic'\n", &BASIC, 533),
+    ] {
+        check(test, &quiet_build(test, conf, &[]), names, style_len);
+    }
+
+    // This one has a NOTICE, which `quiet_build` does not allow.
+    let test = "t12b2-monokai";
+    let files = [
+        ("conf.py", "pygments_style = 'monokai'\n"),
+        ("index.rst", "Title\n=====\n"),
+    ];
+    let (result, written, out) = sphinx_build_warnings(test, &temp_source(test, &files), &[]);
+    assert!(result.status.success(), "{test}: {}", stderr_of(&result));
+    assert_eq!(written, "", "{test}");
+    check(test, &out, &alabaster, 5_263);
+
+    // `S5b/plan5b1/probes/write_step_probe.out`.
+    let test = "t12b2-d-theme-option";
+    let conf = "html_theme_options = {'page_width': '940px'}\n";
+    let out = quiet_build(test, conf, &["-D", "html_theme_options.page_width=1200px"]);
+    let css = std::fs::read_to_string(out.join("_static").join("alabaster.css")).unwrap();
+    assert!(css.contains("1200px") && !css.contains("940px"), "{css}");
+    let hash = "1b388fea98a202d0b79e4bd27b7b56fb";
+    assert_eq!(buildinfo_config_hash(&out), hash);
+}

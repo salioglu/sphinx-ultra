@@ -372,7 +372,6 @@ impl Checksums {
 
     /// Notes the content written to `relpath`, a URI path in the output
     /// directory. It wins over the file on disk.
-    #[allow(dead_code)] // 5b-T12b2
     pub(crate) fn record(&self, relpath: &str, bytes: &[u8]) {
         let checksum = crc32_hex(bytes);
         self.known().insert(relpath.to_string(), checksum);
