@@ -129,6 +129,8 @@ pub struct ConfigWarning {
     /// 1-based line in conf.py where the construct starts.
     pub line: usize,
     pub message: String,
+    /// The name whose assigned value was dropped, for an assignment.
+    pub key: Option<String>,
 }
 
 /// A statement binding a key of [`MUST_EVALUATE`] (`rst_prolog`,
@@ -713,6 +715,7 @@ impl PythonConfigParser {
                     self.warnings.push(ConfigWarning {
                         line,
                         message: format!("unsupported statement dropped: {}", snippet(stmt)),
+                        key: None,
                     });
                 }
                 continue;
@@ -762,11 +765,13 @@ impl PythonConfigParser {
                             reason,
                             snippet(value_src)
                         ),
+                        key: Some(name.to_string()),
                     }),
                 },
                 None => self.warnings.push(ConfigWarning {
                     line,
                     message: format!("unsupported statement dropped: {}", snippet(stmt)),
+                    key: None,
                 }),
             }
         }

@@ -4888,7 +4888,6 @@ const KNOWN_AUX_GAPS: &[(&str, AuxComponent, &str)] = &[
     ("core/html_projects/html_theme_options", AuxComponent::Warnings, "F15: 5b-T12b"),
     ("core/html_projects/html_toctree_warnings", AuxComponent::Warnings, "F17: 5b-T28"),
     ("core/html_projects/html_user_templates", AuxComponent::Warnings, "F16: 5b-T18b"),
-    ("core/html_projects/smartquotes_default", AuxComponent::ObjectsInv, "INV:project: 5b-T10b"),
     ("core/sphinx_read_snippets/sphinx_read-0590", AuxComponent::Warnings, "F13: 5b-T38"),
     ("core/sphinx_read_snippets/sphinx_read-0758", AuxComponent::Warnings, "F19: M5 (c/cpp domains)"),
     ("core/sphinx_read_snippets/sphinx_read-0759", AuxComponent::Warnings, "F19: M5 (c/cpp domains)"),

@@ -365,5 +365,983 @@
     "repr": "-0.0"
    }
   }
+ ],
+ "defaults": [
+  {
+   "name": "html_theme",
+   "default": "alabaster",
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "str"
+   ]
+  },
+  {
+   "name": "html_theme_path",
+   "default": [],
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "list",
+    "tuple"
+   ]
+  },
+  {
+   "name": "html_theme_options",
+   "default": {
+    "__py__": "dict",
+    "items": []
+   },
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "dict"
+   ]
+  },
+  {
+   "name": "html_title",
+   "default": "Project name not set  documentation",
+   "computed": true,
+   "rebuild": "html",
+   "types": [
+    "str"
+   ]
+  },
+  {
+   "name": "html_short_title",
+   "default": "Project name not set  documentation",
+   "computed": true,
+   "rebuild": "html",
+   "types": [
+    "str"
+   ]
+  },
+  {
+   "name": "html_style",
+   "default": null,
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "list",
+    "str",
+    "tuple"
+   ]
+  },
+  {
+   "name": "html_logo",
+   "default": null,
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "str"
+   ]
+  },
+  {
+   "name": "html_favicon",
+   "default": null,
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "str"
+   ]
+  },
+  {
+   "name": "html_css_files",
+   "default": [],
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "list",
+    "tuple"
+   ]
+  },
+  {
+   "name": "html_js_files",
+   "default": [],
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "list",
+    "tuple"
+   ]
+  },
+  {
+   "name": "html_static_path",
+   "default": [],
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "list",
+    "tuple"
+   ]
+  },
+  {
+   "name": "html_extra_path",
+   "default": [],
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "list",
+    "tuple"
+   ]
+  },
+  {
+   "name": "html_last_updated_fmt",
+   "default": null,
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "str"
+   ]
+  },
+  {
+   "name": "html_last_updated_use_utc",
+   "default": false,
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "bool"
+   ]
+  },
+  {
+   "name": "html_sidebars",
+   "default": {
+    "__py__": "dict",
+    "items": []
+   },
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "dict"
+   ]
+  },
+  {
+   "name": "html_additional_pages",
+   "default": {
+    "__py__": "dict",
+    "items": []
+   },
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "dict"
+   ]
+  },
+  {
+   "name": "html_domain_indices",
+   "default": true,
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "frozenset",
+    "list",
+    "set",
+    "tuple"
+   ]
+  },
+  {
+   "name": "html_permalinks",
+   "default": true,
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "bool"
+   ]
+  },
+  {
+   "name": "html_permalinks_icon",
+   "default": "¶",
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "str"
+   ]
+  },
+  {
+   "name": "html_use_index",
+   "default": true,
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "bool"
+   ]
+  },
+  {
+   "name": "html_split_index",
+   "default": false,
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "bool"
+   ]
+  },
+  {
+   "name": "html_copy_source",
+   "default": true,
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "bool"
+   ]
+  },
+  {
+   "name": "html_show_sourcelink",
+   "default": true,
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "bool"
+   ]
+  },
+  {
+   "name": "html_sourcelink_suffix",
+   "default": ".txt",
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "str"
+   ]
+  },
+  {
+   "name": "html_use_opensearch",
+   "default": "",
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "str"
+   ]
+  },
+  {
+   "name": "html_file_suffix",
+   "default": null,
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "str"
+   ]
+  },
+  {
+   "name": "html_link_suffix",
+   "default": null,
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "str"
+   ]
+  },
+  {
+   "name": "html_show_copyright",
+   "default": true,
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "bool"
+   ]
+  },
+  {
+   "name": "html_show_search_summary",
+   "default": true,
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "bool"
+   ]
+  },
+  {
+   "name": "html_show_sphinx",
+   "default": true,
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "bool"
+   ]
+  },
+  {
+   "name": "html_context",
+   "default": {
+    "__py__": "dict",
+    "items": []
+   },
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "dict"
+   ]
+  },
+  {
+   "name": "html_output_encoding",
+   "default": "utf-8",
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "str"
+   ]
+  },
+  {
+   "name": "html_compact_lists",
+   "default": true,
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "bool"
+   ]
+  },
+  {
+   "name": "html_secnumber_suffix",
+   "default": ". ",
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "str"
+   ]
+  },
+  {
+   "name": "html_search_language",
+   "default": null,
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "str"
+   ]
+  },
+  {
+   "name": "html_search_options",
+   "default": {
+    "__py__": "dict",
+    "items": []
+   },
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "dict"
+   ]
+  },
+  {
+   "name": "html_search_scorer",
+   "default": "",
+   "computed": false,
+   "rebuild": "",
+   "types": [
+    "str"
+   ]
+  },
+  {
+   "name": "html_scaled_image_link",
+   "default": true,
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "bool"
+   ]
+  },
+  {
+   "name": "html_baseurl",
+   "default": "",
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "str"
+   ]
+  },
+  {
+   "name": "html_codeblock_linenos_style",
+   "default": "inline",
+   "computed": false,
+   "rebuild": "html",
+   "types": "ENUM('inline', 'table')"
+  },
+  {
+   "name": "html_math_renderer",
+   "default": null,
+   "computed": false,
+   "rebuild": "env",
+   "types": [
+    "NoneType",
+    "str"
+   ]
+  },
+  {
+   "name": "html4_writer",
+   "default": false,
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "bool"
+   ]
+  },
+  {
+   "name": "mathjax_path",
+   "default": "https://cdn.jsdelivr.net/npm/mathjax@4/tex-mml-chtml.js",
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "str"
+   ]
+  },
+  {
+   "name": "mathjax_options",
+   "default": {
+    "__py__": "dict",
+    "items": []
+   },
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "dict"
+   ]
+  },
+  {
+   "name": "mathjax_inline",
+   "default": [
+    "\\(",
+    "\\)"
+   ],
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "list",
+    "tuple"
+   ]
+  },
+  {
+   "name": "mathjax_display",
+   "default": [
+    "\\[",
+    "\\]"
+   ],
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "list",
+    "tuple"
+   ]
+  },
+  {
+   "name": "mathjax_config",
+   "default": null,
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "NoneType",
+    "dict"
+   ]
+  },
+  {
+   "name": "mathjax2_config",
+   "default": null,
+   "computed": true,
+   "rebuild": "html",
+   "types": [
+    "NoneType",
+    "dict"
+   ]
+  },
+  {
+   "name": "mathjax3_config",
+   "default": null,
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "NoneType",
+    "dict"
+   ]
+  },
+  {
+   "name": "mathjax4_config",
+   "default": null,
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "NoneType",
+    "dict"
+   ]
+  },
+  {
+   "name": "mathjax_config_path",
+   "default": "",
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "str"
+   ]
+  },
+  {
+   "name": "project",
+   "default": "Project name not set",
+   "computed": false,
+   "rebuild": "env",
+   "types": [
+    "str"
+   ]
+  },
+  {
+   "name": "author",
+   "default": "Author name not set",
+   "computed": false,
+   "rebuild": "env",
+   "types": [
+    "str"
+   ]
+  },
+  {
+   "name": "project_copyright",
+   "default": "",
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "list",
+    "str",
+    "tuple"
+   ]
+  },
+  {
+   "name": "copyright",
+   "default": "",
+   "computed": true,
+   "rebuild": "html",
+   "types": [
+    "list",
+    "str",
+    "tuple"
+   ]
+  },
+  {
+   "name": "version",
+   "default": "",
+   "computed": false,
+   "rebuild": "env",
+   "types": [
+    "str"
+   ]
+  },
+  {
+   "name": "release",
+   "default": "",
+   "computed": false,
+   "rebuild": "env",
+   "types": [
+    "str"
+   ]
+  },
+  {
+   "name": "language",
+   "default": "en",
+   "computed": false,
+   "rebuild": "env",
+   "types": [
+    "str"
+   ]
+  },
+  {
+   "name": "today",
+   "default": "",
+   "computed": false,
+   "rebuild": "env",
+   "types": [
+    "str"
+   ]
+  },
+  {
+   "name": "today_fmt",
+   "default": null,
+   "computed": false,
+   "rebuild": "env",
+   "types": [
+    "str"
+   ]
+  },
+  {
+   "name": "templates_path",
+   "default": [],
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "list"
+   ]
+  },
+  {
+   "name": "template_bridge",
+   "default": null,
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "str"
+   ]
+  },
+  {
+   "name": "pygments_style",
+   "default": null,
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "str"
+   ]
+  },
+  {
+   "name": "highlight_language",
+   "default": "default",
+   "computed": false,
+   "rebuild": "env",
+   "types": [
+    "str"
+   ]
+  },
+  {
+   "name": "highlight_options",
+   "default": {
+    "__py__": "dict",
+    "items": []
+   },
+   "computed": false,
+   "rebuild": "env",
+   "types": [
+    "dict"
+   ]
+  },
+  {
+   "name": "root_doc",
+   "default": "index",
+   "computed": true,
+   "rebuild": "env",
+   "types": [
+    "str"
+   ]
+  },
+  {
+   "name": "numfig",
+   "default": false,
+   "computed": false,
+   "rebuild": "env",
+   "types": [
+    "bool"
+   ]
+  },
+  {
+   "name": "numfig_format",
+   "default": {
+    "__py__": "dict",
+    "items": [
+     [
+      "section",
+      "Section %s"
+     ],
+     [
+      "figure",
+      "Fig. %s"
+     ],
+     [
+      "table",
+      "Table %s"
+     ],
+     [
+      "code-block",
+      "Listing %s"
+     ]
+    ]
+   },
+   "computed": false,
+   "rebuild": "env",
+   "types": [
+    "dict"
+   ]
+  },
+  {
+   "name": "numfig_secnum_depth",
+   "default": 1,
+   "computed": false,
+   "rebuild": "env",
+   "types": [
+    "NoneType",
+    "int"
+   ]
+  },
+  {
+   "name": "math_number_all",
+   "default": false,
+   "computed": false,
+   "rebuild": "env",
+   "types": [
+    "bool"
+   ]
+  },
+  {
+   "name": "math_eqref_format",
+   "default": null,
+   "computed": false,
+   "rebuild": "env",
+   "types": [
+    "str"
+   ]
+  },
+  {
+   "name": "math_numfig",
+   "default": true,
+   "computed": false,
+   "rebuild": "env",
+   "types": [
+    "bool"
+   ]
+  },
+  {
+   "name": "math_numsep",
+   "default": ".",
+   "computed": false,
+   "rebuild": "env",
+   "types": [
+    "str"
+   ]
+  },
+  {
+   "name": "smartquotes",
+   "default": true,
+   "computed": false,
+   "rebuild": "env",
+   "types": [
+    "bool"
+   ]
+  },
+  {
+   "name": "smartquotes_action",
+   "default": "qDe",
+   "computed": false,
+   "rebuild": "env",
+   "types": [
+    "str"
+   ]
+  },
+  {
+   "name": "smartquotes_excludes",
+   "default": {
+    "__py__": "dict",
+    "items": [
+     [
+      "languages",
+      [
+       "ja",
+       "zh_CN",
+       "zh_TW"
+      ]
+     ],
+     [
+      "builders",
+      [
+       "man",
+       "text"
+      ]
+     ]
+    ]
+   },
+   "computed": false,
+   "rebuild": "env",
+   "types": [
+    "dict"
+   ]
+  },
+  {
+   "name": "trim_doctest_flags",
+   "default": true,
+   "computed": false,
+   "rebuild": "env",
+   "types": [
+    "bool"
+   ]
+  },
+  {
+   "name": "trim_footnote_reference_space",
+   "default": false,
+   "computed": false,
+   "rebuild": "env",
+   "types": [
+    "bool"
+   ]
+  },
+  {
+   "name": "strip_signature_backslash",
+   "default": false,
+   "computed": false,
+   "rebuild": "env",
+   "types": [
+    "bool"
+   ]
+  },
+  {
+   "name": "add_function_parentheses",
+   "default": true,
+   "computed": false,
+   "rebuild": "env",
+   "types": [
+    "bool"
+   ]
+  },
+  {
+   "name": "show_authors",
+   "default": false,
+   "computed": false,
+   "rebuild": "env",
+   "types": [
+    "bool"
+   ]
+  },
+  {
+   "name": "toc_object_entries",
+   "default": true,
+   "computed": false,
+   "rebuild": "env",
+   "types": [
+    "bool"
+   ]
+  },
+  {
+   "name": "toc_object_entries_show_parents",
+   "default": "domain",
+   "computed": false,
+   "rebuild": "env",
+   "types": "ENUM('all', 'domain', 'hide')"
+  },
+  {
+   "name": "option_emphasise_placeholders",
+   "default": false,
+   "computed": false,
+   "rebuild": "env",
+   "types": [
+    "bool"
+   ]
+  },
+  {
+   "name": "python_use_unqualified_type_names",
+   "default": false,
+   "computed": false,
+   "rebuild": "env",
+   "types": [
+    "bool"
+   ]
+  },
+  {
+   "name": "python_maximum_signature_line_length",
+   "default": null,
+   "computed": false,
+   "rebuild": "env",
+   "types": [
+    "NoneType",
+    "int"
+   ]
+  },
+  {
+   "name": "python_trailing_comma_in_multi_line_signatures",
+   "default": true,
+   "computed": false,
+   "rebuild": "env",
+   "types": [
+    "bool"
+   ]
+  },
+  {
+   "name": "python_display_short_literal_types",
+   "default": false,
+   "computed": false,
+   "rebuild": "env",
+   "types": [
+    "bool"
+   ]
+  },
+  {
+   "name": "maximum_signature_line_length",
+   "default": null,
+   "computed": false,
+   "rebuild": "env",
+   "types": [
+    "NoneType",
+    "int"
+   ]
+  },
+  {
+   "name": "c_maximum_signature_line_length",
+   "default": null,
+   "computed": false,
+   "rebuild": "env",
+   "types": [
+    "NoneType",
+    "int"
+   ]
+  },
+  {
+   "name": "cpp_maximum_signature_line_length",
+   "default": null,
+   "computed": false,
+   "rebuild": "env",
+   "types": [
+    "NoneType",
+    "int"
+   ]
+  },
+  {
+   "name": "javascript_maximum_signature_line_length",
+   "default": null,
+   "computed": false,
+   "rebuild": "env",
+   "types": [
+    "NoneType",
+    "int"
+   ]
+  },
+  {
+   "name": "exclude_patterns",
+   "default": [],
+   "computed": false,
+   "rebuild": "env",
+   "types": [
+    "str"
+   ]
+  },
+  {
+   "name": "locale_dirs",
+   "default": [
+    "locales"
+   ],
+   "computed": false,
+   "rebuild": "env",
+   "types": [
+    "list",
+    "tuple"
+   ]
+  },
+  {
+   "name": "modindex_common_prefix",
+   "default": [],
+   "computed": false,
+   "rebuild": "html",
+   "types": [
+    "list",
+    "tuple"
+   ]
+  },
+  {
+   "name": "master_doc",
+   "default": "index",
+   "computed": false,
+   "rebuild": "env",
+   "types": [
+    "str"
+   ]
+  },
+  {
+   "name": "add_module_names",
+   "default": true,
+   "computed": false,
+   "rebuild": "env",
+   "types": [
+    "bool"
+   ]
+  },
+  {
+   "name": "manpages_url",
+   "default": null,
+   "computed": false,
+   "rebuild": "env",
+   "types": [
+    "NoneType",
+    "str"
+   ]
+  }
  ]
 }

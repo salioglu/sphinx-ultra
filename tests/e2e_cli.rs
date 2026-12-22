@@ -698,8 +698,12 @@ fn conf_py_multiline_and_dynamic_warning() {
     assert!(result.status.success(), "stderr: {}", stderr_of(&result));
     let stderr = stderr_of(&result);
     assert!(
-        stderr.contains("conf.py:10: unsupported value for 'release'"),
-        "dynamic values must warn with their line, stderr: {stderr}"
+        stderr.contains(
+            "conf.py:10: sphinx-ultra cannot evaluate release; the build uses Sphinx's default \
+             for it; set the value with `sphinx-ultra SOURCEDIR OUTPUTDIR -D release=<value>` \
+             (`sphinx-ultra build` takes no -D)"
+        ),
+        "dynamic values must be named with their line, stderr: {stderr}"
     );
 }
 
@@ -5188,7 +5192,7 @@ fn smartquotes_follow_the_default_and_the_d_override() {
 //   it's` or educated as asserted.
 #[test]
 fn smartquotes_excludes_overrides_are_searched_strings() {
-    let titles = |name: &str, conf: &str, overrides: &[&str]| {
+    let titles = |name: &str, conf: &str, overrides: &[&str], notice: &str| {
         let src = temp_source(
             name,
             &[
@@ -5201,7 +5205,7 @@ fn smartquotes_excludes_overrides_are_searched_strings() {
         args.extend_from_slice(overrides);
         let result = sphinx_build(&args);
         assert!(result.status.success(), "{name}: {}", stderr_of(&result));
-        assert_eq!(stderr_of(&result), "", "{name}");
+        assert_eq!(stderr_of(&result), notice, "{name}");
         search_value(&out)["titles"].clone()
     };
     let straight = serde_json::json!(["\"Hi\" -- it's"]);
@@ -5224,15 +5228,23 @@ fn smartquotes_excludes_overrides_are_searched_strings() {
             &straight,
         ),
     ] {
-        assert_eq!(&titles(name, project, &["-D", value]), expected, "{value}");
+        assert_eq!(
+            &titles(name, project, &["-D", value], ""),
+            expected,
+            "{value}"
+        );
     }
     let japanese = "project = 'Temp'\nlanguage = 'ja'\n";
-    assert_eq!(titles("sq-excl-ja", japanese, &[]), straight);
+    // Sphinx-ultra's own word on the language, outside the stream.
+    let notice = "NOTICE: language 'ja' is not translated by sphinx-ultra: interface strings, \
+                  the search language and dates stay English\n";
+    assert_eq!(titles("sq-excl-ja", japanese, &[], notice), straight);
     assert_eq!(
         titles(
             "sq-excl-ja-man",
             japanese,
-            &["-D", "smartquotes_excludes.builders=man"]
+            &["-D", "smartquotes_excludes.builders=man"],
+            notice
         ),
         serde_json::json!(["\u{300c}Hi\u{300d} \u{2013} it\u{2019}s"])
     );
@@ -9077,6 +9089,371 @@ fn quiet_build(test: &str, conf: &str, extra: &[&str]) -> PathBuf {
     out
 }
 
+/// The first three lines of an `objects.inv`, its uncompressed header.
+fn inventory_header(out: &Path) -> Vec<String> {
+    let inventory = std::fs::read(out.join("objects.inv")).unwrap();
+    inventory
+        .split(|byte| *byte == b'\n')
+        .take(3)
+        .map(|line| String::from_utf8(line.to_vec()).unwrap())
+        .collect()
+}
+
+/// A `conf.py` that sets nothing leaves the project Sphinx's name and no
+/// version, in the inventory and in the `.buildinfo` hash. The hash is
+/// Sphinx 9.1.0's (`S5b/plan5b1/probes/config_probe3.out`, "empty conf").
+#[test]
+fn an_empty_conf_py_is_named_as_sphinx_names_it() {
+    for (test, extra) in [
+        ("t10b-empty-conf", &[][..]),
+        (
+            "t10b-empty-conf-d",
+            &["-D", "project=Project name not set"][..],
+        ),
+    ] {
+        let out = quiet_build(test, "", extra);
+        assert_eq!(
+            buildinfo_config_hash(&out),
+            "d7b4a57640e4c26090239007aa237f4a",
+            "{test}"
+        );
+        assert_eq!(
+            inventory_header(&out)[1..],
+            ["# Project: Project name not set", "# Version: "],
+            "{test}"
+        );
+    }
+}
+
+/// A `-D` of a value the HTML builder reads takes Sphinx's grammar and
+/// reaches the `.buildinfo` hash, which is the one Sphinx 9.1.0 writes for
+/// the same command line (`S5b/plan5b1/probes/config_probe3.out`).
+#[test]
+fn table_keys_override_as_in_sphinx() {
+    let conf = "project = 'Fixture'\n";
+    for (test, define, hash) in [
+        (
+            "t10b-d-permalinks",
+            "html_permalinks=0",
+            "1062e833535867f922a73c505366d6df",
+        ),
+        (
+            "t10b-d-style",
+            "html_style=mine.css",
+            "2d7529f3d661323be31601c8657efa94",
+        ),
+        (
+            "t10b-d-project-copyright",
+            "project_copyright=P",
+            "c36bdd3b399d66652089efd96ea62b32",
+        ),
+        (
+            "t10b-d-domain-indices",
+            "html_domain_indices=0",
+            "8c9ed7290d53908725b23dce0de93a2c",
+        ),
+        (
+            "t10b-d-mathjax3",
+            "mathjax3_config.tex=1",
+            "952ebd1dee37be25fa192f0573730a25",
+        ),
+        (
+            "t10b-d-secnumber",
+            "html_secnumber_suffix= - ",
+            "82a25d21dce84ce3f1c6b2ac60995b7c",
+        ),
+        (
+            "t10b-d-theme",
+            "html_theme=classic",
+            "58dd99f3a17211a74d9b5a57b3e09abd",
+        ),
+    ] {
+        let out = quiet_build(test, conf, &["-D", define]);
+        assert_eq!(buildinfo_config_hash(&out), hash, "{define}");
+    }
+
+    // Its NOTICE is `an_unsupported_html_value_prints_one_notice_outside_the_stream`'s.
+    let test = "t10b-d-opensearch";
+    let src = temp_source(test, &[("conf.py", conf), ("index.rst", "Title\n=====\n")]);
+    let (result, written, out) = sphinx_build_warnings(
+        test,
+        &src,
+        &["-D", "html_use_opensearch=https://example.org"],
+    );
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(written, "");
+    assert_eq!(
+        buildinfo_config_hash(&out),
+        "0acadda62c6d2f4f946d7a0fa145cd53"
+    );
+}
+
+/// The top-level keys of a native configuration file that carry a Sphinx
+/// name configure the build as `conf.py`'s do: the hash is the one Sphinx
+/// 9.1.0 writes for `project = 'Native'` and `html_title = 'Native Title'`
+/// (`S5b/plan5b1/probes/config_probe3.out`). A key of a native table has no
+/// reader and says so once.
+#[test]
+fn a_native_config_file_configures_the_html_view() {
+    let native = |test: &str, files: &[(&str, &str)]| {
+        let src = temp_source(test, files);
+        // `conf.py` would be read in the file's place.
+        std::fs::remove_file(src.join("conf.py")).unwrap();
+        let out = out_dir(test);
+        let result = build(&src, &out, &[]);
+        assert!(result.status.success(), "{test}: {}", stderr_of(&result));
+        (out, stderr_of(&result))
+    };
+    let index = ("index.rst", "Title\n=====\n");
+    let (out, stderr) = native(
+        "t10b-native-yaml",
+        &[
+            (
+                "sphinx-ultra.yaml",
+                "project: Native\nhtml_title: Native Title\noutput:\n  \
+                 html_theme: sphinx_rtd_theme\n",
+            ),
+            index,
+        ],
+    );
+    assert_eq!(
+        buildinfo_config_hash(&out),
+        "f9673168cda12cbf7753907f6bc70bce"
+    );
+    assert_eq!(inventory_header(&out)[1], "# Project: Native");
+    let notice = "NOTICE: output.html_theme is not read by sphinx-ultra\n";
+    assert_eq!(stderr.matches(notice).count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("NOTICE").count(), 1, "{stderr}");
+
+    // Discovery leaves out `_static` and `_templates`, whatever a file says
+    // about the settings that name them.
+    for (test, config) in [
+        ("t10b-native-static", None),
+        (
+            "t10b-native-static-unset",
+            Some("html_static_path: []\ntemplates_path: []\n"),
+        ),
+    ] {
+        let page = |dir: &str| Path::new(dir).join("page.rst").display().to_string();
+        let (asset, template) = (page("_static"), page("_templates"));
+        let mut files = vec![
+            index,
+            (asset.as_str(), "Static\n======\n"),
+            (template.as_str(), "Template\n========\n"),
+        ];
+        files.extend(config.map(|text| ("sphinx-ultra.yaml", text)));
+        let (out, _) = native(test, &files);
+        assert!(out.join("index.html").is_file());
+        for dir in ["_static", "_templates"] {
+            assert!(!out.join(dir).join("page.html").exists(), "{test}: {dir}");
+        }
+        assert_eq!(
+            search_value(&out)["docnames"],
+            serde_json::json!(["index"]),
+            "{test}"
+        );
+    }
+}
+
+/// A value this crate does not support is named on stderr alone: not in the
+/// `-w` file, not counted by `-W`, and only when it is set to something
+/// else than its default.
+#[test]
+fn an_unsupported_html_value_prints_one_notice_outside_the_stream() {
+    let run = |test: &str, conf: &str, extra: &[&str]| {
+        let src = temp_source(test, &[("conf.py", conf), ("index.rst", "Title\n=====\n")]);
+        let (result, written) = warning_stream(&src, &out_dir(test), extra);
+        assert_eq!(
+            result.status.code(),
+            Some(0),
+            "{test}: {}",
+            stderr_of(&result)
+        );
+        assert_eq!(written, "", "{test}");
+        stderr_of(&result)
+    };
+    let conf = "html_split_index = True\nlanguage = 'de'\n";
+    let both = "NOTICE: html_split_index is not supported by sphinx-ultra and is ignored\n\
+                NOTICE: language 'de' is not translated by sphinx-ultra: interface strings, the \
+                search language and dates stay English\n";
+    assert_eq!(run("t10b-notice", conf, &[]), both);
+    assert_eq!(run("t10b-notice-w", conf, &["-W"]), both);
+    assert_eq!(
+        run("t10b-notice-off", "html_split_index = False\n", &[]),
+        ""
+    );
+    assert_eq!(
+        run(
+            "t10b-notice-d",
+            "project = 'Fixture'\n",
+            &["-D", "html_use_opensearch=https://example.org"]
+        ),
+        "NOTICE: html_use_opensearch is not supported by sphinx-ultra and is ignored\n"
+    );
+}
+
+/// A value the HTML writer follows that `conf.py` computes: the build uses
+/// Sphinx's default for it and says so once per value on stderr, outside
+/// the stream, unless a `-D` sets the value. The hashes are the ones Sphinx
+/// 9.1.0 writes for `project = 'RF1'`, alone and with `-D release=1.0`
+/// (`S5b/plan5b1/probes/config_review_probe.out`).
+#[test]
+fn unevaluable_html_keys_use_sphinx_defaults_with_one_notice_each() {
+    let conf = "import datetime\nimport pkg\nproject = 'RF1'\n\
+                copyright = f'{datetime.date.today().year}, Org'\nrelease = pkg.__version__\n\
+                version = '.'.join(release.split('.')[:2])\n";
+    for (test, extra, noticed, hash) in [
+        (
+            "t10b-unevaluable",
+            &[][..],
+            &[(4, "copyright"), (5, "release"), (6, "version")][..],
+            "384a066583ed87948406f69149735ba3",
+        ),
+        (
+            "t10b-unevaluable-w",
+            &["-W"][..],
+            &[(4, "copyright"), (5, "release"), (6, "version")][..],
+            "384a066583ed87948406f69149735ba3",
+        ),
+        (
+            "t10b-unevaluable-d",
+            &["-D", "release=1.0"][..],
+            &[(4, "copyright"), (6, "version")][..],
+            "785032f7a676edbaa46ba0a5ad59f061",
+        ),
+    ] {
+        let src = temp_source(test, &[("conf.py", conf), ("index.rst", "Title\n=====\n")]);
+        let out = out_dir(test);
+        let (result, written) = warning_stream(&src, &out, extra);
+        assert_eq!(
+            result.status.code(),
+            Some(0),
+            "{test}: {}",
+            stderr_of(&result)
+        );
+        assert_eq!(written, "", "{test}");
+        let conf_py = src.join("conf.py");
+        let expected: String = noticed
+            .iter()
+            .map(|(line, key)| {
+                format!(
+                    "NOTICE: {}:{line}: sphinx-ultra cannot evaluate {key}; the build uses \
+                     Sphinx's default for it; set the value with -D {key}=<value>\n",
+                    conf_py.display()
+                )
+            })
+            .collect();
+        assert_eq!(stderr_of(&result), expected, "{test}");
+        assert_eq!(buildinfo_config_hash(&out), hash, "{test}");
+    }
+
+    // An earlier assignment the reader evaluated stands, not the default:
+    // the reader's line about the dropped one says so.
+    let test = "t10b-unevaluable-after-literal";
+    let conf = "release = '1.0'\nrelease = f'{release}.dev'\n";
+    let src = temp_source(test, &[("conf.py", conf), ("index.rst", "Title\n=====\n")]);
+    let (result, written) = warning_stream(&src, &out_dir(test), &[]);
+    let stderr = stderr_of(&result);
+    assert!(result.status.success(), "{stderr}");
+    assert_eq!(written, "");
+    assert!(
+        stderr.contains("conf.py:2: unsupported value for 'release' dropped"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("NOTICE"), "{stderr}");
+}
+
+/// `-D html_compact_lists=0` turns `RefOnlyBulletListTransform` on as
+/// `html_compact_lists = False` does: the read gives the items of a list of
+/// single references `compact_paragraph`s, and crashes on an item that
+/// opens with an empty node ([`a_refonly_list_item_that_opens_with_an_empty_node_crashes_as_sphinx_does`]).
+/// The tree is the doctree Sphinx 9.1.0 pickles, the hash the one it
+/// writes (`S5b/t10b/compact_lists_dflag.out`).
+#[test]
+fn a_compact_lists_override_reaches_the_read() {
+    assert_eq!(
+        crash_stream(
+            "t10b-d-compact-crash",
+            &[
+                ("conf.py", "project = 'Temp'\n"),
+                (
+                    "index.rst",
+                    "Title\n=====\n\n* .. _tgt:\n\n  :ref:`genindex`\n",
+                ),
+            ],
+            &[],
+            &["-D", "html_compact_lists=0"],
+        ),
+        crash_report(
+            None,
+            "IndexError: list index out of range",
+            Some("<SRCDIR>/index.rst:4")
+        )
+    );
+
+    let item = |paragraph: &str, target: &str| {
+        format!(
+            "            <list_item>\n                <{paragraph}>\n                    \
+             <pending_xref refdoc=\"index\" refdomain=\"std\" refexplicit=\"0\" \
+             reftarget=\"{target}\" reftype=\"ref\" refwarn=\"1\">\n                        \
+             <inline classes=\"xref std std-ref\">\n                            {target}\n"
+        )
+    };
+    for (test, extra, paragraph, hash) in [
+        (
+            "t10b-d-compact-default",
+            &[][..],
+            "paragraph",
+            "c330af65ce3c81af784d0af5e0c9086f",
+        ),
+        (
+            "t10b-d-compact-off",
+            &["-D", "html_compact_lists=0"][..],
+            "compact_paragraph",
+            "b0de082dcc148bfc6187cc90a9255157",
+        ),
+    ] {
+        let src = temp_source(
+            test,
+            &[
+                ("conf.py", "project = 'Temp'\n"),
+                (
+                    "index.rst",
+                    "Title\n=====\n\n* :ref:`genindex`\n* :ref:`search`\n",
+                ),
+            ],
+        );
+        let (result, written, out) = sphinx_build_warnings(test, &src, extra);
+        assert!(result.status.success(), "{test}: {}", stderr_of(&result));
+        assert_eq!(written, "", "{test}");
+        assert_eq!(buildinfo_config_hash(&out), hash, "{test}");
+        let pformat = only_saved_doctree(&out).root.pformat();
+        let list = &pformat[pformat.find("        <bullet_list").expect("a list")..];
+        assert_eq!(
+            list,
+            format!(
+                "        <bullet_list bullet=\"*\">\n{}{}",
+                item(paragraph, "genindex"),
+                item(paragraph, "search")
+            ),
+            "{test}"
+        );
+    }
+}
+
+/// The post-read doctree a build of one document saved in its cache: the
+/// bincode after the file's 8-byte header.
+fn only_saved_doctree(out: &Path) -> sphinx_ultra::doctree::Doctree {
+    let dir = out.join(".sphinx-ultra-cache").join("doctrees");
+    let files: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(files.len(), 1, "{files:?}");
+    let bytes = std::fs::read(&files[0]).unwrap();
+    sphinx_ultra::doctree::from_bincode(&bytes[8..]).expect("a doctree")
+}
+
 /// Sphinx's `Config.__init__` keeps a dotted `-D html_context.<key>=<text>`
 /// as the `str` given (`config.py:309-312`), so `.buildinfo` hashes the text
 /// as typed, whatever number it spells, and the `str` replaces an entry
@@ -10224,8 +10601,9 @@ fn a_statement_binding_rst_epilog_and_another_name_notices_the_other() {
     // The reader's notices name `conf.py` by the path the build was given.
     let notice = "conf.py:2: unsupported statement dropped: \
                   html_title = rst_epilog = f'{project} docs'\n";
-    let short_title = "conf.py:3: unsupported value for 'html_short_title' dropped \
-                       (unsupported expression): f'{project}'\n";
+    let short_title = "conf.py:3: sphinx-ultra cannot evaluate html_short_title; the build \
+                       uses Sphinx's default for it; set the value with -D \
+                       html_short_title=<value>\n";
 
     let (result, written) = warning_stream(&src, &out, &["-D", "rst_epilog=.. |b| replace:: B\n"]);
     assert!(result.status.success(), "stderr: {}", stderr_of(&result));

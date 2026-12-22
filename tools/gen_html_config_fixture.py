@@ -17,6 +17,12 @@ tools/gen_pytext_fixture.py. The fixture's sections:
 - `header`: the versions, and `local_year`, the year the sections that
   depend on the local time are generated for.
 - `literals`: `ast.literal_eval(src)` of a `conf.py` literal `src`.
+- `defaults`: each configuration value the HTML builder reads, as an
+  application of the `html` builder holds it with an empty `conf.py`
+  (`numfig_format` with the entries `init_numfig_format` adds). `computed`
+  says the registered default is a function of other values; `types` is
+  the sorted names of the types the value may have, or the text `ENUM(...)`
+  or `Any`.
 
 A section is a function of `SECTIONS`; the fixture holds them in that order.
 Sections and rows are only appended.
@@ -24,11 +30,16 @@ Sections and rows are only appended.
 
 import argparse
 import ast
+import io
 import json
 import sys
+import tempfile
 from pathlib import Path
+from typing import Any
 
 import sphinx
+from sphinx.application import Sphinx
+from sphinx.config import ENUM
 
 from gen_pytext_fixture import py_json
 
@@ -56,6 +67,31 @@ LITERALS = [
     "1_000", "-0.0",
 ]
 
+# The values of `CLASSIFICATION` (src/html/config.rs) that Sphinx registers,
+# in its order.
+DEFAULTS = """
+html_theme html_theme_path html_theme_options html_title html_short_title html_style html_logo
+html_favicon html_css_files html_js_files html_static_path html_extra_path html_last_updated_fmt
+html_last_updated_use_utc html_sidebars html_additional_pages html_domain_indices html_permalinks
+html_permalinks_icon html_use_index html_split_index html_copy_source html_show_sourcelink
+html_sourcelink_suffix html_use_opensearch html_file_suffix html_link_suffix html_show_copyright
+html_show_search_summary html_show_sphinx html_context html_output_encoding html_compact_lists
+html_secnumber_suffix html_search_language html_search_options html_search_scorer
+html_scaled_image_link html_baseurl html_codeblock_linenos_style html_math_renderer html4_writer
+mathjax_path mathjax_options mathjax_inline mathjax_display mathjax_config mathjax2_config
+mathjax3_config mathjax4_config mathjax_config_path
+project author project_copyright copyright version release language today today_fmt templates_path
+template_bridge pygments_style highlight_language highlight_options root_doc numfig numfig_format
+numfig_secnum_depth math_number_all math_eqref_format math_numfig math_numsep smartquotes
+smartquotes_action smartquotes_excludes trim_doctest_flags trim_footnote_reference_space
+strip_signature_backslash add_function_parentheses show_authors toc_object_entries
+toc_object_entries_show_parents option_emphasise_placeholders python_use_unqualified_type_names
+python_maximum_signature_line_length python_trailing_comma_in_multi_line_signatures
+python_display_short_literal_types maximum_signature_line_length c_maximum_signature_line_length
+cpp_maximum_signature_line_length javascript_maximum_signature_line_length
+exclude_patterns locale_dirs modindex_common_prefix master_doc add_module_names manpages_url
+""".split()
+
 
 def header():
     return {"sphinx": "9.1.0", "python": "3.12.2", "local_year": LOCAL_YEAR}
@@ -65,7 +101,37 @@ def literals():
     return [{"src": src, "value": py_json(ast.literal_eval(src))} for src in LITERALS]
 
 
-SECTIONS = [header, literals]
+def type_names(valid_types):
+    if valid_types is Any:
+        return "Any"
+    if isinstance(valid_types, ENUM):
+        return "ENUM(" + ", ".join(sorted(map(repr, valid_types._candidates))) + ")"
+    return sorted(kind.__name__ for kind in valid_types)
+
+
+def defaults():
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp).resolve()
+        src = root / "src"
+        src.mkdir()
+        (src / "conf.py").write_text("", encoding="utf-8")
+        (src / "index.rst").write_text("Title\n=====\n", encoding="utf-8")
+        app = Sphinx(src, src, root / "out", root / "doctrees", "html",
+                     status=None, warning=io.StringIO(), freshenv=True)
+        rows = []
+        for name in DEFAULTS:
+            option = app.config._options[name]
+            rows.append({
+                "name": name,
+                "default": py_json(getattr(app.config, name)),
+                "computed": callable(option.default),
+                "rebuild": option.rebuild,
+                "types": type_names(option.valid_types),
+            })
+    return rows
+
+
+SECTIONS = [header, literals, defaults]
 
 
 def main() -> int:

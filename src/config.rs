@@ -2,6 +2,7 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+use crate::html::config as html_config;
 use crate::html::pytext::PyLiteral;
 use crate::python_config::{PythonConfigParser, ORDERED_KEYS};
 
@@ -167,6 +168,8 @@ pub struct BuildConfig {
 
     /// Every value `conf.py` assigned (plus `-D` overrides), as the literal
     /// it was assigned: Sphinx's `Config` namespace before any defaults.
+    /// A YAML or JSON configuration file's top-level keys that carry the
+    /// name of a value the HTML builder has are here as `conf.py`'s are.
     ///
     /// The typed fields above can't tell "unset" from "set to the default"
     /// (`html_static_path = ['_static']` is both sphinx-quickstart's
@@ -179,8 +182,9 @@ pub struct BuildConfig {
     /// The value of ten keys the HTML builder reads (`html_theme_options`,
     /// `html_sidebars`, `html_context`, `copyright`, `html_css_files`,
     /// `html_js_files`, `highlight_options`, `mathjax_options`,
-    /// `mathjax3_config`, `mathjax4_config`), as `conf.py`, a `-D` or an
-    /// `-A` set it, with the order of its dicts and its Python types.
+    /// `mathjax3_config`, `mathjax4_config`), as `conf.py`, a YAML file, a
+    /// `-D` or an `-A` set it, with the order of its dicts and its Python
+    /// types (a JSON file's dicts have their keys sorted).
     /// [`Self::conf_values`] holds the JSON form of each, under the same
     /// key; `project_copyright`, when it is set, is `copyright`'s value here
     /// and has no entry of its own. A `conf.py` value that holds a `bytes`
@@ -235,9 +239,7 @@ pub struct BuildConfig {
     /// never the whole, and when `conf.py` did not set the dict, the
     /// override starts a new one, so the other key excludes nothing
     /// ([`Self::apply_override`]). A dict a `sphinx-ultra.yaml` or `.json`
-    /// file sets is no `conf.py` value: the override's new dict replaces
-    /// it, dropping the other key that file set, where Sphinx, which reads
-    /// no such file, has no counterpart.
+    /// file sets counts as `conf.py`'s.
     pub smartquotes_excludes: SmartquotesExcludes,
 
     /// `trim_doctest_flags`, default `True` (`config.py:267`, rebuild class
@@ -442,6 +444,20 @@ pub struct BuildConfig {
     #[serde(skip)]
     pub raw_under_overrides: std::collections::BTreeMap<String, Option<serde_json::Value>>,
 
+    /// `<table>.<key>` for each key a YAML or JSON file sets in one of this
+    /// crate's own tables, `output`, `theme` and `optimization`, in the
+    /// file's order (a JSON file's sorted): nothing reads them, which
+    /// [`Self::html_notices`] says. A `-D` never names one.
+    #[serde(skip)]
+    pub native_table_keys: Vec<String>,
+
+    /// Each value the HTML writer follows whose `conf.py` assignment this
+    /// crate cannot evaluate, with the `<conf.py path>:<line>` of the last
+    /// one: Sphinx's default stands for it, which [`Self::html_notices`]
+    /// says unless a `-D` sets the value.
+    #[serde(skip)]
+    pub unevaluated_html_keys: Vec<(String, String)>,
+
     // --- Object-signature / py-domain family (research spec §1-5, §7) ---
     //
     // The first ten keys below are rebuild category `'env'` in sphinx, i.e.
@@ -543,6 +559,10 @@ pub struct BuildConfig {
     /// [`crate::intersphinx::DEFAULT_USER_AGENT`].
     pub user_agent: Option<String>,
 }
+
+/// The tables of a YAML or JSON configuration file that are this crate's
+/// own ([`BuildConfig::native_table_keys`]).
+const NATIVE_TABLES: [&str; 3] = ["output", "theme", "optimization"];
 
 /// The settings of an HTML build of Sphinx 9.1.0 with no extension whose
 /// default is a dict and whose type is not `Any`, in registration order: a
@@ -1230,6 +1250,8 @@ impl Default for BuildConfig {
             discovery_types: std::collections::BTreeMap::new(),
             decoration_crashes: Vec::new(),
             raw_under_overrides: std::collections::BTreeMap::new(),
+            native_table_keys: Vec::new(),
+            unevaluated_html_keys: Vec::new(),
 
             // Object-signature / py-domain family, probe-verified against
             // sphinx 9.1.0 (task-2 brief, "Probe outcomes").
@@ -1307,16 +1329,70 @@ impl BuildConfig {
 
         let content = std::fs::read_to_string(path)
             .map_err(|e| anyhow::anyhow!("cannot read config file {}: {e}", path.display()))?;
-        let config = if path.extension().and_then(|s| s.to_str()) == Some("yaml")
-            || path.extension().and_then(|s| s.to_str()) == Some("yml")
-        {
-            serde_yaml::from_str(&content)
-                .map_err(|e| anyhow::anyhow!("invalid config file {}: {e}", path.display()))?
-        } else {
-            serde_json::from_str(&content)
-                .map_err(|e| anyhow::anyhow!("invalid config file {}: {e}", path.display()))?
+        let invalid = |e: &dyn std::fmt::Display| {
+            anyhow::anyhow!("invalid config file {}: {e}", path.display())
         };
+        // The typed read goes first and over the text: it reads a plain
+        // YAML scalar as the text it is where the field is a `str`
+        // (`version: 1.10`), and its errors name the line. An entry with a
+        // value JSON cannot hold is left out of the second.
+        let is_yaml = matches!(
+            path.extension().and_then(|s| s.to_str()),
+            Some("yaml" | "yml")
+        );
+        let (mut config, entries): (Self, Vec<_>) = if is_yaml {
+            let config = serde_yaml::from_str(&content).map_err(|e| invalid(&e))?;
+            let file: serde_yaml::Value =
+                serde_yaml::from_str(&content).map_err(|e| invalid(&e))?;
+            let entries = file.as_mapping().into_iter().flatten();
+            let entries = entries.filter_map(|(key, value)| {
+                Some((key.as_str()?.to_string(), literal_of_yaml(value)?))
+            });
+            (config, entries.collect())
+        } else {
+            let config = serde_json::from_str(&content).map_err(|e| invalid(&e))?;
+            let file: serde_json::Value =
+                serde_json::from_str(&content).map_err(|e| invalid(&e))?;
+            let entries = file.as_object().into_iter().flatten();
+            let entries = entries.map(|(key, value)| (key.clone(), literal_of_json(value)));
+            (config, entries.collect())
+        };
+        config.take_file_entries(entries)?;
         Ok(config)
+    }
+
+    /// The top-level entries of a YAML or JSON configuration file, in its
+    /// order, that [`Self::conf_values`] and [`Self::conf_literals`] hold as
+    /// they hold `conf.py`'s: those named as a value of
+    /// [`html_config::CLASSIFICATION`]. The keys of the native tables go to
+    /// [`Self::native_table_keys`].
+    fn take_file_entries(&mut self, entries: Vec<(String, PyLiteral)>) -> Result<()> {
+        let typed = serde_json::to_value(&*self)?;
+        for (name, literal) in entries {
+            if NATIVE_TABLES.contains(&name.as_str()) {
+                if let PyLiteral::Dict(items) = &literal {
+                    self.native_table_keys
+                        .extend(items.iter().map(|(key, _)| format!("{name}.{key}")));
+                }
+            } else if html_config::classified(&name).is_some() {
+                let literal = as_typed(literal, typed.get(&name));
+                self.set_conf_literal(&name, literal);
+            }
+        }
+        // One setting under two names, `master_doc` first; the typed field
+        // is `root_doc`'s.
+        if let Some(root) = self.conf_values.get("master_doc").and_then(|v| v.as_str()) {
+            self.root_doc = Some(root.to_string());
+        }
+        // The `.buildinfo` hash reads the typed field, which so holds an
+        // int outside `i64` as `conf_values` does.
+        if let Some(PyLiteral::Dict(items)) = self.conf_literals.get("html_context") {
+            self.html_context = items
+                .iter()
+                .map(|(key, value)| (key.clone(), value.to_json()))
+                .collect();
+        }
+        Ok(())
     }
 
     /// Load configuration from a Sphinx conf.py file
@@ -1326,16 +1402,31 @@ impl BuildConfig {
         let parsed = parser.parse_conf_py(conf_py_path);
         // Silent dropping is banned: surface every construct the parser
         // could not handle, before the configuration error a value it must
-        // evaluate and cannot makes.
+        // evaluate and cannot makes. A value the HTML writer follows, which
+        // so has Sphinx's default, is named by [`Self::html_notices`], once
+        // the overrides are in; not one an evaluated assignment gives
+        // another value.
+        let default_stands = |key: &str| {
+            html_config::classified(key)
+                .is_some_and(|row| row.support == html_config::Support::Implemented)
+                && parsed
+                    .as_ref()
+                    .is_ok_and(|parsed| !parsed.raw_values.contains_key(key))
+        };
+        let mut unevaluated: Vec<(String, String)> = Vec::new();
         for warning in parser.warnings() {
-            log::warn!(
-                "{}:{}: {}",
-                conf_py_path.display(),
-                warning.line,
-                warning.message
-            );
+            let place = format!("{}:{}", conf_py_path.display(), warning.line);
+            match &warning.key {
+                Some(key) if default_stands(key) => {
+                    unevaluated.retain(|(noted, _)| noted != key);
+                    unevaluated.push((key.clone(), place));
+                }
+                _ => log::warn!("{place}: {}", warning.message),
+            }
         }
-        parsed?.to_build_config()
+        let mut config = parsed?.to_build_config()?;
+        config.unevaluated_html_keys = unevaluated;
+        Ok(config)
     }
 
     /// Try to auto-detect and load configuration from various sources
@@ -1828,18 +1919,20 @@ impl BuildConfig {
         }
         let mut tree = serde_json::to_value(&*self)?;
 
-        // A key no field holds is no setting this crate knows; neither is
-        // one of this crate's own sections (`output`, `theme`): Sphinx warns
-        // that it does not know either, as it does here.
-        let unknown = || {
-            Ok(Some(format!(
-                "unknown config value '{key}' in override, ignoring"
-            )))
-        };
+        // A key no field holds may still be a value the HTML builder has
+        // ([`Self::override_html_value`]), as may one whose field has another
+        // shape than Sphinx's value. Neither this crate's own sections
+        // (`output`, `theme`) nor any other key is a setting: Sphinx warns
+        // that it does not know it, as it does here.
         // (`tls_cacerts`, a path or a dict of them, takes the string.)
         let slot = match tree.get_mut(key) {
-            Some(slot) if !slot.is_object() || key == "tls_cacerts" => slot,
-            _ => return unknown(),
+            Some(slot)
+                if (!slot.is_object() || key == "tls_cacerts")
+                    && !matches!(key, "html_style" | "html_use_opensearch") =>
+            {
+                slot
+            }
+            _ => return self.override_html_value(key, value),
         };
 
         let coerced = Self::coerce_override_value(slot, key, value)?;
@@ -1874,7 +1967,7 @@ impl BuildConfig {
         // silently; a vanished key means the setting doesn't exist.
         let check = serde_json::to_value(&applied)?;
         if check.get(key).is_none() {
-            return unknown();
+            return Ok(Some(unknown_override(key)));
         }
 
         // Serde-skipped state does not survive the round trip; carry it.
@@ -1916,6 +2009,31 @@ impl BuildConfig {
             applied.set_override_conf_value(key, value.clone());
         }
         *self = applied;
+        Ok(None)
+    }
+
+    /// A whole `-D` of a value only [`Self::conf_values`] holds: one of
+    /// [`html_config::CLASSIFICATION`], converted as `convert_overrides`
+    /// converts it (`SP/sphinx/config.py:354-399`), by the type of its
+    /// default. A bool is `0` or `1`, and anything else a `ConfigError`,
+    /// except for `html_domain_indices`, whose other values stay text (it
+    /// has other types than `bool`); a list splits at the commas; a `str`,
+    /// `None` or a default Sphinx computes keeps the text. Any other key is
+    /// unknown, `pygments_dark_style` too: it is a theme's setting.
+    fn override_html_value(&mut self, key: &str, value: &str) -> Result<Option<String>> {
+        if html_config::classified(key).is_none() || key == "pygments_dark_style" {
+            return Ok(Some(unknown_override(key)));
+        }
+        let converted = match (html_config::default_of(key), value) {
+            (Some(PyLiteral::Bool(_)), "0") => false.into(),
+            (Some(PyLiteral::Bool(_)), "1") => true.into(),
+            (Some(PyLiteral::Bool(_)), _) if key != "html_domain_indices" => {
+                anyhow::bail!("'{key}' must be '0' or '1', got '{value}'")
+            }
+            (Some(PyLiteral::List(_)), _) => value.split(',').collect(),
+            _ => value.into(),
+        };
+        self.set_override_conf_value(key, converted);
         Ok(None)
     }
 
@@ -2170,6 +2288,8 @@ impl BuildConfig {
         self.discovery_types = std::mem::take(&mut from.discovery_types);
         self.decoration_crashes = std::mem::take(&mut from.decoration_crashes);
         self.raw_under_overrides = std::mem::take(&mut from.raw_under_overrides);
+        self.native_table_keys = std::mem::take(&mut from.native_table_keys);
+        self.unevaluated_html_keys = std::mem::take(&mut from.unevaluated_html_keys);
     }
 
     /// A whole `-D` override's value, put in [`Self::conf_values`] for the
@@ -2178,14 +2298,31 @@ impl BuildConfig {
     /// the first time, goes to [`Self::raw_under_overrides`].
     /// [`Self::conf_literals`] follows.
     fn set_override_conf_value(&mut self, key: &str, value: serde_json::Value) {
-        let literal = literal_of_json(&value);
-        let raw = self.conf_values.insert(key.to_string(), value);
-        if let Some(key) = self.literal_key(key) {
-            self.conf_literals.insert(key.to_string(), literal);
-        }
+        let raw = self.set_conf_literal(key, literal_of_json(&value));
         self.raw_under_overrides
             .entry(key.to_string())
             .or_insert(raw);
+    }
+
+    /// Sets a value in [`Self::conf_values`] and, where
+    /// [`Self::literal_key`] names a place for it, in
+    /// [`Self::conf_literals`]; gives the one `conf_values` held.
+    fn set_conf_literal(&mut self, name: &str, literal: PyLiteral) -> Option<serde_json::Value> {
+        let held = self.conf_values.insert(name.to_string(), literal.to_json());
+        if let Some(key) = self.literal_key(name) {
+            self.conf_literals.insert(key.to_string(), literal);
+        }
+        held
+    }
+
+    /// The NOTICE lines of the configuration, without their prefix, the
+    /// `-D` and `-A` options applied: the `conf.py` values this crate cannot
+    /// evaluate, the ones it does not support, and the keys of its own
+    /// tables nothing reads. They go to stderr, outside the warning stream.
+    /// `native` words the first for the native subcommand, which takes no
+    /// `-D` ([`Self::check_evaluated`]).
+    pub fn html_notices(&self, native: bool) -> Vec<String> {
+        html_config::notices(self, native)
     }
 
     #[allow(dead_code)]
@@ -2200,6 +2337,11 @@ impl BuildConfig {
         std::fs::write(path, content)?;
         Ok(())
     }
+}
+
+/// Sphinx's warning about a `-D` of a setting it does not know.
+fn unknown_override(key: &str) -> String {
+    format!("unknown config value '{key}' in override, ignoring")
 }
 
 /// The value of an `-A name=value` ([`BuildConfig::html_define_value`]).
@@ -2234,6 +2376,63 @@ pub(crate) fn literal_of_json(value: &serde_json::Value) -> PyLiteral {
                 .map(|(key, value)| (key.clone(), literal_of_json(value)))
                 .collect(),
         ),
+    }
+}
+
+/// A value of a YAML file as a Python literal; `None` for one JSON cannot
+/// hold (a non-finite float, a tagged value, a key that is no scalar). A
+/// number or a bool that is a key is its text, as in the typed fields.
+fn literal_of_yaml(value: &serde_yaml::Value) -> Option<PyLiteral> {
+    use serde_yaml::Value;
+    Some(match value {
+        Value::Null => PyLiteral::None,
+        Value::Bool(value) => PyLiteral::Bool(*value),
+        Value::Number(number) => match (number.as_i64(), number.as_u64(), number.as_f64()) {
+            (Some(value), _, _) => PyLiteral::Int(value),
+            (None, Some(value), _) => PyLiteral::BigInt(value.to_string()),
+            (None, None, Some(value)) if value.is_finite() => PyLiteral::Float(value),
+            _ => return None,
+        },
+        Value::String(text) => PyLiteral::Str(text.clone()),
+        Value::Sequence(items) => {
+            PyLiteral::List(items.iter().map(literal_of_yaml).collect::<Option<_>>()?)
+        }
+        Value::Mapping(entries) => PyLiteral::Dict(
+            entries
+                .iter()
+                .map(|(key, value)| {
+                    let key = match key {
+                        Value::String(key) => key.clone(),
+                        Value::Number(key) => key.to_string(),
+                        Value::Bool(key) => key.to_string(),
+                        _ => return None,
+                    };
+                    Some((key, literal_of_yaml(value)?))
+                })
+                .collect::<Option<_>>()?,
+        ),
+        Value::Tagged(_) => return None,
+    })
+}
+
+/// `literal`, a value of a YAML file, with each number and bool the typed
+/// field read as a `str` as that text: `version: 1.10` is `1.10`, not
+/// `1.1`.
+fn as_typed(literal: PyLiteral, typed: Option<&serde_json::Value>) -> PyLiteral {
+    use serde_json::Value;
+    match (literal, typed) {
+        (
+            PyLiteral::Int(_) | PyLiteral::BigInt(_) | PyLiteral::Float(_) | PyLiteral::Bool(_),
+            Some(Value::String(text)),
+        ) => PyLiteral::Str(text.clone()),
+        (PyLiteral::List(items), Some(Value::Array(typed))) => PyLiteral::List(
+            items
+                .into_iter()
+                .enumerate()
+                .map(|(index, item)| as_typed(item, typed.get(index)))
+                .collect(),
+        ),
+        (literal, _) => literal,
     }
 }
 
@@ -2366,7 +2565,7 @@ output:
     /// The fields of [`BuildConfig`] serde skips, in declaration order:
     /// what [`BuildConfig::carry_transient_fields`] carries across a `-D`
     /// override's round trip.
-    const TRANSIENT_FIELDS: [&str; 7] = [
+    const TRANSIENT_FIELDS: [&str; 9] = [
         "source_suffix_error",
         "confval_type_mismatches",
         "unevaluable",
@@ -2374,6 +2573,8 @@ output:
         "discovery_types",
         "decoration_crashes",
         "raw_under_overrides",
+        "native_table_keys",
+        "unevaluated_html_keys",
     ];
 
     /// An override's round trip through JSON keeps every field serde
@@ -2400,10 +2601,13 @@ output:
         fs::write(
             &conf,
             "rst_prolog = f'{x}'\nrst_epilog = 1\nsource_suffix = 1\n\
-             exclude_patterns = ('_build',)\ndef setup(app):\n    del app.config.rst_prolog\n",
+             exclude_patterns = ('_build',)\nhtml_logo = f'{x}'\n\
+             def setup(app):\n    del app.config.rst_prolog\n",
         )
         .unwrap();
         let mut config = BuildConfig::from_conf_py(&conf).unwrap();
+        // Only a YAML or JSON file sets it.
+        config.native_table_keys = vec!["theme.name".to_string()];
         assert_eq!(config.apply_override("html_title", "T").unwrap(), None);
         let transient = |config: &BuildConfig| {
             [
@@ -2414,6 +2618,8 @@ output:
                 format!("{:?}", config.discovery_types),
                 format!("{:?}", config.decoration_crashes),
                 format!("{:?}", config.raw_under_overrides.get("html_title")),
+                format!("{:?}", config.native_table_keys),
+                format!("{:?}", config.unevaluated_html_keys),
             ]
         };
         let before = transient(&config);
@@ -2426,6 +2632,172 @@ output:
         assert_eq!(config.apply_override("project", "Other").unwrap(), None);
         assert_eq!(config.project, "Other");
         assert_eq!(transient(&config), before);
+    }
+
+    /// The top-level keys of a YAML or JSON file that carry the name of a
+    /// configuration value of Sphinx's configure the HTML view as `conf.py`
+    /// does; the keys of the native tables are listed, not mapped.
+    #[test]
+    fn a_config_file_fills_conf_values() {
+        use test_literals::{d, i, s};
+        let temp_dir = TempDir::new().unwrap();
+        let load = |name: &str, content: &str| {
+            let path = temp_dir.path().join(name);
+            fs::write(&path, content).unwrap();
+            let config = BuildConfig::from_file(&path).unwrap();
+            assert_in_step(&config);
+            config
+        };
+        let yaml = load(
+            "a.yaml",
+            "project: Native\nhtml_title: Native Title\nhtml_context:\n  zeta: 1\n  alpha: 2\n\
+             output:\n  html_theme: sphinx_rtd_theme\ntheme:\n  name: x\n",
+        );
+        let json = load(
+            "a.json",
+            r#"{"project": "Native", "html_title": "Native Title",
+                "html_context": {"zeta": 1, "alpha": 2},
+                "output": {"html_theme": "sphinx_rtd_theme"}, "theme": {"name": "x"}}"#,
+        );
+        for config in [&yaml, &json] {
+            assert_eq!(config.conf_values["project"], "Native");
+            assert_eq!(config.conf_values["html_title"], "Native Title");
+            assert_eq!(
+                config.native_table_keys,
+                ["output.html_theme", "theme.name"]
+            );
+            assert!(!config.conf_values.contains_key("output"));
+            // Typed defaults the file does not set stay out.
+            assert_eq!(config.conf_values.len(), 3);
+        }
+        assert_eq!(
+            yaml.conf_literals["html_context"],
+            d([("zeta", i(1)), ("alpha", i(2))])
+        );
+        // `serde_json` sorts an object's keys.
+        assert_eq!(
+            json.conf_literals["html_context"],
+            d([("alpha", i(2)), ("zeta", i(1))])
+        );
+
+        // `project_copyright` wins in either order, as in `conf.py`.
+        for content in [
+            "copyright: A\nproject_copyright: P\n",
+            "project_copyright: P\ncopyright: A\n",
+        ] {
+            let config = load("b.yaml", content);
+            assert_eq!(config.conf_literals["copyright"], s("P"), "{content}");
+        }
+        // `master_doc` is `root_doc`, whose typed field the build reads.
+        let config = load("b.yaml", "root_doc: a\nmaster_doc: contents\n");
+        assert_eq!(config.root_doc.as_deref(), Some("contents"));
+        // A plain scalar where the setting is a `str` is its text.
+        let config = load(
+            "b.yaml",
+            "version: 1.10\nproject: 2024\nhtml_static_path: [2024]\nhtml_permalinks: false\n",
+        );
+        assert_eq!(config.version.as_deref(), Some("1.10"));
+        assert_eq!(config.conf_values["version"], "1.10");
+        assert_eq!(config.conf_values["project"], "2024");
+        assert_eq!(
+            config.conf_values["html_static_path"],
+            serde_json::json!(["2024"])
+        );
+        assert_eq!(config.conf_values["html_permalinks"], false);
+        // An int outside `i64` is its digits in both maps and in the typed
+        // field; a value JSON cannot hold is skipped.
+        let config = load(
+            "b.yaml",
+            "html_context: {n: 18446744073709551615, 1: a}\nhtml_theme_options: {w: .nan}\n",
+        );
+        assert_eq!(
+            config.conf_values["html_context"],
+            serde_json::json!({"n": "18446744073709551615", "1": "a"})
+        );
+        assert!(!config.conf_values.contains_key("html_theme_options"));
+        assert!(!config.conf_literals.contains_key("html_theme_options"));
+    }
+
+    /// An `-A`, and a dotted `-D`, over the `html_context` of a YAML file
+    /// adds to the file's entries in the two maps and in the typed field.
+    #[test]
+    fn a_define_adds_to_the_html_context_of_a_config_file() {
+        use test_literals::{d, i, s};
+        let temp_dir = TempDir::new().unwrap();
+        let path = temp_dir.path().join("a.yaml");
+        fs::write(&path, "html_context:\n  zeta: 1\n  alpha: [x]\n").unwrap();
+        let mut config = BuildConfig::from_file(&path).unwrap();
+        config.define_html_context("beta", "007");
+        config.apply_override("html_context.zeta", "z").unwrap();
+        assert_eq!(
+            config.conf_literals["html_context"],
+            d([
+                ("zeta", s("z")),
+                ("alpha", test_literals::l([s("x")])),
+                ("beta", i(7)),
+            ])
+        );
+        let json = serde_json::json!({"zeta": "z", "alpha": ["x"], "beta": 7});
+        assert_eq!(config.conf_values["html_context"], json);
+        assert_eq!(serde_json::to_value(&config.html_context).unwrap(), json);
+        assert_in_step(&config);
+    }
+
+    /// `convert_overrides` (`SP/sphinx/config.py:354-399`) over a value of
+    /// the HTML classification no typed field holds in Sphinx's shape.
+    #[test]
+    fn the_table_keys_take_sphinxs_override_grammar() {
+        use serde_json::json;
+        for (key, value, stored) in [
+            ("html_permalinks", "0", json!(false)),
+            ("html_permalinks", "1", json!(true)),
+            (
+                "html_use_opensearch",
+                "https://example.org",
+                json!("https://example.org"),
+            ),
+            ("html_style", "mine.css", json!("mine.css")),
+            ("project_copyright", "P", json!("P")),
+            ("html_domain_indices", "0", json!(false)),
+            ("html_domain_indices", "py-modindex", json!("py-modindex")),
+            ("html_domain_indices", "", json!("")),
+            ("html_secnumber_suffix", " - ", json!(" - ")),
+            ("html4_writer", "1", json!(true)),
+            ("mathjax3_config", "x", json!("x")),
+            ("mathjax2_config", "x", json!("x")),
+            ("mathjax_inline", "$, $", json!(["$", " $"])),
+            ("html_theme_path", "a,b", json!(["a", "b"])),
+            ("author", "A", json!("A")),
+            ("html_compact_lists", "0", json!(false)),
+        ] {
+            let mut config = BuildConfig::default();
+            assert_eq!(config.apply_override(key, value).unwrap(), None, "{key}");
+            assert_eq!(config.conf_values[key], stored, "{key}={value}");
+            assert_in_step(&config);
+        }
+        let mut config = BuildConfig::default();
+        config.apply_override("project_copyright", "P").unwrap();
+        assert_eq!(config.conf_literals["copyright"], test_literals::s("P"));
+        for value in ["x", "true", ""] {
+            let error = config
+                .apply_override("html_permalinks", value)
+                .unwrap_err()
+                .to_string();
+            assert_eq!(
+                error,
+                format!("'html_permalinks' must be '0' or '1', got '{value}'")
+            );
+        }
+        // Sphinx registers no `pygments_dark_style`, a theme's setting.
+        for key in ["totally_unknown_key", "pygments_dark_style"] {
+            assert_eq!(
+                config.apply_override(key, "1").unwrap(),
+                Some(format!(
+                    "unknown config value '{key}' in override, ignoring"
+                ))
+            );
+            assert!(!config.conf_values.contains_key(key));
+        }
     }
 
     /// The overrides change the transient state Sphinx would: a `-D

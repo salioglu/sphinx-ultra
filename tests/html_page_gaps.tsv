@@ -4454,7 +4454,6 @@ core/html_projects/smartquotes_default	Chrome	5b-T18b	page
 core/html_projects/smartquotes_default	IndexPages	5b-T17	index-pages
 core/html_projects/smartquotes_default	Static	5b-T12b2	theme-static
 core/html_projects/smartquotes_default	Sources	5b-T18b	sources
-core/html_projects/smartquotes_default	Other	5b-T10b	buildinfo:project-default
 core/html_projects/toctree_forms	Body	5b-T20	containers,lists,page
 core/html_projects/toctree_forms	Chrome	5b-T28	page,relations,sidebar-toctree
 core/html_projects/toctree_forms	IndexPages	5b-T28	index-pages,sidebar-toctree

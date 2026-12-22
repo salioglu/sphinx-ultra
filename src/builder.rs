@@ -23,6 +23,7 @@ use crate::env::toctree::ConsistencyLevel;
 use crate::env::BuildEnvironment;
 use crate::error::{BuildErrorReport, BuildWarning, ErrorType, WarningType};
 use crate::extensions::{ExtensionLoader, SphinxApp};
+use crate::html::config as html_config;
 use crate::html::pytext::PyLiteral;
 use crate::html::uri::UriPolicy;
 use crate::intersphinx::{self, HttpConfig, Intersphinx, LoadRequest, UreqFetcher};
@@ -109,10 +110,11 @@ const SPHINX_EXCLUDE_PATHS: [&str; 4] = ["**/_sources", ".#*", "**/.#*", "*.lpro
 
 /// The patterns the native `build` subcommand's discovery excludes on top
 /// of Sphinx's ([`SphinxBuilder::discovery_excludes`]): build output,
-/// caches, version-control and other hidden directories, and two operating
-/// system files. Sphinx walks all of them; sphinx-build mode does too
+/// caches, version-control and other hidden directories, two operating
+/// system files, and the directories the HTML builder's static files and
+/// templates conventionally have. Sphinx walks all of them; sphinx-build mode does too
 /// ([`SphinxBuilder::discover_as_sphinx`]).
-const NATIVE_EXCLUDE_PATHS: [&str; 8] = [
+const NATIVE_EXCLUDE_PATHS: [&str; 10] = [
     "_build/**",
     "__pycache__/**",
     ".git/**",
@@ -121,6 +123,8 @@ const NATIVE_EXCLUDE_PATHS: [&str; 8] = [
     ".*/**",
     "Thumbs.db",
     ".DS_Store",
+    "_static/**",
+    "_templates/**",
 ];
 
 /// `path_stabilize(path)` (`SP/sphinx/util/osutil.py:40-43`): the
@@ -269,6 +273,9 @@ pub struct SphinxBuilder {
     config: BuildConfig,
     source_dir: PathBuf,
     output_dir: PathBuf,
+    /// [`Self::set_confdir`].
+    #[allow(dead_code)] // 5b-T12b
+    confdir: PathBuf,
     cache: BuildCache,
     parser: Parser,
     parallel_jobs: usize,
@@ -491,10 +498,6 @@ fn stable_hash_json(value: &serde_json::Value) -> StableValue {
     }
 }
 
-fn stable_strings(values: impl IntoIterator<Item = String>) -> StableValue {
-    StableValue::List(values.into_iter().map(StableValue::String).collect())
-}
-
 fn stable_dict(entries: impl IntoIterator<Item = (String, StableValue)>) -> StableValue {
     StableValue::Dict(entries.into_iter().collect())
 }
@@ -505,9 +508,9 @@ fn stable_dict(entries: impl IntoIterator<Item = (String, StableValue)>) -> Stab
 ///
 /// A key `conf.py` set is hashed as the literal it was set to
 /// ([`BuildConfig::conf_values`]); every other key is hashed at Sphinx's
-/// default, including the defaults Sphinx computes from other values
-/// (`html_title`, `html_short_title`, `singlehtml_sidebars`,
-/// `qthelp_basename`). `html_context` is the one key read from the typed
+/// default ([`html_config::default_of`]), including the defaults Sphinx
+/// computes from other values (`html_title`, `html_short_title`,
+/// `singlehtml_sidebars`, `qthelp_basename`). `html_context` is the one key read from the typed
 /// field, because `-A` adds to it the way `-D html_context.name=value` does.
 ///
 /// `html_css_files`/`html_js_files` are hashed as the `(filename, attrs)`
@@ -516,9 +519,7 @@ fn stable_dict(entries: impl IntoIterator<Item = (String, StableValue)>) -> Stab
 /// but `BuildInfo` has been computed by then, so the hash never sees it.
 fn sphinx_html_config(config: &BuildConfig) -> StableValue {
     let conf = |key: &str| config.conf_values.get(key).map(stable_hash_json);
-    let none = StableValue::None;
     let string = |value: &str| StableValue::String(value.to_string());
-    let empty_list = || StableValue::List(Vec::new());
     let empty_dict = || stable_dict([]);
 
     // `copyright` and `project_copyright` are two names for one value
@@ -526,18 +527,13 @@ fn sphinx_html_config(config: &BuildConfig) -> StableValue {
     let copyright = conf("copyright")
         .or_else(|| conf("project_copyright"))
         .unwrap_or_else(|| string(""));
-    let html_title = conf("html_title").unwrap_or_else(|| {
-        StableValue::String(format!(
-            "{} {} documentation",
-            config.project,
-            config.release.as_deref().unwrap_or("")
-        ))
-    });
+    let html_title = conf("html_title")
+        .unwrap_or_else(|| StableValue::String(html_config::default_title(config)));
     let html_short_title = conf("html_short_title").unwrap_or_else(|| html_title.clone());
     let html_sidebars = conf("html_sidebars").unwrap_or_else(empty_dict);
     let singlehtml_sidebars = conf("singlehtml_sidebars").unwrap_or_else(|| html_sidebars.clone());
     let qthelp_basename = conf("qthelp_basename")
-        .unwrap_or_else(|| StableValue::String(make_filename(&config.project)));
+        .unwrap_or_else(|| StableValue::String(make_filename(&html_config::project(config))));
     let html_context = StableValue::Dict(
         config
             .html_context
@@ -547,71 +543,65 @@ fn sphinx_html_config(config: &BuildConfig) -> StableValue {
     );
 
     let mut values = BTreeMap::new();
-    let defaults = [
-        ("pygments_style", none.clone()),
-        ("templates_path", empty_list()),
-        ("template_bridge", none.clone()),
-        ("modindex_common_prefix", empty_list()),
-        ("html_theme", string("alabaster")),
-        ("html_theme_path", empty_list()),
-        ("html_theme_options", empty_dict()),
-        ("html_style", none.clone()),
-        ("html_logo", none.clone()),
-        ("html_favicon", none.clone()),
-        ("html_static_path", empty_list()),
-        ("html_extra_path", empty_list()),
-        ("html_last_updated_fmt", none.clone()),
-        ("html_last_updated_use_utc", StableValue::Bool(false)),
-        ("html_additional_pages", empty_dict()),
-        ("html_domain_indices", StableValue::Bool(true)),
-        ("html_permalinks", StableValue::Bool(true)),
-        ("html_permalinks_icon", string("¶")),
-        ("html_use_index", StableValue::Bool(true)),
-        ("html_split_index", StableValue::Bool(false)),
-        ("html_copy_source", StableValue::Bool(true)),
-        ("html_show_sourcelink", StableValue::Bool(true)),
-        ("html_sourcelink_suffix", string(".txt")),
-        ("html_use_opensearch", string("")),
-        ("html_file_suffix", none.clone()),
-        ("html_link_suffix", none.clone()),
-        ("html_show_copyright", StableValue::Bool(true)),
-        ("html_show_search_summary", StableValue::Bool(true)),
-        ("html_show_sphinx", StableValue::Bool(true)),
-        ("html_output_encoding", string("utf-8")),
-        ("html_compact_lists", StableValue::Bool(true)),
-        ("html_secnumber_suffix", string(". ")),
-        ("html_search_language", none.clone()),
-        ("html_search_options", empty_dict()),
-        ("html_scaled_image_link", StableValue::Bool(true)),
-        ("html_baseurl", string("")),
-        ("html_codeblock_linenos_style", string("inline")),
-        ("html4_writer", StableValue::Bool(false)),
-        (
-            "mathjax_path",
-            string("https://cdn.jsdelivr.net/npm/mathjax@4/tex-mml-chtml.js"),
-        ),
-        ("mathjax_options", empty_dict()),
-        (
-            "mathjax_inline",
-            stable_strings(["\\(".to_string(), "\\)".to_string()]),
-        ),
-        (
-            "mathjax_display",
-            stable_strings(["\\[".to_string(), "\\]".to_string()]),
-        ),
-        ("mathjax_config", none.clone()),
-        ("mathjax2_config", none.clone()),
-        ("mathjax3_config", none.clone()),
-        ("mathjax4_config", none.clone()),
-        ("mathjax_config_path", string("")),
-        ("htmlhelp_file_suffix", none.clone()),
-        ("htmlhelp_link_suffix", none.clone()),
-        ("qthelp_namespace", none.clone()),
-        ("qthelp_theme", string("nonav")),
-        ("qthelp_theme_options", empty_dict()),
+    let static_defaults = [
+        "pygments_style",
+        "templates_path",
+        "template_bridge",
+        "modindex_common_prefix",
+        "html_theme",
+        "html_theme_path",
+        "html_theme_options",
+        "html_style",
+        "html_logo",
+        "html_favicon",
+        "html_static_path",
+        "html_extra_path",
+        "html_last_updated_fmt",
+        "html_last_updated_use_utc",
+        "html_additional_pages",
+        "html_domain_indices",
+        "html_permalinks",
+        "html_permalinks_icon",
+        "html_use_index",
+        "html_split_index",
+        "html_copy_source",
+        "html_show_sourcelink",
+        "html_sourcelink_suffix",
+        "html_use_opensearch",
+        "html_file_suffix",
+        "html_link_suffix",
+        "html_show_copyright",
+        "html_show_search_summary",
+        "html_show_sphinx",
+        "html_output_encoding",
+        "html_compact_lists",
+        "html_secnumber_suffix",
+        "html_search_language",
+        "html_search_options",
+        "html_scaled_image_link",
+        "html_baseurl",
+        "html_codeblock_linenos_style",
+        "html4_writer",
+        "mathjax_path",
+        "mathjax_options",
+        "mathjax_inline",
+        "mathjax_display",
+        "mathjax_config",
+        "mathjax3_config",
+        "mathjax4_config",
+        "mathjax_config_path",
+        "htmlhelp_file_suffix",
+        "htmlhelp_link_suffix",
+        "qthelp_namespace",
+        "qthelp_theme",
+        "qthelp_theme_options",
     ];
-    for (key, default) in defaults {
-        values.insert(key.to_string(), conf(key).unwrap_or(default));
+    for key in static_defaults {
+        let value = conf(key).unwrap_or_else(|| {
+            let default = html_config::default_of(key).expect("Sphinx does not compute it");
+            stable_hash_json(&default.to_json())
+        });
+        values.insert(key.to_string(), value);
     }
     let computed = [
         ("project_copyright", copyright.clone()),
@@ -624,6 +614,10 @@ fn sphinx_html_config(config: &BuildConfig) -> StableValue {
         ("html_context", html_context),
         ("html_css_files", html_asset_files(config, "html_css_files")),
         ("html_js_files", html_asset_files(config, "html_js_files")),
+        (
+            "mathjax2_config",
+            conf("mathjax2_config").unwrap_or(StableValue::None),
+        ),
     ];
     for (key, value) in computed {
         values.insert(key.to_string(), value);
@@ -886,6 +880,7 @@ impl SphinxBuilder {
 
         Ok(Self {
             config,
+            confdir: source_dir.clone(),
             source_dir,
             output_dir,
             cache,
@@ -1042,6 +1037,13 @@ impl SphinxBuilder {
     pub fn set_builder_kind(&mut self, kind: BuilderKind) {
         self.builder_kind = kind;
         self.parser.set_builder_kind(&self.config, kind);
+    }
+
+    /// The configuration directory, which `templates_path`,
+    /// `html_static_path`, `html_extra_path`, `html_logo` and
+    /// `html_favicon` are relative to; the source directory unless set.
+    pub fn set_confdir(&mut self, confdir: PathBuf) {
+        self.confdir = confdir;
     }
 
     /// Discard the saved environment before building (sphinx-build `-E`).
@@ -2824,8 +2826,8 @@ impl SphinxBuilder {
         let domains = env::objects::domain_objects(&self.env);
         InventoryFile::dump(
             self.output_dir.join("objects.inv"),
-            &self.config.project,
-            self.config.version.as_deref().unwrap_or(""),
+            &html_config::project(&self.config),
+            &html_config::version(&self.config),
             &domains,
             // `get_target_uri(docname)` under the builder kind.
             {
@@ -4665,6 +4667,7 @@ mod tests {
     #[test]
     fn buildinfo_config_hash_matches_sphinx_for_configured_values() {
         let cases = [
+            ("", "d7b4a57640e4c26090239007aa237f4a"),
             ("project = 'Fixture'\n", "bc9d5af5c9b6d45a25e31a5ff598283a"),
             (
                 "project = 'Fixture'\nhtml_theme = 'alabaster'\n",

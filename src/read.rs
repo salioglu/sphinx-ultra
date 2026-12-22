@@ -32,6 +32,7 @@ use crate::env::resolve::{NitpickConfig, Resolver};
 use crate::env::std_domain as env_std;
 use crate::env::toctree::{resolve_body_toctrees, ToctreeLocations};
 use crate::env::BuildEnvironment;
+use crate::html::config as html_config;
 use crate::html::uri::UriPolicy;
 use crate::intersphinx::Intersphinx;
 use crate::pyformat;
@@ -140,8 +141,8 @@ impl ReadSettings {
             keep_warnings: config.keep_warnings,
             today: config.today.clone(),
             today_fmt: config.today_fmt.clone(),
-            version: config.version.clone().unwrap_or_default(),
-            release: config.release.clone().unwrap_or_default(),
+            version: html_config::version(config),
+            release: html_config::release(config),
             smartquotes: smartquotes::settings_for(config, &language, builder.name()),
             language,
             trim_doctest_flags: config.trim_doctest_flags,
@@ -870,8 +871,9 @@ mod tests {
             keep_warnings: true,
             today: "April 1".to_string(),
             today_fmt: Some("%Y".to_string()),
-            version: Some("1.2".to_string()),
-            release: Some("1.2.3".to_string()),
+            conf_values: [("version", "1.2"), ("release", "1.2.3")]
+                .map(|(key, value)| (key.to_string(), value.into()))
+                .into(),
             language: Some("de".to_string()),
             trim_doctest_flags: false,
             smartquotes_action: "qe".to_string(),

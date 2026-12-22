@@ -685,6 +685,11 @@ async fn run_build(args: RunArgs) -> Result<i32> {
             ));
         }
     }
+    // The configuration's own notices: what this crate cannot evaluate,
+    // does not support or does not read. Outside the stream too.
+    for notice in config.html_notices(!sphinx_mode) {
+        to_stderr(&format!("NOTICE: {notice}\n"));
+    }
 
     // Configuration records open the stream: Sphinx logs them at
     // `config-inited`, before the builder exists.
@@ -743,6 +748,7 @@ async fn run_build(args: RunArgs) -> Result<i32> {
     let should_fail_on_warning = config.fail_on_warning;
 
     let mut builder = SphinxBuilder::new(config, args.source, args.output.clone())?;
+    builder.set_confdir(confdir);
 
     if let Some(jobs) = args.jobs {
         builder.set_parallel_jobs(jobs);
