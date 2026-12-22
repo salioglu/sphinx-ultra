@@ -13524,6 +13524,172 @@ fn the_destination_of_a_copy_is_not_copied_into_itself() {
     }
 }
 
+/// The number of paths below `dir`, links not followed.
+#[cfg(unix)]
+fn paths_below(dir: &Path) -> usize {
+    let entries = std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap());
+    entries
+        .map(|entry| match entry.file_type().unwrap().is_dir() {
+            true => 1 + paths_below(&entry.path()),
+            false => 1,
+        })
+        .sum()
+}
+
+/// A project whose setting `key` is `['st']`, with `st` and the output
+/// directory joined by `links`, each a path and its target. `exclude` is a
+/// pattern that bounds a walk that goes where it must not.
+#[cfg(unix)]
+fn linked_output(
+    test: &str,
+    key: &str,
+    exclude: &str,
+    files: &[(&str, &str)],
+    links: &[(&str, &str)],
+) -> PathBuf {
+    let conf = format!(
+        "html_theme = 'basic'\n{key} = ['st']\nexclude_patterns = ['_build', 'st', '{exclude}']\n"
+    );
+    let project = [("conf.py", conf.as_str()), ("index.rst", "Title\n=====\n")];
+    let src = temp_source(test, &[&project, files].concat());
+    for (link, target) in links {
+        let link = src.join(link);
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(target, link).unwrap();
+    }
+    src
+}
+
+/// Builds a [`linked_output`] with `-qW`: what it prints to stderr.
+#[cfg(unix)]
+fn build_linked_output(src: &Path) -> String {
+    let out = src.join("_build").join("html");
+    let result = sphinx_build(&[src.to_str().unwrap(), out.to_str().unwrap(), "-qW"]);
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    stderr_of(&result)
+}
+
+/// A directory whose place in the output is, through a link the user made,
+/// the directory itself is copied onto itself, as Sphinx does: its templates
+/// are rendered and nothing is nested. The path counts are Sphinx 9.1.0's
+/// (`scratch/final/fix-followup/second.after.out`). A link in it to a
+/// directory the walk is inside is still not followed.
+#[cfg(unix)]
+#[test]
+fn a_directory_is_copied_onto_itself() {
+    let files = [("st/css/b.css", "b{}\n"), ("st/css/a.css_t", "{{ 1 + 1 }}")];
+    for (key, link, rendered, paths) in [
+        (
+            "html_static_path",
+            ("_build/html/_static", "../../st"),
+            true,
+            16,
+        ),
+        (
+            "html_extra_path",
+            ("_build/html/css", "../../st/css"),
+            false,
+            3,
+        ),
+    ] {
+        let test = format!("5b1-onto-itself-{key}");
+        let src = linked_output(&test, key, "css/css/**", &files, &[link]);
+        let css = src.join("st").join("css");
+        for _ in 0..2 {
+            assert_eq!(build_linked_output(&src), "", "{key}");
+            assert_eq!(paths_below(&src.join("st")), paths, "{key}");
+            let text = std::fs::read_to_string(css.join("a.css")).ok();
+            assert_eq!(text.as_deref(), rendered.then_some("2"), "{key}");
+        }
+
+        let test = format!("5b1-onto-itself-cycle-{key}");
+        let links = [link, ("st/css/loop", ".")];
+        let src = linked_output(&test, key, "css/loop/**", &files, &links);
+        let out = src.join("_build").join("html");
+        let result = sphinx_build(&[src.to_str().unwrap(), out.to_str().unwrap(), "-q"]);
+        // Only the start, and no exit status: after the copy, the sum of the
+        // output's sizes fails on a link cycle in the output.
+        let stderr = stderr_of(&result);
+        let notice = format!(
+            "NOTICE: {key} entry 'st': 'css/loop' is a link to a directory that is being \
+             copied and is not followed\n"
+        );
+        assert!(stderr.starts_with(&notice), "{stderr}");
+        assert_eq!(paths_below(&src.join("st")), paths + 1, "{key}");
+    }
+}
+
+/// A directory below the entry that files go to, through a link the user
+/// made in the output, is left out with a NOTICE; the files around it are
+/// copied into it once. A divergence: Sphinx copies the directory into itself
+/// until a path is too long. The pattern bounds a walk that enters it to one
+/// empty directory. In the last project neither entry writes into itself
+/// alone, but each into a directory the other reads.
+#[cfg(unix)]
+#[test]
+fn no_place_a_copy_writes_to_is_copied() {
+    let files = [("st/a/z.txt", "z\n"), ("st/a/deep/d.txt", "d\n")];
+    for (key, target, link) in [
+        (
+            "html_static_path",
+            "_static",
+            ("_build/html/_static/a", "../../../st/a/deep"),
+        ),
+        ("html_extra_path", "", ("_build/html/a", "../../st/a/deep")),
+    ] {
+        let test = format!("5b1-written-{key}");
+        let src = linked_output(&test, key, "a/deep/**", &files, &[link]);
+        for _ in 0..2 {
+            assert_eq!(
+                build_linked_output(&src),
+                format!(
+                    "NOTICE: {key} entry 'st': 'a/deep' is where its files are copied to and is \
+                     not copied\n"
+                )
+            );
+            let deep = src.join("st").join("a").join("deep");
+            assert_eq!(sorted_names(&deep), ["d.txt", "z.txt"], "{key}");
+            assert_eq!(paths_below(&src.join("st")), 5, "{key}");
+        }
+
+        let test = format!("5b1-written-entries-{key}");
+        let up = if target.is_empty() {
+            "../.."
+        } else {
+            "../../.."
+        };
+        let place = |name: &str| Path::new("_build/html").join(target).join(name);
+        let (p, q) = (place("p"), place("q"));
+        let src = linked_output(
+            &test,
+            key,
+            "q/in/**",
+            &[("one/p/in/p.txt", "p\n"), ("two/q/in/q.txt", "q\n")],
+            &[
+                (p.to_str().unwrap(), &format!("{up}/two/q/in")),
+                (q.to_str().unwrap(), &format!("{up}/one/p/in")),
+            ],
+        );
+        let conf = std::fs::read_to_string(src.join("conf.py")).unwrap();
+        std::fs::write(
+            src.join("conf.py"),
+            conf.replace("['st']", "['one', 'two']"),
+        )
+        .unwrap();
+        for _ in 0..2 {
+            assert_eq!(
+                build_linked_output(&src),
+                format!(
+                    "NOTICE: {key} entry 'two': 'q/in' is where its files are copied to and is \
+                     not copied\n"
+                )
+            );
+            let paths = ["one", "two"].map(|entry| paths_below(&src.join(entry)));
+            assert_eq!(paths, [3, 5], "{key}");
+        }
+    }
+}
+
 /// A link to a directory the walk is inside, and one into the output
 /// directory, are left out with a NOTICE each; the files beside them are
 /// copied. Sphinx follows them: with two links to their own directory its

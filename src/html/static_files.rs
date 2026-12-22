@@ -5,6 +5,7 @@
 // `TemplateError` is large, and a render costs far more than its move.
 #![allow(clippy::result_large_err)]
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 
 use regex::Regex;
@@ -205,7 +206,7 @@ pub(crate) fn copy_project_static(
         build,
         confdir: resolved_confdir(build),
         outdir: resolved(&build.outdir),
-        destination: resolved(&output_path(build, "_static")),
+        written: RefCell::new(vec![resolved(&output_path(build, "_static"))]),
         key: "html_static_path",
         target: "_static/",
         excluded: matcher(&patterns)?,
@@ -242,7 +243,7 @@ pub(crate) fn copy_extra_files(
         build,
         confdir: resolved_confdir(build),
         outdir: resolved(&build.outdir),
-        destination: resolved(&build.outdir),
+        written: RefCell::new(vec![resolved(&build.outdir)]),
         key: "html_extra_path",
         target: "",
         excluded: matcher(&config.exclude_patterns)?,
@@ -301,9 +302,10 @@ struct AssetCopy<'a> {
     confdir: PathBuf,
     /// The output directory, [`resolved`].
     outdir: PathBuf,
-    /// The directory `target` names, [`resolved`]: outside `outdir` where
-    /// `_static` is a link the user made.
-    destination: PathBuf,
+    /// The directories this copy writes into so far, [`resolved`]: the one
+    /// `target` names, and each that a walk writes into outside those before
+    /// it. They are outside `outdir` where the user made a link in it.
+    written: RefCell<Vec<PathBuf>>,
     /// The name of the setting.
     key: &'static str,
     /// Where the files go: empty, or a path with `/` at its end.
@@ -337,12 +339,14 @@ impl AssetCopy<'_> {
         if !source.exists() {
             return Ok(());
         }
-        std::fs::create_dir_all(output_path(self.build, self.target))?;
+        let destination = output_path(self.build, self.target);
+        std::fs::create_dir_all(&destination)?;
         if source.is_file() {
             let name = utf8_name(&source)?;
             return self.copy_file(&source, &format!("{}{name}", self.target), sink);
         }
-        self.walk(entry, &source, ".", &mut vec![real], sink)
+        let open = &mut vec![real];
+        self.walk(entry, &source, ".", &resolved(&destination), open, sink)
     }
 
     /// A NOTICE, once in a build.
@@ -350,20 +354,30 @@ impl AssetCopy<'_> {
         self.build.notice_once(text, self.notice);
     }
 
-    /// Why a walk does not enter a directory, given its [`resolved`] path
-    /// and those of the directories the walk is inside: a build never copies
-    /// a disk, nor the output directory or the directory the files go to into
-    /// itself, nor a directory into itself. Sphinx copies each of them, all
-    /// but the disk until a path is too long for the file system.
-    fn refusal(&self, real: &Path, open: &[PathBuf]) -> Option<&'static str> {
+    /// Whether `dir`, [`resolved`], is a directory this copy writes into, or
+    /// inside one.
+    fn is_written(&self, dir: &Path) -> bool {
+        let written = self.written.borrow();
+        written.iter().any(|place| dir.starts_with(place))
+    }
+
+    /// Why a walk does not enter a directory, given its [`resolved`] path,
+    /// that of the place its files go to and those of the directories the
+    /// walk is inside: a build never copies a disk, nor the output directory
+    /// or a directory it writes into, nor a directory into itself. Sphinx
+    /// copies each of them, all but the disk until a path is too long for the
+    /// file system. A directory that is the place its own files go to is
+    /// copied: that adds no directory. The links come first, since a link to
+    /// a directory around it is such a place too.
+    fn refusal(&self, real: &Path, goes_to: &Path, open: &[PathBuf]) -> Option<&'static str> {
         if is_file_system_root(real) {
             Some("is a link to a file-system root and is not copied")
         } else if real.starts_with(&self.outdir) {
             Some("is the output directory and is not copied")
-        } else if real.starts_with(&self.destination) {
-            Some("is where its files are copied to and is not copied")
         } else if open.iter().any(|dir| dir == real) {
             Some("is a link to a directory that is being copied and is not followed")
+        } else if real != goes_to && self.is_written(real) {
+            Some("is where its files are copied to and is not copied")
         } else {
             None
         }
@@ -389,8 +403,9 @@ impl AssetCopy<'_> {
     /// the entry itself. Each kind goes in the order of the names, where
     /// Sphinx follows the file system's. A directory that cannot be read is
     /// left out, as `os.walk` does. One that [`Self::refusal`] has a reason
-    /// for is left out with a NOTICE. `open` holds the [`resolved`] paths of
-    /// the directories the walk is inside, `dir` the last.
+    /// for is left out with a NOTICE. `goes_to` is the [`resolved`] path of
+    /// the place the files of `dir` go to. `open` holds those of the
+    /// directories the walk is inside, `dir` the last.
     ///
     /// A name that is not UTF-8 is a failed copy: a record under
     /// `html_static_path`, whose `copy_asset` has an `onerror`, and the end
@@ -408,9 +423,13 @@ impl AssetCopy<'_> {
         entry: &str,
         dir: &Path,
         reldir: &str,
+        goes_to: &Path,
         open: &mut Vec<PathBuf>,
         sink: &mut DiagnosticSink,
     ) -> Result<(), CopyError> {
+        if !self.is_written(goes_to) {
+            self.written.borrow_mut().push(goes_to.to_path_buf());
+        }
         let entries = std::fs::read_dir(dir).and_then(|entries| entries.collect());
         let mut entries: Vec<std::fs::DirEntry> = entries.unwrap_or_default();
         entries.sort_by_key(|entry| entry.file_name());
@@ -438,8 +457,8 @@ impl AssetCopy<'_> {
         };
         let mut subdirs = Vec::new();
         for path in dirs {
-            let reldir = match utf8_name(&path) {
-                Ok(name) => below(name),
+            let (name, reldir) = match utf8_name(&path) {
+                Ok(name) => (name, below(name)),
                 Err(error) if self.context.is_none() => return Err(error.into()),
                 Err(error) => {
                     sink.push_next(failed(&path, error.to_string()));
@@ -447,7 +466,13 @@ impl AssetCopy<'_> {
                 }
             };
             let real = resolved(&path);
-            if let Some(refusal) = self.refusal(&real, open) {
+            let target = output_path(self.build, &format!("{}{reldir}", self.target));
+            // Only what exists can be a link.
+            let goes_to = match target.symlink_metadata() {
+                Ok(_) => resolved(&target),
+                Err(_) => goes_to.join(name),
+            };
+            if let Some(refusal) = self.refusal(&real, &goes_to, open) {
                 self.tell(format!(
                     "{} entry {}: {} {refusal}",
                     self.key,
@@ -456,9 +481,8 @@ impl AssetCopy<'_> {
                 ));
                 continue;
             }
-            let target = format!("{}{reldir}", self.target);
-            std::fs::create_dir_all(output_path(self.build, &target))?;
-            subdirs.push((path, reldir, real));
+            std::fs::create_dir_all(target)?;
+            subdirs.push((path, reldir, goes_to, real));
         }
         for path in files {
             let relpath = match utf8_name(&path) {
@@ -481,9 +505,9 @@ impl AssetCopy<'_> {
             };
             sink.push_next(failed(&path, error));
         }
-        for (path, reldir, real) in subdirs {
+        for (path, reldir, goes_to, real) in subdirs {
             open.push(real);
-            self.walk(entry, &path, &reldir, open, sink)?;
+            self.walk(entry, &path, &reldir, &goes_to, open, sink)?;
             open.pop();
         }
         Ok(())
