@@ -3411,9 +3411,8 @@ output:
             }
             compared += 1;
         }
-        eprintln!("compared {compared}, ended before {ended}, left out {left_out}");
         assert_eq!(mismatches, [""; 0]);
-        assert_eq!(left_out, LEFT_OUT.len());
+        assert_eq!((compared, ended, left_out), (3429, 144, LEFT_OUT.len()));
     }
 
     /// Values the fixture has no row of, as Sphinx 9.1.0 takes them
@@ -3498,6 +3497,32 @@ output:
         // A local variable is another name.
         let conf = "html_title = 5\ndef f():\n    html_title = 'x'\n";
         assert_eq!(typed(conf), Some("int"));
+        // What a literal's text names reaches no namespace; the same word in
+        // code does.
+        for rest in [
+            "exclude_patterns = ['_build', 'modules.rst']\n",
+            "a = b = 'how to compile'\n",
+            "a: str = 'exec'\n",
+            "def f():\n    a = {'eval': ['vars']}\n",
+        ] {
+            let conf = format!("html_title = 5\n{rest}");
+            assert_eq!(typed(&conf), Some("int"), "{conf}");
+        }
+        for rest in [
+            "exec(\"html_title = 'x'\")\n",
+            "a = exec(\"html_title = 'x'\")\n",
+            "a = ['b', exec(\"html_title = 'x'\")]\n",
+            "a = f'{exec(\"html_title = 1\")}'\n",
+        ] {
+            let conf = format!("html_title = 5\n{rest}");
+            assert_eq!(typed(&conf), None, "{conf}");
+        }
+        // Sphinx 9.1.0: `S5b/t43/review/reach_literal.out`.
+        let conf = "templates_path = '_templates'\nexclude_patterns = ['_build', 'modules.rst']\n";
+        assert_eq!(
+            configured(conf).check_confval_types().records,
+            ["The config value `templates_path' has type `str'; expected `list'."]
+        );
         // An override gives a type whatever `conf.py` does, that of Sphinx's
         // conversion, and a refused one leaves `conf.py`'s.
         let mut config = configured(

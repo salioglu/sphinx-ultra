@@ -685,9 +685,11 @@ fn configure(args: &RunArgs) -> Result<Configured> {
             .as_deref()
             .and_then(sphinx_ultra::source_date_epoch::source_date_epoch_config_crash)
     });
-    // ... and otherwise rewrites the copyright's year, then the type checks,
-    // which a `project` that is no string crashes, and
-    // `check_primary_domain`.
+    // ... and otherwise rewrites the copyright's year, then the type check
+    // of every value, which may crash on one (a `project`, an `author` or a
+    // `language` that is no string, a number given to an enum), and
+    // otherwise `check_primary_domain`. `project_type_crash` is the check's
+    // crash, whatever value raised it.
     let crash = crash.or_else(|| {
         config.correct_copyright_year();
         records.extend(

@@ -545,22 +545,32 @@ impl PythonConfigParser {
     /// binds its targets, when all are names ([`name_targets`]), any other
     /// statement may bind every name in it (an import too, whose names the
     /// parse warns about), and one that reaches the module's namespace
-    /// otherwise than by name ([`reaches_namespace`]) every key. What a
+    /// otherwise than by name ([`reaches_namespace`], but for the text of a
+    /// literal it assigns to names) every key. What a
     /// `def` or a `class` body may bind stays uncertain, as a call may bind
     /// it at any later point.
     fn watch(&mut self, stmt: &str, indent: usize, scopes: &[Scope]) {
-        let words = words_of(stmt);
-        let reached = reaches_namespace(stmt, &words);
+        let target = name_targets(stmt);
+        let literal = (target.as_ref())
+            .filter(|(_, value)| parse_python_literal_typed(value).is_ok())
+            .map(|(_, value)| *value);
+        // What a literal's text says is data: only the code before it may
+        // reach the namespace.
+        let code = literal
+            .and_then(|value| stmt.strip_suffix(value))
+            .unwrap_or(stmt);
+        let reached = reaches_namespace(code, &words_of(code));
         // An `=` in a value that is no literal may be a walrus's.
-        let target = name_targets(stmt)
-            .filter(|(_, value)| !value.contains('=') || parse_python_literal_typed(value).is_ok());
+        let target = target.filter(|(_, value)| literal.is_some() || !value.contains('='));
         let bound: Vec<&'static str> = match &target {
             _ if reached => REGISTRY.iter().map(|row| row.name).collect(),
             Some((names, _)) => (names.iter())
                 .filter(|name| binds_module_name(scopes, name))
                 .filter_map(|name| registered_name(name))
                 .collect(),
-            None => words.iter().copied().filter_map(registered_name).collect(),
+            None => (words_of(stmt).into_iter())
+                .filter_map(registered_name)
+                .collect(),
         };
         for name in bound {
             *self.uncertain.entry(name).or_default() |= !scopes.is_empty();
