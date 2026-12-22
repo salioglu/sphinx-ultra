@@ -238,7 +238,9 @@ may not equal or contain the source directory, as in sphinx-build.
 against the configuration schema; this warning counts toward `-W`.
 
 **`'numfig' must be '0' or '1', got 'true'`** (exit 2). `-D` takes `0` or `1`
-for a yes/no setting, as `sphinx-build` does.
+for a yes/no setting, as `sphinx-build` does. `nitpicky`, `show_warning_types`,
+`tls_verify` and sphinx-ultra's own `validate_directives` and `fail_on_warning`
+also take `true` and `false`.
 
 **`no theme named 'furo' found (missing theme.toml?)`** (exit 2), or
 **`html_theme 'classic' is a theme Sphinx 9.1.0 ships that sphinx-ultra has not

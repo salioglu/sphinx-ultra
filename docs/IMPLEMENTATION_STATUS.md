@@ -294,11 +294,12 @@ caller sets them with `apply_override`, not through the typed fields.
 
 **Proposed for wave 5b-2, not decided**:
 
-- **Types of HTML keys.** Sphinx warns for every key whose value has the
-  wrong type (`html_title = 5`, `html_show_sphinx = 'yes'`,
-  `html_css_files = 'a.css'`) and mostly uses the value; sphinx-ultra checks
-  some keys only and reads the others as the default. A `-W` build can so
-  pass here and fail in Sphinx.
+- **Types of HTML keys.** Sphinx warns for most keys whose value has the
+  wrong type (`html_title = 5`, `html_show_sphinx = 'yes'`) and mostly uses
+  the value; sphinx-ultra checks some keys only and reads the others as the
+  default. A `-W` build can so pass here and fail in Sphinx. A string for
+  `html_css_files` or `html_js_files` is read by Sphinx as one file per
+  character, without a warning; here it is read as the default.
 - **`-D` of a name Sphinx registers for another builder** (`epub_*`,
   `latex_*`, `man_*`) warns `unknown config value`, which fails a `-W` build
   that passes in Sphinx.
@@ -314,9 +315,10 @@ caller sets them with `apply_override`, not through the typed fields.
 - `Unparseable C cross-reference` and `Unparseable C++ cross-reference`
   warnings are not printed (three rows of `KNOWN_AUX_GAPS`).
 
-**Template engine** (static templates today, pages later). Each of these has
-a case in `tests/fixtures/jinja_compat.json` and most are listed with their
-output in `DOCUMENTED_DIVERGENCES` (`src/html/jinja/mod.rs`):
+**Template engine** (static templates today, pages later). Most of these have
+a case in `tests/fixtures/jinja_compat.json` and are listed with their output
+in `DOCUMENTED_DIVERGENCES` (`src/html/jinja/mod.rs`); some rarer shapes are
+recorded without a case:
 
 - A literal joined to an escaped value (`"<h1>" + title|e`) is not escaped
   again; Jinja2 escapes the literal. A template that prints
