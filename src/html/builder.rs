@@ -1,5 +1,3 @@
-#![allow(dead_code)] // 5b-T12b: wired by this task's second commit
-
 //! The write step of the HTML builder: what `StandaloneHTMLBuilder` does at
 //! its `init`, before it writes the first page, for each page and after the
 //! last (`SP/sphinx/builders/html/__init__.py`).
@@ -37,6 +35,7 @@ pub(crate) struct BuildDirs {
 }
 
 /// A document to write.
+#[allow(dead_code)] // 5b-T16b
 pub(crate) struct PageInput<'a> {
     pub(crate) docname: &'a str,
     pub(crate) source_path: &'a Path,
@@ -46,6 +45,7 @@ pub(crate) struct PageInput<'a> {
 }
 
 /// What the pages after the documents are made of.
+#[allow(dead_code)] // 5b-T17
 pub(crate) struct FinishInput<'a> {
     pub(crate) env: &'a BuildEnvironment,
     pub(crate) genindex: &'a [IndexGroup],
@@ -84,7 +84,7 @@ impl HtmlWriteStep {
         if value("html_theme_path").is_some_and(|path| path.is_truthy()) {
             notice(&format!(
                 "html_theme_path is not read by sphinx-ultra: the theme {} is built in",
-                py_repr_str(name)
+                py_repr_str(&theme.name)
             ));
         }
         // An empty name is no bridge.

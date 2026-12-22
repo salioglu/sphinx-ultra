@@ -1,5 +1,3 @@
-#![allow(dead_code)] // 5b-T12b: wired by this task's second commit
-
 //! The files of `_static` and the extra files of the output directory
 //! (`copy_static_files` and `copy_extra_files`,
 //! `SP/sphinx/builders/html/__init__.py`).

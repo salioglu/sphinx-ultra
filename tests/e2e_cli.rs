@@ -9162,11 +9162,6 @@ fn table_keys_override_as_in_sphinx() {
             "html_secnumber_suffix= - ",
             "82a25d21dce84ce3f1c6b2ac60995b7c",
         ),
-        (
-            "t10b-d-theme",
-            "html_theme=classic",
-            "58dd99f3a17211a74d9b5a57b3e09abd",
-        ),
     ] {
         let out = quiet_build(test, conf, &["-D", define]);
         assert_eq!(buildinfo_config_hash(&out), hash, "{define}");
@@ -10655,8 +10650,8 @@ fn a_whole_override_keeps_conf_py_apart_from_a_dotted_one() {
         (
             "t19b8b-d-whole-then-dotted-theme",
             "project = 'Fixture'\n",
-            &["html_theme=classic", "html_theme.x=1"][..],
-            "58dd99f3a17211a74d9b5a57b3e09abd",
+            &["html_theme=basic", "html_theme.x=1"][..],
+            "95ad18c300fc9e671828c0164f18b02d",
         ),
     ] {
         let extra: Vec<&str> = defines.iter().flat_map(|define| ["-D", define]).collect();
@@ -12750,4 +12745,273 @@ fn post_transform_records_print_before_toctree_records() {
     let (result, written) = native_warning_stream(&src, &out_dir("t19b10-record-order-native"));
     assert!(result.status.success(), "{}", stderr_of(&result));
     assert_eq!(written, expected, "native");
+}
+
+/// An `index.rst` whose read logs one record ([`IMAGE_RECORD`]).
+const IMAGE: &str = "T\n=\n\n.. image:: missing.png\n\ntext\n";
+const IMAGE_RECORD: &str = "<SRCDIR>/index.rst:4: WARNING: image file not readable: missing.png \
+                            [image.not_readable]\n";
+
+/// The errors of the HTML builder's `init`, the first in Sphinx 9.1.0's
+/// order ending the build (`S5b/plan5b1/probes/ws_init_probe.out`): after
+/// the records of the configuration, before a document is read and before
+/// anything is written. The template bridge and the theme that is not
+/// ported are this crate's own errors.
+#[test]
+fn html_init_errors_exit_two_after_the_configuration_records() {
+    const LINES: [&str; 4] = [
+        "html_theme = 'nosuchtheme'\n",
+        "template_bridge = 'a.B'\n",
+        "pygments_style = 'nosuchstyle'\n",
+        "html_math_renderer = 'nosuch'\n",
+    ];
+    let no_theme = |name: &str| {
+        format!(
+            "\nTheme error!\n\n    sphinx.errors.ThemeError: no theme named '{name}' found \
+             (missing theme.toml?)\n"
+        )
+    };
+    for (test, conf, extra, report) in [
+        (
+            "t12b-init-theme",
+            LINES.concat(),
+            &[][..],
+            no_theme("nosuchtheme"),
+        ),
+        (
+            "t12b-init-bridge",
+            LINES[1..].concat(),
+            &[],
+            configuration_error(
+                "template_bridge is set to 'a.B': sphinx-ultra renders pages with its built-in \
+                 template loader and cannot load a template bridge",
+            ),
+        ),
+        (
+            "t12b-init-style",
+            LINES[2..].concat(),
+            &[],
+            crash_report(
+                None,
+                "pygments.util.ClassNotFound: Could not find style module \
+                 'pygments.styles.nosuchstyle'.",
+                None,
+            ),
+        ),
+        (
+            "t12b-init-renderer",
+            LINES[3].to_string(),
+            &[],
+            configuration_error("Unknown math_renderer 'nosuch' is given."),
+        ),
+        (
+            "t12b-init-not-ported",
+            "html_theme = 'classic'\n".to_string(),
+            &[],
+            configuration_error(
+                "html_theme 'classic' is a theme Sphinx 9.1.0 ships that sphinx-ultra has not \
+                 ported: sphinx-ultra renders 'alabaster' and 'basic'",
+            ),
+        ),
+        (
+            "t12b-init-theme-d",
+            String::new(),
+            &["-D", "html_theme=nosuch"],
+            no_theme("nosuch"),
+        ),
+    ] {
+        let conf = format!("html_logo = 'missing.png'\n{conf}");
+        let files = [("conf.py", conf.as_str()), ("index.rst", IMAGE)];
+        assert_eq!(
+            crash_stream(test, &files, &[], extra),
+            format!("WARNING: logo file 'missing.png' does not exist\n{report}"),
+            "{test}"
+        );
+        let out = std::env::temp_dir().join(format!("sphinx-ultra-e2e-{test}"));
+        for name in ["_static", "_sources", ".buildinfo"] {
+            assert!(!out.join(name).exists(), "{test}: {name}");
+        }
+    }
+}
+
+/// `html_last_updated_fmt` with a date Python has no year for or a token
+/// Babel cannot print crashes Sphinx 9.1.0 once the documents are read, the
+/// year first, before the theme's record and before anything is written
+/// (`S5b/design/revision_probe.out`, `revision_probe2.out`). The
+/// environment is not saved: the next build reads the documents again.
+#[test]
+fn last_updated_crashes_exit_two_in_prepare() {
+    const YEAR_10000: &str = "253402300800";
+    let year = |year: i64| {
+        crash_report(
+            None,
+            &format!("ValueError: year {year} is out of range"),
+            None,
+        )
+    };
+    let conf = |lines: &str| format!("html_theme = 'basic'\n{lines}");
+    for (test, lines, epoch, expected) in [
+        (
+            "t12b-date-year",
+            "html_last_updated_fmt = '%b %d, %Y'\n",
+            YEAR_10000,
+            year(10000),
+        ),
+        (
+            "t12b-date-default-format",
+            "html_last_updated_fmt = ''\n",
+            "-62135596801",
+            year(0),
+        ),
+        (
+            "t12b-date-year-first",
+            "html_last_updated_fmt = '%W'\n",
+            YEAR_10000,
+            year(10000),
+        ),
+        (
+            "t12b-date-week",
+            "html_last_updated_fmt = '%W'\nhtml_theme_options = {'nosuch': 1}\n",
+            "1700000000",
+            format!(
+                "WARNING: Invalid Babel locale: 'en'. [i18n.babel]\n{}",
+                crash_report(None, "ValueError: Invalid length for field: 'WW'", None)
+            ),
+        ),
+    ] {
+        let doctrees = out_dir(&format!("{test}-doctrees"));
+        let conf = conf(lines);
+        let files = [("conf.py", conf.as_str()), ("index.rst", IMAGE)];
+        let env = [("SOURCE_DATE_EPOCH", epoch)];
+        let extra = ["-d", doctrees.to_str().unwrap()];
+        let written = crash_stream(test, &files, &env, &extra);
+        assert_eq!(written, format!("{IMAGE_RECORD}{expected}"), "{test}");
+        let out = std::env::temp_dir().join(format!("sphinx-ultra-e2e-{test}"));
+        let entries = || std::fs::read_dir(&out).unwrap().count();
+        assert_eq!(entries(), 0, "{test}: nothing is written");
+        if test != "t12b-date-year" {
+            continue;
+        }
+
+        // Again, over the same files.
+        let src = std::env::temp_dir().join(format!("sphinx-ultra-e2e-{test}-src"));
+        let again = bin()
+            .arg(&src)
+            .arg(&out)
+            .arg("-q")
+            .args(extra)
+            .env("SOURCE_DATE_EPOCH", epoch)
+            .output()
+            .expect("binary should run");
+        assert_eq!(again.status.code(), Some(2));
+        assert_eq!(srcdir_spelled(&again.stderr, &src), written);
+        assert_eq!(entries(), 0, "{test}: nothing is written again");
+    }
+
+    // The last second of the year 9999.
+    let test = "t12b-date-last-second";
+    let conf = conf("html_last_updated_fmt = '%b'\n");
+    let src = temp_source(test, &[("conf.py", &conf), ("index.rst", IMAGE)]);
+    let result = bin()
+        .arg(&src)
+        .arg(out_dir(test))
+        .arg("-q")
+        .env("SOURCE_DATE_EPOCH", "253402300799")
+        .output()
+        .expect("binary should run");
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(srcdir_spelled(&result.stderr, &src), IMAGE_RECORD);
+}
+
+/// What `init` cannot follow is a NOTICE on stderr, outside the warning
+/// stream: Sphinx 9.1.0 builds the same projects without a record
+/// (`S5b/plan5b1/probes/ws_init_probe.out`; the dotted style, which is no
+/// module there, crashes it, a documented divergence).
+#[test]
+fn html_init_notices_stay_outside_the_stream() {
+    let style = |name: &str| {
+        format!(
+            "pygments_style '{name}' is not supported by sphinx-ultra: the style \
+             'alabaster.support.Alabaster' is used"
+        )
+    };
+    for (test, conf, notice) in [
+        (
+            "t12b-notice-theme-path",
+            "html_theme_path = ['_themes']\n",
+            Some(
+                "html_theme_path is not read by sphinx-ultra: the theme 'alabaster' is built in"
+                    .to_string(),
+            ),
+        ),
+        (
+            "t12b-notice-imgmath",
+            "extensions = ['sphinx.ext.imgmath']\n",
+            Some(
+                "html_math_renderer 'imgmath' is not supported by sphinx-ultra: math is written \
+                 for MathJax"
+                    .to_string(),
+            ),
+        ),
+        (
+            "t12b-notice-style",
+            "pygments_style = 'monokai'\n",
+            Some(style("monokai")),
+        ),
+        (
+            "t12b-notice-dotted-style",
+            "pygments_style = 'no.such.Style'\n",
+            Some(style("no.such.Style")),
+        ),
+        // Values that use none of the features.
+        (
+            "t12b-notice-none",
+            "html_theme_path = []\ntemplate_bridge = ''\npygments_style = 'none'\n\
+             extensions = ['sphinx.ext.imgmath']\nhtml_math_renderer = 'mathjax'\n",
+            None,
+        ),
+    ] {
+        let notice = notice.map_or_else(String::new, |notice| format!("NOTICE: {notice}\n"));
+        let src = temp_source(test, &[("conf.py", conf), ("index.rst", IMAGE)]);
+        let (result, written, _) = sphinx_build_warnings(test, &src, &[]);
+        assert!(result.status.success(), "{test}: {}", stderr_of(&result));
+        assert_eq!(srcdir_spelled(written.as_bytes(), &src), IMAGE_RECORD);
+        assert_eq!(stderr_of(&result), format!("{notice}{written}"), "{test}");
+
+        std::fs::write(src.join("index.rst"), "T\n=\n\ntext\n").unwrap();
+        let (result, written, _) = sphinx_build_warnings(test, &src, &["-W"]);
+        assert!(result.status.success(), "{test}: {}", stderr_of(&result));
+        assert_eq!(written, "", "{test}");
+        assert_eq!(stderr_of(&result), notice, "{test}");
+    }
+}
+
+/// The record of a theme option the theme does not have stands between the
+/// read and the resolve of the documents, as in Sphinx 9.1.0
+/// (`S5b/t12b/theme_option_order.out`).
+#[test]
+fn the_theme_option_record_follows_the_read_records() {
+    let test = "t12b-theme-option-order";
+    let src = temp_source(
+        test,
+        &[
+            ("conf.py", "html_theme_options = {'no_such_option': 'x'}\n"),
+            ("index.rst", "Index\n=====\n\n.. toctree::\n\n   a\n"),
+            (
+                "a.rst",
+                "A\n=\n\n.. image:: missing.png\n\nSee :ref:`nowhere`.\n",
+            ),
+            ("orphan.rst", "Orphan\n======\n\ntext\n"),
+        ],
+    );
+    let (result, written) = warning_stream(&src, &out_dir(test), &[]);
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(
+        written,
+        "<SRCDIR>/a.rst:4: WARNING: image file not readable: missing.png [image.not_readable]\n\
+         <SRCDIR>/orphan.rst: WARNING: document isn't included in any toctree \
+         [toc.not_included]\n\
+         WARNING: unsupported theme option 'no_such_option' given\n\
+         <SRCDIR>/a.rst:6: WARNING: undefined label: 'nowhere' [ref.ref]\n"
+    );
 }

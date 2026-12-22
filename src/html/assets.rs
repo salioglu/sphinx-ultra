@@ -1,5 +1,3 @@
-#![allow(dead_code)] // 5b-T12b: the write step is the first build-path caller
-
 //! The style sheets and scripts of a page: the lists Sphinx's HTML builder
 //! keeps of them (`SP/sphinx/builders/html/__init__.py:211-305`), the
 //! checksums of their files (`SP/sphinx/builders/html/_assets.py:111-135`)
@@ -374,6 +372,7 @@ impl Checksums {
 
     /// Notes the content written to `relpath`, a URI path in the output
     /// directory. It wins over the file on disk.
+    #[allow(dead_code)] // 5b-T12b2
     pub(crate) fn record(&self, relpath: &str, bytes: &[u8]) {
         let checksum = crc32_hex(bytes);
         self.known().insert(relpath.to_string(), checksum);
@@ -453,6 +452,7 @@ pub(crate) fn crc32_hex(bytes: &[u8]) -> String {
 
 /// `handle_page`'s `css_tag`. `pathto` is the page's, given a URI and
 /// whether it is a resource.
+#[allow(dead_code)] // 5b-T16b
 pub(crate) fn css_tag(
     css: &CssFile,
     pathto: &dyn Fn(&str, bool) -> String,
@@ -465,6 +465,7 @@ pub(crate) fn css_tag(
 
 /// `handle_page`'s `js_tag`. The body is markup, and a script with a file
 /// has none.
+#[allow(dead_code)] // 5b-T16b
 pub(crate) fn js_tag(
     js: &JsFile,
     pathto: &dyn Fn(&str, bool) -> String,

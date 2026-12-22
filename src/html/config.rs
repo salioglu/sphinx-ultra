@@ -1,5 +1,3 @@
-#![allow(dead_code)] // 5b-T12b: the write step is the first build-path reader of the view
-
 //! The configuration as the HTML writer reads it: [`HtmlConfig`], one view
 //! of what `conf.py`, a `-D` or a configuration file set with Sphinx's
 //! default for the rest, and [`CLASSIFICATION`], what this crate does with
@@ -318,6 +316,7 @@ pub(crate) enum DomainIndices {
 /// its value and holding Sphinx's default when the value is not set or has
 /// a type the writer cannot use. The typed fields of [`BuildConfig`] are
 /// not read: they have defaults of their own.
+#[allow(dead_code)] // 5b-T16b: the fields a page is rendered with
 #[derive(Debug, Clone)]
 pub(crate) struct HtmlConfig {
     /// The directory the paths below are relative to.
@@ -1052,7 +1051,6 @@ fn substitute_copyright_year(line: &str, current: &str, replacement: &str) -> St
 }
 
 /// The style sheet a build writes as `pygments.css`.
-#[allow(dead_code)] // 5b-T12b
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum StyleChoice {
     /// A style whose sheet is embedded ([`pygments_css`]).
@@ -1067,7 +1065,6 @@ pub(crate) enum StyleChoice {
 /// The modules of `pygments.styles` that hold no style of the name
 /// `get_style_by_name` looks for in them, each with the start of that name
 /// (`name.title()`).
-#[allow(dead_code)] // 5b-T12b
 #[rustfmt::skip]
 const NO_STYLE_MODULES: [(&str, &str); 10] = [ // Pygments 2.21.0; S5b/plan5b1/probes/ws_init_probe.out
     ("_mapping", "_Mapping"),
@@ -1087,7 +1084,6 @@ const NO_STYLE_MODULES: [(&str, &str); 10] = [ // Pygments 2.21.0; S5b/plan5b1/p
 /// the theme's, else `none`, looked up as `PygmentsBridge.get_style`
 /// (`SP/sphinx/highlighting.py:121-130`) and `get_style_by_name`
 /// (`SP/pygments/styles/__init__.py:24-53`) do.
-#[allow(dead_code)] // 5b-T12b
 pub(crate) fn pygments_style(configured: Option<&str>, theme: &Theme) -> StyleChoice {
     let theme_style = theme.pygments_style_default.as_deref().unwrap_or("none");
     let name = configured.unwrap_or(theme_style);
@@ -1123,7 +1119,6 @@ pub(crate) fn pygments_style(configured: Option<&str>, theme: &Theme) -> StyleCh
 /// NOTICE of a renderer this crate writes as MathJax, `Err` the text of the
 /// `ConfigError` for a name no loaded extension registers; those of
 /// extensions outside Sphinx are among them.
-#[allow(dead_code)] // 5b-T12b
 pub(crate) fn math_renderer(
     configured: Option<&str>,
     extensions: &[String],

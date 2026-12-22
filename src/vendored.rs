@@ -1,4 +1,3 @@
-#![allow(dead_code)] // 5b-T12b removes this: the write step is the first caller a build reaches.
 //! The files of other projects that sphinx-ultra embeds: Sphinx 9.1.0's
 //! `basic` theme and its stemmer scripts, alabaster 1.0.0, and three Pygments
 //! stylesheets with the list of Pygments' style names.
@@ -206,6 +205,7 @@ pub(crate) fn text(path: &str) -> Option<&'static str> {
 }
 
 /// The contiguous run of [`FILES`] whose paths start with `prefix`.
+#[allow(dead_code)] // 5b-T12b2
 pub(crate) fn under(prefix: &str) -> impl Iterator<Item = &'static VendoredFile> {
     let start = FILES.partition_point(|file| file.path < prefix);
     let len = FILES[start..].partition_point(|file| file.path.starts_with(prefix));

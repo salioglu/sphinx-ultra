@@ -1,5 +1,3 @@
-#![allow(dead_code)] // 5b-T12b removes this: the write step is the first caller a build reaches.
-
 //! The Python text functions Sphinx's HTML builder and its templates go
 //! through, and [`PyLiteral`], the Python value they format. Every port is
 //! compared with CPython 3.12.2 and MarkupSafe 3.0.3 row by row, over

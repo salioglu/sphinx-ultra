@@ -1,5 +1,3 @@
-#![allow(dead_code)] // 5b-T12b: HtmlWriteStep::prepare is the first caller
-
 //! What every template of a build sees: Sphinx's `builder.globalcontext`
 //! (`SP/sphinx/builders/html/__init__.py:425-558`).
 
@@ -49,22 +47,26 @@ impl Context {
         }
     }
 
+    #[allow(dead_code)] // 5b-T16b
     pub(crate) fn get(&self, key: &str) -> Option<&Value> {
         let (_, value) = self.0.iter().find(|(known, _)| known == key)?;
         Some(value)
     }
 
+    #[allow(dead_code)] // 5b-T16b
     pub(crate) fn update(&mut self, other: &Context) {
         for (key, value) in &other.0 {
             self.set(key, value.clone());
         }
     }
 
+    #[allow(dead_code)] // 5b-T16b
     pub(crate) fn keys(&self) -> impl Iterator<Item = &str> {
         self.0.iter().map(|(key, _)| key.as_str())
     }
 
     /// The context a template is rendered with, in the same order.
+    #[allow(dead_code)] // 5b-T12b2
     pub(crate) fn to_value(&self) -> Value {
         let items = self.0.iter();
         items

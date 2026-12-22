@@ -1,5 +1,3 @@
-#![allow(dead_code)] // 5b-T12b: HtmlWriteStep::init creates the theme
-
 //! The HTML themes: which names exist, what their configuration files say
 //! and which options a build gives their templates (`sphinx/theming.py`).
 //! The rows of the `theme.conf` reader and the merged themes are pinned

@@ -23,13 +23,16 @@ use crate::env::toctree::ConsistencyLevel;
 use crate::env::BuildEnvironment;
 use crate::error::{BuildErrorReport, BuildWarning, ErrorType, WarningType};
 use crate::extensions::{ExtensionLoader, SphinxApp};
+use crate::html::builder::{BuildDirs, FinishInput, HtmlWriteStep, PageInput};
 use crate::html::config as html_config;
 use crate::html::pytext::PyLiteral;
 use crate::html::uri::UriPolicy;
+use crate::html::HtmlError;
 use crate::intersphinx::{self, HttpConfig, Intersphinx, LoadRequest, UreqFetcher};
 use crate::inventory::InventoryFile;
 use crate::matching;
 use crate::parser::Parser;
+use crate::pydate::SystemClock;
 use crate::read::{merge_document, MergeInputs, ReadOutcome, ReadSettings};
 use crate::rst::SphinxCrash;
 use crate::transforms::post;
@@ -274,7 +277,6 @@ pub struct SphinxBuilder {
     source_dir: PathBuf,
     output_dir: PathBuf,
     /// [`Self::set_confdir`].
-    #[allow(dead_code)] // 5b-T12b
     confdir: PathBuf,
     cache: BuildCache,
     parser: Parser,
@@ -283,6 +285,10 @@ pub struct SphinxBuilder {
     /// The builder the resolve pass stands for ([`BuilderKind`]): the CLI
     /// builds as `html`, the environment oracle's harness as `dummy`.
     builder_kind: BuilderKind,
+    /// What writes the HTML output, set up by each build
+    /// ([`Self::set_up`]); `None` for a [`BuilderKind::Dummy`] build, which
+    /// writes none.
+    html: Option<HtmlWriteStep>,
     /// The warning stream so far: every flushed sink's records, minus the
     /// ones [`Self::filter`] suppresses.
     records: Mutex<Vec<Diagnostic>>,
@@ -891,6 +897,7 @@ impl SphinxBuilder {
             parallel_jobs,
             incremental: false,
             builder_kind: BuilderKind::default(),
+            html: None,
             records: Mutex::new(Vec::new()),
             filter,
             errors: Arc::new(Mutex::new(Vec::new())),
@@ -1201,6 +1208,17 @@ impl SphinxBuilder {
         } else {
             None
         };
+        self.html = match self.builder_kind {
+            BuilderKind::Html => {
+                let dirs = BuildDirs {
+                    srcdir: self.source_dir.clone(),
+                    confdir: self.confdir.clone(),
+                    outdir: self.output_dir.clone(),
+                };
+                Some(HtmlWriteStep::init(&self.config, dirs)?)
+            }
+            BuilderKind::Dummy => None,
+        };
         if let Some(crash) = self.builder_init_crash() {
             return Err(crash.into());
         }
@@ -1250,6 +1268,7 @@ impl SphinxBuilder {
         let crashed = self
             .merge_phase(&mut env, &mut read_results)
             .and_then(|()| self.check_root_document(&source_files))
+            .map_err(HtmlError::from)
             .and_then(|()| self.resolve_phase(&mut env, &read_results));
         self.env = env;
         crashed?;
@@ -2348,14 +2367,19 @@ impl SphinxBuilder {
     /// produced is valid without it, and the only consequence is that the
     /// next build starts cold. It is reported and the build goes on.
     ///
+    /// The HTML write step ([`Self::html`]) runs here too, where Sphinx's
+    /// `Builder.write` and `finish` do: its preparation before the first
+    /// document is resolved, its end after the indices.
+    ///
     /// A reference that crashes Sphinx as it is resolved (decision 13)
-    /// ends the phase with that crash ([`Self::xref_phase`]): the general
-    /// index is not assembled and the environment is not saved.
+    /// ends the phase with that crash ([`Self::xref_phase`]), and so does an
+    /// error of the write step: the general index is not assembled and the
+    /// environment is not saved.
     fn resolve_phase(
         &self,
         env: &mut BuildEnvironment,
         results: &[ReadResult],
-    ) -> Result<(), SphinxCrash> {
+    ) -> Result<(), HtmlError> {
         info!("Resolving build environment");
 
         let sources: HashMap<&str, &Path> = results
@@ -2403,9 +2427,30 @@ impl SphinxBuilder {
         }
         self.flush(consistency);
 
+        if let Some(html) = &self.html {
+            let mut sink = DiagnosticSink::default();
+            let prepared = html.prepare(env, &SystemClock, &mut sink);
+            self.flush(sink);
+            prepared?;
+            let mut sink = DiagnosticSink::default();
+            let copied = html.copy_assets(env, &mut sink);
+            self.flush(sink);
+            copied?;
+        }
         self.xref_phase(env, results, &doc2path)?;
         self.genindex_phase(env, &sources);
         self.py_modindex_phase(env);
+        if let Some(html) = &self.html {
+            let mut sink = DiagnosticSink::default();
+            let input = FinishInput {
+                env,
+                genindex: &self.genindex.lock().unwrap(),
+                py_modindex: &self.py_modindex.lock().unwrap(),
+            };
+            let finished = html.finish(&input, &mut sink);
+            self.flush(sink);
+            finished?;
+        }
 
         if let Err(e) = env.save(self.cache.cache_dir()) {
             log::warn!(
@@ -2480,7 +2525,7 @@ impl SphinxBuilder {
         env: &BuildEnvironment,
         results: &[ReadResult],
         doc2path: &dyn Fn(&str) -> PathBuf,
-    ) -> Result<(), SphinxCrash> {
+    ) -> Result<(), HtmlError> {
         let in_memory: HashMap<&str, &Doctree> = results
             .iter()
             .map(|result| (result.docname.as_str(), result.outcome.doctree()))
@@ -2567,7 +2612,7 @@ impl SphinxBuilder {
             // the documents written before this one, and this one's.
             if let Some(crash) = post.crash {
                 self.flush(sink);
-                return Err(crash);
+                return Err(crash.into());
             }
             env_toctree::resolve_body_toctrees(
                 env,
@@ -2578,7 +2623,17 @@ impl SphinxBuilder {
                 &locations,
                 &mut sink,
             );
+            let written = self.html.as_ref().map_or(Ok(()), |html| {
+                let page = PageInput {
+                    docname: &result.docname,
+                    source_path: &result.document.source_path,
+                    doctree: &doctree,
+                    env,
+                };
+                html.write_doc(&page, &mut sink)
+            });
             self.flush(sink);
+            written?;
 
             // Sphinx feeds the search index from exactly this resolved
             // doctree (`write_doc_serialized` → `index_page`), with the
@@ -3069,6 +3124,8 @@ fn now_micros() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::html::context::{captured_case_config, context_mismatches, test_config, Context};
+    use crate::html::jinja::capture;
     use tempfile::TempDir;
 
     fn write_project(source_dir: &Path) {
@@ -4801,5 +4858,146 @@ mod tests {
         assert_eq!(make_filename("My.Project v2"), "MyProjectv2");
         assert_eq!(make_filename("snake_case-ok"), "snake_case-ok");
         assert_eq!(make_filename("¡!"), "sphinx");
+    }
+
+    /// A build of `source_dir` under `config`, which has to succeed.
+    fn built(config: BuildConfig, source_dir: &Path, output_dir: &Path) -> SphinxBuilder {
+        built_as(config, source_dir, output_dir, |_| {})
+    }
+
+    fn built_as(
+        config: BuildConfig,
+        source_dir: &Path,
+        output_dir: &Path,
+        set: impl FnOnce(&mut SphinxBuilder),
+    ) -> SphinxBuilder {
+        let (source_dir, output_dir) = (source_dir.to_path_buf(), output_dir.to_path_buf());
+        let mut builder = SphinxBuilder::new(config, source_dir, output_dir).unwrap();
+        set(&mut builder);
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(builder.build())
+            .unwrap();
+        builder
+    }
+
+    /// The global template context a build prepared.
+    fn global(builder: &SphinxBuilder) -> &Context {
+        &builder.html.as_ref().unwrap().build().global
+    }
+
+    /// The pages `rellinks` links to.
+    fn rellinks(builder: &SphinxBuilder) -> Vec<String> {
+        let links = global(builder).get("rellinks").unwrap().try_iter().unwrap();
+        links
+            .map(|link| link.get_item_by_index(0).unwrap().to_string())
+            .collect()
+    }
+
+    /// The write step gives a template what Sphinx gives it, the links to
+    /// the indices of the environment's domains included. The date of
+    /// `html_last_updated` is the build's own (`last_updated_follows_sphinx`).
+    #[test]
+    fn prepare_builds_the_captured_global_context() {
+        let mut compared = 0;
+        for case in &capture::capture().cases {
+            if !case.case.starts_with("core/")
+                || case.case == "core/html_projects/html_last_updated"
+            {
+                continue;
+            }
+            let out = TempDir::new().unwrap();
+            let (config, source_dir) = captured_case_config(&case.case);
+            let builder = built(config, &source_dir, out.path());
+            let mismatches = context_mismatches(global(&builder), &case.global);
+            assert_eq!(mismatches, Vec::<String>::new(), "{}", case.case);
+            compared += 1;
+        }
+        assert_eq!(compared, 15);
+    }
+
+    /// `prepare` looks for the module index before
+    /// [`SphinxBuilder::py_modindex_phase`] assembles it: they agree on
+    /// whether it has content. `html_domain_indices` selects its link as in
+    /// Sphinx 9.1.0 (`S5b/t10b/domain_indices_truthiness.out`), and not the
+    /// index the later phase assembles.
+    #[test]
+    fn prepare_and_the_modindex_phase_agree_on_the_module_index() {
+        const MODULE: &str = "T\n=\n\n.. py:module:: m\n";
+        const MODULES: &str = "T\n=\n\n.. py:module:: m.a\n\n.. py:module:: m.b\n";
+        let prefix = "modindex_common_prefix = ['m.']\n";
+        for (conf_py, index, content, linked) in [
+            ("", MODULE, true, true),
+            ("", "T\n=\n\ntext\n", false, false),
+            (prefix, MODULES, true, true),
+            ("html_domain_indices = True\n", MODULE, true, true),
+            (
+                "html_domain_indices = ['py-modindex', 1]\n",
+                MODULE,
+                true,
+                true,
+            ),
+            (
+                "html_domain_indices = ('py-modindex',)\n",
+                MODULE,
+                true,
+                true,
+            ),
+            ("html_domain_indices = ['nope']\n", MODULE, true, false),
+            ("html_domain_indices = 'py-modindex'\n", MODULE, true, false),
+            ("html_domain_indices = []\n", MODULE, true, false),
+            ("html_domain_indices = False\n", MODULE, true, false),
+        ] {
+            let (dir, config) = test_config(conf_py, &[("index.rst", index.as_bytes())]);
+            let builder = built(config, dir.path(), &dir.path().join("_out"));
+            let has_groups = !builder.py_modindex.lock().unwrap().groups.is_empty();
+            assert_eq!(has_groups, content, "{conf_py}{index}");
+            let expected = if linked {
+                &["genindex", "py-modindex"][..]
+            } else {
+                &["genindex"]
+            };
+            assert_eq!(rellinks(&builder), expected, "{conf_py}{index}");
+        }
+    }
+
+    /// The templates see the root document of the read: `contents` where
+    /// [`SphinxBuilder::check_master_doc`] falls back to it, as Sphinx's
+    /// configuration does (`SP/sphinx/config.py:861-883`), and what the
+    /// configuration sets otherwise.
+    #[test]
+    fn the_global_context_names_the_root_document_of_the_read() {
+        for (conf_py, file, root) in [
+            ("", "contents.rst", "contents"),
+            ("", "index.rst", "index"),
+            ("root_doc = 'start'\n", "start.rst", "start"),
+        ] {
+            let (dir, config) = test_config(conf_py, &[(file, b"T\n=\n\ntext\n")]);
+            let out = dir.path().join("_out");
+            let builder = built_as(config, dir.path(), &out, |builder| {
+                builder.require_root_document();
+            });
+            for key in ["master_doc", "root_doc"] {
+                let value = global(&builder).get(key).unwrap();
+                assert_eq!(value.as_str(), Some(root), "{key} of {file}");
+            }
+        }
+    }
+
+    /// A `dummy` build writes no HTML and meets none of its errors.
+    #[test]
+    fn a_dummy_build_skips_the_html_write_step() {
+        let conf_py = "html_theme = 'nosuchtheme'\nhtml_last_updated_fmt = '%W'\n";
+        let (dir, config) = test_config(conf_py, &[("index.rst", b"T\n=\n\ntext\n")]);
+        let out = dir.path().join("_out");
+        let builder = built_as(config, dir.path(), &out, |builder| {
+            builder.set_builder_kind(BuilderKind::Dummy);
+        });
+        assert!(builder.html.is_none());
+        for name in ["_static", "_sources"] {
+            assert!(!out.join(name).exists(), "{name}");
+        }
     }
 }

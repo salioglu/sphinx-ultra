@@ -28,7 +28,6 @@ use uri::UriPolicy;
 /// What ends an HTML build. It does not implement [`std::error::Error`]:
 /// its conversion to [`anyhow::Error`] is the value inside, which `main`
 /// looks for.
-#[allow(dead_code)] // 5b-T12b
 #[derive(Debug)]
 pub(crate) enum HtmlError {
     /// An error or a crash Sphinx 9.1.0 has on this input.
@@ -66,7 +65,6 @@ impl From<HtmlError> for anyhow::Error {
 }
 
 /// `ThemeError(message)`, which Sphinx raises on purpose.
-#[allow(dead_code)] // 5b-T12b
 pub(crate) fn theme_error(message: String) -> SphinxCrash {
     SphinxCrash {
         category: Some("Theme error"),
@@ -77,25 +75,34 @@ pub(crate) fn theme_error(message: String) -> SphinxCrash {
 
 /// What the render of every page reads, made once by
 /// [`builder::HtmlWriteStep::prepare`].
-#[allow(dead_code)] // 5b-T12b
 pub(crate) struct HtmlBuild {
+    #[allow(dead_code)] // 5b-T12b2
     pub(crate) config: HtmlConfig,
+    #[allow(dead_code)] // 5b-T12b2
     pub(crate) theme: Theme,
     /// The theme's options under `html_theme_options`.
+    #[allow(dead_code)] // 5b-T16b
     pub(crate) theme_options: Vec<(String, PyLiteral)>,
+    #[allow(dead_code)] // 5b-T12b2
     pub(crate) templates: CompatEnv,
+    #[allow(dead_code)] // 5b-T16b
     pub(crate) uris: UriPolicy,
+    #[allow(dead_code)] // 5b-T16b
     pub(crate) assets: AssetLists,
+    #[allow(dead_code)] // 5b-T12b2
     pub(crate) global: Context,
+    #[allow(dead_code)] // 5b-T12b2
     pub(crate) checksums: Checksums,
+    #[allow(dead_code)] // 5b-T16b
     pub(crate) srcdir: PathBuf,
+    #[allow(dead_code)] // 5b-T12c
     pub(crate) confdir: PathBuf,
+    #[allow(dead_code)] // 5b-T12b2
     pub(crate) outdir: PathBuf,
 }
 
 /// Prints a NOTICE to stderr, which is outside the warning stream: `-w`
 /// does not hold it and `-W` does not count it. A closed stderr loses it.
-#[allow(dead_code)] // 5b-T12b
 pub(crate) fn notice(text: &str) {
     use std::io::Write as _;
     let _ = std::io::stderr().write_all(format!("NOTICE: {text}\n").as_bytes());
