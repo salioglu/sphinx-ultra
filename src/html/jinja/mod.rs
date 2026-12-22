@@ -21,8 +21,8 @@ use crate::html::pytext::markupsafe_escape;
 use crate::utils::{py_is_word, py_repr_str};
 use globals::py_str_value;
 use preprocess::{
-    block_macro_names, extends_target, imported_or_set_names, Extends, Finding,
-    DEFAULT_BLOCK_MACROS, SHARED_CONSTRUCTS,
+    block_macro_names, bound_names, extends_target, Extends, Finding, DEFAULT_BLOCK_MACROS,
+    SHARED_CONSTRUCTS,
 };
 
 #[cfg(test)]
@@ -63,8 +63,8 @@ pub(crate) struct CompatEnv {
 struct Names {
     /// The macros that became blocks.
     block_macros: BTreeSet<String>,
-    /// What an import or a `{% set %}` binds: a name that can be undefined
-    /// here and have a value in Jinja2.
+    /// What a tag binds ([`bound_names`]): a name that can be undefined here
+    /// and have a value in Jinja2.
     bound: BTreeSet<String>,
 }
 
@@ -474,7 +474,7 @@ fn prepare(
     {
         let mut names = lock(names);
         names.block_macros.extend(block_macro_names(source));
-        names.bound.extend(imported_or_set_names(source));
+        names.bound.extend(bound_names(source));
     }
     let notices = preprocessed
         .notices
@@ -913,9 +913,24 @@ mod tests {
         );
     }
 
+    /// Runs `body` on a thread with the 8 MiB of a main thread: a debug
+    /// build that recurses to minijinja's limit nearly fills the 2 MiB of a
+    /// test's.
+    fn on_a_main_thread_stack<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T {
+        let thread = std::thread::Builder::new().stack_size(8 * 1024 * 1024);
+        match thread.spawn(body).unwrap().join() {
+            Ok(value) => value,
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    }
+
     /// `CompatEnv::report` reads these.
     #[test]
     fn minijinja_error_details_keep_their_shape() {
+        on_a_main_thread_stack(check_minijinja_error_details);
+    }
+
+    fn check_minijinja_error_details() {
         for (source, detail) in [
             ("{{ 1|nope }}", "filter nope is unknown"),
             ("{{ 1 is nope }}", "test nope is unknown"),
@@ -1187,8 +1202,7 @@ mod tests {
                 let env = CompatEnv::new(templates(&[("a", &text)]));
                 env.render("a", ().into()).unwrap_err()
             };
-            let thread = std::thread::Builder::new().stack_size(8 * 1024 * 1024);
-            let error = thread.spawn(render).unwrap().join().unwrap();
+            let error = on_a_main_thread_stack(render);
             assert_eq!(error.kind, TemplateFailure::Shared, "{nested}");
             assert_eq!(error.construct, RENDER_FAILURE, "{nested}");
             assert_eq!(error.detail, "too many includes in each other", "{nested}");
@@ -1197,6 +1211,10 @@ mod tests {
 
     #[test]
     fn a_cycle_of_templates_is_a_shared_failure() {
+        on_a_main_thread_stack(check_cycles_of_templates);
+    }
+
+    fn check_cycles_of_templates() {
         let env = CompatEnv::new(templates(&[
             ("itself", "{% extends \"itself\" %}"),
             ("one", "{% extends \"two\" %}"),
@@ -1287,6 +1305,46 @@ mod tests {
             assert_eq!(error.kind, kind, "{source}: {error:?}");
             assert_eq!(error.construct, construct, "{source}");
             assert_eq!(error.detail, detail, "{source}");
+        }
+    }
+
+    /// Jinja2 renders the first group, `X` or `[base]`: a tag binds the name
+    /// to a value the layer lacks. In the second it fails too, with
+    /// `'nope' is undefined`.
+    #[test]
+    fn a_name_a_tag_binds_is_no_undefined_name() {
+        use TemplateFailure::{LayerOnly, Shared};
+
+        let macros = "{% macro box() %}[{% block i %}base{% endblock %}]{% endmacro %}";
+        let env = CompatEnv::new(templates(&[("m", macros)]));
+        let failure = |source: &str| {
+            let error = env.render_string(source, ().into()).unwrap_err();
+            (error.kind, error.construct, error.detail)
+        };
+        for source in [
+            "{% with up = \"x\".upper %}{{ up() }}{% endwith %}",
+            "{% with a = \"up\", b = \"x\".upper %}{{ b() }}{% endwith %}",
+            "{% for f in [\"x\".upper] %}{{ f() }}{% endfor %}",
+            "{% for a, f in [(1, \"x\".upper)] %}{{ f() }}{% endfor %}",
+            "{% macro m(f) %}{{ f() }}{% endmacro %}{{ m(\"x\".upper) }}",
+            "{% macro m(f=\"x\".upper) %}{{ f() }}{% endmacro %}{{ m() }}",
+            "{% macro m() %}{{ caller(\"x\".upper) }}{% endmacro %}\
+             {% call(f) m() %}{{ f() }}{% endcall %}",
+            "{% import \"m\" as m %}{% with b = m.box %}{{ b() }}{% endwith %}",
+        ] {
+            let detail = "value of type undefined is not callable".to_string();
+            let expected = (LayerOnly, PYTHON_METHOD_OR_OPERATOR.to_string(), detail);
+            assert_eq!(failure(source), expected, "{source}");
+        }
+        for source in [
+            "{% with a = \"nope\" %}{{ nope() }}{% endwith %}",
+            "{% for a in [\"nope\"] %}{{ nope() }}{% endfor %}",
+            "{% macro m(a=\"nope\") %}{{ nope.x() }}{% endmacro %}{{ m() }}",
+            "{% macro m() %}{{ caller() }}{% endmacro %}{% call m() %}{{ nope() }}{% endcall %}",
+        ] {
+            let detail = "nope is unknown".to_string();
+            let expected = (Shared, UNDEFINED_NAME.to_string(), detail);
+            assert_eq!(failure(source), expected, "{source}");
         }
     }
 

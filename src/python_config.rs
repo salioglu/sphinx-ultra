@@ -844,13 +844,13 @@ impl PythonConfigParser {
                 }
                 continue;
             }
-            if split_assignment(stmt).is_none() {
-                self.warnings.push(ConfigWarning {
-                    line,
-                    message: format!("unsupported statement dropped: {}", snippet(stmt)),
-                    key: None,
-                });
-            }
+            // Any other statement: a chained assignment with a target that is
+            // no name among them, whose line is for the names in that target.
+            self.warnings.push(ConfigWarning {
+                line,
+                message: format!("unsupported statement dropped: {}", snippet(stmt)),
+                key: None,
+            });
             self.drop_chained_names(line, stmt, &scopes);
         }
 
@@ -4913,7 +4913,9 @@ mod tests {
     }
 
     /// A chained assignment this reader cannot evaluate, for its value or
-    /// for a target that is no name, is warned about once for each name.
+    /// for a target that is no name, is warned about once for each name, and
+    /// once more, without a key, for the names in such a target: Sphinx gives
+    /// `release = major, version = '12'` the version `2`.
     #[test]
     fn an_unevaluated_chained_assignment_is_warned_about_for_each_name() {
         for (content, keys) in [
@@ -4923,7 +4925,16 @@ mod tests {
             ),
             ("a = b = c = f()\n", &[Some("a"), Some("b"), Some("c")]),
             ("x.y = release = '1'\n", &[None, Some("release")]),
-            ("release = x.y = '1'\n", &[Some("release")]),
+            ("release = x.y = '1'\n", &[None, Some("release")]),
+            (
+                "release = major, version = '12'\n",
+                &[None, Some("release")],
+            ),
+            (
+                "release = [major, version] = '12'\n",
+                &[None, Some("release")],
+            ),
+            ("release = (version) = '1'\n", &[None, Some("release")]),
             (
                 "a, b = release = version = '12'\n",
                 &[None, Some("release"), Some("version")],
@@ -4942,6 +4953,11 @@ mod tests {
             assert_eq!(warned, keys, "{content}: {:?}", p.warnings());
             assert!(!p.conf_namespace.contains_key("release"), "{content}");
         }
+        let content = "release = major, version = '12'\n";
+        assert_eq!(
+            parse(content).warnings()[0].message,
+            "unsupported statement dropped: release = major, version = '12'"
+        );
     }
 
     /// A local variable or a class attribute is no value of the module's: its

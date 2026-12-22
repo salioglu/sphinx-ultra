@@ -175,8 +175,8 @@ pub(crate) fn render_static(
     for message in warnings {
         sink.push_next(warning(message));
     }
-    for text in &notices {
-        notice(text);
+    for text in notices {
+        build.notice_once(text, &notice);
     }
     text
 }
@@ -205,6 +205,7 @@ pub(crate) fn copy_project_static(
         build,
         confdir: resolved_confdir(build),
         outdir: resolved(&build.outdir),
+        destination: resolved(&output_path(build, "_static")),
         key: "html_static_path",
         target: "_static/",
         excluded: matcher(&patterns)?,
@@ -241,6 +242,7 @@ pub(crate) fn copy_extra_files(
         build,
         confdir: resolved_confdir(build),
         outdir: resolved(&build.outdir),
+        destination: resolved(&build.outdir),
         key: "html_extra_path",
         target: "",
         excluded: matcher(&config.exclude_patterns)?,
@@ -299,6 +301,9 @@ struct AssetCopy<'a> {
     confdir: PathBuf,
     /// The output directory, [`resolved`].
     outdir: PathBuf,
+    /// The directory `target` names, [`resolved`]: outside `outdir` where
+    /// `_static` is a link the user made.
+    destination: PathBuf,
     /// The name of the setting.
     key: &'static str,
     /// Where the files go: empty, or a path with `/` at its end.
@@ -322,7 +327,7 @@ impl AssetCopy<'_> {
         let source = self.source(entry);
         let real = resolved(&source);
         if is_file_system_root(&real) {
-            (self.notice)(&format!(
+            self.tell(format!(
                 "{} entry {} is a file-system root and is not copied",
                 self.key,
                 py_repr_str(entry)
@@ -340,16 +345,23 @@ impl AssetCopy<'_> {
         self.walk(entry, &source, ".", &mut vec![real], sink)
     }
 
+    /// A NOTICE, once in a build.
+    fn tell(&self, text: String) {
+        self.build.notice_once(text, self.notice);
+    }
+
     /// Why a walk does not enter a directory, given its [`resolved`] path
     /// and those of the directories the walk is inside: a build never copies
-    /// a disk, nor the output directory into itself, nor a directory into
-    /// itself. Sphinx copies each of them, the last two until a path is too
-    /// long for the file system.
+    /// a disk, nor the output directory or the directory the files go to into
+    /// itself, nor a directory into itself. Sphinx copies each of them, all
+    /// but the disk until a path is too long for the file system.
     fn refusal(&self, real: &Path, open: &[PathBuf]) -> Option<&'static str> {
         if is_file_system_root(real) {
             Some("is a link to a file-system root and is not copied")
         } else if real.starts_with(&self.outdir) {
             Some("is the output directory and is not copied")
+        } else if real.starts_with(&self.destination) {
+            Some("is where its files are copied to and is not copied")
         } else if open.iter().any(|dir| dir == real) {
             Some("is a link to a directory that is being copied and is not followed")
         } else {
@@ -436,7 +448,7 @@ impl AssetCopy<'_> {
             };
             let real = resolved(&path);
             if let Some(refusal) = self.refusal(&real, open) {
-                (self.notice)(&format!(
+                self.tell(format!(
                     "{} entry {}: {} {refusal}",
                     self.key,
                     py_repr_str(entry),

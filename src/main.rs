@@ -386,8 +386,7 @@ struct Configured {
     /// The `ConfigError` that ends the records: a `config-inited`
     /// handler's, for an HTML value ([`BuildConfig::html_config_inited`])
     /// or `convert_source_suffix`'s ([`BuildConfig::check_source_suffix`]),
-    /// or, after the record of a `language = None`, an override's or a
-    /// value's this crate cannot evaluate.
+    /// or an override's or a value's this crate cannot evaluate.
     error: Option<anyhow::Error>,
 }
 
@@ -681,7 +680,8 @@ async fn run_build(args: RunArgs) -> Result<i32> {
     let mut stream = WarningStream::new(sphinx_mode);
     // sphinx-build opens the warning file before the application, and so
     // the configuration, exists (`_parse_logging`): a configuration error
-    // lands in it too. The native subcommand opens it once the build is done.
+    // lands in it too. The native subcommand opens it once the build is done,
+    // or where an error ends it, for the records before the error.
     if sphinx_mode {
         stream.open(args.warning_file.as_deref())?;
     }
@@ -698,7 +698,10 @@ async fn run_build(args: RunArgs) -> Result<i32> {
             stream.raw(&config_error_report(&error))?;
             return Ok(2);
         }
-        Err(error) => return Err(error),
+        Err(error) => {
+            stream.open(args.warning_file.as_deref())?;
+            return Err(error);
+        }
     };
 
     // Sphinx reads `SOURCE_DATE_EPOCH` first while it sets its application
@@ -764,6 +767,10 @@ async fn run_build(args: RunArgs) -> Result<i32> {
     // records logged before it, with Sphinx's report.
     if let Some(error) = config_error {
         if !sphinx_mode {
+            stream.open(args.warning_file.as_deref())?;
+            for record in &config_records {
+                stream.write_record(record)?;
+            }
             return Err(error);
         }
         stream.raw(&config_error_report(&error))?;
@@ -790,19 +797,25 @@ async fn run_build(args: RunArgs) -> Result<i32> {
     // registers: an `ERROR` record for each rejected `intersphinx_mapping`
     // entry, then the `ConfigError` (`ext/intersphinx/_load.py:64-136`).
     if let Err(error) = config.init_intersphinx_mapping() {
+        let errors = error.errors.iter().map(|message| Diagnostic {
+            location: Location::None,
+            severity: Severity::Error,
+            message: message.clone(),
+            category: Category::None,
+        });
         if !sphinx_mode {
-            for message in &error.errors {
-                log::error!("{message}");
+            stream.open(args.warning_file.as_deref())?;
+            for record in &config_records {
+                stream.write_record(record)?;
+            }
+            for record in errors {
+                log::error!("{}", record.message);
+                stream.write_record(&record)?;
             }
             return Err(error.into());
         }
-        for message in &error.errors {
-            stream.record(&Diagnostic {
-                location: Location::None,
-                severity: Severity::Error,
-                message: message.clone(),
-                category: Category::None,
-            })?;
+        for record in errors {
+            stream.record(&record)?;
         }
         stream.raw(&config_error_report(&anyhow::Error::new(error)))?;
         return Ok(2);

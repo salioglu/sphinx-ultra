@@ -13,7 +13,9 @@ pub(crate) mod static_files;
 pub(crate) mod theme;
 pub(crate) mod uri;
 
+use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::{Mutex, PoisonError};
 
 use crate::error::ConfigError;
 use crate::rst::{LogLocation, SphinxCrash};
@@ -92,6 +94,19 @@ pub(crate) struct HtmlBuild {
     pub(crate) srcdir: PathBuf,
     pub(crate) confdir: PathBuf,
     pub(crate) outdir: PathBuf,
+    /// The NOTICE texts of the copies printed so far.
+    pub(crate) notices: Mutex<HashSet<String>>,
+}
+
+impl HtmlBuild {
+    /// Gives `text` to `notice`, unless this build has done so before.
+    pub(crate) fn notice_once(&self, text: String, notice: &dyn Fn(&str)) {
+        let mut printed = self.notices.lock().unwrap_or_else(PoisonError::into_inner);
+        if !printed.contains(&text) {
+            notice(&text);
+            printed.insert(text);
+        }
+    }
 }
 
 /// Prints a NOTICE to stderr, which is outside the warning stream: `-w`

@@ -635,9 +635,10 @@ pub(crate) fn block_macro_names(source: &str) -> Vec<String> {
         .collect()
 }
 
-/// The names the `{% from %}` and `{% set %}` tags of a template bind, among
-/// other words of the tags.
-pub(crate) fn imported_or_set_names(source: &str) -> Vec<String> {
+/// The names the tags of a template bind: `from`, `set`, `with`, `for`,
+/// `macro` and `call`, whose parameters are names too. Other words of the
+/// tags are among them, but none of a string.
+pub(crate) fn bound_names(source: &str) -> Vec<String> {
     let tokens = tokenize(source);
     let bound = tokens.iter().flat_map(|token| {
         let (name, args) = token.statement();
@@ -645,6 +646,7 @@ pub(crate) fn imported_or_set_names(source: &str) -> Vec<String> {
         let bound = match name {
             "from" => masked.find("import").map_or("", |at| &masked[at..]),
             "set" => &masked[..find_top_level(&masked, b"=")],
+            "with" | "for" | "macro" | "call" => &masked,
             _ => "",
         };
         let words = bound.split(|c| !py_is_word(c));

@@ -2745,7 +2745,8 @@ fn html_oracle_aux_census() {
     println!("    // Rows per component: {counts:?}\n{table}");
     assert_eq!(
         unexplained_rows, 0,
-        "rows with a `?` family need a family the census does not know"
+        "rows with a `?` family need a family the census does not know, \
+         or a regression of a closed owner's work, to fix"
     );
 }
 
@@ -2835,7 +2836,8 @@ fn html_oracle_page_census() {
     }
     assert!(
         unexplained.is_empty(),
-        "{} differences no census rule explains; the controller rules their tag and owner",
+        "{} differences no census rule explains; the controller rules their tag and owner, \
+         or a regression of a closed owner's work, to fix",
         unexplained.len()
     );
 }
@@ -3374,8 +3376,10 @@ fn warning_record_message(line: &str) -> Option<&str> {
 /// directive dropped, which Sphinx's standard domain still collects from the
 /// document's names at read time, 5b-T1c). That cause reads only the
 /// display name, so it has a limit: a titled label whose title equals its
-/// name also prints the display name `-`, and its missing record is given to
-/// 5b-T1c too. Every other mismatch is unexplained.
+/// name also prints the display name `-`, and its missing record is taken for
+/// this cause. Both owners are closed, so a mismatch of either cause is
+/// unexplained too, with a note that names the cause: a regression to fix.
+/// Every other mismatch is unexplained without one.
 fn inventory_census(diagnostics: &[Diagnostic]) -> GapCensus {
     let mut census = GapCensus::default();
     for diagnostic in diagnostics {

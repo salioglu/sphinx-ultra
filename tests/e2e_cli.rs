@@ -13404,6 +13404,126 @@ fn the_output_directory_is_not_copied_into_itself() {
     }
 }
 
+/// One NOTICE text is printed once in a build, whatever repeats it: an entry
+/// listed twice, or two templates with the same import. The patterns are
+/// those of [`the_output_directory_is_not_copied_into_itself`].
+#[test]
+fn a_notice_of_the_copy_is_printed_once() {
+    for key in ["html_static_path", "html_extra_path"] {
+        let test = format!("5b1-notice-once-{key}");
+        let conf = format!(
+            "html_theme = 'basic'\n{key} = ['.', '.']\n\
+             exclude_patterns = ['_build', '_build/html/**']\n"
+        );
+        let index = ("index.rst", "Title\n=====\n");
+        let src = temp_source(&test, &[("conf.py", &conf), index]);
+        let out = src.join("_build").join("html");
+        let result = sphinx_build(&[src.to_str().unwrap(), out.to_str().unwrap(), "-qW"]);
+        assert!(result.status.success(), "{}", stderr_of(&result));
+        assert_eq!(
+            stderr_of(&result),
+            format!(
+                "NOTICE: {key} entry '.': '_build/html' is the output directory and is not copied\n"
+            )
+        );
+    }
+
+    let test = "5b1-notice-once-template";
+    let import = "{% import \"m\" as m %}{{ m.a() }}";
+    let src = temp_source(
+        test,
+        &[
+            (
+                "conf.py",
+                "html_static_path = ['st', 'st']\ntemplates_path = ['tpl']\n",
+            ),
+            ("index.rst", "Title\n=====\n"),
+            ("tpl/m", "{% macro a() %}1{% endmacro %}"),
+            ("st/a.css_t", import),
+            ("st/b.css_t", import),
+        ],
+    );
+    let (result, written, out) = sphinx_build_warnings(test, &src, &[]);
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(written, "");
+    let stderr = stderr_of(&result);
+    assert_eq!(stderr.matches("NOTICE: ").count(), 1, "{stderr}");
+    for name in ["a.css", "b.css"] {
+        let css = std::fs::read_to_string(out.join("_static").join(name)).unwrap();
+        assert_eq!(css, "1", "{name}");
+    }
+}
+
+/// A directory the files of a setting go to, through a link the user made
+/// in the output, is left out with a NOTICE, and what is beside it is copied.
+/// A divergence: Sphinx copies the directory into itself until a path is too
+/// long. The pattern excludes what is below the directory, not the directory:
+/// if a walk ever enters it, an empty `zz/zz` fails the test and nothing is
+/// copied into itself. An output directory that is a link itself is the
+/// output directory by its resolved path, for both settings.
+#[cfg(unix)]
+#[test]
+fn the_destination_of_a_copy_is_not_copied_into_itself() {
+    use std::os::unix::fs::symlink;
+
+    let project = |test: &str, key: &str| {
+        let conf = format!(
+            "html_theme = 'basic'\n{key} = ['.']\nexclude_patterns = ['_build', 'zz/**']\n"
+        );
+        let src = temp_source(
+            test,
+            &[
+                ("conf.py", &conf),
+                ("index.rst", "Title\n=====\n"),
+                ("a/a.txt", "a\n"),
+                ("zz/z.txt", "z\n"),
+            ],
+        );
+        std::fs::create_dir(src.join("_build")).unwrap();
+        src
+    };
+    let build = |src: &Path| {
+        let out = src.join("_build").join("html");
+        let result = sphinx_build(&[src.to_str().unwrap(), out.to_str().unwrap(), "-qW"]);
+        assert!(result.status.success(), "{}", stderr_of(&result));
+        assert!(!src.join("zz").join("zz").exists(), "{}", src.display());
+        stderr_of(&result)
+    };
+
+    let key = "html_static_path";
+    let output = "'_build/html' is the output directory and is not copied";
+    let src = project("5b1-destination-static", key);
+    std::fs::create_dir(src.join("_build").join("html")).unwrap();
+    symlink("../../zz", src.join("_build").join("html").join("_static")).unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            build(&src),
+            format!(
+                "NOTICE: {key} entry '.': 'zz' is where its files are copied to and is not copied\n\
+                 NOTICE: {key} entry '.': {output}\n"
+            )
+        );
+        assert!(src.join("zz").join("a").join("a.txt").is_file());
+    }
+
+    for (key, target) in [("html_static_path", "_static"), ("html_extra_path", "")] {
+        let src = project(&format!("5b1-destination-link-{key}"), key);
+        symlink("../zz", src.join("_build").join("html")).unwrap();
+        for _ in 0..2 {
+            assert_eq!(
+                build(&src),
+                format!(
+                    "NOTICE: {key} entry '.': 'zz' is the output directory and is not copied\n\
+                     NOTICE: {key} entry '.': {output}\n"
+                )
+            );
+            let copied = src.join("zz").join(target);
+            assert!(copied.join("a").join("a.txt").is_file(), "{key}");
+            assert!(!copied.join("zz").exists(), "{key}");
+        }
+    }
+}
+
 /// A link to a directory the walk is inside, and one into the output
 /// directory, are left out with a NOTICE each; the files beside them are
 /// copied. Sphinx follows them: with two links to their own directory its
@@ -13627,6 +13747,63 @@ fn a_native_build_that_ends_in_a_configuration_error_keeps_its_records() {
         let (before, after) = stderr.split_once(error).expect(&stderr);
         assert!(before.contains(last), "{test}: {stderr}");
         assert!(!after.contains("WARN"), "{test}: {stderr}");
+    }
+}
+
+/// A configuration error that ends a native build before it starts leaves a
+/// `-w` file with the records so far, empty when there are none, as one that
+/// ends it later does and as sphinx-build mode always does. The error itself
+/// goes to stderr only, and the exit status is 1.
+#[test]
+fn a_native_configuration_error_leaves_a_warning_file() {
+    let logo = "WARNING: logo file 'missing.png' does not exist\n";
+    let mapping = "ERROR: Invalid value `5` in intersphinx_mapping['a']. Expected a two-element \
+                   tuple or list.\n";
+    let sidebars = "Error: Values in 'html_sidebars' must be a list of strings.";
+    for (test, file, text, records, error) in [
+        (
+            "5b1-native-config-file",
+            "sphinx-ultra.yaml",
+            "html_static_path: 5\n",
+            String::new(),
+            "Error: invalid config file ",
+        ),
+        (
+            "5b1-native-config-yaml-value",
+            "sphinx-ultra.yaml",
+            "html_logo: missing.png\nhtml_sidebars:\n  '**': x.html\n",
+            logo.to_string(),
+            sidebars,
+        ),
+        (
+            "5b1-native-config-value",
+            "conf.py",
+            "html_logo = 'missing.png'\nhtml_sidebars = {'**': 'x.html'}\n",
+            logo.to_string(),
+            sidebars,
+        ),
+        (
+            "5b1-native-config-intersphinx",
+            "conf.py",
+            "extensions = ['sphinx.ext.intersphinx']\nhtml_logo = 'missing.png'\n\
+             intersphinx_mapping = {'a': 5}\n",
+            format!("{logo}{mapping}"),
+            "Error: Invalid `intersphinx_mapping` configuration (1 error).",
+        ),
+    ] {
+        let src = temp_source(test, &[(file, text), ("index.rst", "Title\n=====\n")]);
+        if file != "conf.py" {
+            std::fs::remove_file(src.join("conf.py")).unwrap();
+        }
+        let out = out_dir(test);
+        let log = out.with_extension("w");
+        // Of an earlier build.
+        std::fs::write(&log, "stale\n").unwrap();
+        let result = build(&src, &out, &["-w", log.to_str().unwrap()]);
+        let stderr = stderr_of(&result);
+        assert_eq!(result.status.code(), Some(1), "{test}: {stderr}");
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), records, "{test}");
+        assert_eq!(stderr.matches(error).count(), 1, "{test}: {stderr}");
     }
 }
 

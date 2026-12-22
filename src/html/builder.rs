@@ -3,7 +3,7 @@
 //! last (`SP/sphinx/builders/html/__init__.py`).
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use super::assets::{asset_lists, Checksums};
 use super::config::{math_renderer, pygments_style, DomainIndices, HtmlConfig, StyleChoice};
@@ -192,6 +192,7 @@ impl HtmlWriteStep {
             srcdir: srcdir.clone(),
             confdir: confdir.clone(),
             outdir: outdir.clone(),
+            notices: Mutex::default(),
             config,
         };
         assert!(self.build.set(build).is_ok(), "prepare runs once");
@@ -1085,7 +1086,8 @@ mod tests {
                 std::os::unix::fs::symlink("/", dir.path().join("disk")).unwrap();
                 roots.extend(["disk", "/usr/.."]);
             }
-            let entries = [&roots[..], &["ok.txt"]].concat();
+            // Listed twice: one text is one NOTICE.
+            let entries = [&roots[..], &roots[..], &["ok.txt"]].concat();
             let conf_py = format!(
                 "{key} = {entries:?}\nexclude_patterns = ['**']\n\
                  html_logo = 'logo.png'\nhtml_favicon = 'fav.ico'\n"
