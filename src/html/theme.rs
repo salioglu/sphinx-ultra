@@ -77,6 +77,16 @@ pub(crate) fn no_theme_message(name: &str) -> String {
     )
 }
 
+/// The NOTICE for a theme [`load_theme`] does not find, the name as the
+/// configuration gives it: Sphinx may find the theme where this crate does
+/// not look, and [`no_theme_message`] does not say so.
+pub(crate) fn theme_not_rendered(name: &str) -> String {
+    format!(
+        "html_theme '{name}': sphinx-ultra renders only the themes alabaster and basic; a theme \
+         installed as a Python package or found through html_theme_path is not loaded"
+    )
+}
+
 impl Theme {
     /// `Theme.__init__` (`SP/sphinx/theming.py:64-92`) over the
     /// configurations of a theme and its ancestors, the theme's own first.
@@ -999,6 +1009,20 @@ mod tests {
             ),
         ] {
             assert_eq!(no_theme_message(name), message);
+        }
+    }
+
+    #[test]
+    fn the_notice_of_a_theme_not_rendered_gives_the_name_as_it_is() {
+        for name in ["furo", "it's", "my theme", ""] {
+            assert_eq!(
+                theme_not_rendered(name),
+                format!(
+                    "html_theme '{name}': sphinx-ultra renders only the themes alabaster and \
+                     basic; a theme installed as a Python package or found through \
+                     html_theme_path is not loaded"
+                )
+            );
         }
     }
 }

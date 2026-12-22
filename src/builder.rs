@@ -2372,9 +2372,21 @@ impl SphinxBuilder {
     /// document is resolved, its end after the indices.
     ///
     /// A reference that crashes Sphinx as it is resolved (decision 13)
-    /// ends the phase with that crash ([`Self::xref_phase`]), and so does an
-    /// error of the write step: the general index is not assembled and the
-    /// environment is not saved.
+    /// ends the phase with that crash ([`Self::xref_phase`]), and an error of
+    /// the write step ends it with that error. The environment is not saved
+    /// after any of them, and [`Self::write_phase`] does not run. What there
+    /// is by then depends on the step:
+    ///
+    /// - `prepare`: no document is resolved, no index is assembled, and no
+    ///   output file is written;
+    /// - `copy_assets`: the same, but for the directory `prepare` makes and
+    ///   the files copied before the error;
+    /// - `write_doc`: all assets are copied, and the documents before the
+    ///   failing one, in docname order, are resolved and passed to
+    ///   `write_doc`; no index is assembled;
+    /// - `finish`: every document is resolved and passed to `write_doc`, the
+    ///   general index and the Python module index are assembled, and what
+    ///   `finish` wrote before the error is there.
     fn resolve_phase(
         &self,
         env: &mut BuildEnvironment,

@@ -12756,7 +12756,8 @@ const IMAGE_RECORD: &str = "<SRCDIR>/index.rst:4: WARNING: image file not readab
 /// order ending the build (`S5b/plan5b1/probes/ws_init_probe.out`): after
 /// the records of the configuration, before a document is read and before
 /// anything is written. The template bridge and the theme that is not
-/// ported are this crate's own errors.
+/// ported are this crate's own errors. A theme this crate does not render
+/// has a NOTICE before its error, on stderr only.
 #[test]
 fn html_init_errors_exit_two_after_the_configuration_records() {
     const LINES: [&str; 4] = [
@@ -12771,17 +12772,19 @@ fn html_init_errors_exit_two_after_the_configuration_records() {
              (missing theme.toml?)\n"
         )
     };
-    for (test, conf, extra, report) in [
+    for (test, conf, extra, theme, report) in [
         (
             "t12b-init-theme",
             LINES.concat(),
             &[][..],
+            Some("nosuchtheme"),
             no_theme("nosuchtheme"),
         ),
         (
             "t12b-init-bridge",
             LINES[1..].concat(),
             &[],
+            None,
             configuration_error(
                 "template_bridge is set to 'a.B': sphinx-ultra renders pages with its built-in \
                  template loader and cannot load a template bridge",
@@ -12791,6 +12794,7 @@ fn html_init_errors_exit_two_after_the_configuration_records() {
             "t12b-init-style",
             LINES[2..].concat(),
             &[],
+            None,
             crash_report(
                 None,
                 "pygments.util.ClassNotFound: Could not find style module \
@@ -12802,12 +12806,14 @@ fn html_init_errors_exit_two_after_the_configuration_records() {
             "t12b-init-renderer",
             LINES[3].to_string(),
             &[],
+            None,
             configuration_error("Unknown math_renderer 'nosuch' is given."),
         ),
         (
             "t12b-init-not-ported",
             "html_theme = 'classic'\n".to_string(),
             &[],
+            Some("classic"),
             configuration_error(
                 "html_theme 'classic' is a theme Sphinx 9.1.0 ships that sphinx-ultra has not \
                  ported: sphinx-ultra renders 'alabaster' and 'basic'",
@@ -12817,17 +12823,33 @@ fn html_init_errors_exit_two_after_the_configuration_records() {
             "t12b-init-theme-d",
             String::new(),
             &["-D", "html_theme=nosuch"],
+            Some("nosuch"),
             no_theme("nosuch"),
+        ),
+        (
+            "t12b-init-theme-package",
+            "html_theme = 'furo'\n".to_string(),
+            &[],
+            Some("furo"),
+            no_theme("furo"),
         ),
     ] {
         let conf = format!("html_logo = 'missing.png'\n{conf}");
-        let files = [("conf.py", conf.as_str()), ("index.rst", IMAGE)];
-        assert_eq!(
-            crash_stream(test, &files, &[], extra),
-            format!("WARNING: logo file 'missing.png' does not exist\n{report}"),
-            "{test}"
-        );
-        let out = std::env::temp_dir().join(format!("sphinx-ultra-e2e-{test}"));
+        let src = temp_source(test, &[("conf.py", conf.as_str()), ("index.rst", IMAGE)]);
+        let (result, written, out) = sphinx_build_warnings(test, &src, extra);
+        let stderr = stderr_of(&result);
+        assert_eq!(result.status.code(), Some(2), "{test}: {stderr}");
+        let record = "WARNING: logo file 'missing.png' does not exist\n";
+        let notice = theme.map_or_else(String::new, |name| {
+            format!(
+                "NOTICE: html_theme '{name}': sphinx-ultra renders only the themes alabaster and \
+                 basic; a theme installed as a Python package or found through html_theme_path \
+                 is not loaded\n"
+            )
+        });
+        assert_eq!(written, format!("{record}{report}"), "{test}");
+        assert_eq!(stderr, format!("{record}{notice}{report}"), "{test}");
+        assert!(html_pages(&out).is_empty(), "{test}");
         for name in ["_static", "_sources", ".buildinfo"] {
             assert!(!out.join(name).exists(), "{test}: {name}");
         }

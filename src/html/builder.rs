@@ -12,7 +12,7 @@ use super::jinja::loader::SphinxLoader;
 use super::jinja::CompatEnv;
 use super::pytext::PyLiteral;
 use super::static_files::{copy_extra_files, copy_project_static, copy_theme_static};
-use super::theme::{load_theme, no_theme_message, Theme, ThemeLookup};
+use super::theme::{load_theme, no_theme_message, theme_not_rendered, Theme, ThemeLookup};
 use super::uri::UriPolicy;
 use super::{notice, theme_error, HtmlBuild, HtmlError};
 use crate::builder::BuilderKind;
@@ -70,7 +70,11 @@ impl HtmlWriteStep {
         let value = |name: &str| config.conf_values.get(name).map(literal_of_json);
 
         let name = &view.html_theme;
-        let theme = match load_theme(name) {
+        let lookup = load_theme(name);
+        if !matches!(lookup, ThemeLookup::Found(_)) {
+            notice(&theme_not_rendered(name));
+        }
+        let theme = match lookup {
             ThemeLookup::Found(theme) => theme,
             ThemeLookup::Unknown => return Err(theme_error(no_theme_message(name)).into()),
             ThemeLookup::NotPorted => {
