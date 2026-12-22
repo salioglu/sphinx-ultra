@@ -26,6 +26,7 @@
 pub mod builder;
 pub mod cache;
 pub mod config;
+mod confval_registry;
 pub mod diagnostics;
 pub mod directives;
 pub mod doctree;

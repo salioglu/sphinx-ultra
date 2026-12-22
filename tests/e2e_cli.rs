@@ -10840,6 +10840,113 @@ fn a_whole_dict_override_warns_where_sphinx_does() {
     }
 }
 
+/// A `-D` of any value Sphinx 9.1.0 registers, whether this crate reads it
+/// or not, is taken, or refused with Sphinx's own record or error; only a
+/// name no value and no extension has is unknown
+/// (`S5b/plan5b2/probes/p01_confval_types.out`, D1, D2, D4 and D6; the
+/// order of two errors and the override of `extensions`:
+/// `S5b/t43/order.after.out`). Under an extension whose values this crate
+/// does not know, a name it does not know is ignored with a NOTICE.
+#[test]
+fn a_registered_name_takes_an_override() {
+    let run = |test: &str, conf: &str, defines: &[&str], extra: &[&str]| {
+        let src = temp_source(test, &[("conf.py", conf), ("index.rst", "Title\n=====\n")]);
+        let mut args: Vec<&str> = defines.iter().flat_map(|define| ["-D", define]).collect();
+        args.extend_from_slice(extra);
+        let (result, written) = warning_stream(&src, &out_dir(test), &args);
+        (result.status.code(), written, stderr_of(&result))
+    };
+    let dict = |name: &str| {
+        format!(
+            "WARNING: cannot override dictionary config setting '{name}', ignoring \
+             (use '{name}.key=value' to set individual elements)\n"
+        )
+    };
+    let unsupported = |name: &str| {
+        format!(
+            "WARNING: cannot override config setting '{name}' with unsupported type, ignoring\n"
+        )
+    };
+    for (test, defines, extra, status, expected) in [
+        (
+            "t43-d-registered",
+            &["epub_copyright=E", "latex_engine=xelatex"][..],
+            &["-W"][..],
+            0,
+            String::new(),
+        ),
+        (
+            "t43-d-refused",
+            &[
+                "latex_elements=x",
+                "epub_tocdepth=x",
+                "epub_version=3",
+                "epub_cover=a,b",
+                "c_extra_keywords=x",
+                "linkcheck_allowed_redirects=x",
+                "nosuch=1",
+            ],
+            &[],
+            0,
+            [
+                "WARNING: unknown config value 'nosuch' in override, ignoring\n",
+                &unsupported("epub_version"),
+                &unsupported("epub_cover"),
+                "WARNING: invalid number 'x' for config value 'epub_tocdepth', ignoring\n",
+                &dict("latex_elements"),
+                &unsupported("linkcheck_allowed_redirects"),
+                &unsupported("c_extra_keywords"),
+            ]
+            .concat(),
+        ),
+        (
+            "t43-d-bool",
+            &["man_show_urls=x"],
+            &[],
+            2,
+            configuration_error("'man_show_urls' must be '0' or '1', got 'x'"),
+        ),
+        (
+            "t43-d-two-bools",
+            &["man_show_urls=x", "epub_tocdup=y"],
+            &[],
+            2,
+            configuration_error("'epub_tocdup' must be '0' or '1', got 'y'"),
+        ),
+        (
+            "t43-d-extensions-last",
+            &[
+                "autodoc_member_order=bysource",
+                "intersphinx_mapping=x",
+                "extensions=sphinx.ext.autodoc,sphinx.ext.intersphinx",
+            ],
+            &[],
+            0,
+            dict("intersphinx_mapping"),
+        ),
+    ] {
+        let (code, written, stderr) = run(test, "", defines, extra);
+        assert_eq!(code, Some(status), "{test}: {stderr}");
+        assert_eq!(written, expected, "{test}");
+        assert_eq!(stderr, expected, "{test}");
+    }
+
+    let conf = "extensions = ['sphinx_needs']\n";
+    let (code, written, stderr) = run(
+        "t43-d-unknown-extension",
+        conf,
+        &["needs_id_required=1"],
+        &["-W"],
+    );
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(written, "");
+    assert_eq!(
+        stderr,
+        "NOTICE: -D needs_id_required: sphinx-ultra does not know the configuration values of \
+         sphinx_needs; the override is ignored\n"
+    );
+}
+
 /// `convert_overrides` gives a list setting `value.split(',')`
 /// (`SP/sphinx/config.py:383-384`): an item keeps the space after a comma,
 /// so `-D exclude_patterns=_build, drafts.rst` excludes `' drafts.rst'`,

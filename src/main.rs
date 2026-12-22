@@ -555,35 +555,43 @@ fn configure(args: &RunArgs) -> Result<Configured> {
     // `ConfigError` fails the configuration, but only once Sphinx reads
     // the value, after the `config-inited` handler that crashes it first
     // (S/t19b8a/specs/pair_inited_bad_bool.json).
-    // A whole-dict override's warning Sphinx logs where `config-inited` is
-    // emitted, after the unknown-override warnings, in the settings'
-    // registration order, once per setting
-    // (`BuildConfig::whole_dict_override_rank`).
-    let mut dict_records = std::collections::BTreeMap::new();
-    let mut override_error = None;
-    for (key, value) in &args.overrides {
+    // The warning about an override Sphinx cannot convert it logs where
+    // `config-inited` is emitted, after the unknown-override warnings, in
+    // the settings' registration order, once per setting
+    // (`BuildConfig::whole_dict_override_rank`), and of two `ConfigError`s
+    // it raises the one of the setting it registers first
+    // (S5b/t43/order.after.out). Sphinx takes an override of `extensions`
+    // before any other: which names it knows depends on it.
+    let (extensions, others): (Vec<_>, Vec<_>) =
+        (args.overrides.iter()).partition(|(key, _)| key == "extensions");
+    let mut refused_records = std::collections::BTreeMap::new();
+    let mut override_error: Option<(Option<usize>, anyhow::Error)> = None;
+    for (key, value) in extensions.into_iter().chain(others) {
         match config.apply_override(key, value) {
             Ok(Some(message)) => match config.whole_dict_override_rank(key) {
                 Some(rank) => {
-                    dict_records.insert(rank, message);
+                    refused_records.insert(rank, message);
                 }
                 None => records.push(config_record(message)),
             },
             Ok(None) => {}
             Err(_) if inited_crash.is_some() => {}
             Err(error) => {
-                override_error.get_or_insert(error);
+                let rank = config.whole_dict_override_rank(key);
+                if !matches!(&override_error, Some((held, _)) if *held <= rank) {
+                    override_error = Some((rank, error));
+                }
             }
         }
     }
-    records.extend(dict_records.into_values().map(config_record));
-    if override_error.is_some() {
+    records.extend(refused_records.into_values().map(config_record));
+    if let Some((_, error)) = override_error {
         return Ok(Configured {
             config,
             confdir,
             records,
             crash: None,
-            error: override_error,
+            error: Some(error),
         });
     }
     if let Some(crash) = inited_crash {
