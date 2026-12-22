@@ -39,18 +39,29 @@ A name a `def` or `class` body assigns is local to it, as in Python, unless
 that body declares it `global`. A UTF-8 byte order mark before the first
 statement is skipped.
 
+A chained assignment of a literal (`version = release = '1.0'`) sets every
+name.
+
 Every other construct the parser cannot evaluate (`import`, function calls,
 `os.environ`, f-strings, `sys.path` manipulation, arithmetic, `+=`,
-`.append()`, `del`) is dropped with a notice that names the line:
+`.append()`, `del`) is dropped with a notice that names the line. For a value
+the HTML build follows (`html_theme`, `release`, `copyright`, `project` and
+the like) an assignment that cannot be evaluated also says what the build
+uses instead and how to set the value; for any other name it is a log line:
 
 ```
-conf.py:4: unsupported value for 'html_theme' dropped (unsupported expression): os.environ.get(...)
+NOTICE: conf.py:4: sphinx-ultra cannot evaluate html_theme; the build uses Sphinx's default for it; set the value with -D html_theme=<value>
+[... WARN  sphinx_ultra::config] conf.py:5: unsupported value for 'my_name' dropped (unsupported expression): os.environ['X']
 ```
 
-These notices go to stderr (with a log prefix) but are **not** part of the
-warning stream: they are not counted toward `-W` and not written to the `-w`
-file. Executing a dynamic `conf.py` inside the project's virtualenv is the M5
-Python sidecar.
+These notices go to stderr but are **not** part of the warning stream: they
+are not counted toward `-W` and not written to the `-w` file. Executing a
+dynamic `conf.py` inside the project's virtualenv is the M5 Python sidecar.
+
+Because the file is read and not run, a `conf.py` that raises an exception
+or does not parse as Python does not stop the build by itself: what the
+reader understands is used, the rest is dropped as above, and the build can
+exit 0. `sphinx-build` exits 2 for such a file.
 
 Two readings differ from Python's on real projects. The header of a
 top-level `if`, `try` or `else` block is dropped with a notice, and every
@@ -99,7 +110,7 @@ what the `.buildinfo` config hash is computed from (so the hash matches
 
 | Key | Effect | Since |
 |---|---|---|
-| `project`, `version`, `release`, `copyright`, `author`, `language` | Metadata; `project`/`version` go into `objects.inv`'s header. `version` and `release` default to empty, as in Sphinx. `language` picks image language variants (`figure_language_filename` at its default) and `\|today\|`'s format, which is English-only | 0.1 / 0.6 / wave 5a-1 |
+| `project`, `version`, `release`, `copyright`, `author`, `language` | Metadata; `project`/`version` go into `objects.inv`'s header. A project without a name is `Project name not set`, and `version` and `release` default to empty, as in Sphinx, in both CLI modes. A number as `project`, `version`, `release` or `copyright` in `conf.py` stops the build with exit 2, as it crashes Sphinx. `language = None` prints Sphinx's warning and falls back to `en`; any other language than `en` prints a notice, because interface strings, the search language and dates stay English. `language` picks image language variants (`figure_language_filename` at its default) and `\|today\|`'s format, which is English-only | 0.1 / 0.6 / wave 5a-1 |
 | `today`, `today_fmt` | The `\|today\|` substitution: `today` verbatim, else the date formatted with `today_fmt`. `SOURCE_DATE_EPOCH` is read as Python's `float()` and `int()` read it; a value Sphinx cannot read, and `%U` or `%W` in `today_fmt`, stop the build with exit 2, as Sphinx crashes | wave 5a-1 / 5a-2 |
 | `suppress_warnings` | Warning types (`ref`, `ref.ref`, `docutils`, `toc.not_included`, …) whose records are dropped before they are printed or counted, as in Sphinx | wave 5a-1 |
 | `show_warning_types` | Print the ` [type.subtype]` suffix on records that have one (default on) | wave 5a-1 |
@@ -114,7 +125,11 @@ what the `.buildinfo` config hash is computed from (so the hash matches
 | `root_doc` / `master_doc` | Root of the toctree graph. One setting, as in Sphinx: conf.py's `master_doc` wins over its `root_doc`, `-D master_doc` over both, and `-D root_doc` yields to a `master_doc`. In sphinx-build mode a read that did not find the root stops with Sphinx's error (exit 2), and a project rooted at `index` that has a `contents` document and no `index` falls back to `contents` with Sphinx's warning | 0.5 / wave 5a-2 |
 | `source_suffix` | Which files are documents (default `.rst`; a string, a list or a dict, in the dict's order), in both CLI modes. A `-D` value is one suffix. A suffix mapped to a type other than `restructuredtext` stops the build once discovery finds a document of that type, with a configuration error naming it | wave 5a-2 |
 | `include_patterns`, `exclude_patterns` | Source discovery, with Sphinx 9.1's exact pattern semantics ([SPHINX_PATTERNS_COMPATIBILITY.md](SPHINX_PATTERNS_COMPATIBILITY.md)); `include_patterns = []` discovers nothing | 0.4 / wave 5a-2 |
-| `templates_path`, `html_static_path`, `html_extra_path` | Excluded from discovery, as Sphinx's `find_files` excludes them (the HTML builder's paths). Their files are not copied as Sphinx copies them: every build copies the source directory's `_static/` into the output's `_static/` and its `_templates/` into the output's `_templates/`, whatever these keys say, and no other directory they name (Sphinx copies the `html_static_path` directories into `_static/` and the `html_extra_path` directories into the output root, and never copies templates) | wave 5a-2 |
+| `html_static_path`, `html_extra_path` | Copied as Sphinx copies them: the files of `html_static_path` into the output's `_static/`, those of `html_extra_path` into the output root. A `_static` directory that `html_static_path` does not name is not copied. Files ending in `.jinja` or `_t` below `html_static_path` are rendered as templates ([below](#static-templates)). An entry that does not exist, or that lies in the output directory, warns as in Sphinx; `None`, a number or bytes stops the build (exit 2). Both are excluded from discovery | wave 5a-2 / 5b-1 |
+| `templates_path` | Where a static template finds the templates it includes or extends; excluded from discovery and never copied. Page templates in it (`layout.html`, …) have no effect until pages are rendered (M2 wave 5b-2) | wave 5a-2 / 5b-1 |
+| `html_theme`, `html_theme_options` | `alabaster` (the default) and `basic` are built in: their static files are written to `_static/`, with the options applied to `alabaster.css`. **Any other theme stops the build** with exit 2 (exit 1 in the native subcommand for a theme that Sphinx itself ships); pass `-D html_theme=alabaster` to build such a project. An option the theme does not have warns `unsupported theme option '...' given`, which counts toward `-W` | wave 5b-1 |
+| `html_logo`, `html_favicon` | The file is copied into `_static/`; a value that is neither a file nor a URL is dropped with Sphinx's warning | wave 5b-1 |
+| `pygments_style` | Selects `_static/pygments.css`: the styles of alabaster, `sphinx` and `none` are built in. Another style that Pygments has prints a notice and the theme's own is used; a plain name that Pygments does not have stops the build (exit 2), as in Sphinx | wave 5b-1 |
 | `source_encoding` | Encoding of files inserted by `include`/`literalinclude` (default `utf-8-sig`); a non-UTF-8 value prints Sphinx's deprecation warning | 0.5 |
 | `numfig`, `numfig_format`, `numfig_secnum_depth` | Figure/table/code-block numbering and `:numref:` rendering (`numfig_format` and explicit titles formatted as Python's `str.format`/`%` format them since wave 5a-2) | 0.5 |
 | `nitpicky`, `nitpick_ignore`, `nitpick_ignore_regex` | Reference-resolution strictness. A `nitpick_ignore_regex` entry in syntax the `regex` crate does not support (look-around, back-references) ignores nothing and prints a notice | 0.4 / 0.5 |
@@ -128,22 +143,43 @@ what the `.buildinfo` config hash is computed from (so the hash matches
 | `doctree_dir` | Cache directory (`-d`) | 0.4 |
 | `max_cache_size_mb`, `cache_expiration_hours` | Cache retention | 0.4 |
 | `tags` | Tags (with `-t`) that `.. only::` expressions are evaluated against, beside the builder's `html`, `format_html` and `builder_html`; also hashed into `.buildinfo` | 0.6 / wave 5a-1 |
-| `html_context` | Only hashed into `.buildinfo` (no templates yet) | 0.5 |
+| `html_context` | Variables of the static templates; hashed into `.buildinfo`. Its `css_files` and `script_files` entries are ignored with a notice | 0.5 / wave 5b-1 |
 | `extensions` | Not loaded; listed for the `.buildinfo` hash only | — |
 
-Keys that are **parsed and hashed into `.buildinfo` but otherwise inert**
-until the HTML writer and theme engine land: `html_theme`,
-`html_theme_options`, `html_css_files`, `html_js_files`,
-`html_logo`, `html_favicon`, `html_title`, `html_short_title`,
-`html_show_copyright`, `html_show_sphinx`, `html_copy_source`,
-`html_show_sourcelink`, `html_sourcelink_suffix`, `html_use_index`,
-`html_use_opensearch`, `html_last_updated_fmt`, `html_style`. `extensions`
-is inert too: no extension is loaded.
+Document pages are still a placeholder, so the keys that shape a page are
+read and hashed into `.buildinfo`, but **no page shows them yet** (M2 wave
+5b-2): `html_title`, `html_short_title`, `html_style`, `html_css_files`,
+`html_js_files`, `html_sidebars`, `html_show_copyright`, `html_show_sphinx`,
+`html_copy_source`, `html_show_sourcelink`, `html_sourcelink_suffix`,
+`html_show_search_summary`, `html_use_index`, `html_domain_indices`,
+`html_permalinks`, `html_permalinks_icon`, `html_last_updated_fmt`,
+`html_last_updated_use_utc`, `html_baseurl`, `html_secnumber_suffix`,
+`html_scaled_image_link`, `html_codeblock_linenos_style` and
+`html_math_renderer`. Three of them already reach
+`_static/documentation_options.js`: `html_copy_source`,
+`html_sourcelink_suffix` and `html_show_search_summary`.
+
+Keys that sphinx-ultra **does not support** print one line, `NOTICE: <key> is
+not supported by sphinx-ultra and is ignored`, when a project uses them:
+`html_additional_pages`, `html_split_index`, `html_use_opensearch`,
+`html_file_suffix`, `html_link_suffix`, `html_search_language`,
+`html_search_options`, `html_search_scorer`, `mathjax_config`,
+`mathjax2_config`, `mathjax_config_path`, `trim_footnote_reference_space`,
+`show_authors`, `option_emphasise_placeholders` and `locale_dirs`.
+`html_theme_path` has a line of its own: themes outside the binary are not
+loaded. A notice is outside the warning stream.
+
+These values **stop the build**: a `template_bridge`, which sphinx-ultra
+cannot load, and, as in Sphinx, a true `html4_writer`, an unknown
+`html_math_renderer`, a string where `html_sidebars` needs a list, and an
+`html_last_updated_fmt` with `%U` or `%W`.
 
 Sphinx's `config-inited` checks run after loading, and their records print in
-the order Sphinx's handlers run: an `html_logo` or `html_favicon` that is
-neither a file under the configuration directory nor a URL is dropped with
-Sphinx's warning; `include_patterns`, `exclude_patterns`, `templates_path`,
+the order Sphinx's handlers run: an `html_css_files` or `html_js_files` entry
+of the wrong shape is dropped with `invalid css_file: ..., ignored` (or
+`js_file`; the css record can print twice, as in Sphinx); an `html_logo` or
+`html_favicon` that is neither a file under the configuration directory nor
+a URL is dropped with Sphinx's warning; `include_patterns`, `exclude_patterns`, `templates_path`,
 `rst_prolog`, `rst_epilog`, `smartquotes`, `smartquotes_excludes` and the two
 `*_signature_line_length` keys are type-checked the way `check_confval_types`
 checks them (a `-D` string value for a `*_signature_line_length` key warns and
@@ -154,6 +190,40 @@ crashes on (a non-string `source_suffix` item, an unreadable
 `SOURCE_DATE_EPOCH`, or a value that conf.py's `setup()` or a `config-inited`
 handler deletes or augments so that Sphinx crashes) stops the build with exit
 2 after the records before it.
+
+Sphinx checks the type of every key it knows. sphinx-ultra does not yet:
+`html_title = 5` or `html_show_sphinx = 'yes'` prints nothing here, where
+Sphinx warns and a `-W` build fails.
+
+### Static templates
+
+A file whose name ends in `.jinja` or `_t` (the old spelling), in a directory
+of `html_static_path` or named there directly, is rendered and written
+without that ending, as in Sphinx. It sees the global template variables,
+such as `project`, `release` and `theme_<option>`, and what `html_context` and
+`-A` set, and it can include templates of `templates_path` and of the
+built-in themes.
+
+Templates run in sphinx-ultra's own engine, not in Jinja2. In a directory, a
+template with a syntax error, or one that includes a template that does not
+exist, prints Sphinx's `Failed to copy a file in html_static_file` warning
+and the build goes on. A template with a construct that Jinja2 renders and
+sphinx-ultra cannot (`{{ 1.5|round }}`, a Python method as in
+`{{ project.startswith('P') }}`) stops the build with an error that names the
+template, the line and the construct. A few constructs render differently;
+they are listed in
+[IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md#known-divergences-from-sphinx-910-m2-wave-5b-1).
+
+### What the copy leaves out
+
+`exclude_patterns` applies below an entry of `html_static_path` or
+`html_extra_path`, matched against the path below that entry, as in Sphinx.
+So `_build` does not match a `_build` directory inside an `html_extra_path`
+entry; `**/_build` does. Without it, two output directories in one source
+tree copy each other. For safety, and unlike Sphinx, the copy does not enter
+a file-system root, the output directory, a directory it is already inside
+(a link cycle), or a place it writes to; it prints a `NOTICE` that names the
+entry instead.
 
 ## Overrides on the command line
 
@@ -168,18 +238,17 @@ sphinx-ultra docs _build -D project="My Docs" -D numfig=1 -D exclude_patterns=_b
   `-D smartquotes_excludes.builders=man`) and nothing else, so
   `-D output.html_theme=furo` is ignored with no record, as in Sphinx; a
   dict setting given whole warns `cannot override dictionary config
-  setting`. The bool keys added in wave 5a (`smartquotes`, `keep_warnings`,
-  `math_numfig`, `math_number_all`, `trim_doctest_flags`) take Sphinx's `0`
-  or `1`; the older bool keys still accept `true`/`false`, where Sphinx exits
-  2. Keys that Sphinx keeps duplicated (`html_theme`/`theme.name`,
-  `templates_path`/`template_dirs`, `html_static_path`/`static_dirs`) are
-  synced. An unknown key warns with sphinx-build's text and counts toward
+  setting`. A bool key takes `0` or `1`, as in Sphinx: `-D numfig=true` is
+  a configuration error (exit 2). Only `nitpicky`, `show_warning_types`,
+  `tls_verify` and sphinx-ultra's own bool keys (`validate_directives`,
+  `fail_on_warning`) still accept `true`/`false` too. An unknown key warns with sphinx-build's text and counts toward
   `-W`. `-D rst_prolog`, `-D rst_epilog` and `-D source_suffix` replace a
   conf.py value the reader cannot evaluate (above). The remaining differences
   are listed in
   [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md#known-divergences-from-sphinx-910-m2-wave-5a-2).
 - `-A name=value` sets an `html_context` entry; a value Python's `int()`
-  reads is stored as a number, as Sphinx stores it.
+  reads is stored as a number, as Sphinx stores it. Until pages are rendered
+  only static templates see it.
 - `-t TAG` defines a tag. `.. only::` expressions are evaluated against the
   tags and the builder's `html`, `format_html` and `builder_html`, and the tags
   reach the `.buildinfo` hash.
@@ -187,9 +256,25 @@ sphinx-ultra docs _build -D project="My Docs" -D numfig=1 -D exclude_patterns=_b
 
 ## YAML / JSON schema
 
-The native schema is this crate's `BuildConfig`, not the `conf.py` key set:
-the `output`, `theme` and `optimization` sections are nested. Everything is
-optional.
+A YAML or JSON file holds this crate's own keys and Sphinx's, at the top
+level. Everything is optional.
+
+- A top-level key named as a value of Sphinx's HTML build is read as
+  `conf.py`'s: it configures the build, enters the `.buildinfo` hash, and the
+  files `html_static_path` and `html_extra_path` name are copied. This holds
+  for keys the example below leaves out too, such as
+  `html_last_updated_fmt` or `html_sidebars`.
+- A `null` is an unset value for the keys the example below shows with it,
+  except for `language`, where it prints Sphinx's `language = None` warning.
+  For a key that holds a list or a dict it can be an error: leave the key out.
+- The nested `output:`, `theme:` and `optimization:` tables of earlier
+  versions are still accepted but have no effect. Each of their keys prints
+  a line such as `NOTICE: output.html_theme is not read by sphinx-ultra`;
+  set `html_theme` at the top level instead.
+- A repeated key is an error in a YAML file.
+- The entries of a dict in a JSON file are read in sorted order, not in the
+  file's. Use YAML or `conf.py` where the order of a setting's entries
+  matters.
 
 ```yaml
 # Project metadata
@@ -270,39 +355,23 @@ add_module_names: true
 strip_signature_backslash: false
 modindex_common_prefix: []
 
-# Excluded from discovery; copied only as the key table says
-html_static_path: ["_static"]
+# Theme: alabaster or basic; any other name stops the build
+html_theme: "alabaster"
+html_theme_options: {}        # {page_width: "1100px"}
+
+# Copied to _static/ and to the output root; excluded from discovery
+html_static_path: ["_static"] # an entry that does not exist warns
 html_extra_path: []
 templates_path: ["_templates"]
 
-# HTML keys: parsed and hashed into .buildinfo, inert until the HTML writer
+# HTML keys; no page shows them yet
 html_css_files: []
 html_js_files: []
-html_logo: null
-html_favicon: null
+html_logo: null               # copied to _static/
+html_favicon: null            # copied to _static/
 html_title: null
 html_context: {}
 extensions: []                # listing an extension has no effect yet
-
-# Nested sections (inert until the HTML writer / theme engine)
-output:
-  html_theme: "sphinx_rtd_theme"
-  syntax_highlighting: true
-  highlight_theme: "github"
-  search_index: true
-  minify_html: false
-  compress_output: false
-theme:
-  name: "sphinx_rtd_theme"
-  options: {}
-  custom_css: []
-  custom_js: []
-optimization:
-  parallel_processing: true
-  incremental_builds: true
-  document_caching: true
-  image_optimization: false
-  asset_bundling: false
 ```
 
 The repository's own [`sphinx-ultra.yaml`](../sphinx-ultra.yaml) and
@@ -315,6 +384,9 @@ A blake3 fingerprint of the loaded configuration is stored in the cache
 directory. Any change to a content-bearing key empties the cache and triggers
 a full read, once the build's set-up succeeded; the cache deletes only the
 entries it wrote, and keeps the intersphinx inventory cache, as Sphinx keeps
-it. The first build with wave 5a-2 is such a change for every project. `-W`/`fail_on_warning`, `-n`/`nitpicky` and the order of
-`html_context` entries are excluded from the fingerprint, because they change
-diagnostics, not output.
+it. The first build with wave 5a-2 is such a change for every project, and so
+is the first build with wave 5b-1. A `copyright` that holds `%Y` changes with
+the year, so such a project is read in full once each January.
+`-W`/`fail_on_warning`, `-n`/`nitpicky` and the order of `html_context`
+entries are excluded from the fingerprint, because they change diagnostics,
+not output.

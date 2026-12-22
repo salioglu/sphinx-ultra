@@ -13,6 +13,11 @@ today. For the status of every subsystem see
 > HTML page is still a placeholder (the escaped source text). Use sphinx-ultra
 > today to validate a documentation tree the way `sphinx-build -W` does, not to
 > publish a site.
+>
+> Only the themes `alabaster` (Sphinx's default) and `basic` are built in. A
+> project with another `html_theme`, such as furo or the Read the Docs theme,
+> stops before any document is read unless you pass
+> `-D html_theme=alabaster`; see [Troubleshooting](#troubleshooting).
 
 ## Install
 
@@ -75,12 +80,18 @@ output tree that today contains:
 _build/html/
 ├── .buildinfo            # Sphinx's config + tags hash, byte-identical to sphinx-build's
 ├── .sphinx-ultra-cache/  # the persisted environment and per-document doctrees
-├── _static/              # placeholder theme assets
+├── _sources/             # empty until pages are rendered
+├── _static/              # Sphinx's files for the theme, and your html_static_path files
 ├── index.html            # placeholder page: <html><body>escaped source</body></html>
 ├── …one .html per source document
 ├── objects.inv           # Sphinx 9.1 inventory of every label, document and py object
 └── searchindex.js        # Sphinx 9.1 search index (IndexBuilder port, Snowball English)
 ```
+
+The files of `html_static_path` go to `_static/` and those of
+`html_extra_path` next to `index.html`, as with `sphinx-build`. A `_static`
+directory in your sources that `html_static_path` does not name is not
+copied. No page links the style sheets yet.
 
 Everything a project's *references* depend on is computed for real: a
 `:ref:` to a missing label, a toctree entry that does not exist, a duplicate
@@ -112,7 +123,7 @@ sphinx-ultra -M clean SOURCEDIR OUTPUTDIR     # empties OUTPUTDIR
 | `-c PATH` | Directory containing `conf.py` (a file path also works) |
 | `-d PATH` | Cache ("doctree") directory. Default: `OUTPUTDIR/.sphinx-ultra-cache` |
 | `-D key=value` | Override a configuration value. Repeatable. See [configuration.md](configuration.md#overrides-on-the-command-line) |
-| `-A name=value` | Set an `html_context` value. Repeatable |
+| `-A name=value` | Set an `html_context` value. Repeatable. Only [static templates](configuration.md#static-templates) see it until pages are rendered |
 | `-t TAG` | Define a tag (hashed into `.buildinfo`); `.. only::` expressions are evaluated against it and the builder's `html`, `format_html` and `builder_html` |
 | `-n` | Nitpicky: warn about every unresolved reference |
 | `-q` | Quiet: nothing on stdout (the closing summary goes) |
@@ -142,8 +153,11 @@ not valid UTF-8 is a build error here and exits 1, where Sphinx 9.1.0 crashes
 with exit 2.
 
 Two kinds of stderr lines are not warnings and never reach `-w` or `-W`: the
-`conf.py` parser's notes about constructs it dropped, and a one-line notice
-when a `docutils.conf` (which is not read) sits next to `conf.py`.
+`conf.py` parser's log lines about constructs it dropped, and lines that start
+with `NOTICE:`. A notice says what sphinx-ultra does differently from Sphinx
+for this project: a setting it cannot evaluate or does not support, a theme it
+does not have, a `docutils.conf` it does not read, a directory it does not
+copy.
 `suppress_warnings` and `show_warning_types` in `conf.py` work as in Sphinx.
 
 Two caveats. A source directory literally named `build`, `clean` or `stats`
@@ -204,8 +218,8 @@ warm `-W` build with a dangling reference fails where Sphinx's passes. A
 `-a`, and cache entries older than `cache_expiration_hours` re-read documents
 Sphinx would keep. Both differences go with the builder work of M2 wave 5c.
 Upgrading to a version with a new cache format makes the next build a cold
-one, and so does the first build with M2 wave 5a-2, whose configuration
-fingerprint differs for every project.
+one, and so do the first build with M2 wave 5a-2 and the first with wave
+5b-1, whose configuration fingerprints differ for every project.
 
 ## Troubleshooting
 
@@ -222,6 +236,30 @@ may not equal or contain the source directory, as in sphinx-build.
 
 **`unknown config value 'x' in override, ignoring`.** `-D` keys are checked
 against the configuration schema; this warning counts toward `-W`.
+
+**`'numfig' must be '0' or '1', got 'true'`** (exit 2). `-D` takes `0` or `1`
+for a yes/no setting, as `sphinx-build` does.
+
+**`no theme named 'furo' found (missing theme.toml?)`** (exit 2), or
+**`html_theme 'classic' is a theme Sphinx 9.1.0 ships that sphinx-ultra has not
+ported`** (exit 2; exit 1 in the native subcommand). Only `alabaster` and
+`basic` are built in; themes installed as Python packages are not loaded. To
+check the documents all the same, pass `-D html_theme=alabaster` in sphinx-build
+mode, or set `html_theme` to `alabaster` in the configuration file.
+
+**`unsupported theme option '...' given`.** `html_theme_options` holds options
+of another theme, typically after `-D html_theme=alabaster`. The warning is
+Sphinx's and counts toward `-W`, and `-D` cannot clear a dict setting: for a
+`-W` check, use a copy of `conf.py` without the options (`-c DIR`).
+
+**`html_static_path entry '_static' does not exist`.** The configuration names
+a directory the project does not have. Sphinx prints the same warning, which
+counts toward `-W`: create the directory or remove the entry.
+
+**`sphinx-ultra cannot render template '...'`** (exit 2; exit 1 in the native
+subcommand). A template in `html_static_path` uses a Jinja2 construct that
+sphinx-ultra's template engine does not have. The message names the line and
+the construct; see [static templates](configuration.md#static-templates).
 
 **`Unknown directive type` / `Unknown interpreted text role` errors.**
 Listing an extension has no effect until the extension ABI (M4), so the
@@ -254,7 +292,7 @@ source_suffix=.rst` in sphinx-build mode.
 `source_suffix` are documents, `.rst` by default, as in Sphinx.
 
 The open divergences are listed in
-[IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md#known-divergences-from-sphinx-910-m2-wave-5a-2).
+[IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md#known-divergences-from-sphinx-910-m2-wave-5b-1).
 
 ## Next steps
 

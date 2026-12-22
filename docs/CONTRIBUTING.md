@@ -19,11 +19,18 @@ Thank you for helping. The most useful contributions right now are:
    (`sphinx==9.1.0`, `docutils==0.22.4`). See [testing.md](testing.md).
 2. **Never edit a fixture by hand.** Regenerate it with its generator under
    `tools/`, from the locked environment, with `PYTHONNOUSERSITE=1`.
-3. **Status documents are code.** If a change moves a subsystem's status,
+3. **Never edit a file under `vendor/`.** Its files are exact copies of
+   upstream's (or, for the style sheets, Pygments' own output), and a unit
+   test compares each with the hash in `vendor/PROVENANCE.json`. They change
+   only through `tools/vendor_theme_files.py` (and
+   `tools/gen_pygments_styles.py` before it). A new upstream file, or a port
+   of another project's code, also needs an entry in
+   [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
+4. **Status documents are code.** If a change moves a subsystem's status,
    update [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) and ROADMAP §2
    in the same pull request. Deliberate divergences from Sphinx are recorded
    there with their reason.
-4. **Conventional Commits.** Release notes and version bumps are generated
+5. **Conventional Commits.** Release notes and version bumps are generated
    from commit messages by release-please, so the type matters:
 
    | Type | Use for | Release effect |
@@ -77,6 +84,8 @@ scripts/dev.sh check           # fmt --check, clippy -D warnings, cargo test --l
 | `src/py/` | the Python signature grammar and `ast.unparse` port |
 | `src/intersphinx/`, `src/inventory.rs` | inventories and intersphinx |
 | `src/search.rs` | the `IndexBuilder` port and the Snowball English stemmer |
+| `src/html/` | the HTML writer: configuration view, themes, the template engine over minijinja (`jinja/`), static files, asset tags; the page writer is to come |
+| `src/vendored.rs`, `vendor/` | the embedded theme files of Sphinx and alabaster, Pygments' style sheets, the licence texts, and `PROVENANCE.json` with the source and hash of each |
 | `src/builder.rs`, `src/main.rs` | the read → merge → resolve → write pipeline and the CLI |
 | `src/config.rs`, `src/python_config.rs` | configuration and the `conf.py` parser |
 | `tests/` | end-to-end and differential suites; `tests/fixtures/` holds the committed oracles |
@@ -102,5 +111,8 @@ is "phased, never excluded", so the question is usually *when*, not
 
 ## License
 
-By contributing you agree that your contribution is licensed under the
-project's MIT license.
+By contributing you agree that your contribution is licensed under the MIT
+license, the license of the project's own code. The crate as a whole is
+`MIT AND BSD-2-Clause AND BSD-3-Clause AND PSF-2.0 AND Unicode-3.0`, because
+it embeds and ports parts of other projects; see
+[THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).

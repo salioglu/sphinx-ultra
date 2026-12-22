@@ -20,30 +20,6 @@ extensions:
   - "sphinx.ext.autodoc"
   - "sphinx.ext.viewcode"
 
-# Output configuration
-output:
-  html_theme: "sphinx_rtd_theme"
-  syntax_highlighting: true
-  highlight_theme: "github" 
-  search_index: true
-  minify_html: false
-  compress_output: false
-
-# Theme configuration  
-theme:
-  name: "sphinx_rtd_theme"
-  options: {}
-  custom_css: []
-  custom_js: []
-
-# Optimization settings
-optimization:
-  parallel_processing: true
-  incremental_builds: true
-  document_caching: true
-  image_optimization: false
-  asset_bundling: false
-
 # HTML settings
 html_static_path: ["_static"]
 templates_path: ["_templates"]
@@ -51,7 +27,6 @@ html_show_copyright: true
 html_show_sphinx: true
 html_css_files: []
 html_js_files: []
-html_style: []
 
 # Build behavior
 fail_on_warning: false
