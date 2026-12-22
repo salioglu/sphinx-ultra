@@ -234,6 +234,23 @@ ASSET_LISTS = [
     "html_css_files = [('a.css', {'title': 'T', 'media': 'M'}), "
     "('a.css', {'media': 'M', 'title': 'T'}), ('a.css', {'priority': True, 'media': None})]\n",
     "html_css_files = ['/abs.css', '../up.css']\nhtml_js_files = ['/abs.js', '../up.js']\n",
+    # A priority is any number, and equal ones make equal assets.
+    "html_css_files = [('b.css', {'priority': 199.5}), ('c.css', {'priority': 200.0}), 'a.css']\n"
+    "html_js_files = [('b.js', {'priority': 199.5}), ('c.js', {'priority': -1.5}), 'a.js']\n",
+    "html_css_files = [('a.css', {'priority': 9223372036854775807.0}), "
+    "('b.css', {'priority': 9223372036854775807}), ('c.css', {'priority': 9223372036854775809}), "
+    "('d.css', {'priority': 9223372036854775808}), ('e.css', {'priority': 1e300}), "
+    "('f.css', {'priority': -9223372036854775809})]\n",
+    "html_css_files = [('a.css', {'priority': 200.0}), ('a.css', {'priority': 200}), "
+    "('a.css', {'priority': True}), ('a.css', {'priority': 1.0})]\n",
+    # A script's body is any hashable value, equal as Python compares it.
+    "html_js_files = [(None, {'body': 5}), (None, {'body': 5.0}), (None, {'body': '5'}), "
+    "(None, {'body': True}), (None, {'body': 1}), (None, {'body': 1.5}), (None, {'body': None}), "
+    "(None, {'body': 9223372036854775808}), (None, {'body': ('a', 1)}), "
+    "(None, {'body': ('a', 1.0)}), (None, {'body': ()}), ('b.js', {'body': 5})]\n",
+    # A false name of a script is the empty one.
+    "html_js_files = [(0, {}), ('', {}), (None, {}), (False, {}), (0.0, {'id': 'a'}), "
+    "([], {'id': 'b'}), ((), {'id': 'c'}), ({}, {'id': 'd'})]\n",
 ]
 
 STATIC_FILES = [
@@ -282,6 +299,20 @@ TAGGED_ASSETS = [
     _CascadingStyleSheet("_static/missing/../extra.css"),
     _CascadingStyleSheet("_static/extra.css#fragment"),
     _CascadingStyleSheet("/_static/missing.css"),
+]
+
+# Tagged on the same pages, their rows after all those of TAGGED_ASSETS.
+LATER_TAGGED_ASSETS = [
+    # A priority that is no int, and a body that is no str.
+    _CascadingStyleSheet("_static/extra.css", priority=199.5),
+    _JavaScript("", body=5),
+    _JavaScript("", body=1.5, priority=199.5),
+    _JavaScript("", body=1e16),
+    _JavaScript("", body=True, id="i"),
+    _JavaScript("", body=9223372036854775808),
+    _JavaScript("", body=("a", 1)),
+    _JavaScript("", body=()),
+    _JavaScript("_static/custom.js", body=5),
 ]
 
 
@@ -431,12 +462,14 @@ def asset_lists():
 
 
 def asset_tags():
-    rows = []
+    rows, later_rows = [], []
 
     def tag_assets(app, pagename, templatename, context, doctree):
         if pagename not in {"index", "sub/page"}:
             return
-        for asset in TAGGED_ASSETS:
+        tagged = [(asset, rows) for asset in TAGGED_ASSETS]
+        tagged += [(asset, later_rows) for asset in LATER_TAGGED_ASSETS]
+        for asset, section in tagged:
             kind = "css" if isinstance(asset, _CascadingStyleSheet) else "js"
             row = {"page": pagename, "kind": kind} | asset_fields(asset)
             try:
@@ -445,13 +478,14 @@ def asset_tags():
                 row["error"] = str(error)
             except OSError as error:
                 row["error"] = repr(error)
-            rows.append(row)
+            section.append(row)
 
     files = [*STATIC_FILES, ("sub/page.rst", "Page\n====\n")]
     with application("html_static_path = ['_static']\n", files=files) as app:
         app.connect("html-page-context", tag_assets)
         app.build()
-    assert len(rows) == 2 * len(TAGGED_ASSETS)
+    rows += later_rows
+    assert len(rows) == 2 * (len(TAGGED_ASSETS) + len(LATER_TAGGED_ASSETS))
     return {"files": [{"path": path, "text": text} for path, text in STATIC_FILES], "rows": rows}
 
 

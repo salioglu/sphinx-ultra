@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use crate::config::BuildConfig;
+use crate::config::{BuildConfig, Setting};
 use crate::html::pytext::PyLiteral;
 // Python 3.12's keywords (`keyword.kwlist`), which no assignment binds:
 // before a colon, one starts a compound statement's one-line body
@@ -59,8 +59,15 @@ pub struct PythonConfigParser {
 
 /// The keys this reader must be sure of before it says what Sphinx makes of
 /// their value, or of their absence: the three names a value of another
-/// type crashes it on, and `epub_copyright`, whose default it reports.
-const WATCHED_KEYS: [&str; 4] = ["project", "version", "release", "epub_copyright"];
+/// type crashes it on, and `epub_copyright` and `epub_css_files`, whose
+/// defaults it reports.
+const WATCHED_KEYS: [&str; 5] = [
+    "project",
+    "version",
+    "release",
+    "epub_copyright",
+    "epub_css_files",
+];
 
 /// The names a statement that reaches the module's namespace otherwise
 /// than by a name it binds holds ([`PythonConfigParser::plain_dict_item`]).
@@ -549,11 +556,15 @@ impl PythonConfigParser {
         })
     }
 
-    /// Whether `conf.py` sets `epub_copyright`, evaluated here or not, or
-    /// may set it.
-    pub(crate) fn may_set_epub_copyright(&self) -> bool {
-        self.conf_namespace.contains_key("epub_copyright")
-            || self.uncertain.contains_key("epub_copyright")
+    /// What `conf.py` tells of `key`, one of [`WATCHED_KEYS`].
+    pub(crate) fn setting(&self, key: &str) -> Setting {
+        if self.uncertain.contains_key(key) {
+            Setting::Unknown
+        } else if self.conf_namespace.contains_key(key) {
+            Setting::Known
+        } else {
+            Setting::Unset
+        }
     }
 
     /// Notes what `stmt`, at `indent` in `scopes`, tells of the keys of

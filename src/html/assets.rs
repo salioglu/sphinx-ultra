@@ -5,27 +5,123 @@
 //! checksums of their files (`SP/sphinx/builders/html/_assets.py:111-135`)
 //! and the tags `css_tag` and `js_tag` make (`:1130-1178`).
 
+use std::cmp::Ordering;
 use std::collections::HashMap;
+use std::fmt;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use minijinja::value::{Object, ObjectRepr};
 use minijinja::Value;
 
 use super::config::{asset_entry, HtmlConfig};
-use super::pytext::{html_escape_quote, py_repr, PyLiteral};
+use super::jinja::globals::to_value;
+use super::pytext::{html_escape_quote, py_repr, py_str, PyLiteral};
 use super::theme::Theme;
 use crate::utils::{py_repr_str, resolve_path};
 
-/// The attributes of an asset in insertion order. `None` is Python's
-/// `None`, which a tag leaves out.
-type Attributes = Vec<(String, Option<String>)>;
+/// The attributes of an asset in insertion order. Each is a `str` or
+/// `None`, which a tag leaves out, but for a script's `body`, any hashable
+/// value.
+type Attributes = Vec<(String, PyLiteral)>;
+
+/// The priority of an asset: an `int`, a `bool` or a `float`, kept as
+/// written and compared as Python compares numbers, by their exact values.
+/// A NaN, which no literal of a `conf.py` is, sorts last.
+#[derive(Debug, Clone)]
+pub(crate) struct Priority(PyLiteral);
+
+impl Priority {
+    /// `None` for a value that is no number.
+    pub(crate) fn of(value: PyLiteral) -> Option<Priority> {
+        match value {
+            PyLiteral::Int(_) | PyLiteral::BigInt(_) | PyLiteral::Bool(_) | PyLiteral::Float(_) => {
+                Some(Priority(value))
+            }
+            _ => None,
+        }
+    }
+
+    /// The value as three parts compared in turn: itself when it is an
+    /// infinity or a NaN, else 0; the digits of its whole part; the rest.
+    fn parts(&self) -> (f64, String, f64) {
+        match &self.0 {
+            PyLiteral::Float(value) if !value.is_finite() => (*value, "0".to_string(), 0.0),
+            // Zero is added to make `-0.0` `0.0`; `{:.0}` writes every digit.
+            PyLiteral::Float(value) => (
+                0.0,
+                format!("{:.0}", value.trunc() + 0.0),
+                value.fract() + 0.0,
+            ),
+            PyLiteral::Bool(value) => (0.0, i64::from(*value).to_string(), 0.0),
+            value => (0.0, py_str(value), 0.0),
+        }
+    }
+}
+
+impl From<i64> for Priority {
+    fn from(value: i64) -> Priority {
+        Priority(PyLiteral::Int(value))
+    }
+}
+
+impl Ord for Priority {
+    fn cmp(&self, other: &Self) -> Ordering {
+        let (special, whole, rest) = self.parts();
+        let (other_special, other_whole, other_rest) = other.parts();
+        special
+            .total_cmp(&other_special)
+            .then_with(|| compare_digits(&whole, &other_whole))
+            .then_with(|| rest.total_cmp(&other_rest))
+    }
+}
+
+impl PartialOrd for Priority {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Priority {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl Eq for Priority {}
+
+/// The order of two whole numbers in their canonical decimal digits.
+fn compare_digits(one: &str, other: &str) -> Ordering {
+    match (one.starts_with('-'), other.starts_with('-')) {
+        (true, false) => Ordering::Less,
+        (false, true) => Ordering::Greater,
+        (true, true) => (other.len(), other).cmp(&(one.len(), one)),
+        (false, false) => (one.len(), one).cmp(&(other.len(), other)),
+    }
+}
+
+/// Python's `==` for two values an attribute has: numbers are equal by
+/// their value, in a tuple too.
+fn py_eq(one: &PyLiteral, other: &PyLiteral) -> bool {
+    if let (PyLiteral::Tuple(items), PyLiteral::Tuple(others)) = (one, other) {
+        return items.len() == others.len()
+            && items
+                .iter()
+                .zip(others)
+                .all(|(one, other)| py_eq(one, other));
+    }
+    match (Priority::of(one.clone()), Priority::of(other.clone())) {
+        (Some(one), Some(other)) => one == other,
+        _ => one == other,
+    }
+}
 
 /// A `_CascadingStyleSheet` (`SP/sphinx/builders/html/_assets.py:16-60`).
 #[derive(Debug, Clone)]
 pub(crate) struct CssFile {
     pub(crate) filename: String,
-    pub(crate) priority: i64,
+    pub(crate) priority: Priority,
     pub(crate) attributes: Attributes,
 }
 
@@ -34,23 +130,24 @@ pub(crate) struct CssFile {
 #[derive(Debug, Clone)]
 pub(crate) struct JsFile {
     pub(crate) filename: String,
-    pub(crate) priority: i64,
+    pub(crate) priority: Priority,
     pub(crate) attributes: Attributes,
 }
 
 /// What the two kinds of asset share: Sphinx's equality, under which the
-/// order of the attributes does not count, and the fields a template reads.
+/// order of the attributes does not count, the fields a template reads, and
+/// the text it prints, `$class` being Python's name of the kind.
 macro_rules! asset {
-    ($asset:ty) => {
+    ($asset:ty, $class:literal) => {
         impl PartialEq for $asset {
             fn eq(&self, other: &Self) -> bool {
                 self.filename == other.filename
                     && self.priority == other.priority
                     && self.attributes.len() == other.attributes.len()
-                    && self
-                        .attributes
-                        .iter()
-                        .all(|attribute| other.attributes.contains(attribute))
+                    && self.attributes.iter().all(|(name, value)| {
+                        let mut others = other.attributes.iter();
+                        others.any(|(known, other)| known == name && py_eq(value, other))
+                    })
             }
         }
 
@@ -63,22 +160,34 @@ macro_rules! asset {
             fn get_value(self: &Arc<Self>, key: &Value) -> Option<Value> {
                 match key.as_str()? {
                     "filename" => Some(Value::from(self.filename.as_str())),
-                    "priority" => Some(Value::from(self.priority)),
+                    "priority" => Some(to_value(&self.priority.0)),
                     "attributes" => Some(
                         self.attributes
                             .iter()
-                            .map(|(name, value)| (name.as_str(), Value::from(value.as_deref())))
+                            .map(|(name, value)| (name.as_str(), to_value(value)))
                             .collect(),
                     ),
                     _ => None,
                 }
             }
+
+            /// `__str__` (`SP/sphinx/builders/html/_assets.py:36-42`,
+            /// `:82-90`).
+            fn render(self: &Arc<Self>, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                let filename = py_repr_str(&self.filename);
+                let priority = py_str(&self.priority.0);
+                write!(f, "{}({filename}, priority={priority}", $class)?;
+                for (name, value) in &self.attributes {
+                    write!(f, ", {name}={}", py_repr(value))?;
+                }
+                f.write_str(")")
+            }
         }
     };
 }
 
-asset!(CssFile);
-asset!(JsFile);
+asset!(CssFile, "_CascadingStyleSheet");
+asset!(JsFile, "_JavaScript");
 
 /// The assets every page starts with, in the order they were added, and
 /// the names of the theme's or `html_style`'s style sheets.
@@ -109,13 +218,18 @@ pub(crate) fn asset_lists(config: &HtmlConfig, theme: &Theme) -> AssetLists {
         .into_iter()
         .chain(styles.iter().map(String::as_str))
     {
-        add_css_file(&mut css_files, filename, BUILDER_PRIORITY, Vec::new());
+        add_css_file(
+            &mut css_files,
+            filename,
+            BUILDER_PRIORITY.into(),
+            Vec::new(),
+        );
     }
     for (filename, attributes) in config.html_css_files.iter().filter_map(asset_entry) {
         let PyLiteral::Str(filename) = filename else {
             continue;
         };
-        if let Some((priority, attributes)) = user_attributes(attributes) {
+        if let Some((priority, attributes)) = user_attributes(attributes, false) {
             add_css_file(&mut css_files, &filename, priority, attributes);
         }
     }
@@ -126,15 +240,21 @@ pub(crate) fn asset_lists(config: &HtmlConfig, theme: &Theme) -> AssetLists {
         "doctools.js",
         "sphinx_highlight.js",
     ] {
-        add_js_file(&mut script_files, filename, BUILDER_PRIORITY, Vec::new());
+        add_js_file(
+            &mut script_files,
+            filename,
+            BUILDER_PRIORITY.into(),
+            Vec::new(),
+        );
     }
     for (filename, attributes) in config.html_js_files.iter().filter_map(asset_entry) {
         let filename = match filename {
             PyLiteral::Str(filename) => filename,
-            PyLiteral::None => String::new(),
+            // `filename or ''`
+            filename if !filename.is_truthy() => String::new(),
             _ => continue,
         };
-        if let Some((priority, attributes)) = user_attributes(attributes) {
+        if let Some((priority, attributes)) = user_attributes(attributes, true) {
             add_js_file(&mut script_files, &filename, priority, attributes);
         }
     }
@@ -148,9 +268,14 @@ pub(crate) fn asset_lists(config: &HtmlConfig, theme: &Theme) -> AssetLists {
 
 /// `add_css_file`: `attributes` over the two defaults, which keep their
 /// place. An asset the list holds is not added again.
-fn add_css_file(files: &mut Vec<CssFile>, filename: &str, priority: i64, attributes: Attributes) {
+fn add_css_file(
+    files: &mut Vec<CssFile>,
+    filename: &str,
+    priority: Priority,
+    attributes: Attributes,
+) {
     let mut merged: Attributes = [("rel", "stylesheet"), ("type", "text/css")]
-        .map(|(name, value)| (name.to_string(), Some(value.to_string())))
+        .map(|(name, value)| (name.to_string(), PyLiteral::Str(value.to_string())))
         .into();
     for (name, value) in attributes {
         match merged.iter_mut().find(|(known, _)| *known == name) {
@@ -169,7 +294,12 @@ fn add_css_file(files: &mut Vec<CssFile>, filename: &str, priority: i64, attribu
 }
 
 /// `add_js_file`: an empty filename stays empty.
-fn add_js_file(files: &mut Vec<JsFile>, filename: &str, priority: i64, attributes: Attributes) {
+fn add_js_file(
+    files: &mut Vec<JsFile>,
+    filename: &str,
+    priority: Priority,
+    attributes: Attributes,
+) {
     let file = JsFile {
         filename: match filename {
             "" => String::new(),
@@ -192,37 +322,36 @@ fn static_uri(filename: &str) -> String {
     }
 }
 
-/// The priority and the attributes of a configured entry's second item.
-/// `None` for what Sphinx accepts at `config-inited` and crashes on later:
-/// no dict, a priority that is no `int`, an attribute that is neither a
-/// `str` nor `None`, and the names of `add_css_file`'s own parameters.
-fn user_attributes(attributes: PyLiteral) -> Option<(i64, Attributes)> {
+/// The priority and the attributes of a configured entry's second item, that
+/// of a `script` or of a style sheet. `None` for what Sphinx accepts at
+/// `config-inited` and crashes on later: no dict, a priority that is no
+/// number, an attribute that is neither a `str` nor `None`, a script's
+/// `body` that has no hash, and the names of `add_css_file`'s own
+/// parameters.
+fn user_attributes(attributes: PyLiteral, script: bool) -> Option<(Priority, Attributes)> {
     let PyLiteral::Dict(items) = attributes else {
         return None;
     };
-    let mut priority = USER_PRIORITY;
+    let mut priority = Priority::from(USER_PRIORITY);
     let mut attributes = Vec::new();
     for (name, value) in items {
-        match (name.as_str(), value) {
-            ("priority", value) => priority = priority_of(&value)?,
+        match (name.as_str(), &value) {
+            ("priority", _) => priority = Priority::of(value)?,
             ("self" | "filename", _) => return None,
-            (_, PyLiteral::Str(value)) => attributes.push((name, Some(value))),
-            (_, PyLiteral::None) => attributes.push((name, None)),
+            (_, PyLiteral::Str(_) | PyLiteral::None) => attributes.push((name, value)),
+            ("body", _) if script && is_hashable(&value) => attributes.push((name, value)),
             _ => return None,
         }
     }
     Some((priority, attributes))
 }
 
-/// The value of an `int`, which a `bool` is. One outside `i64` is the
-/// nearest `i64`: it sorts on the same side of every other priority.
-fn priority_of(value: &PyLiteral) -> Option<i64> {
+/// Whether Python's `hash(value)` returns.
+fn is_hashable(value: &PyLiteral) -> bool {
     match value {
-        PyLiteral::Int(value) => Some(*value),
-        PyLiteral::Bool(value) => Some(i64::from(*value)),
-        PyLiteral::BigInt(digits) if digits.starts_with('-') => Some(i64::MIN),
-        PyLiteral::BigInt(_) => Some(i64::MAX),
-        _ => None,
+        PyLiteral::List(_) | PyLiteral::Dict(_) => false,
+        PyLiteral::Tuple(items) => items.iter().all(is_hashable),
+        _ => true,
     }
 }
 
@@ -246,20 +375,19 @@ impl Checksums {
     /// Notes the content written to `relpath`, a URI path in the output
     /// directory. It wins over the file on disk.
     pub(crate) fn record(&self, relpath: &str, bytes: &[u8]) {
-        self.keep(relpath, crc32_hex(bytes));
+        let checksum = crc32_hex(bytes);
+        self.known().insert(relpath.to_string(), checksum);
     }
 
-    fn keep(&self, filename: &str, checksum: String) {
-        let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
-        known.insert(filename.to_string(), checksum);
+    fn known(&self) -> MutexGuard<'_, HashMap<String, String>> {
+        self.known.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The checksum of a local file; `""` for a URL and for a file that is
     /// empty or missing. The error is the exception that ends Sphinx's
     /// build: the message of its `ThemeError` for a name with a `?`, or the
-    /// `repr` of the `OSError` for a directory, which an empty name in
-    /// `html_css_files` or `html_style` is, and this crate's text of
-    /// another failure to read.
+    /// `repr` of the `OSError` of a failed read ([`read_error`]): an empty
+    /// name in `html_css_files` or `html_style` is a directory.
     pub(crate) fn of(&self, filename: &str) -> Result<String, String> {
         if filename.contains("://") {
             return Ok(String::new());
@@ -270,14 +398,16 @@ impl Checksums {
                 py_repr_str(filename)
             ));
         }
-        let known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(checksum) = known.get(filename) {
+        if let Some(checksum) = self.known().get(filename) {
             return Ok(checksum.clone());
         }
-        drop(known);
         let checksum = file_checksum(&resolve_path(&self.outdir.join(filename)))?;
-        self.keep(filename, checksum.clone());
-        Ok(checksum)
+        // A value recorded while the file was read stays.
+        let mut known = self.known();
+        Ok(known
+            .entry(filename.to_string())
+            .or_insert(checksum)
+            .clone())
     }
 }
 
@@ -289,8 +419,23 @@ fn file_checksum(file: &Path) -> Result<String, String> {
     }
     match std::fs::read(file) {
         Ok(bytes) => Ok(crc32_hex(&bytes)),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-        Err(error) => Err(error.to_string()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(String::new()),
+        Err(error) => Err(read_error(&error)),
+    }
+}
+
+/// Python's `repr` of the exception a failed read raises, for its
+/// `NotADirectoryError` and its `PermissionError`, which stands for two
+/// errors; this crate's text of any other.
+fn read_error(error: &std::io::Error) -> String {
+    const EPERM: i32 = 1;
+    match (error.kind(), error.raw_os_error()) {
+        (ErrorKind::NotADirectory, _) => "NotADirectoryError(20, 'Not a directory')".to_string(),
+        (ErrorKind::PermissionDenied, Some(EPERM)) => {
+            "PermissionError(1, 'Operation not permitted')".to_string()
+        }
+        (ErrorKind::PermissionDenied, _) => "PermissionError(13, 'Permission denied')".to_string(),
+        _ => error.to_string(),
     }
 }
 
@@ -333,8 +478,7 @@ pub(crate) fn js_tag(
     }
     if js.filename.is_empty() {
         let body = match body.first() {
-            Some((_, Some(body))) => body.clone(),
-            Some((_, None)) => py_repr(&PyLiteral::None),
+            Some((_, body)) => py_str(body),
             None => String::new(),
         };
         return Ok(format!("<script{attributes}>{body}</script>"));
@@ -348,13 +492,12 @@ pub(crate) fn js_tag(
     Ok(format!(r#"<script{attributes} src="{uri}"></script>"#))
 }
 
-/// `name="value"` of each attribute that has a value, sorted.
-fn tag_attributes<'a>(attributes: impl Iterator<Item = &'a (String, Option<String>)>) -> String {
+/// `name="value"` of each attribute that is not `None`, sorted: each is a
+/// `str`, a script's `body` not being among them.
+fn tag_attributes<'a>(attributes: impl Iterator<Item = &'a (String, PyLiteral)>) -> String {
     let mut attributes: Vec<String> = attributes
-        .filter_map(|(name, value)| {
-            let value = html_escape_quote(value.as_deref()?);
-            Some(format!(r#"{name}="{value}""#))
-        })
+        .filter(|(_, value)| *value != PyLiteral::None)
+        .map(|(name, value)| format!(r#"{name}="{}""#, html_escape_quote(&py_str(value))))
         .collect();
     attributes.sort();
     attributes.join(" ")
@@ -402,22 +545,14 @@ mod tests {
         let PyLiteral::Dict(items) = PyLiteral::from_py_json(value).unwrap() else {
             panic!("{value}");
         };
-        let items = items.into_iter();
         items
-            .map(|(name, value)| match value {
-                PyLiteral::None => (name, None),
-                PyLiteral::Str(value) => (name, Some(value)),
-                value => panic!("{name}: {value:?}"),
-            })
-            .collect()
     }
 
     /// The fields of an asset as the fixtures write one.
-    fn fields(asset: &Json) -> (String, i64, Attributes) {
+    fn fields(asset: &Json) -> (String, Priority, Attributes) {
         (
             text(&asset["filename"]),
-            // An `int` this crate cannot hold, and a `bool`, in its form.
-            priority_of(&PyLiteral::from_py_json(&asset["priority"]).unwrap()).unwrap(),
+            Priority::of(PyLiteral::from_py_json(&asset["priority"]).unwrap()).unwrap(),
             attributes(&asset["attributes"]),
         )
     }
@@ -443,7 +578,7 @@ mod tests {
     fn owned(attributes: &[(&str, &str)]) -> Attributes {
         let attributes = attributes.iter();
         attributes
-            .map(|(name, value)| (name.to_string(), Some(value.to_string())))
+            .map(|(name, value)| (name.to_string(), PyLiteral::Str(value.to_string())))
             .collect()
     }
 
@@ -452,7 +587,7 @@ mod tests {
         attributes.extend(owned(further));
         CssFile {
             filename: filename.to_string(),
-            priority,
+            priority: priority.into(),
             attributes,
         }
     }
@@ -460,7 +595,7 @@ mod tests {
     fn js(filename: &str, further: &[(&str, &str)]) -> JsFile {
         JsFile {
             filename: filename.to_string(),
-            priority: 800,
+            priority: 800.into(),
             attributes: owned(further),
         }
     }
@@ -518,7 +653,7 @@ mod tests {
     fn asset_tags_match_sphinx() {
         let section = units("asset_tags");
         let rows = section["rows"].as_array().unwrap();
-        assert_eq!(rows.len(), 66);
+        assert_eq!(rows.len(), 84);
         let out = output();
         let checksums = Checksums::new(out.path());
         let mut mismatches = Vec::new();
@@ -654,7 +789,7 @@ mod tests {
     fn asset_lists_match_sphinx() {
         let section = units("asset_lists");
         let rows = section.as_array().unwrap();
-        assert_eq!(rows.len(), 19);
+        assert_eq!(rows.len(), 24);
         let mut mismatches = Vec::new();
         for row in rows {
             let conf_py = row["conf"].as_str().unwrap();
@@ -681,16 +816,16 @@ mod tests {
         }
         assert_eq!(mismatches, [""; 0]);
 
-        let names = |files: &[CssFile]| -> Vec<(String, i64)> {
+        let names = |files: &[CssFile]| -> Vec<(String, Priority)> {
             let files = files.iter();
             files
-                .map(|file| (file.filename.clone(), file.priority))
+                .map(|file| (file.filename.clone(), file.priority.clone()))
                 .collect()
         };
-        let named = |files: &[(&str, i64)]| -> Vec<(String, i64)> {
+        let named = |files: &[(&str, i64)]| -> Vec<(String, Priority)> {
             let files = files.iter();
             files
-                .map(|(name, priority)| (name.to_string(), *priority))
+                .map(|(name, priority)| (name.to_string(), (*priority).into()))
                 .collect()
         };
         let default = lists("");
@@ -705,14 +840,14 @@ mod tests {
         let scripts: Vec<_> = default
             .script_files
             .iter()
-            .map(|file| (file.filename.as_str(), file.priority))
+            .map(|file| (file.filename.as_str(), file.priority.clone()))
             .collect();
         assert_eq!(
             scripts,
             [
-                ("_static/documentation_options.js", 200),
-                ("_static/doctools.js", 200),
-                ("_static/sphinx_highlight.js", 200)
+                ("_static/documentation_options.js", 200.into()),
+                ("_static/doctools.js", 200.into()),
+                ("_static/sphinx_highlight.js", 200.into())
             ]
         );
         assert_eq!(default.styles, ["basic.css", "alabaster.css"]);
@@ -769,6 +904,131 @@ mod tests {
             let lists = lists(&format!("html_css_files = {value}\n"));
             assert_eq!(lists, default, "{value}");
         }
+        // `S5b/t11/fix1/probe.out`.
+        for entry in [
+            "(1, {})",
+            "(True, {})",
+            "(1.5, {})",
+            "(['a'], {})",
+            "('a', {'priority': None})",
+            "('a', {'priority': (1,)})",
+            "('a', {'defer': 5})",
+            "('a', {'body': ['x']})",
+            "(None, {'body': {}})",
+            "(None, {'body': ('x', ([],))})",
+        ] {
+            let lists = lists(&format!("html_js_files = [{entry}]\n"));
+            assert_eq!(lists, default, "{entry}");
+        }
+        for entry in ["(0, {})", "(False, {})", "([], {})", "('a', {'body': 5})"] {
+            let lists = lists(&format!("html_css_files = [{entry}]\n"));
+            assert_eq!(lists, default, "{entry}");
+        }
+    }
+
+    /// The order of the links in Sphinx's page (`S5b/t11/fix1/probe.out`):
+    /// `sorted` compares an `int` and a `float` by their exact values, and
+    /// keeps the order of equal ones.
+    #[test]
+    fn priorities_sort_as_pythons_numbers() {
+        let mixed = "[('a.css', {'priority': 9223372036854775807.0}), \
+                     ('b.css', {'priority': 9223372036854775807}), \
+                     ('c.css', {'priority': 9223372036854775809}), \
+                     ('d.css', {'priority': 9223372036854775808}), \
+                     ('e.css', {'priority': 1e300})]"
+            .to_string();
+        let with_a = |priority: &str| format!("[('b.css', {{'priority': {priority}}}), 'a.css']");
+        const PYGMENTS: &str = "pygments.css";
+        for (entries, expected) in [
+            (with_a("199.5"), vec!["b.css", PYGMENTS, "a.css"]),
+            (with_a("200.0"), vec![PYGMENTS, "b.css", "a.css"]),
+            (with_a("-1.5"), vec!["b.css", PYGMENTS, "a.css"]),
+            (with_a("True"), vec!["b.css", PYGMENTS, "a.css"]),
+            (with_a("False"), vec!["b.css", PYGMENTS, "a.css"]),
+            (
+                mixed,
+                vec![PYGMENTS, "b.css", "a.css", "d.css", "c.css", "e.css"],
+            ),
+        ] {
+            let mut files =
+                lists(&format!("html_style = []\nhtml_css_files = {entries}\n")).css_files;
+            files.sort_by_key(|file| file.priority.clone());
+            let names: Vec<&str> = files
+                .iter()
+                .map(|file| file.filename.strip_prefix("_static/").unwrap())
+                .collect();
+            assert_eq!(names, expected, "{entries}");
+        }
+
+        // An infinity and an `int` past every `float`, which the reader of
+        // `conf.py` does not evaluate (`S5b/t11/fix1/order.out`).
+        let float = |value| Priority::of(PyLiteral::Float(value)).unwrap();
+        assert!(float(f64::NEG_INFINITY) < float(-1e300));
+        assert!(float(f64::NEG_INFINITY) < Priority::from(i64::MIN));
+        assert!(float(f64::INFINITY) > float(1e300));
+        let long = PyLiteral::BigInt(format!("1{}", "0".repeat(400)));
+        let long = Priority::of(long).unwrap();
+        assert!(long > float(1e300) && long < float(f64::INFINITY));
+        // Negative ones, and the two zeros.
+        assert!(float(-1.5) < Priority::from(-1));
+        assert!(float(-1.5) > Priority::from(-2));
+        assert!(float(-1.5) < float(-1.25));
+        assert!(Priority::from(-10) < Priority::from(-9));
+        assert!(float(-0.0) == Priority::from(0));
+    }
+
+    /// Each script of `html_js_files` as Sphinx's page holds it
+    /// (`S5b/t11/fix1/probe.out`).
+    #[test]
+    fn scripts_without_a_file_match_sphinx() {
+        let checksums = Checksums::new(Path::new("out"));
+        for (entry, expected) in [
+            ("(None, {'body': 5})", "<script>5</script>"),
+            ("(None, {'body': 1.5})", "<script>1.5</script>"),
+            ("(None, {'body': 1e16})", "<script>1e+16</script>"),
+            ("(None, {'body': True})", "<script>True</script>"),
+            ("(None, {'body': None})", "<script>None</script>"),
+            (
+                "(None, {'body': 9223372036854775808})",
+                "<script>9223372036854775808</script>",
+            ),
+            ("(None, {'body': ('a', 1)})", "<script>('a', 1)</script>"),
+            ("(None, {'body': '<b>&'})", "<script><b>&</script>"),
+            ("(0, {})", "<script></script>"),
+            ("('', {})", "<script></script>"),
+            ("(None, {})", "<script></script>"),
+            ("(False, {})", "<script></script>"),
+            ("([], {})", "<script></script>"),
+        ] {
+            let scripts = lists(&format!("html_js_files = [{entry}]\n")).script_files;
+            assert_eq!(scripts.len(), 4, "{entry}");
+            assert_eq!(
+                js_tag(&scripts[3], &pathto("index"), &checksums),
+                Ok(expected.to_string()),
+                "{entry}"
+            );
+        }
+    }
+
+    /// A file below a file (`S5b/t11/fix1/probe.out`). Windows, and Python
+    /// there, reports it as missing.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_read_has_pythons_text() {
+        let out = output();
+        let checksums = Checksums::new(out.path());
+        let files = lists("html_css_files = ['extra.css/b.css']\n").css_files;
+        assert_eq!(
+            css_tag(files.last().unwrap(), &pathto("index"), &checksums),
+            Err("NotADirectoryError(20, 'Not a directory')".to_string())
+        );
+        for (errno, expected) in [
+            (1, "PermissionError(1, 'Operation not permitted')"),
+            (13, "PermissionError(13, 'Permission denied')"),
+        ] {
+            let error = std::io::Error::from_raw_os_error(errno);
+            assert_eq!(read_error(&error), expected);
+        }
     }
 
     #[test]
@@ -777,8 +1037,8 @@ mod tests {
         let mut lists = lists(include_str!(
             "../../tests/fixtures/html_static_files/conf.py"
         ));
-        lists.css_files.sort_by_key(|file| file.priority);
-        lists.script_files.sort_by_key(|file| file.priority);
+        lists.css_files.sort_by_key(|file| file.priority.clone());
+        lists.script_files.sort_by_key(|file| file.priority.clone());
         let out = tempfile::tempdir().unwrap();
         let checksums = Checksums::new(out.path());
         let styles = lists.css_files.iter().map(|file| &file.filename);
@@ -867,7 +1127,9 @@ mod tests {
         let loader = SphinxLoader::new(Vec::new(), Vec::new());
         let env = CompatEnv::new(Arc::new(loader));
         let mut style = css("_static/a.css", 150, &[("title", "T")]);
-        style.attributes.push(("media".to_string(), None));
+        style
+            .attributes
+            .push(("media".to_string(), PyLiteral::None));
         let value = Value::from_object(style.clone());
         assert_eq!(value.downcast_object_ref::<CssFile>(), Some(&style));
         let script = Value::from_object(js("", &[("body", "x")]));
@@ -881,6 +1143,69 @@ mod tests {
             "_static/a.css 151 rel=stylesheet;type=text/css;title=T;media=None; \
              0 {'body': 'x'} False true"
         );
+    }
+
+    /// An asset in the output itself is its Python text
+    /// (`S5b/t11/fix1/objects.out`).
+    #[test]
+    fn a_template_prints_an_asset_as_python_does() {
+        use crate::html::jinja::loader::SphinxLoader;
+        use crate::html::jinja::CompatEnv;
+
+        let env = CompatEnv::new(Arc::new(SphinxLoader::new(Vec::new(), Vec::new())));
+        let print = |asset: Value| {
+            let source = "{{ asset }}|{{ asset ~ '' }}|{{ asset.priority }}|{{ asset.attributes }}";
+            env.render_string(source, minijinja::context! { asset })
+                .unwrap()
+                .text
+        };
+        let lists = lists(
+            "html_css_files = ['a.css', ('b.css', {'title': \"it's\", 'media': None, \
+             'priority': 199.5}), ('https://x.example/c.css', {'rel': 'alternate \"x\"', \
+             'data-n': 'é\\n', 'priority': True})]\n\
+             html_js_files = ['a.js', ('b.js', {'defer': 'defer', \
+             'priority': 99999999999999999999}), (None, {'body': 'x = \"1\";', 'id': None}), \
+             (0, {'body': 5}), (None, {'body': ('a', 1.0)})]\n",
+        );
+        let styles = lists.css_files[3..].iter().cloned().map(Value::from_object);
+        let scripts = lists.script_files[3..].iter().cloned();
+        let texts: Vec<String> = styles
+            .chain(scripts.map(Value::from_object))
+            .map(print)
+            .collect();
+        let expected = [
+            (
+                "_CascadingStyleSheet('_static/a.css', priority=800, rel='stylesheet', \
+                 type='text/css')",
+                "800|{'rel': 'stylesheet', 'type': 'text/css'}",
+            ),
+            (
+                "_CascadingStyleSheet('_static/b.css', priority=199.5, rel='stylesheet', \
+                 type='text/css', title=\"it's\", media=None)",
+                "199.5|{'rel': 'stylesheet', 'type': 'text/css', 'title': \"it's\", 'media': None}",
+            ),
+            (
+                "_CascadingStyleSheet('https://x.example/c.css', priority=True, \
+                 rel='alternate \"x\"', type='text/css', data-n='é\\n')",
+                "True|{'rel': 'alternate \"x\"', 'type': 'text/css', 'data-n': 'é\\n'}",
+            ),
+            ("_JavaScript('_static/a.js', priority=800)", "800|{}"),
+            (
+                "_JavaScript('_static/b.js', priority=99999999999999999999, defer='defer')",
+                "99999999999999999999|{'defer': 'defer'}",
+            ),
+            (
+                "_JavaScript('', priority=800, body='x = \"1\";', id=None)",
+                "800|{'body': 'x = \"1\";', 'id': None}",
+            ),
+            ("_JavaScript('', priority=800, body=5)", "800|{'body': 5}"),
+            (
+                "_JavaScript('', priority=800, body=('a', 1.0))",
+                "800|{'body': ('a', 1.0)}",
+            ),
+        ]
+        .map(|(text, fields)| format!("{text}|{text}|{fields}"));
+        assert_eq!(texts, expected);
     }
 
     #[test]

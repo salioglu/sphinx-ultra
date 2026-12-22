@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use super::pytext::{py_repr, PyLiteral};
-use crate::config::{literal_of_json, BuildConfig, ConfigInited};
+use crate::config::{literal_of_json, BuildConfig, ConfigInited, Setting};
 use crate::pydate::Clock;
 use crate::rst::SphinxCrash;
 
@@ -887,14 +887,15 @@ fn dropped_assets(kind: &str, entries: &[PyLiteral]) -> Vec<String> {
 /// `convert_epub_css_files` (`SP/sphinx/builders/epub3.py:270-284`), then
 /// `convert_html_css_files`: the records of the entries they drop. The
 /// first runs in every build, over `epub_css_files`, whose default is
-/// `html_css_files`.
+/// `html_css_files`; no record names an entry of a value this crate does
+/// not know ([`BuildConfig::epub_css_files_setting`]).
 fn css_file_records(config: &BuildConfig) -> Vec<String> {
     let values = Values(config);
     let html = values.entries("html_css_files");
-    let mut records = if config.conf_values.contains_key("epub_css_files") {
-        dropped_assets("css_file", &values.entries("epub_css_files"))
-    } else {
-        dropped_assets("css_file", &html)
+    let mut records = match config.epub_css_files_setting {
+        Setting::Unset => dropped_assets("css_file", &html),
+        Setting::Known => dropped_assets("css_file", &values.entries("epub_css_files")),
+        Setting::Unknown => Vec::new(),
     };
     records.extend(dropped_assets("css_file", &html));
     records
@@ -1438,6 +1439,61 @@ mod tests {
             let mut records = css_file_records(&config);
             records.extend(js_file_records(&config));
             assert_eq!(serde_json::json!(records), row["records"], "{row}");
+        }
+    }
+
+    /// The entries of `html_css_files` are read for `epub_css_files` too
+    /// only when that is known to be unset, and those of an `epub_css_files`
+    /// of its own only when its value is known: Sphinx 9.1.0 over the same
+    /// inputs, `S5b/t11/fix1/probe.out`.
+    #[test]
+    fn a_set_epub_css_files_is_not_html_css_files() {
+        const RECORD: &str = "invalid css_file: 1, ignored";
+        const EPUB_RECORD: &str = "invalid css_file: 9.5, ignored";
+        let twice = [RECORD, RECORD];
+        let once = [RECORD];
+        let html = "html_css_files = [1]\n";
+        for (conf_py, expected) in [
+            ("", &twice[..]),
+            ("# epub_css_files = []\n", &twice),
+            ("my_epub_css_files = [str(5)]\n", &twice),
+            ("def f():\n    epub_css_files = [str(5)]\n", &twice),
+            ("epub_css_files = []\n", &once),
+            ("epub_css_files = [str(5)]\n", &once),
+            ("if True:\n    epub_css_files = [str(5)]\n", &once),
+            ("epub_css_files = [9.5]\nepub_css_files = [str(5)]\n", &once),
+            (
+                "epub_css_files = [str(5)]\nepub_css_files = [9.5]\n",
+                &[EPUB_RECORD, RECORD],
+            ),
+        ] {
+            let config = from_conf(&format!("{html}{conf_py}"));
+            assert_eq!(css_file_records(&config), expected, "{conf_py}");
+        }
+        for (conf_py, key, value) in [
+            ("", "epub_css_files", "x"),
+            ("", "epub_css_files", ""),
+            ("", "epub_css_files.a", "x"),
+            ("epub_css_files = [9.5]\n", "epub_css_files", "x"),
+        ] {
+            let mut config = from_conf(&format!("{html}{conf_py}"));
+            config.apply_override(key, value).unwrap();
+            // Another override's round trip keeps what the first set.
+            config.apply_override("html_title", "T").unwrap();
+            assert_eq!(css_file_records(&config), once, "-D {key}={value}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sphinx-ultra.yaml");
+        // No entry of a YAML `html_css_files` is invalid: a number reads as
+        // its text, and anything else is refused.
+        for (yaml, expected) in [
+            ("html_title: T\n", Setting::Unset),
+            ("epub_css_files:\n", Setting::Unset),
+            ("epub_css_files: [a.css]\n", Setting::Unknown),
+        ] {
+            std::fs::write(&path, yaml).unwrap();
+            let config = BuildConfig::from_file(&path).unwrap();
+            assert_eq!(config.epub_css_files_setting, expected, "{yaml}");
         }
     }
 

@@ -471,6 +471,13 @@ pub struct BuildConfig {
     #[serde(skip)]
     pub epub_copyright_set: bool,
 
+    /// What is known of `epub_css_files`, whose default is
+    /// `html_css_files`: by the rule of [`Self::epub_copyright_set`], but
+    /// told apart from a value this crate knows. It decides which entries
+    /// the `invalid css_file` records name.
+    #[serde(skip)]
+    pub epub_css_files_setting: Setting,
+
     // --- Object-signature / py-domain family (research spec §1-5, §7) ---
     //
     // The first ten keys below are rebuild category `'env'` in sphinx, i.e.
@@ -833,6 +840,19 @@ impl SmartquotesExcludes {
             not_a_dict: None,
         }
     }
+}
+
+/// What this crate knows of the value of a setting it reads only to say
+/// what Sphinx's handlers do.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Setting {
+    /// Nothing sets it: Sphinx's default stands.
+    #[default]
+    Unset,
+    /// [`BuildConfig::conf_values`] holds its value.
+    Known,
+    /// It is set, or may be, to a value this crate does not know.
+    Unknown,
 }
 
 /// One value of [`SmartquotesExcludes`], as Python's `name in value` tests
@@ -1390,6 +1410,7 @@ impl Default for BuildConfig {
             native_table_keys: Vec::new(),
             unevaluated_html_keys: Vec::new(),
             epub_copyright_set: false,
+            epub_css_files_setting: Setting::Unset,
 
             // Object-signature / py-domain family, probe-verified against
             // sphinx 9.1.0 (task-2 brief, "Probe outcomes").
@@ -1503,17 +1524,21 @@ impl BuildConfig {
     /// order, that [`Self::conf_values`] and [`Self::conf_literals`] hold as
     /// they hold `conf.py`'s: those named as a value of
     /// [`html_config::CLASSIFICATION`]. The keys of the native tables go to
-    /// [`Self::native_table_keys`]. A null `project`, `version`, `release`
-    /// or `epub_copyright` is an unset one: the file is no input of
-    /// Sphinx's, which crashes on the `None` of a `conf.py`.
+    /// [`Self::native_table_keys`]. A null `project`, `version`, `release`,
+    /// `epub_copyright` or `epub_css_files` is an unset one: the file is no
+    /// input of Sphinx's, which crashes on the `None` of a `conf.py`.
     fn take_file_entries(&mut self, entries: Vec<(String, PyLiteral)>) -> Result<()> {
         let typed = serde_json::to_value(&*self)?;
         for (name, literal) in entries {
-            let named = NAME_KEYS.contains(&name.as_str()) || name == "epub_copyright";
+            let named = NAME_KEYS.contains(&name.as_str())
+                || matches!(name.as_str(), "epub_copyright" | "epub_css_files");
             if named && matches!(literal, PyLiteral::None) {
                 continue;
             }
             self.epub_copyright_set |= name == "epub_copyright";
+            if name == "epub_css_files" {
+                self.epub_css_files_setting = Setting::Unknown;
+            }
             if NATIVE_TABLES.contains(&name.as_str()) {
                 if let PyLiteral::Dict(items) = &literal {
                     self.native_table_keys
@@ -1571,7 +1596,8 @@ impl BuildConfig {
         }
         let mut config = parsed?.to_build_config()?;
         config.unevaluated_html_keys = unevaluated;
-        config.epub_copyright_set = parser.may_set_epub_copyright();
+        config.epub_copyright_set = parser.setting("epub_copyright") != Setting::Unset;
+        config.epub_css_files_setting = parser.setting("epub_css_files");
         Ok(config)
     }
 
@@ -2118,7 +2144,11 @@ impl BuildConfig {
     /// `TypeError` Sphinx crashes on: an error here, which the CLI asks for
     /// first, as a crash ([`Self::override_crash`]).
     pub fn apply_override(&mut self, key: &str, value: &str) -> Result<Option<String>> {
-        self.epub_copyright_set |= key.split('.').next() == Some("epub_copyright");
+        match key.split('.').next() {
+            Some("epub_copyright") => self.epub_copyright_set = true,
+            Some("epub_css_files") => self.epub_css_files_setting = Setting::Unknown,
+            _ => {}
+        }
         if let Some((name, entry)) = key.split_once('.') {
             if let Some(crash) = self.entry_override_crash(name) {
                 anyhow::bail!("{crash}");
@@ -2583,6 +2613,7 @@ impl BuildConfig {
         self.native_table_keys = std::mem::take(&mut from.native_table_keys);
         self.unevaluated_html_keys = std::mem::take(&mut from.unevaluated_html_keys);
         self.epub_copyright_set = from.epub_copyright_set;
+        self.epub_css_files_setting = from.epub_css_files_setting;
     }
 
     /// A whole `-D` override's value, put in [`Self::conf_values`] for the
@@ -2867,7 +2898,7 @@ output:
     /// The fields of [`BuildConfig`] serde skips, in declaration order:
     /// what [`BuildConfig::carry_transient_fields`] carries across a `-D`
     /// override's round trip.
-    const TRANSIENT_FIELDS: [&str; 10] = [
+    const TRANSIENT_FIELDS: [&str; 11] = [
         "source_suffix_error",
         "confval_type_mismatches",
         "unevaluable",
@@ -2878,6 +2909,7 @@ output:
         "native_table_keys",
         "unevaluated_html_keys",
         "epub_copyright_set",
+        "epub_css_files_setting",
     ];
 
     /// An override's round trip through JSON keeps every field serde
@@ -2905,7 +2937,7 @@ output:
             &conf,
             "rst_prolog = f'{x}'\nrst_epilog = 1\nsource_suffix = 1\n\
              exclude_patterns = ('_build',)\nhtml_logo = f'{x}'\n\
-             epub_copyright = 'E'\n\
+             epub_copyright = 'E'\nepub_css_files = []\n\
              def setup(app):\n    del app.config.rst_prolog\n",
         )
         .unwrap();
@@ -2925,6 +2957,7 @@ output:
                 format!("{:?}", config.native_table_keys),
                 format!("{:?}", config.unevaluated_html_keys),
                 format!("{:?}", config.epub_copyright_set),
+                format!("{:?}", config.epub_css_files_setting),
             ]
         };
         let before = transient(&config);

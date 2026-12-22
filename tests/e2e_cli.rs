@@ -9613,6 +9613,7 @@ fn invalid_css_and_js_entries_warn_where_sphinx_does() {
                WARNING: invalid css_file: (2, 3, 4), ignored\n";
     let js = "WARNING: invalid js_file: None, ignored\n";
     let conf_epub = format!("{conf}epub_css_files = []\n");
+    let conf_unevaluable = "html_css_files = [1]\nepub_css_files = [str(5)]\n";
     let conf_order = "html_js_files = [3]\nhtml_favicon = 'no.ico'\nsource_encoding = 'latin-1'\n";
     let twice = format!("{css}{css}{js}");
     for (test, conf, extra, status, records) in [
@@ -9624,6 +9625,15 @@ fn invalid_css_and_js_entries_warn_where_sphinx_does() {
             &[][..],
             0,
             format!("{css}{js}"),
+        ),
+        // A value this crate cannot evaluate is set all the same
+        // (`S5b/t11/fix1/probe.out`).
+        (
+            "t11-unevaluable-epub-w",
+            conf_unevaluable,
+            &["-W"][..],
+            1,
+            "WARNING: invalid css_file: 1, ignored\n".to_string(),
         ),
         (
             "t11-invalid-order",
@@ -9642,7 +9652,14 @@ fn invalid_css_and_js_entries_warn_where_sphinx_does() {
         let (result, written) = warning_stream(&src, &out, extra);
         assert_eq!(result.status.code(), Some(status), "{test}");
         assert_eq!(written, records, "{test}");
-        assert_eq!(stderr_of(&result), written, "{test}");
+        let mut stderr = stderr_of(&result);
+        if test == "t11-unevaluable-epub-w" {
+            // Before the records, this crate's line for the dropped value.
+            let (dropped, records) = stderr.split_once('\n').unwrap();
+            assert!(dropped.contains("'epub_css_files' dropped"), "{dropped}");
+            stderr = records.to_string();
+        }
+        assert_eq!(stderr, written, "{test}");
         if test == "t11-invalid" {
             assert_eq!(
                 buildinfo_config_hash(&out),
