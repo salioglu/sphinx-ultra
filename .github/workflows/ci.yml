@@ -227,3 +227,33 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: lcov.info
           fail_ci_if_error: false
+
+  # Every generated file is what its generator writes, and every licence
+  # text is the one vendor/PROVENANCE.json records. One line per check in
+  # tools/generators.list; this job is not edited to add one.
+  generators:
+    name: Generators and licences
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PYTHONNOUSERSITE: "1"
+      UV_PYTHON_PREFERENCE: only-managed
+      LP: env PYTHONNOUSERSITE=1 uv run --locked --python 3.12.2 --project tools/oracle_profiles/core python
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
+        with:
+          toolchain: stable
+          components: rustfmt
+      - name: Install uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+      - name: Install CPython 3.12.2
+        run: uv python install 3.12.2
+      - name: Sync the core profile
+        run: uv sync --locked --python 3.12.2 --project tools/oracle_profiles/core
+      - name: Test the check script
+        run: $LP -m pytest tools/test_check_generators.py -q
+      - name: Generator checks and licence hashes
+        run: python3 tools/check_generators.py
