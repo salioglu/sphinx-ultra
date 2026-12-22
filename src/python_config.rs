@@ -56,11 +56,18 @@ pub struct PythonConfigParser {
     /// not known, each with whether no later assignment makes it known
     /// ([`Self::watch`]).
     uncertain: HashMap<&'static str, bool>,
+    /// The names a statement so far has bound to what reaches the module's
+    /// namespace ([`names_bound_to_a_reach`]): a statement that holds one
+    /// reaches it too ([`Self::watch`]).
+    tainted: HashSet<String>,
+    /// The names in the code of a `def`, a `class` or a `lambda` so far,
+    /// which may run at any later point.
+    deferred: HashSet<String>,
 }
 
 /// The names a statement that reaches the module's namespace otherwise
 /// than by a name it binds holds ([`PythonConfigParser::plain_dict_item`]).
-const NAMESPACE_REACHES: [&str; 13] = [
+const NAMESPACE_REACHES: [&str; 14] = [
     "globals",
     "vars",
     "locals",
@@ -74,6 +81,7 @@ const NAMESPACE_REACHES: [&str; 13] = [
     "modules",
     "builtins",
     "__builtins__",
+    "__globals__",
 ];
 
 /// The names a statement that looks an attribute up by a name in a string
@@ -531,6 +539,8 @@ impl PythonConfigParser {
             rebindable: HashSet::new(),
             namespace_reached: false,
             uncertain: HashMap::new(),
+            tainted: HashSet::new(),
+            deferred: HashSet::new(),
         })
     }
 
@@ -551,11 +561,12 @@ impl PythonConfigParser {
     /// binds its targets, when all are names ([`name_targets`]), any other
     /// statement may bind every name in it (an import too, whose names the
     /// parse warns about), and one that reaches the module's namespace
-    /// otherwise than by name ([`reaches_namespace`]) every key. What a
+    /// otherwise than by name ([`reaches_namespace`]), or by one bound to
+    /// such a reach ([`Self::tainted`]), every key. What a
     /// `def` or a `class` body may bind stays uncertain, as a call may bind
     /// it at any later point.
     fn watch(&mut self, stmt: &str, indent: usize, scopes: &[Scope]) {
-        let reached = reaches_namespace(stmt);
+        let (reached, in_a_body) = self.reach(stmt, !scopes.is_empty());
         // An `=` in a value that is no literal may be a walrus's.
         let target = name_targets(stmt)
             .filter(|(_, value)| !value.contains('=') || parse_python_literal_typed(value).is_ok());
@@ -570,7 +581,7 @@ impl PythonConfigParser {
                 .collect(),
         };
         for name in bound {
-            *self.uncertain.entry(name).or_default() |= !scopes.is_empty();
+            *self.uncertain.entry(name).or_default() |= in_a_body;
         }
         let Some((mut names, value)) = target.filter(|_| indent == 0 && scopes.is_empty()) else {
             return;
@@ -590,6 +601,33 @@ impl PythonConfigParser {
                 self.uncertain.remove(name);
             }
         }
+    }
+
+    /// Whether `stmt` reaches the module's namespace, by itself
+    /// ([`reaches_namespace`]) or by a tainted name its code holds, and
+    /// whether what it binds may be bound at any later point: it is in a
+    /// body (`in_a_body`), or it taints a name that a body before it holds.
+    fn reach(&mut self, stmt: &str, in_a_body: bool) -> (bool, bool) {
+        let code = code_of(stmt);
+        let words = words_of(&code);
+        let holds_a_reach = |text: &str| {
+            words_of(text)
+                .iter()
+                .any(|word| NAMESPACE_REACHES.contains(word) || self.tainted.contains(*word))
+        };
+        let reached = reaches_namespace(stmt) || holds_a_reach(&code);
+        let bound = match reached {
+            true => names_bound_to_a_reach(&code, holds_a_reach),
+            false => Vec::new(),
+        };
+        let deferred = bound.iter().any(|name| self.deferred.contains(*name));
+        self.tainted.extend(bound.into_iter().map(str::to_string));
+        let holds_a_body = ["def", "class", "lambda"].iter().any(|k| words.contains(k));
+        if in_a_body || holds_a_body {
+            let words = words.into_iter().map(str::to_string);
+            self.deferred.extend(words);
+        }
+        (reached, in_a_body || deferred)
     }
 
     /// Whether `stmt`, at `indent` in `scopes`, assigns only items of a
@@ -2133,8 +2171,70 @@ fn reaches_namespace(stmt: &str) -> bool {
         || holds(&words, &ATTRIBUTE_LOOKUPS) && holds(&words_of(stmt), &NAMESPACE_REACHES)
 }
 
-/// `stmt` with a blank for each string literal, and for an f-string the text
-/// of its replacement fields, whole, the strings they nest among it. The
+/// The names that a statement which reaches the module's namespace, whose
+/// code is `code` ([`code_of`]), may bind to what it reaches: those an
+/// import binds from an item, or a module, that `holds_a_reach`; every name
+/// in an assignment's targets, unless only a target reaches it
+/// (`sys.modules['x'] = None`); and the names a `for`, an `as`, a `:=`, a
+/// `def` and a `class` bind. (A `def` or a `class` with a reach on the lines
+/// of its body needs none: that leaves every value uncertain for good.)
+fn names_bound_to_a_reach(code: &str, holds_a_reach: impl Fn(&str) -> bool) -> Vec<&str> {
+    if let Some((module, items)) = import_items(code) {
+        let whole = holds_a_reach(module);
+        return (items.split(','))
+            .filter(|item| whole || holds_a_reach(item))
+            .filter_map(|item| imported_name(item, !module.is_empty()))
+            .collect();
+    }
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut bound: Vec<&str> = Vec::new();
+    let assignment = assignment(code);
+    let in_targets = assignment
+        .targets
+        .iter()
+        .any(|target| holds_a_reach(target));
+    if !in_targets || holds_a_reach(assignment.value) {
+        bound.extend(
+            assignment
+                .targets
+                .iter()
+                .flat_map(|target| words_of(target)),
+        );
+    }
+    // The keyword whose names the scan is in, and whether they are in
+    // brackets (`as (a, b)`).
+    let mut binder: Option<(&str, bool)> = None;
+    let mut rest = code;
+    while let Some(start) = rest.find(is_word) {
+        let (between, text) = rest.split_at(start);
+        let (word, after) = text.split_at(text.find(|c| !is_word(c)).unwrap_or(text.len()));
+        rest = after;
+        if matches!(word, "for" | "as" | "def" | "class") {
+            binder = Some((word, false));
+            continue;
+        }
+        binder = match binder {
+            Some(("for", _)) if word == "in" => None,
+            Some(("as", true)) if between.contains(')') => None,
+            Some((keyword, bracketed)) => {
+                bound.push(word);
+                let bracketed = bracketed || between.contains('(');
+                (keyword == "for" || keyword == "as" && bracketed).then_some((keyword, bracketed))
+            }
+            None => None,
+        };
+        if after.trim_start().starts_with(":=") {
+            bound.push(word);
+        }
+    }
+    bound
+        .retain(|word| !word.starts_with(|c: char| c.is_ascii_digit()) && !KEYWORDS.contains(word));
+    bound
+}
+
+/// `stmt` with a blank for each string literal, its prefix too, and for an
+/// f-string the text of its replacement fields, each in parentheses and
+/// whole, the strings they nest among it. The
 /// whole of a statement that holds a literal [`skip_literal`] cannot end.
 fn code_of(stmt: &str) -> Cow<'_, str> {
     let bytes = stmt.as_bytes();
@@ -2149,7 +2249,12 @@ fn code_of(stmt: &str) -> Cow<'_, str> {
         let Some(end) = skip_literal(bytes, i, quote) else {
             return Cow::Borrowed(stmt);
         };
-        code.push_str(&stmt[from..i]);
+        let before = &stmt[from..i];
+        let bare = before.trim_end_matches(|c: char| c.is_alphanumeric() || c == '_');
+        let prefix = &before[bare.len()..];
+        let prefixes = ["r", "u", "b", "f", "br", "rb", "fr", "rf"];
+        let is_prefix = prefixes.iter().any(|p| prefix.eq_ignore_ascii_case(p));
+        code.push_str(if is_prefix { bare } else { before });
         code.push(' ');
         if is_fstring(bytes, i) {
             let triple = bytes[i..].starts_with(&[quote; 3]);
@@ -2163,8 +2268,9 @@ fn code_of(stmt: &str) -> Cow<'_, str> {
                         let Some(past) = skip_field(bytes, at + 1, fstring, 0) else {
                             return Cow::Borrowed(stmt);
                         };
+                        code.push('(');
                         code.push_str(&stmt[at + 1..past - 1]);
-                        code.push(' ');
+                        code.push(')');
                         at = past;
                     }
                     _ => at += 1,
@@ -3272,36 +3378,47 @@ fn has_lambda(text: &str) -> bool {
 /// the alias) of each module of `import a.b, d as e`. A star import binds
 /// nothing this reader can name.
 fn imported_names(stmt: &str) -> Option<Vec<&str>> {
-    let (items, from) = match keyword_rest(stmt, "from") {
+    let (module, items) = import_items(stmt)?;
+    let from = !module.is_empty();
+    let names = items
+        .split(',')
+        .filter_map(|item| imported_name(item, from));
+    Some(names.collect())
+}
+
+/// The module `m` of `from m import a, b` (empty for `import a, b`) and the
+/// text of the items, without the parentheses around them; `None` when
+/// `stmt` is no import.
+fn import_items(stmt: &str) -> Option<(&str, &str)> {
+    let (module, items) = match keyword_rest(stmt, "from") {
         Some(rest) => {
             // `from <module> import ...`: the module is a dotted name or dots.
             let rest = rest.trim_start();
             let module = rest
                 .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
                 .unwrap_or(rest.len());
-            (keyword_rest(rest[module..].trim_start(), "import")?, true)
+            let (module, items) = rest.split_at(module);
+            (module, keyword_rest(items.trim_start(), "import")?)
         }
-        None => (keyword_rest(stmt, "import")?, false),
+        None => ("", keyword_rest(stmt, "import")?),
     };
     let items = items.trim();
     let items = items
         .strip_prefix('(')
         .and_then(|inner| inner.strip_suffix(')'))
         .unwrap_or(items);
-    Some(
-        items
-            .split(',')
-            .filter_map(|item| {
-                let mut words = item.split_whitespace();
-                let name = words.next()?;
-                match (words.next(), words.next()) {
-                    (Some("as"), Some(alias)) => Some(alias),
-                    _ if from => Some(name),
-                    _ => name.split('.').next(),
-                }
-            })
-            .collect(),
-    )
+    Some((module, items))
+}
+
+/// The name an item of an import binds, one of a `from` import or not.
+fn imported_name(item: &str, from: bool) -> Option<&str> {
+    let mut words = item.split_whitespace();
+    let name = words.next()?;
+    match (words.next(), words.next()) {
+        (Some("as"), Some(alias)) => Some(alias),
+        _ if from => Some(name),
+        _ => name.split('.').next(),
+    }
 }
 
 /// The index just past the Python string literal whose opening quote,

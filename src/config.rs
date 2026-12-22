@@ -3643,6 +3643,101 @@ output:
         assert!(configured(conf).check_evaluated(false).is_ok());
     }
 
+    /// A name bound to what reaches the module's namespace reaches it too,
+    /// from then on. Sphinx 9.1.0 prints no record where a row has `false`
+    /// (`S5b/t43/b/taint.out`): `html_title` is bound again. The one
+    /// exception is `s.modules[__name__]`, which is the module `builtins` in
+    /// a `conf.py`: Sphinx prints the record, and this crate does not.
+    #[test]
+    fn a_name_bound_to_a_reach_is_a_reach() {
+        let record = "The config value `html_title' has type `int'; expected `str'.";
+        let names = "code = \"html_title = 'a'\"\nk = 'html_' + 'title'\nn = 'exec'\n";
+        let mut wrong = Vec::new();
+        for (before, after, recorded) in [
+            ("def f(): pass\n", "f.__globals__[k] = 'a'\n", false),
+            ("import builtins as b\n", "getattr(b, n)(code)\n", false),
+            ("import os, builtins as b\n", "getattr(b, n)(code)\n", false),
+            ("from builtins import exec as e\n", "e(code)\n", false),
+            ("g = globals\n", "g()['html_title'] = 'a'\n", false),
+            (
+                "import sys as s\n",
+                "s.modules[__name__].html_title = 'a'\n",
+                false,
+            ),
+            ("import os as o\n", "o.path.join('a', 'b')\n", true),
+            (
+                "import os as o\ng = globals\n",
+                "o.path.join('a', 'b')\n",
+                true,
+            ),
+            (
+                "import os, sys, builtins\n",
+                "sys.path.insert(0, 'a')\n",
+                true,
+            ),
+            (
+                "import sys\nsys.modules['x'] = None\n",
+                "sys.path.insert(0, 'a')\n",
+                true,
+            ),
+            (
+                "",
+                "def linkcode_resolve(domain, info): return getattr(info, 'module', None)\n",
+                true,
+            ),
+            (
+                "",
+                "def linkcode_resolve(domain, info):\n    obj = getattr(info, 'module', None)\n    \
+                 return obj\n",
+                true,
+            ),
+            // Every way to bind a name.
+            ("g = globals\n", "g()[k] = 'a'\n", false),
+            ("g = h = globals\n", "h()[k] = 'a'\n", false),
+            ("g, h = 1, globals\n", "h()[k] = 'a'\n", false),
+            ("g = [1]\ng += [globals]\n", "g[1]()[k] = 'a'\n", false),
+            ("g = {}\ng['x'] = globals\n", "g['x']()[k] = 'a'\n", false),
+            ("g = globals\nh = g\n", "h()[k] = 'a'\n", false),
+            ("if 1: g = globals\n", "g()[k] = 'a'\n", false),
+            ("for g in [globals]: pass\n", "g()[k] = 'a'\n", false),
+            (
+                "with nullcontext(globals) as g:\n    pass\n",
+                "g()[k] = 'a'\n",
+                false,
+            ),
+            ("(g := globals)\n", "g()[k] = 'a'\n", false),
+            ("g = lambda: globals()\n", "g()[k] = 'a'\n", false),
+            ("def g(): return globals()\n", "g()[k] = 'a'\n", false),
+            ("def g():\n    return globals()\n", "g()[k] = 'a'\n", false),
+            ("class g: h = globals\n", "g.h()[k] = 'a'\n", false),
+            // A body that names what is bound after it.
+            (
+                "def f():\n    g()[k] = 'a'\ng = globals\n",
+                "f()\n",
+                false,
+            ),
+            ("def f(): g()[k] = 'a'\ng = globals\n", "f()\n", false),
+            (
+                "f = lambda: g().update({k: 'a'})\ng = globals\n",
+                "f()\n",
+                false,
+            ),
+            // An object no statement binds to a reach, looked up by name.
+            (
+                "import sys\n",
+                "getattr(getattr(sys, 'modules')['builtins'], 'ex' + 'ec')(code)\n",
+                false,
+            ),
+        ] {
+            let conf = format!("{before}{names}html_title = 5\n{after}");
+            let expected: &[&str] = if recorded { &[record] } else { &[] };
+            if configured(&conf).check_confval_types().records != expected {
+                wrong.push((before, after));
+            }
+        }
+        assert_eq!(wrong, [("", ""); 0]);
+    }
+
     /// The value of a whole `-D` is the view's, over `conf.py`'s of any name.
     #[test]
     fn an_override_replaces_the_literal_of_every_registered_name() {
