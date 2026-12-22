@@ -37,11 +37,22 @@ pub(crate) enum Support {
 pub(crate) struct ConfKey {
     pub(crate) name: &'static str,
     pub(crate) support: Support,
-    /// The task whose code prints the value's NOTICE, if it has one.
-    pub(crate) notice_owner: Option<&'static str>,
+    /// Who prints the value's NOTICE, if it has one.
+    pub(crate) notice_owner: Option<NoticeOwner>,
 }
 
-const fn row(name: &'static str, support: Support, notice_owner: Option<&'static str>) -> ConfKey {
+/// Who prints the NOTICE of a configuration value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NoticeOwner {
+    /// The configuration view, [`notices`].
+    View,
+    /// The write step's `init`, in [`super::builder`].
+    Init,
+    /// Nobody yet: a comment at the row names the task that is to.
+    Nobody,
+}
+
+const fn row(name: &'static str, support: Support, notice_owner: Option<NoticeOwner>) -> ConfKey {
     ConfKey {
         name,
         support,
@@ -49,12 +60,13 @@ const fn row(name: &'static str, support: Support, notice_owner: Option<&'static
     }
 }
 
+use NoticeOwner::{Init, Nobody, View};
 use Support::{Accepted, BuildError, Implemented, OutOfScope, ReadSide, Unsupported};
 
 /// Every configuration value of the HTML builder's path.
 pub(crate) const CLASSIFICATION: &[ConfKey] = &[
     row("html_theme", Implemented, None),
-    row("html_theme_path", Unsupported, Some("5b-T12b")),
+    row("html_theme_path", Unsupported, Some(Init)),
     row("html_theme_options", Implemented, None),
     row("html_title", Implemented, None),
     row("html_short_title", Implemented, None),
@@ -68,54 +80,54 @@ pub(crate) const CLASSIFICATION: &[ConfKey] = &[
     row("html_last_updated_fmt", Implemented, None),
     row("html_last_updated_use_utc", Implemented, None),
     row("html_sidebars", Implemented, None),
-    row("html_additional_pages", Unsupported, Some("5b-T10b")),
+    row("html_additional_pages", Unsupported, Some(View)),
     row("html_domain_indices", Implemented, None),
     row("html_permalinks", Implemented, None),
     row("html_permalinks_icon", Implemented, None),
     row("html_use_index", Implemented, None),
-    row("html_split_index", Unsupported, Some("5b-T10b")),
+    row("html_split_index", Unsupported, Some(View)),
     row("html_copy_source", Implemented, None),
     row("html_show_sourcelink", Implemented, None),
     row("html_sourcelink_suffix", Implemented, None),
-    row("html_use_opensearch", Unsupported, Some("5b-T10b")),
-    row("html_file_suffix", Unsupported, Some("5b-T10b")),
-    row("html_link_suffix", Unsupported, Some("5b-T10b")),
+    row("html_use_opensearch", Unsupported, Some(View)),
+    row("html_file_suffix", Unsupported, Some(View)),
+    row("html_link_suffix", Unsupported, Some(View)),
     row("html_show_copyright", Implemented, None),
     row("html_show_search_summary", Implemented, None),
     row("html_show_sphinx", Implemented, None),
-    row("html_context", Implemented, Some("5b-T10b")),
-    row("html_output_encoding", Implemented, Some("5b-T16b")),
+    row("html_context", Implemented, Some(View)),
+    row("html_output_encoding", Implemented, Some(Nobody)), // 5b-T16b
     row("html_compact_lists", Implemented, None),
     row("html_secnumber_suffix", Implemented, None),
-    row("html_search_language", Unsupported, Some("5b-T10b")),
-    row("html_search_options", Unsupported, Some("5b-T10b")),
-    row("html_search_scorer", Unsupported, Some("5b-T10b")),
+    row("html_search_language", Unsupported, Some(View)),
+    row("html_search_options", Unsupported, Some(View)),
+    row("html_search_scorer", Unsupported, Some(View)),
     row("html_scaled_image_link", Implemented, None),
     row("html_baseurl", Implemented, None),
     row("html_codeblock_linenos_style", Implemented, None),
-    row("html_math_renderer", Implemented, Some("5b-T12b")),
+    row("html_math_renderer", Implemented, Some(Init)),
     row("html4_writer", BuildError, None),
     row("mathjax_path", Implemented, None),
     row("mathjax_options", Implemented, None),
     row("mathjax_inline", Implemented, None),
     row("mathjax_display", Implemented, None),
-    row("mathjax_config", Unsupported, Some("5b-T10b")),
-    row("mathjax2_config", Unsupported, Some("5b-T10b")),
+    row("mathjax_config", Unsupported, Some(View)),
+    row("mathjax2_config", Unsupported, Some(View)),
     row("mathjax3_config", Implemented, None),
     row("mathjax4_config", Implemented, None),
-    row("mathjax_config_path", Unsupported, Some("5b-T10b")),
+    row("mathjax_config_path", Unsupported, Some(View)),
     row("project", Implemented, None),
     row("author", Accepted, None),
     row("project_copyright", Implemented, None),
     row("copyright", Implemented, None),
     row("version", Implemented, None),
     row("release", Implemented, None),
-    row("language", Implemented, Some("5b-T10b")),
+    row("language", Implemented, Some(View)),
     row("today", ReadSide, None),
     row("today_fmt", ReadSide, None),
     row("templates_path", Implemented, None),
     row("template_bridge", BuildError, None),
-    row("pygments_style", Implemented, Some("5b-T12b")),
+    row("pygments_style", Implemented, Some(Init)),
     row("highlight_language", ReadSide, None),
     row("highlight_options", Implemented, None),
     row("root_doc", Implemented, None),
@@ -130,21 +142,13 @@ pub(crate) const CLASSIFICATION: &[ConfKey] = &[
     row("smartquotes_action", ReadSide, None),
     row("smartquotes_excludes", ReadSide, None),
     row("trim_doctest_flags", ReadSide, None),
-    row(
-        "trim_footnote_reference_space",
-        Unsupported,
-        Some("5b-T10b"),
-    ),
+    row("trim_footnote_reference_space", Unsupported, Some(View)),
     row("strip_signature_backslash", ReadSide, None),
     row("add_function_parentheses", ReadSide, None),
-    row("show_authors", Unsupported, Some("5b-T10b")),
+    row("show_authors", Unsupported, Some(View)),
     row("toc_object_entries", ReadSide, None),
     row("toc_object_entries_show_parents", ReadSide, None),
-    row(
-        "option_emphasise_placeholders",
-        Unsupported,
-        Some("5b-T10b"),
-    ),
+    row("option_emphasise_placeholders", Unsupported, Some(View)),
     row("python_use_unqualified_type_names", ReadSide, None),
     row("python_maximum_signature_line_length", ReadSide, None),
     row(
@@ -159,7 +163,7 @@ pub(crate) const CLASSIFICATION: &[ConfKey] = &[
     row("javascript_maximum_signature_line_length", OutOfScope, None),
     // The further names section 3.3 of the design gives in prose.
     row("exclude_patterns", Implemented, None),
-    row("locale_dirs", Unsupported, Some("5b-T10b")),
+    row("locale_dirs", Unsupported, Some(View)),
     row("modindex_common_prefix", ReadSide, None),
     row("master_doc", Implemented, None),
     row("add_module_names", ReadSide, None),
@@ -682,7 +686,7 @@ pub(crate) fn notices(config: &BuildConfig, native: bool) -> Vec<String> {
         ));
     }
     for row in CLASSIFICATION {
-        if row.notice_owner != Some("5b-T10b") {
+        if row.notice_owner != Some(View) {
             continue;
         }
         let name = row.name;
@@ -1458,15 +1462,15 @@ mod tests {
         assert_eq!(supported(Support::ReadSide), 22);
         assert_eq!(supported(Support::Accepted), 1);
         assert_eq!(supported(Support::OutOfScope), 4);
-        let owned = |owner: Option<&str>| {
+        let owned = |owner: Option<NoticeOwner>| {
             CLASSIFICATION
                 .iter()
                 .filter(|row| row.notice_owner == owner)
                 .count()
         };
-        assert_eq!(owned(Some("5b-T10b")), 17);
-        assert_eq!(owned(Some("5b-T12b")), 3);
-        assert_eq!(owned(Some("5b-T16b")), 1);
+        assert_eq!(owned(Some(View)), 17);
+        assert_eq!(owned(Some(Init)), 3);
+        assert_eq!(owned(Some(Nobody)), 1);
         assert_eq!(owned(None), 78);
 
         let config = view("");
@@ -1651,6 +1655,11 @@ mod tests {
                 "epub_css_files = [str(5)]\nepub_css_files = [9.5]\n",
                 &[EPUB_RECORD, RECORD],
             ),
+            (
+                "epub_css_files = [['a=b.css']]\n",
+                &["invalid css_file: ['a=b.css'], ignored", RECORD],
+            ),
+            ("x = epub_css_files = [9.5]\nx.clear()\n", &once),
         ] {
             let config = from_conf(&format!("{html}{conf_py}"));
             assert_eq!(css_file_records(&config), expected, "{conf_py}");
@@ -2213,6 +2222,35 @@ mod tests {
         for native in [false, true] {
             assert_eq!(notices(&config, native), [split.as_str()]);
         }
+
+        // An import, and each name of a chained assignment.
+        let form = |key: &str| format!("-D {key}=<value>");
+        for (conf_py, keys) in [
+            ("from pkg import __version__ as release\n", &["release"][..]),
+            ("import version\n", &["version"]),
+            ("from x import html_title\n", &["html_title"]),
+            ("import os\nfrom version import a as b\n", &[]),
+            ("from x import release\nrelease = '1'\n", &[]),
+            ("release = version = f()\n", &["release", "version"]),
+            (
+                "html_logo = x = html_favicon = f()\n",
+                &["html_logo", "html_favicon"],
+            ),
+            ("a.b = release = version = '1'\n", &["release", "version"]),
+            ("release = version = '1'\n", &[]),
+            ("def setup(app):\n    release = app.config.release\n", &[]),
+        ] {
+            let expected: Vec<_> = keys.iter().map(|key| line(1, key, &form(key))).collect();
+            assert_eq!(notices(&read(conf_py), false), expected, "{conf_py}");
+        }
+        assert_eq!(
+            notices(&read("from x import html_context\n"), false),
+            [format!(
+                "{}:1: sphinx-ultra cannot evaluate html_context; the build uses Sphinx's \
+                 default for it; set its entries with -D html_context.<name>=<value>",
+                path.display()
+            )]
+        );
 
         let config = read("html_split_index = 0\nshow_authors = False\n");
         assert_eq!(notices(&config, false), [""; 0]);

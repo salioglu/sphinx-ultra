@@ -4843,6 +4843,19 @@ mod tests {
                 "project = 'Fixture'\ncopyright = 'A'\nproject_copyright = 'B'\n",
                 "d6464b3c73b35a1c44415deba8f3a3dd",
             ),
+            // A chained assignment (`final/fix-config/p2_3.after.out`).
+            (
+                "version = release = '1.0'\n",
+                "23853ba58e84634a9f571824b947d1b1",
+            ),
+            (
+                "release = version = project = '1.0'\n",
+                "1de7545e4afa7f9b9b7fec8d3efac7f2",
+            ),
+            (
+                "html_context = ctx = {'b': 1, 'a': 2}\n",
+                "b7b1ef0f533d61789744358af1f91aff",
+            ),
         ];
         let dir = tempfile::tempdir().unwrap();
         for (conf, expected) in cases {

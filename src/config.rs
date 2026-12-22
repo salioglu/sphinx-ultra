@@ -1,5 +1,6 @@
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::html::config as html_config;
@@ -197,6 +198,7 @@ pub struct BuildConfig {
     /// read from its JSON form, the `bytes` as a `str`.
     ///
     /// Ordered for the reason [`Self::html_context`] is.
+    #[doc(hidden)]
     pub conf_literals: std::collections::BTreeMap<String, PyLiteral>,
 
     /// Run directive/role validation during the build
@@ -678,8 +680,9 @@ const CONFVAL_TYPE_CHECKED_KEYS: [(&str, &str); 22] = [
 ];
 
 /// The keys of [`CONFVAL_TYPE_CHECKED_KEYS`] no field types, or whose field
-/// holds only a `str` ([`NAME_KEYS`]): a value of one is checked as it is set, by `conf.py`, a configuration file or a
-/// `-D` ([`html_type_mismatch`]).
+/// holds only a `str` ([`NAME_KEYS`]): a value of one is checked as it is
+/// set, by `conf.py`, a configuration file or a `-D`
+/// ([`html_type_mismatch`]).
 pub(crate) const HTML_TYPE_CHECKED_KEYS: [&str; 12] = [
     "project",
     "version",
@@ -777,6 +780,7 @@ const STRICT_BOOL_KEYS: [&str; 18] = [
 /// What [`BuildConfig::html_config_inited`] leaves: the records in the
 /// handlers' order, then at most one of the two ends.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct ConfigInited {
     /// Records with neither a location nor a type.
     pub records: Vec<String>,
@@ -1503,9 +1507,15 @@ impl BuildConfig {
             let config = serde_yaml::from_str(&content).map_err(|e| invalid(&e))?;
             let file: serde_yaml::Value =
                 serde_yaml::from_str(&content).map_err(|e| invalid(&e))?;
+            let mut texts = ScalarTexts::of(&file, &content);
             let entries = file.as_mapping().into_iter().flatten();
             let entries = entries.filter_map(|(key, value)| {
-                Some((key.as_str()?.to_string(), literal_of_yaml(value)?))
+                let key = key.as_str()?;
+                let literal = match texts.remove(key) {
+                    Some(text) => PyLiteral::Str(text),
+                    None => literal_of_yaml(value)?,
+                };
+                Some((key.to_string(), literal))
             });
             (config, entries.collect())
         } else {
@@ -1513,7 +1523,17 @@ impl BuildConfig {
             let file: serde_json::Value =
                 serde_json::from_str(&content).map_err(|e| invalid(&e))?;
             let entries = file.as_object().into_iter().flatten();
-            let entries = entries.map(|(key, value)| (key.clone(), literal_of_json(value)));
+            let entries = entries.map(|(key, value)| {
+                let literal = match value {
+                    serde_json::Value::Number(_) | serde_json::Value::Bool(_)
+                        if file_scalar_is_text(key) =>
+                    {
+                        PyLiteral::Str(value.to_string())
+                    }
+                    _ => literal_of_json(value),
+                };
+                (key.clone(), literal)
+            });
             (config, entries.collect())
         };
         config.take_file_entries(entries)?;
@@ -1524,15 +1544,15 @@ impl BuildConfig {
     /// order, that [`Self::conf_values`] and [`Self::conf_literals`] hold as
     /// they hold `conf.py`'s: those named as a value of
     /// [`html_config::CLASSIFICATION`]. The keys of the native tables go to
-    /// [`Self::native_table_keys`]. A null `project`, `version`, `release`,
-    /// `epub_copyright` or `epub_css_files` is an unset one: the file is no
-    /// input of Sphinx's, which crashes on the `None` of a `conf.py`.
+    /// [`Self::native_table_keys`]. A null is an unset value: the file is no
+    /// input of Sphinx's, which crashes on the `None` of a `conf.py` for
+    /// many a key, and [`Self::save_to_file`] writes what is unset as one.
+    /// Only a null `language` stays, for its record
+    /// ([`Self::language_none_record`]).
     fn take_file_entries(&mut self, entries: Vec<(String, PyLiteral)>) -> Result<()> {
         let typed = serde_json::to_value(&*self)?;
         for (name, literal) in entries {
-            let named = NAME_KEYS.contains(&name.as_str())
-                || matches!(name.as_str(), "epub_copyright" | "epub_css_files");
-            if named && matches!(literal, PyLiteral::None) {
+            if literal == PyLiteral::None && name != "language" {
                 continue;
             }
             self.epub_copyright_set |= name == "epub_copyright";
@@ -2131,11 +2151,14 @@ impl BuildConfig {
     /// (`SP/sphinx/cmd/build.py:379-387`), whose value is an int where
     /// `int()` reads it ([`Self::html_define_value`]). Over an `html_context`
     /// that is no dict Sphinx crashes: ask [`Self::override_crash`] first.
+    /// Such a value stays as it is, with no entry added.
     pub fn define_html_context(&mut self, name: &str, value: &str) {
         let literal = html_define_literal(value);
-        self.html_context
-            .insert(name.to_string(), literal.to_json());
+        let value = literal.to_json();
         self.set_conf_entry("html_context", name, literal);
+        if self.conf_values["html_context"].is_object() {
+            self.html_context.insert(name.to_string(), value);
+        }
     }
 
     /// Apply a `-D key=value` override (sphinx-build semantics): the value is
@@ -2760,6 +2783,65 @@ fn project_or_default<'de, D: serde::Deserializer<'de>>(
 ) -> Result<String, D::Error> {
     let project = Option::<String>::deserialize(deserializer)?;
     Ok(project.unwrap_or_else(|| BuildConfig::default().project))
+}
+
+/// Whether a number or a bool a configuration file gives `name`, a value of
+/// [`html_config::CLASSIFICATION`], is its text: where Sphinx's default is
+/// a `str`. `html_use_opensearch` is the exception, whose typed field is a
+/// bool: `false` turns it off.
+fn file_scalar_is_text(name: &str) -> bool {
+    matches!(html_config::default_of(name), Some(PyLiteral::Str(_)))
+        && name != "html_use_opensearch"
+}
+
+/// The source text of each number and bool of the YAML mapping `file`, read
+/// from `content`, that [`file_scalar_is_text`] names: `1.10`, where the
+/// number is `1.1`.
+struct ScalarTexts<'a>(&'a serde_yaml::Mapping);
+
+impl ScalarTexts<'_> {
+    fn of(file: &serde_yaml::Value, content: &str) -> HashMap<String, String> {
+        use serde::de::DeserializeSeed;
+        let texts = file
+            .as_mapping()
+            .map(|file| ScalarTexts(file).deserialize(serde_yaml::Deserializer::from_str(content)));
+        texts.and_then(Result::ok).unwrap_or_default()
+    }
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for ScalarTexts<'_> {
+    type Value = HashMap<String, String>;
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, yaml: D) -> Result<Self::Value, D::Error> {
+        yaml.deserialize_map(self)
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for ScalarTexts<'_> {
+    type Value = HashMap<String, String>;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("a mapping")
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut texts = HashMap::new();
+        while let Some(key) = map.next_key::<serde_yaml::Value>()? {
+            let scalar = self
+                .0
+                .get(&key)
+                .is_some_and(|value| value.is_number() || value.is_bool());
+            match key.as_str() {
+                Some(name) if scalar && file_scalar_is_text(name) => {
+                    texts.insert(name.to_string(), map.next_value()?);
+                }
+                _ => {
+                    map.next_value::<serde::de::IgnoredAny>()?;
+                }
+            }
+        }
+        Ok(texts)
+    }
 }
 
 /// `literal`, a value of a YAML file, with each number and bool the typed
@@ -5271,6 +5353,18 @@ output:
             assert_eq!(crash(&config), report("release", "int"), "{conf}");
         }
 
+        // A chained assignment gives each name the number.
+        let config = configured("a = b = version = 1.0\n");
+        assert_eq!(
+            config.validate_confval_types(),
+            [record("version", "float")]
+        );
+        assert_eq!(crash(&config), report("version", "float"));
+        let config = configured("release = version = 1.0\n");
+        let both = [record("version", "float"), record("release", "float")];
+        assert_eq!(config.validate_confval_types(), both);
+        assert_eq!(crash(&config), report("release", "float"));
+
         // `project`'s ends the check where the EPUB builder's values start.
         let conf = "smartquotes = 'x'\nhtml_domain_indices = 'x'\nprimary_domain = 'nosuch'\n";
         let config = configured(&format!("project = 5\n{conf}"));
@@ -5341,6 +5435,130 @@ output:
                 let config = read(name, &content);
                 assert_eq!(config.conf_values[key], "null", "{content}");
             }
+        }
+    }
+
+    /// So is a null of any other value: the maps hold nothing for it, and the
+    /// HTML view and the hash read Sphinx's default. Only `language: null`
+    /// stays, for its record
+    /// (`a_language_that_is_no_string_warns_or_crashes`).
+    #[test]
+    fn a_null_in_a_configuration_file_is_unset_for_every_key() {
+        let dir = TempDir::new().unwrap();
+        let read = |name: &str, content: &str| {
+            let path = dir.path().join(name);
+            fs::write(&path, content).unwrap();
+            BuildConfig::from_file(&path).unwrap_or_else(|e| panic!("{content}: {e}"))
+        };
+        let hash = |config: &BuildConfig| {
+            crate::builder::sphinx_build_info_contents(config, &config.tags).unwrap()
+        };
+        let default = BuildConfig::default();
+        for (key, in_json) in [
+            ("copyright", true),
+            ("project_copyright", true),
+            ("html_title", true),
+            ("html_baseurl", true),
+            ("html_static_path", false),
+            ("html_domain_indices", true),
+            ("html_sidebars", true),
+            ("html_theme_options", true),
+            ("html_context", false),
+            ("html_use_index", true),
+            ("html_copy_source", true),
+            ("html_permalinks", true),
+            ("mathjax3_config", true),
+            ("html4_writer", true),
+            ("master_doc", true),
+        ] {
+            let mut files = vec![("a.yaml", format!("{key}:\n"))];
+            // The typed reader refuses a JSON null for these two.
+            if in_json {
+                files.push(("a.json", format!("{{\"{key}\": null}}")));
+            }
+            for (name, content) in files {
+                let mut config = read(name, &content);
+                assert!(config.conf_values.is_empty(), "{content}");
+                assert!(config.conf_literals.is_empty(), "{content}");
+                assert_eq!(hash(&config), hash(&default), "{content}");
+                let view =
+                    |config| format!("{:?}", html_config::HtmlConfig::new(config, dir.path()));
+                assert_eq!(view(&config), view(&default), "{content}");
+                config.define_html_context("a", "1");
+                assert_in_step(&config);
+                let inited = config.html_config_inited(dir.path(), &dir.path().join("out"));
+                assert_eq!(inited.records, [""; 0], "{content}");
+                assert!(
+                    inited.error.is_none() && inited.crash.is_none(),
+                    "{content}"
+                );
+                assert_eq!(config.validate_confval_types(), [""; 0], "{content}");
+            }
+        }
+        let config = read("a.yaml", "language:\n");
+        assert_eq!(config.conf_values["language"], serde_json::Value::Null);
+    }
+
+    /// A number or a bool a configuration file gives a value whose default
+    /// is a `str` is its text, whether a typed field holds the value or not.
+    #[test]
+    fn a_scalar_in_a_configuration_file_is_text_where_the_default_is_a_str() {
+        use serde_json::json;
+        use test_literals::s;
+        let dir = TempDir::new().unwrap();
+        let read = |name: &str, content: &str| {
+            let path = dir.path().join(name);
+            fs::write(&path, content).unwrap();
+            BuildConfig::from_file(&path).unwrap_or_else(|e| panic!("{content}: {e}"))
+        };
+        for (scalar, text) in [("2024", "2024"), ("1.10", "1.10"), ("true", "true")] {
+            // A list between them, which has no text.
+            let mut config = read(
+                "a.yaml",
+                &format!(
+                    "project_copyright: {scalar}\nhtml_sidebars: {{'**': [a.html]}}\n\
+                     html_title: {scalar}\nhtml_theme_path: [x]\nhtml_baseurl: {scalar}\n"
+                ),
+            );
+            for key in ["project_copyright", "html_title", "html_baseurl"] {
+                assert_eq!(config.conf_values[key], text, "{key}: {scalar}");
+            }
+            assert_eq!(config.conf_literals["copyright"], s(text));
+            let inited = config.html_config_inited(dir.path(), &dir.path().join("out"));
+            assert!(inited.crash.is_none(), "{scalar}");
+            assert_eq!(config.validate_confval_types(), [""; 0], "{scalar}");
+        }
+        let config = read(
+            "a.yaml",
+            "project_copyright: ['2024', 5]\nhtml_baseurl: 5\n",
+        );
+        assert_eq!(config.conf_values["project_copyright"], json!(["2024", 5]));
+        assert_eq!(config.conf_values["html_baseurl"], "5");
+        let config = read(
+            "a.json",
+            r#"{"project_copyright": 2024, "html_baseurl": true}"#,
+        );
+        assert_eq!(config.conf_values["project_copyright"], "2024");
+        assert_eq!(config.conf_values["html_baseurl"], "true");
+        // Another default, or a typed field that is a bool, keeps the type.
+        let config = read(
+            "a.yaml",
+            "html_permalinks: false\nhtml_use_opensearch: false\nnumfig_secnum_depth: 2\n",
+        );
+        assert_eq!(config.conf_values["html_permalinks"], false);
+        assert_eq!(config.conf_values["html_use_opensearch"], false);
+        assert_eq!(config.conf_values["numfig_secnum_depth"], 2);
+    }
+
+    /// An `-A` over an `html_context` that is no dict, which Sphinx crashes
+    /// on ([`BuildConfig::override_crash`]), changes nothing.
+    #[test]
+    fn a_define_over_no_dict_is_stored_nowhere() {
+        for value in ["[1]", "None", "'x'", "(1,)"] {
+            let mut config = configured(&format!("html_context = {value}\n"));
+            let before = config.clone();
+            config.define_html_context("a", "1");
+            assert_eq!(config, before, "{value}");
         }
     }
 
@@ -5435,6 +5653,13 @@ output:
                 &[A("big", digits), D("html_context.big", digits)],
                 "html_context",
                 d([("t", t([i(1)])), ("big", s(digits))]),
+            ),
+            // A dict with a `bytes` has no literal until an entry is added.
+            (
+                "html_context = {'a': b'x'}\n",
+                &[A("n", "1")],
+                "html_context",
+                d([("a", s("x")), ("n", i(1))]),
             ),
             // An entry filed beneath a whole override touches neither map.
             (

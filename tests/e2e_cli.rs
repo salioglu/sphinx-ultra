@@ -9783,6 +9783,49 @@ fn language_none_warns_first() {
     }
 }
 
+/// Sphinx 9.1.0 reports every unknown `-D` before it reads a bool it
+/// refuses, whether `conf.py` gives it a first record or not, and whatever
+/// the command line's order (`final/fix-config/p6.after.out`).
+#[test]
+fn an_unknown_override_is_reported_before_a_refused_bool() {
+    let unknown = "WARNING: unknown config value 'nope' in override, ignoring\n";
+    let error = configuration_error("'html_permalinks' must be '0' or '1', got 'x'");
+    for (test, conf, first) in [
+        ("final-nope-bool", "project = 'P'\n", ""),
+        ("final-nope-bool-none", "language = None\n", LANGUAGE_NONE),
+    ] {
+        let files = [("conf.py", conf), ("index.rst", "Title\n=====\n")];
+        for (order, extra) in [
+            ["-D", "nope=1", "-D", "html_permalinks=x"],
+            ["-D", "html_permalinks=x", "-D", "nope=1"],
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert_eq!(
+                crash_stream(&format!("{test}-{order}"), &files, &[], extra),
+                format!("{first}{unknown}{error}"),
+                "{test} {extra:?}"
+            );
+        }
+    }
+}
+
+/// `version = release = '1.0'` sets both: the inventory's version and the
+/// hash are the ones Sphinx 9.1.0 writes (`final/fix-config/p2_3.after.out`).
+#[test]
+fn a_chained_assignment_sets_the_version_and_the_release() {
+    let out = quiet_build("final-chain", "version = release = '1.0'\n", &["-W"]);
+    assert_eq!(
+        inventory_header(&out)[1..],
+        ["# Project: Project name not set", "# Version: 1.0"]
+    );
+    assert_eq!(
+        buildinfo_config_hash(&out),
+        "23853ba58e84634a9f571824b947d1b1"
+    );
+}
+
 /// A true `language` that is no string crashes Sphinx 9.1.0 while it loads
 /// its translations, before any record about the configuration, unless a
 /// `-D` replaces it (`S5b/t10c/pins_a.after.out`).
@@ -10250,8 +10293,9 @@ fn a_dotted_html_context_override_hashes_the_text_given() {
 /// zeros, underscores, a sign, surrounding whitespace, decimal digits of
 /// any script), and the `str` otherwise (`SP/sphinx/cmd/build.py:379-387`),
 /// so `.buildinfo` hashes the int. An int outside `i64` is hashed as the
-/// `str` of its canonical digits, which Sphinx's hash reads alike. The hashes are the ones Sphinx 9.1.0 writes for the same
-/// `conf.py` and command line (S/t19b8a/a_hash_probe.py, outputs in
+/// `str` of its canonical digits, which Sphinx's hash reads alike. The
+/// hashes are the ones Sphinx 9.1.0 writes for the same `conf.py` and
+/// command line (S/t19b8a/a_hash_probe.py, outputs in
 /// S/t19b8a/a_hash_probe.sphinx.out). Sphinx-build mode only: the native
 /// subcommand has no `-A`.
 #[test]
@@ -10307,7 +10351,8 @@ fn html_define_values_read_through_int() {
             &["x="][..],
             "facb2a529db0d42b53d6cb5231fa773c",
         ),
-        // The boundaries `i64::MIN` and `u64::MAX`, and a negative int (S/t19b8a/out/a_hash_probe.sphinx.out).
+        // The boundaries `i64::MIN` and `u64::MAX`, and a negative int
+        // (S/t19b8a/out/a_hash_probe.sphinx.out).
         (
             "t19b8b-a-i64-min",
             &["x=-9223372036854775808"][..],

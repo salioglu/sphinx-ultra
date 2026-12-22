@@ -142,11 +142,13 @@ pub(crate) const ORDERED_KEYS: [&str; 10] = [
 
 /// A conf.py construct that could not be parsed and was dropped.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ConfigWarning {
     /// 1-based line in conf.py where the construct starts.
     pub line: usize,
     pub message: String,
-    /// The name whose assigned value was dropped, for an assignment.
+    /// The module-level name whose value was dropped, for an assignment or
+    /// an import that binds one.
     pub key: Option<String>,
 }
 
@@ -536,6 +538,7 @@ pub struct ConfPyConfig {
     /// reader reads it. Carried into [`BuildConfig::conf_literals`], which
     /// has no place for the others here, the literals whose type
     /// `check_confval_types` checks.
+    #[doc(hidden)]
     pub raw_literals: BTreeMap<String, PyLiteral>,
 }
 
@@ -570,30 +573,44 @@ impl PythonConfigParser {
     /// Notes what `stmt`, at `indent` in `scopes`, tells of the keys of
     /// [`WATCHED_KEYS`]. One it may bind is uncertain until a literal is
     /// assigned to it at the top level, unconditionally: an assignment
-    /// binds its one target, any other statement may bind every name in
-    /// it, and one that reaches the module's namespace otherwise than by
-    /// name ([`reaches_namespace`]) every key. What a `def` or a `class`
-    /// body may bind stays uncertain, as a call may bind it at any later
-    /// point.
+    /// binds its targets, when all are names ([`name_targets`]), any other
+    /// statement may bind every name in it (an import too, whose names the
+    /// parse warns about), and one that reaches the module's namespace
+    /// otherwise than by name ([`reaches_namespace`]) every key. What a
+    /// `def` or a `class` body may bind stays uncertain, as a call may bind
+    /// it at any later point.
     fn watch(&mut self, stmt: &str, indent: usize, scopes: &[Scope]) {
         let words = words_of(stmt);
         let reached = reaches_namespace(stmt, &words);
-        // An `=` in the value may be a second target's, or a walrus's.
-        let target = split_assignment(stmt).filter(|(_, value)| !value.contains('='));
+        // An `=` in a value that is no literal may be a walrus's.
+        let target = name_targets(stmt)
+            .filter(|(_, value)| !value.contains('=') || parse_python_literal_typed(value).is_ok());
         for key in WATCHED_KEYS {
-            let bound = match target {
-                Some((name, _)) => name == key && binds_module_name(scopes, name),
+            let bound = match &target {
+                Some((names, _)) => names.contains(&key) && binds_module_name(scopes, key),
                 None => words.contains(key),
             };
             if bound || reached {
                 *self.uncertain.entry(key).or_default() |= !scopes.is_empty();
             }
         }
-        let Some((name, value)) = target.filter(|_| indent == 0 && scopes.is_empty()) else {
+        let Some((mut names, value)) = target.filter(|_| indent == 0 && scopes.is_empty()) else {
             return;
         };
-        if self.uncertain.get(name) == Some(&false) && parse_python_literal_typed(value).is_ok() {
-            self.uncertain.remove(name);
+        let shared = names.len() > 1;
+        names.retain(|name| self.uncertain.get(*name) == Some(&false));
+        if names.is_empty() {
+            return;
+        }
+        let Ok((_, type_name)) = parse_python_literal_typed(value) else {
+            return;
+        };
+        for name in names {
+            // The items of a list two names hold may change through the
+            // other name. Of the other keys only the type is asked.
+            if !(shared && name == "epub_css_files" && type_name == "list") {
+                self.uncertain.remove(name);
+            }
         }
     }
 
@@ -766,6 +783,24 @@ impl PythonConfigParser {
                 false => bindings(stmt, indent, &mut scopes),
             };
             found.extend(changed);
+
+            // An import is skipped without a notice, and what it binds is
+            // lost: `from m import <key>` binds that key, and
+            // `from m import *` any key `m` holds, to values this reader
+            // cannot see without running `m`, so an earlier value of the key
+            // stands. Only a value the HTML builder has is warned about.
+            // ([`bindings`] reports an import naming a key of
+            // [`MUST_EVALUATE`]; a star import binding one is unseen too.)
+            let imported = imported_names(stmt);
+            for name in imported.iter().flatten() {
+                if !MUST_EVALUATE.contains(name)
+                    && crate::html::config::classified(name).is_some()
+                    && binds_module_name(&scopes, name)
+                {
+                    self.drop_value(line, name, "an import", stmt, &scopes);
+                }
+            }
+
             if !found.is_empty() {
                 for (key, binding) in found {
                     self.bind(line, key, binding);
@@ -780,65 +815,105 @@ impl PythonConfigParser {
                 continue;
             }
 
-            // An import is skipped without a notice, and what it binds is
-            // lost: `from m import <key>` binds that key, and
-            // `from m import *` any key `m` holds, to values this reader
-            // cannot see without running `m`, so an earlier value of the key
-            // stands. ([`bindings`] reports an import naming a key of
-            // [`MUST_EVALUATE`]; a star import binding one is unseen too.)
-            if imported_names(stmt).is_some() {
+            if imported.is_some() {
                 continue;
             }
 
-            match split_assignment(stmt) {
-                Some((name, value_src)) => match parse_python_literal_typed(value_src) {
-                    // In a `def` or `class` body, a local variable or a
-                    // class attribute, unless the body declares the name
-                    // `global` (scratch `t17b-rr1/specs/generic_local.json`,
-                    // `t19b1/specs/generic_*`).
-                    Ok(_) if !binds_module_name(&scopes, name) => {}
+            if let Some((names, value_src)) = name_targets(stmt) {
+                match parse_python_literal_typed(value_src) {
                     Ok((value, type_name)) => {
-                        if type_name == "dict" && indent == 0 && scopes.is_empty() {
-                            self.plain_dicts.insert(name.to_string());
-                        }
-                        match python_dict_key_order(value_src).filter(|_| value.is_object()) {
-                            Some(order) => self.dict_key_orders.insert(name.to_string(), order),
-                            None => self.dict_key_orders.remove(name),
-                        };
-                        if name == "project_copyright"
-                            || crate::config::HTML_TYPE_CHECKED_KEYS.contains(&name)
-                            || ORDERED_KEYS.contains(&name)
+                        // In a `def` or `class` body, a local variable or a
+                        // class attribute, unless the body declares the name
+                        // `global` (scratch `t17b-rr1/specs/generic_local.json`,
+                        // `t19b1/specs/generic_*`).
+                        for name in names
+                            .into_iter()
+                            .filter(|name| binds_module_name(&scopes, name))
                         {
-                            match parse_python_literal_ordered(value_src) {
-                                Ok(literal) => {
-                                    self.ordered_literals.insert(name.to_string(), literal)
-                                }
-                                Err(_) => self.ordered_literals.remove(name),
-                            };
+                            if type_name == "dict" && indent == 0 && scopes.is_empty() {
+                                self.plain_dicts.insert(name.to_string());
+                            }
+                            self.hold(name, value_src, value.clone(), type_name);
                         }
-                        self.conf_namespace.insert(name.to_string(), value);
-                        self.literal_types.insert(name.to_string(), type_name);
                     }
-                    Err(reason) => self.warnings.push(ConfigWarning {
-                        line,
-                        message: format!(
-                            "unsupported value for '{}' dropped ({}): {}",
-                            name,
-                            reason,
-                            snippet(value_src)
-                        ),
-                        key: Some(name.to_string()),
-                    }),
-                },
-                None => self.warnings.push(ConfigWarning {
+                    Err(reason) => {
+                        for name in names {
+                            self.drop_value(line, name, &reason, value_src, &scopes);
+                        }
+                    }
+                }
+                continue;
+            }
+            if split_assignment(stmt).is_none() {
+                self.warnings.push(ConfigWarning {
                     line,
                     message: format!("unsupported statement dropped: {}", snippet(stmt)),
                     key: None,
-                }),
+                });
             }
+            self.drop_chained_names(line, stmt, &scopes);
         }
 
         Ok(())
+    }
+
+    /// `name`, a module-level one, now holds `value`, the literal
+    /// `value_src` of Python type `type_name`.
+    fn hold(
+        &mut self,
+        name: &str,
+        value_src: &str,
+        value: serde_json::Value,
+        type_name: &'static str,
+    ) {
+        match python_dict_key_order(value_src).filter(|_| value.is_object()) {
+            Some(order) => self.dict_key_orders.insert(name.to_string(), order),
+            None => self.dict_key_orders.remove(name),
+        };
+        if name == "project_copyright"
+            || crate::config::HTML_TYPE_CHECKED_KEYS.contains(&name)
+            || ORDERED_KEYS.contains(&name)
+        {
+            match parse_python_literal_ordered(value_src) {
+                Ok(literal) => self.ordered_literals.insert(name.to_string(), literal),
+                Err(_) => self.ordered_literals.remove(name),
+            };
+        }
+        self.conf_namespace.insert(name.to_string(), value);
+        self.literal_types.insert(name.to_string(), type_name);
+    }
+
+    /// Warns that the value `source` gives `name` on `line` is dropped. The
+    /// warning has a key only when the statement, in `scopes`, binds the
+    /// module's name.
+    fn drop_value(
+        &mut self,
+        line: usize,
+        name: &str,
+        reason: &str,
+        source: &str,
+        scopes: &[Scope],
+    ) {
+        self.warnings.push(ConfigWarning {
+            line,
+            message: format!(
+                "unsupported value for '{name}' dropped ({reason}): {}",
+                snippet(source)
+            ),
+            key: binds_module_name(scopes, name).then(|| name.to_string()),
+        });
+    }
+
+    /// Warns of each name that `stmt`, a chained assignment this reader
+    /// drops for a target that is no name (a tuple, an attribute, an item),
+    /// binds beside it.
+    fn drop_chained_names(&mut self, line: usize, stmt: &str, scopes: &[Scope]) {
+        let Some((targets, value)) = chained_assignment(stmt) else {
+            return;
+        };
+        for name in targets.into_iter().filter_map(bare_name) {
+            self.drop_value(line, name, "a chained assignment", value, scopes);
+        }
     }
 
     /// Applies `binding`, the statement on `line`'s binding of `key` (a
@@ -1905,23 +1980,49 @@ fn split_assignment(stmt: &str) -> Option<(&str, &str)> {
                 ) {
                     return None; // augmented assignment
                 }
-                let name = unannotated_target(&stmt[..i])?;
-                let is_identifier = !name.is_empty()
-                    && name
-                        .chars()
-                        .next()
-                        .map(|c| c.is_ascii_alphabetic() || c == '_')
-                        .unwrap_or(false)
-                    && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-                if !is_identifier || KEYWORDS.contains(&name) {
-                    return None;
-                }
+                let name = bare_name(unannotated_target(&stmt[..i])?)?;
                 return Some((name, stmt[i + 1..].trim()));
             }
             _ => {}
         }
     }
     None
+}
+
+/// `text`, trimmed, when it is a bare (ASCII) name.
+fn bare_name(text: &str) -> Option<&str> {
+    let name = text.trim();
+    let is_identifier = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    (is_identifier && !KEYWORDS.contains(&name)).then_some(name)
+}
+
+/// The names `stmt` assigns one value to, and the value: the one of a
+/// simple assignment ([`split_assignment`]), or every target of a chained
+/// one (`a = b = <value>`). `None` for any other statement, a chained
+/// assignment with a target that is no bare name among them.
+fn name_targets(stmt: &str) -> Option<(Vec<&str>, &str)> {
+    let (name, value) = split_assignment(stmt)?;
+    let Some((targets, value)) = chained_assignment(stmt) else {
+        return Some((vec![name], value));
+    };
+    let names: Option<_> = targets.into_iter().map(bare_name).collect();
+    Some((names?, value))
+}
+
+/// The targets, two or more, of a chained assignment and its value. `None`
+/// for any other statement: one with a one-line body, whose assignment is
+/// in the block or the scope its header opens, and a text Python rejects
+/// that this reader keeps whole (`x = 1;; y = 2`,
+/// [`simple_statements`]).
+fn chained_assignment(stmt: &str) -> Option<(Vec<&str>, &str)> {
+    let assignment = assignment(stmt);
+    let several = |target: &str| target.trim().starts_with(['(', '[', '*']) || target.contains(',');
+    let chained = assignment.targets.len() > 1
+        && assignment.augmented.is_none()
+        && compound_header(stmt).is_none()
+        && (assignment.targets.iter()).all(|t| reads_as_one_target(t) || several(t));
+    chained.then_some((assignment.targets, assignment.value))
 }
 
 /// Where the annotation of `target`, an assignment's target text, starts:
@@ -4694,6 +4795,206 @@ mod tests {
         let p = parse("import os\nfrom pathlib import Path\nsys.path.insert(0, 'x')\n");
         assert_eq!(p.warnings().len(), 1, "warnings: {:?}", p.warnings());
         assert_eq!(p.warnings()[0].line, 3);
+    }
+
+    /// Each row's warnings: the line, the key, the text. Sphinx 9.1.0 reads
+    /// what the import binds (`final/fix-config/p2_3.before.out`).
+    #[test]
+    fn an_import_of_an_html_value_is_warned_about_by_name() {
+        const RELEASE: (usize, Option<&str>, &str) = (
+            1,
+            Some("release"),
+            "unsupported value for 'release' dropped (an import): from pkg import __version__ as \
+             release",
+        );
+        for (content, expected) in [
+            ("from pkg import __version__ as release\n", &[RELEASE][..]),
+            (
+                "import version\n",
+                &[(
+                    1,
+                    Some("version"),
+                    "unsupported value for 'version' dropped (an import): import version",
+                )],
+            ),
+            (
+                "from x import html_title\n",
+                &[(
+                    1,
+                    Some("html_title"),
+                    "unsupported value for 'html_title' dropped (an import): from x import \
+                     html_title",
+                )],
+            ),
+            // The import binds the prolog too, which has an error of its own.
+            (
+                "from x import rst_prolog, html_title\n",
+                &[(
+                    1,
+                    Some("html_title"),
+                    "unsupported value for 'html_title' dropped (an import): from x import \
+                     rst_prolog, html_title",
+                )],
+            ),
+            (
+                "def f():\n    global release\n    from x import release\n",
+                &[
+                    (1, None, "unsupported statement dropped: def f():"),
+                    (2, None, "unsupported statement dropped: global release"),
+                    (
+                        3,
+                        Some("release"),
+                        "unsupported value for 'release' dropped (an import): from x import \
+                         release",
+                    ),
+                ],
+            ),
+            // None binds the module's name of such a value.
+            ("import os\nfrom version import release as r\n", &[]),
+            ("from pkg import *\n", &[]),
+            (
+                "def f():\n    from x import release\n",
+                &[(1, None, "unsupported statement dropped: def f():")],
+            ),
+        ] {
+            let p = parse(content);
+            let warnings: Vec<_> = p
+                .warnings()
+                .iter()
+                .map(|w| (w.line, w.key.as_deref(), w.message.as_str()))
+                .collect();
+            assert_eq!(warnings, expected, "{content}");
+            // What is warned about is not known to `watch` either.
+            for (_, key, _) in warnings {
+                if let Some(key) = key.filter(|key| WATCHED_KEYS.contains(key)) {
+                    assert_eq!(p.setting(key), Setting::Unknown, "{content}");
+                }
+            }
+        }
+    }
+
+    /// A chained assignment gives every target the value, as in Python.
+    #[test]
+    fn a_chained_assignment_binds_every_name() {
+        use serde_json::json;
+        for (content, names, value) in [
+            (
+                "release = version = '1.0'\n",
+                &["release", "version"][..],
+                json!("1.0"),
+            ),
+            (
+                "release = version = project = 'a=b'\n",
+                &["release", "version", "project"],
+                json!("a=b"),
+            ),
+            (
+                "a = html_context = {'b': 1, 'a': 2}\n",
+                &["a", "html_context"],
+                json!({"b": 1, "a": 2}),
+            ),
+            ("if x:\n    a = b = 1\n", &["a", "b"], json!(1)),
+            ("def f():\n    global a\n    a = b = 1\n", &["a"], json!(1)),
+        ] {
+            let p = parse(content);
+            assert_eq!(p.conf_namespace.len(), names.len(), "{content}");
+            for name in names {
+                assert_eq!(p.conf_namespace[*name], value, "{content}{name}");
+            }
+        }
+        let p = parse("release = version = '1.0'\n");
+        assert!(p.warnings().is_empty(), "{:?}", p.warnings());
+        assert_eq!(p.setting("release"), Setting::Known);
+        assert_eq!(p.setting("version"), Setting::Known);
+        assert_eq!(
+            p.ordered_literals.keys().collect::<Vec<_>>(),
+            ["release", "version"]
+        );
+    }
+
+    /// A chained assignment this reader cannot evaluate, for its value or
+    /// for a target that is no name, is warned about once for each name.
+    #[test]
+    fn an_unevaluated_chained_assignment_is_warned_about_for_each_name() {
+        for (content, keys) in [
+            (
+                "release = version = f()\n",
+                &[Some("release"), Some("version")][..],
+            ),
+            ("a = b = c = f()\n", &[Some("a"), Some("b"), Some("c")]),
+            ("x.y = release = '1'\n", &[None, Some("release")]),
+            ("release = x.y = '1'\n", &[Some("release")]),
+            (
+                "a, b = release = version = '12'\n",
+                &[None, Some("release"), Some("version")],
+            ),
+            ("a, b = c, d = '12'\n", &[None]),
+            // The prolog's own error; the statement's text names the other.
+            ("rst_prolog = release = '1'\n", &[None]),
+            ("if x: release = version = '1'\n", &[None]),
+            ("def f(): release = version = '1'\n", &[None]),
+            // One target.
+            ("x = 1 == 1\n", &[Some("x")]),
+            ("x = lambda a=1: a\n", &[Some("x")]),
+        ] {
+            let p = parse(content);
+            let warned: Vec<_> = p.warnings().iter().map(|w| w.key.as_deref()).collect();
+            assert_eq!(warned, keys, "{content}: {:?}", p.warnings());
+            assert!(!p.conf_namespace.contains_key("release"), "{content}");
+        }
+    }
+
+    /// A local variable or a class attribute is no value of the module's: its
+    /// warning has no key.
+    #[test]
+    fn an_unevaluated_local_variable_has_no_key() {
+        for (content, key) in [
+            ("def setup(app):\n    release = app.config.release\n", None),
+            ("class A:\n    version = f()\n", None),
+            ("def f():\n    a = release = f()\n", None),
+            (
+                "def f():\n    global release\n    release = f()\n",
+                Some("release"),
+            ),
+            ("if x:\n    release = f()\n", Some("release")),
+        ] {
+            let p = parse(content);
+            let last = p.warnings().last().unwrap();
+            assert!(
+                last.message.starts_with("unsupported value for '"),
+                "{content}: {last:?}"
+            );
+            assert_eq!(last.key.as_deref(), key, "{content}");
+        }
+    }
+
+    /// An `=` in a literal is no second target and no walrus's.
+    #[test]
+    fn a_literal_with_an_equals_sign_is_known() {
+        for (content, key, setting) in [
+            ("project = 'a=b'\n", "project", Setting::Known),
+            (
+                "epub_css_files = [('a=b.css',)]\n",
+                "epub_css_files",
+                Setting::Known,
+            ),
+            ("x = 'release=1'\n", "release", Setting::Unset),
+            ("project = (release := 'a')\n", "project", Setting::Unknown),
+            ("project = (release := 'a')\n", "release", Setting::Unknown),
+            // Its items may change through the other name.
+            (
+                "x = epub_css_files = [1]\n",
+                "epub_css_files",
+                Setting::Unknown,
+            ),
+            (
+                "x = epub_css_files = ()\n",
+                "epub_css_files",
+                Setting::Known,
+            ),
+        ] {
+            assert_eq!(parse(content).setting(key), setting, "{content}");
+        }
     }
 
     #[test]

@@ -501,7 +501,6 @@ fn configure(args: &RunArgs) -> Result<Configured> {
         .map(config_record)
         .into_iter()
         .collect();
-    let language_was_none = !records.is_empty();
     // Between the two it loads its translations, which crashes it on a
     // `language` that is no string: the value an override leaves, looked
     // for in the `locale_dirs` one leaves.
@@ -562,10 +561,9 @@ fn configure(args: &RunArgs) -> Result<Configured> {
             },
             Ok(None) => {}
             Err(_) if inited_crash.is_some() => {}
-            Err(error) if language_was_none => {
+            Err(error) => {
                 override_error.get_or_insert(error);
             }
-            Err(error) => return Err(error),
         }
     }
     records.extend(dict_records.into_values().map(config_record));
@@ -590,18 +588,14 @@ fn configure(args: &RunArgs) -> Result<Configured> {
     // A `conf.py` prolog, epilog or source_suffix this crate could not
     // evaluate fails the configuration, unless an override replaced it:
     // Sphinx never reads a value `-D` overrides.
-    match config.check_evaluated(!args.sphinx_build_mode) {
-        Ok(()) => {}
-        Err(error) if language_was_none => {
-            return Ok(Configured {
-                config,
-                confdir,
-                records,
-                crash: None,
-                error: Some(error),
-            });
-        }
-        Err(error) => return Err(error),
+    if let Err(error) = config.check_evaluated(!args.sphinx_build_mode) {
+        return Ok(Configured {
+            config,
+            confdir,
+            records,
+            crash: None,
+            error: Some(error),
+        });
     }
     for (key, value) in &args.html_defines {
         config.define_html_context(key, value);
