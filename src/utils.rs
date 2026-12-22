@@ -335,6 +335,22 @@ pub(crate) fn py_split(s: &str) -> impl Iterator<Item = &str> {
     s.split(py_isspace).filter(|w| !w.is_empty())
 }
 
+/// Python's `hashlib.md5(text.encode()).hexdigest()`: the MD5 of the
+/// string's UTF-8 bytes as 32 lowercase hex digits. The digest is written
+/// byte by byte: the output type of `digest` 0.11 has no `LowerHex`
+/// implementation, so `format!("{:x}", …)` no longer compiles.
+pub(crate) fn md5_hex(text: &str) -> String {
+    use md5::{Digest, Md5};
+    use std::fmt::Write as _;
+
+    let digest = Md5::digest(text.as_bytes());
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest.iter() {
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
 /// `Project.path2doc` (`sphinx/project.py:94-112`) against
 /// `source_suffix`'s suffixes, in order: the docname a source file under
 /// `srcdir` maps to, the path less the first suffix its name ends with, or
@@ -792,6 +808,24 @@ mod path_tests {
         assert_eq!(
             relfn2path_io("/sibling.txt", "sub/page", &srcdir),
             srcdir.join("sibling.txt")
+        );
+    }
+}
+
+#[cfg(test)]
+mod hash_tests {
+    use super::md5_hex;
+
+    /// RFC 1321's test suite, as `hashlib.md5(…).hexdigest()` prints it.
+    /// The empty string's digest has bytes below 0x10 (`00`, `04`), so it
+    /// pins the two-digit padding.
+    #[test]
+    fn md5_hex_is_pythons_hexdigest() {
+        assert_eq!(md5_hex(""), "d41d8cd98f00b204e9800998ecf8427e");
+        assert_eq!(md5_hex("abc"), "900150983cd24fb0d6963f7d28e17f72");
+        assert_eq!(
+            md5_hex("message digest"),
+            "f96b697d7cb7938d525a2f31aaf161d0"
         );
     }
 }
