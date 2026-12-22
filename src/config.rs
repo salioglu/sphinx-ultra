@@ -3722,6 +3722,57 @@ output:
                 "f()\n",
                 false,
             ),
+            // One bound in the one-line body of a header that holds the reach.
+            // What `g()['html_title']` names takes the type away by itself.
+            (
+                "for h in [globals]: g = h\n",
+                "g()['html_title'] = 'a'\n",
+                false,
+            ),
+            ("for h in [globals]: g = h\n", "g()[k] = 'a'\n", false),
+            (
+                "with nullcontext(globals) as h: g = h\n",
+                "g()[k] = 'a'\n",
+                false,
+            ),
+            ("if (h := globals): g = h\n", "g()[k] = 'a'\n", false),
+            (
+                "for h in [globals]: i = h; g = i; j = 1\n",
+                "g()[k] = 'a'\n",
+                false,
+            ),
+            ("if 'x' not in globals(): x = 1\n", "y = x\n", true),
+            // A string that another look-up resolves (`S5b/t43/b/lookup.out`).
+            (
+                "import importlib\nm = importlib.import_module('builtins')\n",
+                "getattr(m, 'ex' + 'ec')(code)\n",
+                false,
+            ),
+            (
+                "import pydoc\n",
+                "pydoc.locate('builtins.exec')(code)\n",
+                false,
+            ),
+            (
+                "import pkgutil\n",
+                "pkgutil.resolve_name('builtins:exec')(code)\n",
+                false,
+            ),
+            (
+                "from sphinx.util import import_object\n",
+                "import_object('builtins.exec')(code)\n",
+                false,
+            ),
+            (
+                "import sys\n",
+                "sys._getframe().f_globals['__builtins__']['exec'](code)\n",
+                false,
+            ),
+            (
+                "import sys, operator\nd = sys._getframe().f_builtins\n",
+                "operator.itemgetter('exec')(d)(code)\n",
+                false,
+            ),
             // An object no statement binds to a reach, looked up by name.
             (
                 "import sys\n",

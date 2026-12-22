@@ -84,9 +84,20 @@ const NAMESPACE_REACHES: [&str; 14] = [
     "__globals__",
 ];
 
-/// The names a statement that looks an attribute up by a name in a string
-/// holds: `getattr(b, 'exec')`.
-const ATTRIBUTE_LOOKUPS: [&str; 4] = ["getattr", "__getattribute__", "attrgetter", "methodcaller"];
+/// The names a statement that looks an attribute, an item or a module up by
+/// a name in a string holds: `getattr(b, 'exec')`.
+const ATTRIBUTE_LOOKUPS: [&str; 10] = [
+    "getattr",
+    "__getattribute__",
+    "attrgetter",
+    "methodcaller",
+    "itemgetter",
+    "import_module",
+    "import_object",
+    "locate",
+    "resolve_name",
+    "f_globals",
+];
 
 /// An [`Unevaluable`] binding while the parse goes on.
 #[derive(Debug, Clone)]
@@ -2173,11 +2184,13 @@ fn reaches_namespace(stmt: &str) -> bool {
 
 /// The names that a statement which reaches the module's namespace, whose
 /// code is `code` ([`code_of`]), may bind to what it reaches: those an
-/// import binds from an item, or a module, that `holds_a_reach`; every name
-/// in an assignment's targets, unless only a target reaches it
-/// (`sys.modules['x'] = None`); and the names a `for`, an `as`, a `:=`, a
-/// `def` and a `class` bind. (A `def` or a `class` with a reach on the lines
-/// of its body needs none: that leaves every value uncertain for good.)
+/// import binds from an item, or a module, that `holds_a_reach`; the names a
+/// `for`, an `as`, a `:=`, a `def` and a `class` bind; and every name in an
+/// assignment's targets when its value holds a reach or one of those names
+/// (`for h in [globals]: g = h`), or when only a string of `code` names the
+/// reach. `sys.modules['x'] = None` binds none. (A `def` or a `class` with a
+/// reach on the lines of its body needs none: that leaves every value
+/// uncertain for good.)
 fn names_bound_to_a_reach(code: &str, holds_a_reach: impl Fn(&str) -> bool) -> Vec<&str> {
     if let Some((module, items)) = import_items(code) {
         let whole = holds_a_reach(module);
@@ -2188,19 +2201,6 @@ fn names_bound_to_a_reach(code: &str, holds_a_reach: impl Fn(&str) -> bool) -> V
     }
     let is_word = |c: char| c.is_alphanumeric() || c == '_';
     let mut bound: Vec<&str> = Vec::new();
-    let assignment = assignment(code);
-    let in_targets = assignment
-        .targets
-        .iter()
-        .any(|target| holds_a_reach(target));
-    if !in_targets || holds_a_reach(assignment.value) {
-        bound.extend(
-            assignment
-                .targets
-                .iter()
-                .flat_map(|target| words_of(target)),
-        );
-    }
     // The keyword whose names the scan is in, and whether they are in
     // brackets (`as (a, b)`).
     let mut binder: Option<(&str, bool)> = None;
@@ -2225,6 +2225,17 @@ fn names_bound_to_a_reach(code: &str, holds_a_reach: impl Fn(&str) -> bool) -> V
         };
         if after.trim_start().starts_with(":=") {
             bound.push(word);
+        }
+    }
+    // The body of a header may hold what the header binds.
+    let body = compound_header(code).map_or(code, |header| header.body);
+    let by_a_string = !holds_a_reach(code);
+    for stmt in simple_statements(body) {
+        let Assignment { targets, value, .. } = assignment(stmt);
+        let in_value =
+            holds_a_reach(value) || bound.iter().any(|name| words_of(value).contains(name));
+        if in_value || by_a_string {
+            bound.extend(targets.into_iter().flat_map(words_of));
         }
     }
     bound
