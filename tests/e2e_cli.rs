@@ -13973,6 +13973,48 @@ fn a_native_configuration_error_leaves_a_warning_file() {
     }
 }
 
+/// A `-w` path that cannot be opened, here a directory, does not hide the
+/// configuration error that ends a native build before it starts.
+#[test]
+fn a_native_configuration_error_outlives_a_failed_warning_file() {
+    for (test, file, text, error) in [
+        (
+            "5b1-native-w-dir-file",
+            "sphinx-ultra.yaml",
+            "html_static_path: 5\n",
+            "Error: invalid config file ",
+        ),
+        (
+            "5b1-native-w-dir-value",
+            "conf.py",
+            "html_sidebars = {'**': 'x.html'}\n",
+            "Error: Values in 'html_sidebars' must be a list of strings.",
+        ),
+        (
+            "5b1-native-w-dir-intersphinx",
+            "conf.py",
+            "extensions = ['sphinx.ext.intersphinx']\nintersphinx_mapping = {'a': 5}\n",
+            "Error: Invalid `intersphinx_mapping` configuration (1 error).",
+        ),
+    ] {
+        let src = temp_source(test, &[(file, text), ("index.rst", "Title\n=====\n")]);
+        if file != "conf.py" {
+            std::fs::remove_file(src.join("conf.py")).unwrap();
+        }
+        let log = src.join("log");
+        std::fs::create_dir(&log).unwrap();
+        let result = build(&src, &out_dir(test), &["-w", log.to_str().unwrap()]);
+        let stderr = stderr_of(&result);
+        assert_eq!(result.status.code(), Some(1), "{test}: {stderr}");
+        assert_eq!(stderr.matches("Error: ").count(), 1, "{test}: {stderr}");
+        assert!(stderr.contains(error), "{test}: {stderr}");
+        // Its records are still told.
+        let record = "Invalid value `5` in intersphinx_mapping['a']";
+        let told = test.ends_with("intersphinx");
+        assert_eq!(stderr.contains(record), told, "{test}: {stderr}");
+    }
+}
+
 /// The native subcommand takes no `-D`: the NOTICE of a theme this crate
 /// does not render names the configuration file instead, on stderr only,
 /// before Sphinx's theme error.

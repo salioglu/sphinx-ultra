@@ -340,6 +340,17 @@ impl WarningStream {
         self.write_line(&record.render(self.show_warning_types))
     }
 
+    /// The `-w` file of a native build that a configuration error ends before
+    /// it starts: the records so far. A failed write is ignored: the build
+    /// already ends with an error the user must fix first.
+    fn save_before_config_error(&mut self, path: Option<&Path>, records: &[Diagnostic]) {
+        let _ = self.open(path).and_then(|()| {
+            records
+                .iter()
+                .try_for_each(|record| self.write_record(record))
+        });
+    }
+
     /// Text outside the record grammar, verbatim, to both halves.
     fn raw(&mut self, text: &str) -> Result<()> {
         to_stderr(text);
@@ -699,7 +710,7 @@ async fn run_build(args: RunArgs) -> Result<i32> {
             return Ok(2);
         }
         Err(error) => {
-            stream.open(args.warning_file.as_deref())?;
+            stream.save_before_config_error(args.warning_file.as_deref(), &[]);
             return Err(error);
         }
     };
@@ -767,10 +778,7 @@ async fn run_build(args: RunArgs) -> Result<i32> {
     // records logged before it, with Sphinx's report.
     if let Some(error) = config_error {
         if !sphinx_mode {
-            stream.open(args.warning_file.as_deref())?;
-            for record in &config_records {
-                stream.write_record(record)?;
-            }
+            stream.save_before_config_error(args.warning_file.as_deref(), &config_records);
             return Err(error);
         }
         stream.raw(&config_error_report(&error))?;
@@ -804,14 +812,12 @@ async fn run_build(args: RunArgs) -> Result<i32> {
             category: Category::None,
         });
         if !sphinx_mode {
-            stream.open(args.warning_file.as_deref())?;
-            for record in &config_records {
-                stream.write_record(record)?;
-            }
+            let mut records = config_records;
             for record in errors {
                 log::error!("{}", record.message);
-                stream.write_record(&record)?;
+                records.push(record);
             }
+            stream.save_before_config_error(args.warning_file.as_deref(), &records);
             return Err(error.into());
         }
         for record in errors {

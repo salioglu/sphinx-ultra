@@ -304,7 +304,8 @@ struct AssetCopy<'a> {
     outdir: PathBuf,
     /// The directories this copy writes into so far, [`resolved`]: the one
     /// `target` names, and each that a walk writes into outside those before
-    /// it. They are outside `outdir` where the user made a link in it.
+    /// it. They are outside `outdir` where the user made a link in it. Kept per
+    /// setting: `html_static_path` and `html_extra_path` each have their own.
     written: RefCell<Vec<PathBuf>>,
     /// The name of the setting.
     key: &'static str,
@@ -364,11 +365,17 @@ impl AssetCopy<'_> {
     /// Why a walk does not enter a directory, given its [`resolved`] path,
     /// that of the place its files go to and those of the directories the
     /// walk is inside: a build never copies a disk, nor the output directory
-    /// or a directory it writes into, nor a directory into itself. Sphinx
-    /// copies each of them, all but the disk until a path is too long for the
-    /// file system. A directory that is the place its own files go to is
-    /// copied: that adds no directory. The links come first, since a link to
-    /// a directory around it is such a place too.
+    /// or a directory into itself, and the copy of one setting never copies a
+    /// directory that it writes into. Sphinx copies each of them, all but the
+    /// disk until a path is too long for the file system. A directory that is
+    /// the place its own files go to is copied: that adds no directory. The
+    /// links come first, since a link to a directory around it is such a place
+    /// too.
+    ///
+    /// [`Self::written`] is kept per setting. So where two links in the output
+    /// cross between the settings, each leading the files of one into a
+    /// directory the other copies, the directories still grow with every
+    /// build, as they do in Sphinx 9.1.0 (17, 49, 61, 73, ... paths).
     fn refusal(&self, real: &Path, goes_to: &Path, open: &[PathBuf]) -> Option<&'static str> {
         if is_file_system_root(real) {
             Some("is a link to a file-system root and is not copied")
