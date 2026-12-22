@@ -12,7 +12,7 @@ use super::jinja::loader::SphinxLoader;
 use super::jinja::CompatEnv;
 use super::pytext::PyLiteral;
 use super::static_files::{copy_extra_files, copy_project_static, copy_theme_static};
-use super::theme::{load_theme, no_theme_message, theme_notices, Theme, ThemeLookup};
+use super::theme::{load_theme, theme_notices, Theme, EMPTY_NAME_MESSAGE, FALLBACK_THEME};
 use super::uri::UriPolicy;
 use super::{notice, theme_error, HtmlBuild, HtmlError};
 use crate::builder::BuilderKind;
@@ -64,39 +64,34 @@ pub(crate) struct HtmlWriteStep {
 impl HtmlWriteStep {
     /// `StandaloneHTMLBuilder.init` (`:162-185`): the theme, the template
     /// bridge, the Pygments style, then the math renderer, the first error
-    /// ending the build. It reads the configuration only. `native` words the
-    /// theme's messages for the native subcommand, which takes no `-D`.
+    /// ending the build. It reads the configuration only. A theme that is
+    /// not built in gives way to [`FALLBACK_THEME`]. `native` words the
+    /// NOTICE of an empty theme name for the native subcommand, which takes
+    /// no `-D`.
     pub(crate) fn init(
         config: &BuildConfig,
         dirs: BuildDirs,
         native: bool,
     ) -> Result<HtmlWriteStep, HtmlError> {
-        let view = HtmlConfig::new(config, &dirs.confdir);
+        let mut view = HtmlConfig::new(config, &dirs.confdir);
         let value = |name: &str| config.conf_values.get(name).map(literal_of_json);
 
         let name = &view.html_theme;
-        let lookup = load_theme(name);
+        let built_in = load_theme(name);
         let theme_path = value("html_theme_path").is_some_and(|path| path.is_truthy());
-        for text in theme_notices(name, &lookup, theme_path, native) {
+        let options = !view.html_theme_options.is_empty();
+        for text in theme_notices(name, built_in.as_ref(), theme_path, options, native) {
             notice(&text);
         }
-        let theme = match lookup {
-            ThemeLookup::Found(theme) => theme,
-            ThemeLookup::Unknown => return Err(theme_error(no_theme_message(name)).into()),
-            ThemeLookup::NotPorted => {
-                let way_out = if native {
-                    "Set html_theme to alabaster in the configuration file"
-                } else {
-                    "Build with -D html_theme=alabaster"
-                };
-                return Err(HtmlError::Config(ConfigError(format!(
-                    "html_theme {} is a theme Sphinx 9.1.0 ships that sphinx-ultra has not \
-                     ported: sphinx-ultra renders 'alabaster' and 'basic'. {way_out} to \
-                     use a built-in theme.",
-                    py_repr_str(name)
-                ))));
-            }
-        };
+        if name.is_empty() {
+            return Err(theme_error(EMPTY_NAME_MESSAGE.to_string()).into());
+        }
+        let theme = built_in.unwrap_or_else(|| {
+            // They are another theme's. `config`, which `.buildinfo` hashes,
+            // keeps them.
+            view.html_theme_options.clear();
+            load_theme(FALLBACK_THEME).expect("the fallback theme is built in")
+        });
         // An empty name is no bridge.
         if let Some(PyLiteral::Str(bridge)) = value("template_bridge") {
             if !bridge.is_empty() {
@@ -316,7 +311,6 @@ mod tests {
     use crate::html::context::{captured_case_config, test_config};
     use crate::html::jinja::capture::{capture, reference_file};
     use crate::html::jinja::globals::py_str_value;
-    use crate::html::theme::SPHINX_ONLY_THEMES;
     use crate::utils::canonicalize_simplified;
 
     /// A project with this `conf.py`: its directory, the configuration and
@@ -395,7 +389,8 @@ mod tests {
     }
 
     // oracle: the order and the texts, `S5b/plan5b1/probes/ws_init_probe.out`;
-    // the bridge and the unported themes are this crate's own errors.
+    // the empty theme name, `S5b/t12d/empty_order.out`; the bridge is this
+    // crate's own error.
     #[test]
     fn init_errors_come_in_sphinx_order() {
         let error = |conf_py: &str| {
@@ -414,7 +409,7 @@ mod tests {
             HtmlError::Crash(crash) => panic!("{conf_py}: {crash}"),
         };
         let lines = [
-            "html_theme = 'nosuchtheme'\n",
+            "html_theme = ''\n",
             "template_bridge = 'no.such.Bridge'\n",
             "pygments_style = 'nosuchstyle'\n",
             "html_math_renderer = 'nosuch'\n",
@@ -426,7 +421,7 @@ mod tests {
         assert!(theme.deliberate);
         assert_eq!(
             theme.message,
-            "no theme named 'nosuchtheme' found (missing theme.toml?)"
+            "no theme named '' found (missing theme.toml?)"
         );
         assert_eq!(
             config_error(&lines[1..].concat()),
@@ -439,29 +434,22 @@ mod tests {
             config_error(lines[3]),
             "Unknown math_renderer 'nosuch' is given."
         );
+    }
 
-        for name in SPHINX_ONLY_THEMES {
-            for (native, hint) in [
-                (false, "Build with -D html_theme=alabaster"),
-                (
-                    true,
-                    "Set html_theme to alabaster in the configuration file",
-                ),
-            ] {
-                let (_dir, config, dirs) = project(&format!("html_theme = '{name}'\n"));
-                let Err(HtmlError::Config(error)) = HtmlWriteStep::init(&config, dirs, native)
-                else {
-                    panic!("{name}: no configuration error");
-                };
-                assert_eq!(
-                    error.to_string(),
-                    format!(
-                        "html_theme '{name}' is a theme Sphinx 9.1.0 ships that sphinx-ultra has \
-                         not ported: sphinx-ultra renders 'alabaster' and 'basic'. {hint} to use \
-                         a built-in theme."
-                    )
-                );
-            }
+    #[test]
+    fn init_replaces_a_theme_that_is_not_built_in_and_drops_its_options() {
+        let options = "html_theme_options = {'nosuch': 1, 'page_width': '1px'}\n";
+        for (name, theme, kept) in [
+            ("furo", "alabaster", 0),
+            ("classic", "alabaster", 0),
+            ("alabaster", "alabaster", 2),
+            ("basic", "basic", 2),
+        ] {
+            let (_dir, config, dirs) = project(&format!("html_theme = '{name}'\n{options}"));
+            let step = HtmlWriteStep::init(&config, dirs, false).unwrap();
+            assert_eq!(step.theme.name, theme, "{name}");
+            assert_eq!(step.config.html_theme, name);
+            assert_eq!(step.config.html_theme_options.len(), kept, "{name}");
         }
     }
 

@@ -1239,7 +1239,7 @@ pub(crate) fn math_renderer(
 mod tests {
     use super::*;
     use crate::config::test_literals::{d, i, l, s, t};
-    use crate::html::theme::{load_theme, ThemeLookup};
+    use crate::html::theme::load_theme;
     use crate::pydate::FixedClock;
 
     fn from_conf(conf_py: &str) -> BuildConfig {
@@ -2348,10 +2348,7 @@ mod tests {
     }
 
     fn theme(name: &str) -> Theme {
-        let ThemeLookup::Found(theme) = load_theme(name) else {
-            panic!("no theme {name}");
-        };
-        theme
+        load_theme(name).unwrap_or_else(|| panic!("no theme {name}"))
     }
 
     // oracle: `S5b/plan5b1/probes/ws_init_probe.out`; the undotted unknown

@@ -12,15 +12,15 @@ for the sphinx-needs profile `sphinx-needs==8.5.0` at commit `58bcb59` with
 ## Running the suite
 
 ```bash
-cargo test --locked --all-features        # what CI runs: 1,960 tests (+7 ignored), 15 targets
+cargo test --locked --all-features        # what CI runs: 1,961 tests (+7 ignored), 15 targets
 scripts/dev.sh check                       # fmt --check, clippy -D warnings, then the suite
 ```
 
 | Target | Tests | What it pins |
 |---|---|---|
-| lib unit tests (`src/`) | 1,486 | parser, read transforms, environment, domains, search, inventory, config, the conf.py reader; over their unit fixtures: smart quotes, Python formatting and text functions, the HTML configuration, the template engine and Sphinx's captured template contexts; the hashes of the vendored files |
+| lib unit tests (`src/`) | 1,485 | parser, read transforms, environment, domains, search, inventory, config, the conf.py reader; over their unit fixtures: smart quotes, Python formatting and text functions, the HTML configuration, the template engine and Sphinx's captured template contexts; the hashes of the vendored files |
 | bin unit tests (`src/main.rs`) | 7 | argument-mode dispatch |
-| `tests/e2e_cli.rs` | 259 | the real binary against fixture projects: exit codes, the warning stream on stderr and `-w`, record order at `-j 1` and `-j 4`, output trees, `--config` routing, incremental rebuilds, the three Sphinx artifacts, every input that crashes Sphinx 9.1.0 in both CLI modes, conf.py reading, `-D`/`-A`, discovery and the root check, the theme's and the project's static files, the notices |
+| `tests/e2e_cli.rs` | 261 | the real binary against fixture projects: exit codes, the warning stream on stderr and `-w`, record order at `-j 1` and `-j 4`, output trees, `--config` routing, incremental rebuilds, the three Sphinx artifacts, every input that crashes Sphinx 9.1.0 in both CLI modes, conf.py reading, `-D`/`-A`, discovery and the root check, the theme's and the project's static files, the notices |
 | `tests/html_differential.rs` | 96 (+4 ignored) | the HTML oracle harness: ledger schema, comparators, diagnostics, report, and the two strict gates (pages and other output files; warnings, exit class, inventory and search index) over every runnable core case |
 | `tests/env_differential.rs` | 64 | the environment oracle, one test per compared key group |
 | `tests/rst_proptest.rs` | 17 | the parser never panics on arbitrary input, signatures, annotations, include options; nor do the conf.py reader, the smart-quotes read and Python formatting |

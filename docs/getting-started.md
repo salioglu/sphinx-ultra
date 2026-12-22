@@ -16,8 +16,8 @@ today. For the status of every subsystem see
 >
 > Only the themes `alabaster` (Sphinx's default) and `basic` are built in. A
 > project with another `html_theme`, such as furo or the Read the Docs theme,
-> stops before any document is read unless you pass
-> `-D html_theme=alabaster`; see [Troubleshooting](#troubleshooting).
+> is built with `alabaster` in its place, and a notice says so; see
+> [Troubleshooting](#troubleshooting).
 
 ## Install
 
@@ -242,17 +242,21 @@ for a yes/no setting, as `sphinx-build` does. `nitpicky`, `show_warning_types`,
 `tls_verify` and sphinx-ultra's own `validate_directives` and `fail_on_warning`
 also take `true` and `false`.
 
-**`no theme named 'furo' found (missing theme.toml?)`** (exit 2), or
-**`html_theme 'classic' is a theme Sphinx 9.1.0 ships that sphinx-ultra has not
-ported`** (exit 2; exit 1 in the native subcommand). Only `alabaster` and
-`basic` are built in; themes installed as Python packages are not loaded. To
-check the documents all the same, pass `-D html_theme=alabaster` in sphinx-build
-mode, or set `html_theme` to `alabaster` in the configuration file.
+**`NOTICE: html_theme 'furo' is not built into sphinx-ultra, which has alabaster
+and basic: the build uses alabaster`.** Your theme is not rendered: themes
+installed as Python packages, and the other themes Sphinx itself ships, are not
+loaded. The build goes on with alabaster and its default options. If the project
+sets `html_theme_options`, the notice ends with `and ignores
+html_theme_options`, because they were written for the other theme. The notice
+is not a warning: it is not in the `-w` file and `-W` does not count it. There
+is nothing to change in the configuration. For now the theme shows in the files
+of `_static/` only, because the HTML pages are placeholders that use no theme.
 
-**`unsupported theme option '...' given`.** `html_theme_options` holds options
-of another theme, typically after `-D html_theme=alabaster`. The warning is
-Sphinx's and counts toward `-W`, and `-D` cannot clear a dict setting: for a
-`-W` check, use a copy of `conf.py` without the options (`-c DIR`).
+**`unsupported theme option '...' given`.** `html_theme` is `alabaster` or
+`basic`, and `html_theme_options` holds an option that theme does not have. The
+warning is Sphinx's and counts toward `-W`. If you pass `-D
+html_theme=alabaster` for a project with another theme, leave it out: the build
+then uses alabaster anyway and ignores the options.
 
 **`html_static_path entry '_static' does not exist`.** The configuration names
 a directory the project does not have. Sphinx prints the same warning, which

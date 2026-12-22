@@ -159,7 +159,7 @@ The patterns of an existing `conf.py` work without modification, as long as each
 # The patterns of your conf.py work as they are
 project = 'Existing Project'
 extensions = ['sphinx.ext.autodoc', 'sphinx.ext.viewcode']
-html_theme = 'alabaster'  # or 'basic'; any other theme stops the build, see configuration.md
+html_theme = 'alabaster'  # or 'basic'; any other theme is built with alabaster, see configuration.md
 
 # These patterns will work identically in sphinx-ultra
 include_patterns = ['**']
@@ -271,7 +271,7 @@ pattern left a file out.
 
 ### From Standard Sphinx
 
-1. **The patterns need no change** when each is one plain list at the top level of `conf.py`, not inside an `if` and not changed later; other settings may, a theme above all (see [configuration.md](configuration.md))
+1. **The patterns need no change** when each is one plain list at the top level of `conf.py`, not inside an `if` and not changed later; other settings may (see [configuration.md](configuration.md))
 2. **Optional**: With the native `build` subcommand, review its built-in exclusions
 
 ## Example project

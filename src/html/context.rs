@@ -19,7 +19,7 @@ use super::jinja::globals::py_str_value;
 use super::jinja::globals::{to_value, tuple_value};
 use super::pytext::PyLiteral;
 #[cfg(test)]
-use super::theme::{load_theme, ThemeLookup};
+use super::theme::load_theme;
 #[cfg(test)]
 use crate::config::BuildConfig;
 use crate::diagnostics::{Category, Diagnostic, Location, Severity};
@@ -306,7 +306,7 @@ pub(crate) fn captured_case_config(case: &str) -> (BuildConfig, PathBuf) {
 pub(crate) fn captured_global_context(case: &CapturedCase) -> Context {
     let (config, dir) = captured_case_config(&case.case);
     let config = HtmlConfig::new(&config, &dir);
-    let ThemeLookup::Found(theme) = load_theme(&config.html_theme) else {
+    let Some(theme) = load_theme(&config.html_theme) else {
         panic!("{}: no theme {}", case.case, config.html_theme);
     };
     let epoch = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
@@ -521,10 +521,7 @@ mod tests {
     }
 
     fn theme(name: &str) -> Theme {
-        match load_theme(name) {
-            ThemeLookup::Found(theme) => theme,
-            _ => panic!("{name}"),
-        }
+        load_theme(name).unwrap_or_else(|| panic!("{name}"))
     }
 
     fn context_of(config: &BuildConfig, dir: &Path, indices: &[DomainIndexLink]) -> Context {

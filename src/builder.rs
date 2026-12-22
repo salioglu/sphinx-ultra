@@ -1027,8 +1027,8 @@ impl SphinxBuilder {
 
     /// The build runs for the native subcommand, which takes no `-D`: an
     /// error that offers an override spells it in the sphinx-build form of
-    /// the command ([`Self::check_source_filetypes`]), and the messages
-    /// about a theme this crate does not render name the configuration file
+    /// the command ([`Self::check_source_filetypes`]), and the NOTICE
+    /// about an empty theme name names the configuration file
     /// ([`HtmlWriteStep::init`]).
     pub fn native_cli(&mut self) {
         self.native_cli = true;
@@ -5016,7 +5016,7 @@ mod tests {
     /// A `dummy` build writes no HTML and meets none of its errors.
     #[test]
     fn a_dummy_build_skips_the_html_write_step() {
-        let conf_py = "html_theme = 'nosuchtheme'\nhtml_last_updated_fmt = '%W'\n";
+        let conf_py = "html_theme = ''\nhtml_last_updated_fmt = '%W'\n";
         let (dir, config) = test_config(conf_py, &[("index.rst", b"T\n=\n\ntext\n")]);
         let out = dir.path().join("_out");
         let builder = built_as(config, dir.path(), &out, |builder| {

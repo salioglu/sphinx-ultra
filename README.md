@@ -37,8 +37,8 @@ Parity is verified against real Sphinx 9.1 output, one oracle at a time.
 > themes. **The HTML page itself is still a placeholder**
 > (the escaped source text) that uses no theme, and there is no
 > `genindex.html`, `search.html`, Markdown, extensions or sphinx-needs yet. A
-> project with any other `html_theme` stops with an error unless you pass
-> `-D html_theme=alabaster`. See
+> project with any other `html_theme` is built with `alabaster` in its place,
+> and a notice says so. See
 > [What works today](#what-works-today) and
 > [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md), which is
 > audited file-and-line against the binary.
@@ -149,7 +149,7 @@ differential fixture generated from the pinned upstream toolchain.
 | **`conf.py`** — read, not run: strings and numbers as CPython 3.12 reads them, booleans, nested lists/dicts/tuples, string concatenation, annotated and `;`-joined assignments; an unsupported construct is dropped with a notice naming its line, except for `rst_prolog`, `rst_epilog` and `source_suffix`, where it is a configuration error (exit 2; 1 in the native subcommand) that `-D` rescues in sphinx-build mode | ⚠️ Partial | CLI suite; dynamic values need the Python sidecar (M5) |
 | **HTML pages** | 🔴 Placeholder | each page is `<html><body>` + the escaped source. Every difference from Sphinx's pages is pinned in a strict table that each test run checks; pages arrive with M2 wave 5b-2 |
 | **Static files** — `_static/` of the `alabaster` and `basic` themes, `html_static_path` (templates included), `html_extra_path`, logo and favicon | ✅ Working (wave 5b-1) | the static files of every runnable core HTML-oracle case, no difference |
-| **Themes and templates** | ⚠️ Partial | Sphinx's own `basic` and alabaster templates are built in and render 17 captured Sphinx builds byte for byte, but no page uses them yet; any other `html_theme` is an error (exit 2) |
+| **Themes and templates** | ⚠️ Partial | Sphinx's own `basic` and alabaster templates are built in and render 17 captured Sphinx builds byte for byte, but no page uses them yet; any other `html_theme` is built with alabaster, with a notice |
 | **`search.html`, `genindex.html`** | 🔴 Not yet | M2 wave 5b-2 |
 | **Markdown / MyST** | 🔴 Not yet | a `.md` file is a document only if `source_suffix` names `.md`, and then the build stops with a configuration error naming it |
 | **Extensions, autodoc, sphinx-needs** | 🔴 Not yet | listing an extension has no effect; a constraint engine exists as a library |
@@ -158,9 +158,8 @@ differential fixture generated from the pinned upstream toolchain.
 Five gaps are worth knowing before you point `-W` at a real project:
 
 - **Only the themes `alabaster` and `basic` exist.** Any other `html_theme`
-  stops the build before a document is read. `-D html_theme=alabaster` gets
-  past it, but options of the project's own theme then warn
-  (`unsupported theme option`), which fails `-W`.
+  is built with alabaster in its place and `html_theme_options` is ignored. A
+  `NOTICE:` line on stderr says so; it does not fail `-W`.
 - **`rst_prolog`, `rst_epilog` and `source_suffix` must be literals.**
   `conf.py` is read, not run, so a value it computes (an f-string, a call,
   `.format()`, a change in `setup()`) stops the build with a configuration
@@ -210,7 +209,7 @@ are committed; CI needs no Python.
 | Template engine | 464 templates, 17 captured builds | Jinja2 3.1.6's output for Sphinx's template environment; Sphinx's own pages and static files from the contexts it passed |
 | **HTML output** | 1,691 core + 142 sphinx-needs projects | the whole output tree, `searchindex.js`, `objects.inv`, `needs.json`, warnings, exit class. Every test run on Linux and macOS builds the 1,688 runnable core cases and compares each output file, the warning stream and the exit class; what still differs, the pages above all, is listed in two strict tables (6,751 and 16 rows) |
 
-The test suite is 1,960 tests across 15 targets, all green on Linux, macOS and
+The test suite is 1,961 tests across 15 targets, all green on Linux, macOS and
 Windows. Regeneration commands and the exemption tables (every known gap is
 pinned so that fixing it fails a test until the entry is removed) are in
 [docs/testing.md](docs/testing.md).

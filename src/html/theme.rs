@@ -14,22 +14,6 @@ pub(crate) const VENDORED_THEMES: [(&str, &str); 2] = [
     ("basic", "sphinx-9.1.0/themes/basic"),
 ];
 
-/// The themes Sphinx 9.1.0 ships that are not embedded.
-pub(crate) const SPHINX_ONLY_THEMES: [&str; 12] = [
-    "agogo",
-    "bizstyle",
-    "classic",
-    "default",
-    "epub",
-    "haiku",
-    "nature",
-    "nonav",
-    "pyramid",
-    "scrolls",
-    "sphinxdoc",
-    "traditional",
-];
-
 /// A theme merged with the themes it inherits from.
 #[derive(Debug, Clone)]
 pub(crate) struct Theme {
@@ -44,77 +28,71 @@ pub(crate) struct Theme {
     pub(crate) options: Vec<(String, PyLiteral)>,
 }
 
-pub(crate) enum ThemeLookup {
-    Found(Theme),
-    /// One of [`SPHINX_ONLY_THEMES`].
-    NotPorted,
-    Unknown,
-}
+/// The theme a build uses when it cannot use the one it names, Sphinx's
+/// default.
+pub(crate) const FALLBACK_THEME: &str = "alabaster";
 
-/// The theme called `name`, matched case-sensitively as Sphinx does.
+/// The built-in theme called `name`, matched case-sensitively as Sphinx
+/// does.
 ///
 /// # Panics
 ///
 /// When an embedded configuration file cannot be read: a defect of the
 /// vendored files, which no input of a build can cause.
-pub(crate) fn load_theme(name: &str) -> ThemeLookup {
-    if SPHINX_ONLY_THEMES.contains(&name) {
-        return ThemeLookup::NotPorted;
-    }
-    let Some(dir) = vendored_dir(name) else {
-        return ThemeLookup::Unknown;
-    };
-    let theme = load_with_ancestors(name, dir);
-    ThemeLookup::Found(theme.unwrap_or_else(|error| panic!("the vendored theme {name}: {error}")))
+pub(crate) fn load_theme(name: &str) -> Option<Theme> {
+    let theme = load_with_ancestors(name, vendored_dir(name)?);
+    Some(theme.unwrap_or_else(|error| panic!("the vendored theme {name}: {error}")))
 }
 
-/// The text of the `ThemeError` for a name no theme has
+/// The text of the `ThemeError` for an empty name
 /// (`SP/sphinx/theming.py:258`).
-pub(crate) fn no_theme_message(name: &str) -> String {
-    format!(
-        "no theme named {} found (missing theme.toml?)",
-        py_repr_str(name)
-    )
-}
+pub(crate) const EMPTY_NAME_MESSAGE: &str = "no theme named '' found (missing theme.toml?)";
 
-/// The NOTICE for a theme [`load_theme`] does not know, the name as the
-/// configuration gives it: Sphinx may find the theme where this crate does
-/// not look, and [`no_theme_message`] does not say so. It ends with the way
-/// out: `-D`, or for the native subcommand (`native`), which takes no `-D`,
-/// the configuration file.
-pub(crate) fn theme_not_rendered(name: &str, native: bool) -> String {
+/// The NOTICE before the error of an empty name. It ends with the way out:
+/// `-D`, or for the native subcommand (`native`), which takes no `-D`, the
+/// configuration file.
+fn empty_name_notice(native: bool) -> String {
     let way_out = if native {
         "set html_theme to alabaster in the configuration file"
     } else {
         "build with -D html_theme=alabaster"
     };
     format!(
-        "html_theme '{name}': sphinx-ultra renders only the themes alabaster and basic; a theme \
+        "html_theme '': sphinx-ultra renders only the themes alabaster and basic; a theme \
          installed as a Python package or found through html_theme_path is not loaded; {way_out} \
          to use a built-in theme"
     )
 }
 
-/// The NOTICE lines about the theme `name` and what [`load_theme`] says of
-/// it, in the order they print. `theme_path` is whether `html_theme_path`
-/// is set. A theme that is not ported has none of its own: its error says
-/// so.
+/// The NOTICE lines about the theme `name` and what [`load_theme`] finds for
+/// it, in the order they print. `theme_path` is whether
+/// `html_theme_path` is set, `options` whether `html_theme_options` has any.
 pub(crate) fn theme_notices(
     name: &str,
-    lookup: &ThemeLookup,
+    built_in: Option<&Theme>,
     theme_path: bool,
+    options: bool,
     native: bool,
 ) -> Vec<String> {
     let mut notices = Vec::new();
     if theme_path {
         let mut text = "html_theme_path is not read by sphinx-ultra".to_string();
-        if let ThemeLookup::Found(theme) = lookup {
+        if let Some(theme) = built_in {
             text += &format!(": the theme {} is built in", py_repr_str(&theme.name));
         }
         notices.push(text);
     }
-    if matches!(lookup, ThemeLookup::Unknown) {
-        notices.push(theme_not_rendered(name, native));
+    if name.is_empty() {
+        notices.push(empty_name_notice(native));
+    } else if built_in.is_none() {
+        let mut text = format!(
+            "html_theme '{name}' is not built into sphinx-ultra, which has alabaster and basic: \
+             the build uses {FALLBACK_THEME}"
+        );
+        if options {
+            text += " and ignores html_theme_options";
+        }
+        notices.push(text);
     }
     notices
 }
@@ -653,10 +631,7 @@ mod tests {
     }
 
     fn found(name: &str) -> Theme {
-        match load_theme(name) {
-            ThemeLookup::Found(theme) => theme,
-            _ => panic!("{name} is not a vendored theme"),
-        }
+        load_theme(name).unwrap_or_else(|| panic!("{name} is not a vendored theme"))
     }
 
     /// The nine options of `basic`, in its order.
@@ -1058,10 +1033,11 @@ mod tests {
     }
 
     #[test]
-    fn load_theme_classifies_names() {
+    fn load_theme_finds_the_built_in_themes_only() {
         for name in ["alabaster", "basic"] {
             assert_eq!(found(name).name, name);
         }
+        // The first twelve are the others Sphinx 9.1.0 ships.
         for name in [
             "agogo",
             "bizstyle",
@@ -1075,71 +1051,54 @@ mod tests {
             "scrolls",
             "sphinxdoc",
             "traditional",
+            "nope",
+            "",
+            "Alabaster",
+            "sphinx_rtd_theme",
         ] {
-            assert!(matches!(load_theme(name), ThemeLookup::NotPorted), "{name}");
-        }
-        for name in ["nope", "", "Alabaster", "sphinx_rtd_theme"] {
-            assert!(matches!(load_theme(name), ThemeLookup::Unknown), "{name:?}");
+            assert!(load_theme(name).is_none(), "{name:?}");
         }
     }
 
     #[test]
-    fn no_theme_message_uses_python_repr() {
-        for (name, message) in [
-            ("nope", "no theme named 'nope' found (missing theme.toml?)"),
-            (
-                "it's",
-                "no theme named \"it's\" found (missing theme.toml?)",
-            ),
-            (
-                "a\"b'c",
-                "no theme named 'a\"b\\'c' found (missing theme.toml?)",
-            ),
-        ] {
-            assert_eq!(no_theme_message(name), message);
-        }
-    }
-
-    #[test]
-    fn theme_notices_follow_the_lookup_and_the_theme_path() {
+    fn theme_notices_follow_the_name_the_theme_path_and_the_options() {
         const PATH: &str = "html_theme_path is not read by sphinx-ultra";
-        let built_in = |name: &str| vec![format!("{PATH}: the theme '{name}' is built in")];
         for native in [false, true] {
-            let mine = theme_not_rendered("mine", native);
-            let mut rows = vec![
-                ("alabaster", vec![], built_in("alabaster")),
-                ("basic", vec![], built_in("basic")),
-                ("mine", vec![mine.clone()], vec![PATH.to_string(), mine]),
-            ];
-            // Their error says that they are not ported.
-            rows.extend(SPHINX_ONLY_THEMES.map(|name| (name, vec![], vec![PATH.to_string()])));
-            for (name, without_path, with_path) in rows {
-                let lookup = load_theme(name);
-                let notices = |theme_path| theme_notices(name, &lookup, theme_path, native);
-                assert_eq!(notices(false), without_path, "{name}");
-                assert_eq!(notices(true), with_path, "{name}");
+            let notices = |name: &str, theme_path, options| {
+                let built_in = load_theme(name);
+                theme_notices(name, built_in.as_ref(), theme_path, options, native)
+            };
+            for name in ["alabaster", "basic"] {
+                let path = format!("{PATH}: the theme '{name}' is built in");
+                for options in [false, true] {
+                    assert_eq!(notices(name, false, options), [""; 0]);
+                    assert_eq!(notices(name, true, options), [path.as_str()]);
+                }
             }
-        }
-    }
-
-    #[test]
-    fn the_notice_of_a_theme_not_rendered_gives_the_name_as_it_is() {
-        for (native, hint) in [
-            (false, "build with -D html_theme=alabaster"),
-            (
-                true,
-                "set html_theme to alabaster in the configuration file",
-            ),
-        ] {
-            for name in ["furo", "it's", "my theme", ""] {
-                assert_eq!(
-                    theme_not_rendered(name, native),
-                    format!(
-                        "html_theme '{name}': sphinx-ultra renders only the themes alabaster and \
-                         basic; a theme installed as a Python package or found through \
-                         html_theme_path is not loaded; {hint} to use a built-in theme"
-                    )
+            for name in ["furo", "classic", "it's", "my theme"] {
+                let plain = format!(
+                    "html_theme '{name}' is not built into sphinx-ultra, which has alabaster and \
+                     basic: the build uses alabaster"
                 );
+                let ignored = format!("{plain} and ignores html_theme_options");
+                assert_eq!(notices(name, false, false), [plain.as_str()]);
+                assert_eq!(notices(name, false, true), [ignored.as_str()]);
+                assert_eq!(notices(name, true, false), [PATH, plain.as_str()]);
+                assert_eq!(notices(name, true, true), [PATH, ignored.as_str()]);
+            }
+            let hint = if native {
+                "set html_theme to alabaster in the configuration file"
+            } else {
+                "build with -D html_theme=alabaster"
+            };
+            let empty = format!(
+                "html_theme '': sphinx-ultra renders only the themes alabaster and basic; a theme \
+                 installed as a Python package or found through html_theme_path is not loaded; \
+                 {hint} to use a built-in theme"
+            );
+            for options in [false, true] {
+                assert_eq!(notices("", false, options), [empty.as_str()]);
+                assert_eq!(notices("", true, options), [PATH, empty.as_str()]);
             }
         }
     }

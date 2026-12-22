@@ -127,7 +127,7 @@ what the `.buildinfo` config hash is computed from (so the hash matches
 | `include_patterns`, `exclude_patterns` | Source discovery, with Sphinx 9.1's exact pattern semantics ([SPHINX_PATTERNS_COMPATIBILITY.md](SPHINX_PATTERNS_COMPATIBILITY.md)); `include_patterns = []` discovers nothing | 0.4 / wave 5a-2 |
 | `html_static_path`, `html_extra_path` | Copied as Sphinx copies them: the files of `html_static_path` into the output's `_static/`, those of `html_extra_path` into the output root. A `_static` directory that `html_static_path` does not name is not copied. Files ending in `.jinja` or `_t` below `html_static_path` are rendered as templates ([below](#static-templates)). An entry that does not exist, or that lies in the output directory, warns as in Sphinx; `None`, a number or bytes stops the build (exit 2). Both are excluded from discovery | wave 5a-2 / 5b-1 |
 | `templates_path` | Where a static template finds the templates it includes or extends; excluded from discovery and never copied. Page templates in it (`layout.html`, …) have no effect until pages are rendered (M2 wave 5b-2) | wave 5a-2 / 5b-1 |
-| `html_theme`, `html_theme_options` | `alabaster` (the default) and `basic` are built in: their static files are written to `_static/`, with the options applied to `alabaster.css`. **Any other theme stops the build** with exit 2 (exit 1 in the native subcommand for a theme that Sphinx itself ships); pass `-D html_theme=alabaster` to build such a project. An option the theme does not have warns `unsupported theme option '...' given`, which counts toward `-W` | wave 5b-1 |
+| `html_theme`, `html_theme_options` | `alabaster` (the default) and `basic` are built in: their static files are written to `_static/`, with the options applied to `alabaster.css`. **Any other theme is replaced by `alabaster`** with its default options: a notice says so, and `html_theme_options` is ignored. `.buildinfo` still hashes the theme and the options you configured, as Sphinx does. An empty name stops the build (exit 2), as in Sphinx. An option that `alabaster` or `basic` does not have warns `unsupported theme option '...' given`, which counts toward `-W` | wave 5b-1 |
 | `html_logo`, `html_favicon` | The file is copied into `_static/`; a value that is neither a file nor a URL is dropped with Sphinx's warning | wave 5b-1 |
 | `pygments_style` | Selects `_static/pygments.css`: the styles of alabaster, `sphinx` and `none` are built in. Another style that Pygments has prints a notice and the theme's own is used; a plain name that Pygments does not have stops the build (exit 2), as in Sphinx | wave 5b-1 |
 | `source_encoding` | Encoding of files inserted by `include`/`literalinclude` (default `utf-8-sig`); a non-UTF-8 value prints Sphinx's deprecation warning | 0.5 |
@@ -355,7 +355,7 @@ add_module_names: true
 strip_signature_backslash: false
 modindex_common_prefix: []
 
-# Theme: alabaster or basic; any other name stops the build
+# Theme: alabaster or basic; any other name is built with alabaster
 html_theme: "alabaster"
 html_theme_options: {}        # {page_width: "1100px"}
 

@@ -12800,39 +12800,32 @@ const IMAGE_RECORD: &str = "<SRCDIR>/index.rst:4: WARNING: image file not readab
 /// The errors of the HTML builder's `init`, the first in Sphinx 9.1.0's
 /// order ending the build (`S5b/plan5b1/probes/ws_init_probe.out`): after
 /// the records of the configuration, before a document is read and before
-/// anything is written. The template bridge and the theme that is not
-/// ported are this crate's own errors. A theme no lookup of this crate finds
-/// has a NOTICE before its error, on stderr only, and `html_theme_path`
-/// one before that: Sphinx builds `t12b-init-theme-path`
-/// (`S5b/t12b/fix2/theme_path.out`).
+/// anything is written. The template bridge is this crate's own error. An
+/// empty theme name is the one that ends a build, here with a NOTICE before
+/// Sphinx's error, on stderr only (`S5b/t12d/empty_order.out`,
+/// `S5b/t12d/sphinx.out`); any other name is
+/// [`a_theme_that_is_not_built_in_is_rendered_with_alabaster`].
 #[test]
 fn html_init_errors_exit_two_after_the_configuration_records() {
     const LINES: [&str; 4] = [
-        "html_theme = 'nosuchtheme'\n",
+        "html_theme = ''\n",
         "template_bridge = 'a.B'\n",
         "pygments_style = 'nosuchstyle'\n",
         "html_math_renderer = 'nosuch'\n",
     ];
-    let no_theme = |name: &str| {
-        format!(
-            "\nTheme error!\n\n    sphinx.errors.ThemeError: no theme named '{name}' found \
-             (missing theme.toml?)\n"
-        )
-    };
-    let not_loaded = |name: &str| {
-        format!(
-            "NOTICE: html_theme '{name}': sphinx-ultra renders only the themes alabaster and \
-             basic; a theme installed as a Python package or found through html_theme_path is \
-             not loaded; build with -D html_theme=alabaster to use a built-in theme\n"
-        )
-    };
+    let no_theme = "\nTheme error!\n\n    sphinx.errors.ThemeError: no theme named '' found \
+                    (missing theme.toml?)\n";
+    let empty_name = "NOTICE: html_theme '': sphinx-ultra renders only the themes alabaster and \
+                      basic; a theme installed as a Python package or found through \
+                      html_theme_path is not loaded; build with -D html_theme=alabaster to use a \
+                      built-in theme\n";
     for (test, conf, extra, notices, report) in [
         (
             "t12b-init-theme",
             LINES.concat(),
             &[][..],
-            not_loaded("nosuchtheme"),
-            no_theme("nosuchtheme"),
+            empty_name.to_string(),
+            no_theme.to_string(),
         ),
         (
             "t12b-init-bridge",
@@ -12864,48 +12857,15 @@ fn html_init_errors_exit_two_after_the_configuration_records() {
             configuration_error("Unknown math_renderer 'nosuch' is given."),
         ),
         (
-            "t12b-init-not-ported",
-            "html_theme = 'classic'\n".to_string(),
-            &[],
-            String::new(),
-            configuration_error(
-                "html_theme 'classic' is a theme Sphinx 9.1.0 ships that sphinx-ultra has not \
-                 ported: sphinx-ultra renders 'alabaster' and 'basic'. Build with \
-                 -D html_theme=alabaster to use a built-in theme.",
-            ),
-        ),
-        (
             "t12b-init-theme-d",
             String::new(),
-            &["-D", "html_theme=nosuch"],
-            not_loaded("nosuch"),
-            no_theme("nosuch"),
-        ),
-        (
-            "t12b-init-theme-package",
-            "html_theme = 'furo'\n".to_string(),
-            &[],
-            not_loaded("furo"),
-            no_theme("furo"),
-        ),
-        (
-            "t12b-init-theme-path",
-            "html_theme_path = ['_themes']\nhtml_theme = 'mine'\n".to_string(),
-            &[],
-            format!(
-                "NOTICE: html_theme_path is not read by sphinx-ultra\n{}",
-                not_loaded("mine")
-            ),
-            no_theme("mine"),
+            &["-D", "html_theme="],
+            empty_name.to_string(),
+            no_theme.to_string(),
         ),
     ] {
         let conf = format!("html_logo = 'missing.png'\n{conf}");
-        let files = [
-            ("conf.py", conf.as_str()),
-            ("index.rst", IMAGE),
-            // The theme `t12b-init-theme-path` names.
-            ("_themes/mine/theme.toml", "[theme]\ninherit = \"basic\"\n"),
-        ];
+        let files = [("conf.py", conf.as_str()), ("index.rst", IMAGE)];
         let src = temp_source(test, &files);
         let (result, written, out) = sphinx_build_warnings(test, &src, extra);
         let stderr = stderr_of(&result);
@@ -13185,6 +13145,187 @@ fn theme_static_files_follow_the_style_and_the_theme() {
     assert!(css.contains("1200px") && !css.contains("940px"), "{css}");
     let hash = "1b388fea98a202d0b79e4bd27b7b56fb";
     assert_eq!(buildinfo_config_hash(&out), hash);
+}
+
+/// The NOTICE of a theme that is not built in, `ignored` when the project
+/// sets options of it.
+fn fallback_notice(name: &str, ignored: bool) -> String {
+    let options = if ignored {
+        " and ignores html_theme_options"
+    } else {
+        ""
+    };
+    format!(
+        "NOTICE: html_theme '{name}' is not built into sphinx-ultra, which has alabaster and \
+         basic: the build uses alabaster{options}\n"
+    )
+}
+
+/// The files of `_static/`, which has no directory here: name and content,
+/// sorted.
+fn static_files(out: &Path) -> Vec<(String, Vec<u8>)> {
+    let statics = out.join("_static");
+    let names = sorted_names(&statics).into_iter();
+    names
+        .map(|name| {
+            let bytes = std::fs::read(statics.join(&name)).unwrap();
+            (name, bytes)
+        })
+        .collect()
+}
+
+/// A theme this crate does not have, be it one that Sphinx ships
+/// (`classic`), one of a package (`furo`) or one nobody has, is rendered
+/// with alabaster and its default options, in both CLI modes. One NOTICE
+/// says so, on stderr only: `-w` does not hold it and `-W` does not count
+/// it. The options written for that theme are ignored, those alabaster has
+/// too (`page_width`), without a record.
+#[test]
+fn a_theme_that_is_not_built_in_is_rendered_with_alabaster() {
+    const OPTIONS: &str = "html_theme_options = {'nosuch': 1, 'page_width': '1px'}\n";
+    let expected = static_files(&quiet_build("t12d-default", "", &[]));
+    assert!(expected.iter().any(|(name, _)| name == "alabaster.css"));
+    let path = "NOTICE: html_theme_path is not read by sphinx-ultra\n";
+    for (test, conf, extra, notices) in [
+        (
+            "t12d-package",
+            "html_theme = 'furo'\n".to_string(),
+            &[][..],
+            fallback_notice("furo", false),
+        ),
+        (
+            "t12d-sphinx",
+            "html_theme = 'classic'\n".to_string(),
+            &[],
+            fallback_notice("classic", false),
+        ),
+        (
+            "t12d-unknown",
+            "html_theme = 'nosuchtheme'\n".to_string(),
+            &[],
+            fallback_notice("nosuchtheme", false),
+        ),
+        (
+            "t12d-quote",
+            "html_theme = \"it's\"\n".to_string(),
+            &[],
+            fallback_notice("it's", false),
+        ),
+        (
+            "t12d-options",
+            format!("html_theme = 'furo'\n{OPTIONS}"),
+            &[],
+            fallback_notice("furo", true),
+        ),
+        (
+            "t12d-sphinx-options",
+            format!("html_theme = 'classic'\n{OPTIONS}"),
+            &[],
+            fallback_notice("classic", true),
+        ),
+        (
+            "t12d-theme-path",
+            "html_theme_path = ['_themes']\nhtml_theme = 'furo'\n".to_string(),
+            &[],
+            format!("{path}{}", fallback_notice("furo", false)),
+        ),
+        (
+            "t12d-d-theme",
+            "html_theme = 'alabaster'\n".to_string(),
+            &["-D", "html_theme=furo"],
+            fallback_notice("furo", false),
+        ),
+        (
+            "t12d-d-option",
+            "html_theme = 'furo'\n".to_string(),
+            &["-D", "html_theme_options.page_width=1px"],
+            fallback_notice("furo", true),
+        ),
+    ] {
+        let files = [("conf.py", conf.as_str()), ("index.rst", "Title\n=====\n")];
+        let src = temp_source(test, &files);
+        for strict in [&[][..], &["-W"]] {
+            let extra = [extra, strict].concat();
+            let (result, written, out) = sphinx_build_warnings(test, &src, &extra);
+            let stderr = stderr_of(&result);
+            assert_eq!(result.status.code(), Some(0), "{test} {strict:?}: {stderr}");
+            assert_eq!(stderr, notices, "{test} {strict:?}");
+            assert_eq!(written, "", "{test} {strict:?}");
+            assert!(out.join("index.html").is_file(), "{test}");
+            assert!(static_files(&out) == expected, "{test}: _static differs");
+        }
+        if !extra.is_empty() {
+            // The native subcommand takes no `-D`.
+            continue;
+        }
+        let out = out_dir(&format!("{test}-native"));
+        let log = out.with_extension("w");
+        let result = build(&src, &out, &["-W", "-w", log.to_str().unwrap()]);
+        let stderr = stderr_of(&result);
+        assert_eq!(result.status.code(), Some(0), "{test}: {stderr}");
+        assert_eq!(stderr.matches(&notices).count(), 1, "{test}: {stderr}");
+        let lines = notices.lines().count();
+        assert_eq!(stderr.matches("NOTICE").count(), lines, "{test}: {stderr}");
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "", "{test}");
+        assert!(static_files(&out) == expected, "{test}: _static differs");
+    }
+
+    // A built-in theme on the command line has no NOTICE.
+    let conf = "html_theme = 'furo'\n";
+    quiet_build("t12d-d-basic", conf, &["-D", "html_theme=basic"]);
+
+    // The same options under alabaster itself.
+    let test = "t12d-alabaster-options";
+    let conf = format!("html_theme = 'alabaster'\n{OPTIONS}");
+    let src = temp_source(test, &[("conf.py", &conf), ("index.rst", "Title\n=====\n")]);
+    let record = "WARNING: unsupported theme option 'nosuch' given\n";
+    let (result, written, out) = sphinx_build_warnings(test, &src, &["-W"]);
+    assert_eq!(result.status.code(), Some(1), "{}", stderr_of(&result));
+    assert_eq!(written, record);
+    assert!(static_files(&out) != expected);
+    let out = out_dir(&format!("{test}-native"));
+    let log = out.with_extension("w");
+    let result = build(&src, &out, &["-W", "-w", log.to_str().unwrap()]);
+    assert_eq!(result.status.code(), Some(1), "{}", stderr_of(&result));
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), record);
+}
+
+/// The configuration stays the project's under the fallback: `.buildinfo`
+/// hashes the theme and the options `conf.py` sets, as Sphinx 9.1.0, which
+/// has the theme, does (`S5b/t12d/sphinx.out`).
+#[test]
+fn buildinfo_hashes_the_configured_theme_under_the_fallback() {
+    for (test, options, ignored, hash) in [
+        (
+            "t12d-hash-classic",
+            "",
+            false,
+            "d502a4e5f330797aa01d5d9f5a81be09",
+        ),
+        (
+            "t12d-hash-classic-options",
+            "html_theme_options = {'rightsidebar': True}\n",
+            true,
+            "9f11c0b01e56afcff2e91cee9c373fd2",
+        ),
+    ] {
+        let conf = format!("html_theme = 'classic'\n{options}");
+        let files = [("conf.py", conf.as_str()), ("index.rst", "Title\n=====\n")];
+        let src = temp_source(test, &files);
+        let (result, _, out) = sphinx_build_warnings(test, &src, &[]);
+        assert!(result.status.success(), "{test}: {}", stderr_of(&result));
+        let notice = fallback_notice("classic", ignored);
+        assert_eq!(stderr_of(&result), notice, "{test}");
+        assert_eq!(buildinfo_config_hash(&out), hash, "{test}");
+        let info = std::fs::read_to_string(out.join(".buildinfo")).unwrap();
+        let tags = "tags: 645f666f9bcd5a90fca523b33c5a78b7";
+        assert!(info.lines().any(|line| line == tags), "{test}: {info}");
+
+        let native = out_dir(&format!("{test}-native"));
+        let result = build(&src, &native, &[]);
+        assert!(result.status.success(), "{test}: {}", stderr_of(&result));
+        assert_eq!(buildinfo_config_hash(&native), hash, "{test}");
+    }
 }
 
 /// `html_extra_path`, then `html_static_path` are checked after the asset
@@ -13873,8 +14014,8 @@ fn a_static_template_the_layer_cannot_render_exits_two() {
 
 /// A configuration error that ends a native build once it has started comes
 /// after the records so far, which reach stderr and the `-w` file, and the
-/// exit status is 1. A theme ends the build before a document is read, so
-/// only the configuration has a record then.
+/// exit status is 1. A template bridge ends the build before a document is
+/// read, so only the configuration has a record then.
 #[test]
 fn a_native_build_that_ends_in_a_configuration_error_keeps_its_records() {
     let logo = "WARNING: logo file 'missing.png' does not exist\n";
@@ -13887,13 +14028,12 @@ fn a_native_build_that_ends_in_a_configuration_error_keeps_its_records() {
             "Error: sphinx-ultra cannot render template '_static/round.css_t'",
         ),
         (
-            "5b1-native-error-theme",
-            "html_theme = 'classic'\n",
+            "5b1-native-error-bridge",
+            "template_bridge = 'a.B'\n",
             logo.to_string(),
             "logo file 'missing.png' does not exist",
-            "Error: html_theme 'classic' is a theme Sphinx 9.1.0 ships that sphinx-ultra has not \
-             ported: sphinx-ultra renders 'alabaster' and 'basic'. Set html_theme to alabaster in \
-             the configuration file to use a built-in theme.\n",
+            "Error: template_bridge is set to 'a.B': sphinx-ultra renders pages with its built-in \
+             template loader and cannot load a template bridge\n",
         ),
     ] {
         let conf = format!("html_logo = 'missing.png'\n{line}");
@@ -14015,32 +14155,51 @@ fn a_native_configuration_error_outlives_a_failed_warning_file() {
     }
 }
 
-/// The native subcommand takes no `-D`: the NOTICE of a theme this crate
-/// does not render names the configuration file instead, on stderr only,
-/// before Sphinx's theme error.
+/// A native configuration file that names a theme this crate does not have
+/// prints the NOTICE of a `conf.py`, with nothing about `-D`, which the
+/// subcommand does not take. An empty name ends the build with Sphinx's
+/// theme error, after a NOTICE that names the configuration file.
 #[test]
-fn a_native_theme_notice_names_the_configuration_file() {
-    let test = "5b1-native-theme-notice";
-    let src = temp_source(
-        test,
-        &[
-            ("sphinx-ultra.yaml", "html_theme: furo\n"),
-            ("index.rst", "Title\n=====\n"),
-        ],
-    );
-    // `conf.py` would be read in the file's place.
-    std::fs::remove_file(src.join("conf.py")).unwrap();
-    let (result, written) = native_warning_stream(&src, &out_dir(test));
-    let stderr = stderr_of(&result);
-    assert_eq!(result.status.code(), Some(2), "{stderr}");
-    let report = "\nTheme error!\n\n    sphinx.errors.ThemeError: no theme named 'furo' found \
+fn a_native_configuration_file_names_a_theme_that_is_not_built_in() {
+    let native = |test: &str, text: &str| {
+        let files = [("sphinx-ultra.yaml", text), ("index.rst", "Title\n=====\n")];
+        let src = temp_source(test, &files);
+        // `conf.py` would be read in the file's place.
+        std::fs::remove_file(src.join("conf.py")).unwrap();
+        let out = out_dir(test);
+        let (result, written) = native_warning_stream(&src, &out);
+        let stderr = stderr_of(&result);
+        assert_eq!(stderr.matches("NOTICE").count(), 1, "{test}: {stderr}");
+        assert!(!stderr.contains("-D "), "{test}: {stderr}");
+        (result.status.code(), stderr, written, out)
+    };
+    for (test, options, ignored) in [
+        ("5b1-native-theme-notice", "", false),
+        (
+            "t12d-native-yaml-options",
+            "html_theme_options:\n  nosuch: 1\n",
+            true,
+        ),
+    ] {
+        let (code, stderr, written, out) = native(test, &format!("html_theme: furo\n{options}"));
+        assert_eq!(code, Some(0), "{test}: {stderr}");
+        assert!(
+            stderr.contains(&fallback_notice("furo", ignored)),
+            "{test}: {stderr}"
+        );
+        assert_eq!(written, "", "{test}");
+        assert!(out.join("_static").join("alabaster.css").is_file());
+    }
+
+    let (code, stderr, written, _) = native("t12d-native-empty-name", "html_theme: ''\n");
+    assert_eq!(code, Some(2), "{stderr}");
+    let report = "\nTheme error!\n\n    sphinx.errors.ThemeError: no theme named '' found \
                   (missing theme.toml?)\n";
-    let notice = "NOTICE: html_theme 'furo': sphinx-ultra renders only the themes alabaster and \
+    let notice = "NOTICE: html_theme '': sphinx-ultra renders only the themes alabaster and \
                   basic; a theme installed as a Python package or found through html_theme_path \
                   is not loaded; set html_theme to alabaster in the configuration file to use a \
                   built-in theme\n";
     assert_eq!(written, report);
     let (_, after) = stderr.split_once(notice).expect(&stderr);
     assert!(after.ends_with(report), "{stderr}");
-    assert!(!stderr.contains("-D "), "{stderr}");
 }

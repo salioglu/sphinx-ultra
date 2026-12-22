@@ -527,7 +527,7 @@ mod tests {
     use crate::builder::BuilderKind;
     use crate::config::BuildConfig;
     use crate::html::jinja::capture::{capture, reference_file, CapturedCase};
-    use crate::html::theme::{load_theme, ThemeLookup};
+    use crate::html::theme::load_theme;
     use crate::html::uri::UriPolicy;
 
     /// A section of the fixture.
@@ -638,7 +638,7 @@ mod tests {
 
     fn lists(conf_py: &str) -> AssetLists {
         let config = html_config(conf_py);
-        let ThemeLookup::Found(theme) = load_theme(&config.html_theme) else {
+        let Some(theme) = load_theme(&config.html_theme) else {
             panic!("{}", config.html_theme);
         };
         asset_lists(&config, &theme)
