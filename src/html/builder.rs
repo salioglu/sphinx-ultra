@@ -12,7 +12,7 @@ use super::jinja::loader::SphinxLoader;
 use super::jinja::CompatEnv;
 use super::pytext::PyLiteral;
 use super::static_files::{copy_extra_files, copy_project_static, copy_theme_static};
-use super::theme::{load_theme, no_theme_message, theme_not_rendered, Theme, ThemeLookup};
+use super::theme::{load_theme, no_theme_message, theme_notices, Theme, ThemeLookup};
 use super::uri::UriPolicy;
 use super::{notice, theme_error, HtmlBuild, HtmlError};
 use crate::builder::BuilderKind;
@@ -71,8 +71,9 @@ impl HtmlWriteStep {
 
         let name = &view.html_theme;
         let lookup = load_theme(name);
-        if !matches!(lookup, ThemeLookup::Found(_)) {
-            notice(&theme_not_rendered(name));
+        let theme_path = value("html_theme_path").is_some_and(|path| path.is_truthy());
+        for text in theme_notices(name, &lookup, theme_path) {
+            notice(&text);
         }
         let theme = match lookup {
             ThemeLookup::Found(theme) => theme,
@@ -85,12 +86,6 @@ impl HtmlWriteStep {
                 ))))
             }
         };
-        if value("html_theme_path").is_some_and(|path| path.is_truthy()) {
-            notice(&format!(
-                "html_theme_path is not read by sphinx-ultra: the theme {} is built in",
-                py_repr_str(&theme.name)
-            ));
-        }
         // An empty name is no bridge.
         if let Some(PyLiteral::Str(bridge)) = value("template_bridge") {
             if !bridge.is_empty() {

@@ -12756,8 +12756,10 @@ const IMAGE_RECORD: &str = "<SRCDIR>/index.rst:4: WARNING: image file not readab
 /// order ending the build (`S5b/plan5b1/probes/ws_init_probe.out`): after
 /// the records of the configuration, before a document is read and before
 /// anything is written. The template bridge and the theme that is not
-/// ported are this crate's own errors. A theme this crate does not render
-/// has a NOTICE before its error, on stderr only.
+/// ported are this crate's own errors. A theme no lookup of this crate finds
+/// has a NOTICE before its error, on stderr only, and `html_theme_path`
+/// one before that: Sphinx builds `t12b-init-theme-path`
+/// (`S5b/t12b/fix2/theme_path.out`).
 #[test]
 fn html_init_errors_exit_two_after_the_configuration_records() {
     const LINES: [&str; 4] = [
@@ -12772,19 +12774,26 @@ fn html_init_errors_exit_two_after_the_configuration_records() {
              (missing theme.toml?)\n"
         )
     };
-    for (test, conf, extra, theme, report) in [
+    let not_loaded = |name: &str| {
+        format!(
+            "NOTICE: html_theme '{name}': sphinx-ultra renders only the themes alabaster and \
+             basic; a theme installed as a Python package or found through html_theme_path is \
+             not loaded\n"
+        )
+    };
+    for (test, conf, extra, notices, report) in [
         (
             "t12b-init-theme",
             LINES.concat(),
             &[][..],
-            Some("nosuchtheme"),
+            not_loaded("nosuchtheme"),
             no_theme("nosuchtheme"),
         ),
         (
             "t12b-init-bridge",
             LINES[1..].concat(),
             &[],
-            None,
+            String::new(),
             configuration_error(
                 "template_bridge is set to 'a.B': sphinx-ultra renders pages with its built-in \
                  template loader and cannot load a template bridge",
@@ -12794,7 +12803,7 @@ fn html_init_errors_exit_two_after_the_configuration_records() {
             "t12b-init-style",
             LINES[2..].concat(),
             &[],
-            None,
+            String::new(),
             crash_report(
                 None,
                 "pygments.util.ClassNotFound: Could not find style module \
@@ -12806,14 +12815,14 @@ fn html_init_errors_exit_two_after_the_configuration_records() {
             "t12b-init-renderer",
             LINES[3].to_string(),
             &[],
-            None,
+            String::new(),
             configuration_error("Unknown math_renderer 'nosuch' is given."),
         ),
         (
             "t12b-init-not-ported",
             "html_theme = 'classic'\n".to_string(),
             &[],
-            Some("classic"),
+            String::new(),
             configuration_error(
                 "html_theme 'classic' is a theme Sphinx 9.1.0 ships that sphinx-ultra has not \
                  ported: sphinx-ultra renders 'alabaster' and 'basic'",
@@ -12823,32 +12832,41 @@ fn html_init_errors_exit_two_after_the_configuration_records() {
             "t12b-init-theme-d",
             String::new(),
             &["-D", "html_theme=nosuch"],
-            Some("nosuch"),
+            not_loaded("nosuch"),
             no_theme("nosuch"),
         ),
         (
             "t12b-init-theme-package",
             "html_theme = 'furo'\n".to_string(),
             &[],
-            Some("furo"),
+            not_loaded("furo"),
             no_theme("furo"),
+        ),
+        (
+            "t12b-init-theme-path",
+            "html_theme_path = ['_themes']\nhtml_theme = 'mine'\n".to_string(),
+            &[],
+            format!(
+                "NOTICE: html_theme_path is not read by sphinx-ultra\n{}",
+                not_loaded("mine")
+            ),
+            no_theme("mine"),
         ),
     ] {
         let conf = format!("html_logo = 'missing.png'\n{conf}");
-        let src = temp_source(test, &[("conf.py", conf.as_str()), ("index.rst", IMAGE)]);
+        let files = [
+            ("conf.py", conf.as_str()),
+            ("index.rst", IMAGE),
+            // The theme `t12b-init-theme-path` names.
+            ("_themes/mine/theme.toml", "[theme]\ninherit = \"basic\"\n"),
+        ];
+        let src = temp_source(test, &files);
         let (result, written, out) = sphinx_build_warnings(test, &src, extra);
         let stderr = stderr_of(&result);
         assert_eq!(result.status.code(), Some(2), "{test}: {stderr}");
         let record = "WARNING: logo file 'missing.png' does not exist\n";
-        let notice = theme.map_or_else(String::new, |name| {
-            format!(
-                "NOTICE: html_theme '{name}': sphinx-ultra renders only the themes alabaster and \
-                 basic; a theme installed as a Python package or found through html_theme_path \
-                 is not loaded\n"
-            )
-        });
         assert_eq!(written, format!("{record}{report}"), "{test}");
-        assert_eq!(stderr, format!("{record}{notice}{report}"), "{test}");
+        assert_eq!(stderr, format!("{record}{notices}{report}"), "{test}");
         assert!(html_pages(&out).is_empty(), "{test}");
         for name in ["_static", "_sources", ".buildinfo"] {
             assert!(!out.join(name).exists(), "{test}: {name}");
@@ -12986,6 +13004,7 @@ fn html_init_notices_stay_outside_the_stream() {
             Some(style("no.such.Style")),
         ),
         // Values that use none of the features.
+        ("t12b-notice-basic", "html_theme = 'basic'\n", None),
         (
             "t12b-notice-none",
             "html_theme_path = []\ntemplate_bridge = ''\npygments_style = 'none'\n\

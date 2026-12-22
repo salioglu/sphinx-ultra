@@ -77,7 +77,7 @@ pub(crate) fn no_theme_message(name: &str) -> String {
     )
 }
 
-/// The NOTICE for a theme [`load_theme`] does not find, the name as the
+/// The NOTICE for a theme [`load_theme`] does not know, the name as the
 /// configuration gives it: Sphinx may find the theme where this crate does
 /// not look, and [`no_theme_message`] does not say so.
 pub(crate) fn theme_not_rendered(name: &str) -> String {
@@ -85,6 +85,25 @@ pub(crate) fn theme_not_rendered(name: &str) -> String {
         "html_theme '{name}': sphinx-ultra renders only the themes alabaster and basic; a theme \
          installed as a Python package or found through html_theme_path is not loaded"
     )
+}
+
+/// The NOTICE lines about the theme `name` and what [`load_theme`] says of
+/// it, in the order they print. `theme_path` is whether `html_theme_path`
+/// is set. A theme that is not ported has none of its own: its error says
+/// so.
+pub(crate) fn theme_notices(name: &str, lookup: &ThemeLookup, theme_path: bool) -> Vec<String> {
+    let mut notices = Vec::new();
+    if theme_path {
+        let mut text = "html_theme_path is not read by sphinx-ultra".to_string();
+        if let ThemeLookup::Found(theme) = lookup {
+            text += &format!(": the theme {} is built in", py_repr_str(&theme.name));
+        }
+        notices.push(text);
+    }
+    if matches!(lookup, ThemeLookup::Unknown) {
+        notices.push(theme_not_rendered(name));
+    }
+    notices
 }
 
 impl Theme {
@@ -1009,6 +1028,25 @@ mod tests {
             ),
         ] {
             assert_eq!(no_theme_message(name), message);
+        }
+    }
+
+    #[test]
+    fn theme_notices_follow_the_lookup_and_the_theme_path() {
+        const PATH: &str = "html_theme_path is not read by sphinx-ultra";
+        let built_in = |name: &str| vec![format!("{PATH}: the theme '{name}' is built in")];
+        let mine = theme_not_rendered("mine");
+        let mut rows = vec![
+            ("alabaster", vec![], built_in("alabaster")),
+            ("basic", vec![], built_in("basic")),
+            ("mine", vec![mine.clone()], vec![PATH.to_string(), mine]),
+        ];
+        // Their error says that they are not ported.
+        rows.extend(SPHINX_ONLY_THEMES.map(|name| (name, vec![], vec![PATH.to_string()])));
+        for (name, without_path, with_path) in rows {
+            let lookup = load_theme(name);
+            assert_eq!(theme_notices(name, &lookup, false), without_path, "{name}");
+            assert_eq!(theme_notices(name, &lookup, true), with_path, "{name}");
         }
     }
 
