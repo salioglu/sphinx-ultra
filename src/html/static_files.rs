@@ -174,10 +174,12 @@ fn warning(message: String) -> Diagnostic {
     }
 }
 
-/// The files of `html_static_path`, then the logo and the favicon.
+/// The files of `html_static_path`, then the logo and the favicon. `notice`
+/// is told of each file-system root, which is not copied.
 pub(crate) fn copy_project_static(
     build: &HtmlBuild,
     sink: &mut DiagnosticSink,
+    notice: &dyn Fn(&str),
 ) -> Result<(), HtmlError> {
     let config = &build.config;
     let mut patterns = config.exclude_patterns.clone();
@@ -189,6 +191,7 @@ pub(crate) fn copy_project_static(
         target: "_static/",
         excluded: matcher(&patterns)?,
         context: Some(static_context(&build.global)),
+        notice,
     };
     let entries = &mut config.html_static_path.iter();
     let copied = entries
@@ -208,10 +211,12 @@ pub(crate) fn copy_project_static(
     Ok(())
 }
 
-/// The files of `html_extra_path`, none of which is a template.
+/// The files of `html_extra_path`, none of which is a template. `notice` is
+/// told of each file-system root, which is not copied.
 pub(crate) fn copy_extra_files(
     build: &HtmlBuild,
     sink: &mut DiagnosticSink,
+    notice: &dyn Fn(&str),
 ) -> Result<(), HtmlError> {
     let config = &build.config;
     let copy = AssetCopy {
@@ -221,6 +226,7 @@ pub(crate) fn copy_extra_files(
         target: "",
         excluded: matcher(&config.exclude_patterns)?,
         context: None,
+        notice,
     };
     let entries = &mut config.html_extra_path.iter();
     match entries.try_for_each(|entry| copy.copy_entry(entry, sink)) {
@@ -282,13 +288,25 @@ struct AssetCopy<'a> {
     /// What templates are rendered with; `None` copies them. Only with one
     /// is a file of a walk that cannot be copied a record of its own.
     context: Option<Context>,
+    /// Told of each file-system root left out.
+    notice: &'a dyn Fn(&str),
 }
 
 impl AssetCopy<'_> {
     /// Copies an entry of the setting: a file, whatever its name, or the
-    /// files below a directory. One that does not exist is no error.
+    /// files below a directory. One that does not exist is no error. One that
+    /// is the root of a file system is left out with a NOTICE; Sphinx copies
+    /// the whole of it.
     fn copy_entry(&self, entry: &str, sink: &mut DiagnosticSink) -> Result<(), CopyError> {
         let source = self.source(entry);
+        if is_file_system_root(&resolved(&source)) {
+            (self.notice)(&format!(
+                "{} entry {} is a file-system root and is not copied",
+                self.key,
+                py_repr_str(entry)
+            ));
+            return Ok(());
+        }
         if !source.exists() {
             return Ok(());
         }
@@ -376,7 +394,7 @@ impl AssetCopy<'_> {
                 }
             };
             if is_file_system_root(&resolved(&path)) {
-                notice(&format!(
+                (self.notice)(&format!(
                     "{} entry {}: {} is a link to a file-system root and is not copied",
                     self.key,
                     py_repr_str(entry),

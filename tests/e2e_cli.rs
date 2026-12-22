@@ -13248,25 +13248,32 @@ fn html_path_validators_keep_their_place_in_the_stream() {
 }
 
 /// A `str` is read one character at a time, so `'/x'` names the root of the
-/// file system. Sphinx copies the whole of it; here it is left out with a
-/// NOTICE, and the rest is Sphinx's (`S5b/t12c/fix1/root_sphinx.out`).
+/// file system. Sphinx copies the whole of it; here the copy leaves it out
+/// with a NOTICE, and the rest is Sphinx's (`S5b/t12c/fix1/root_sphinx.out`).
+/// The pattern excludes everything below an entry, and no document: if the
+/// root is ever walked, no disk is copied.
 #[test]
 fn a_file_system_root_is_not_copied() {
-    let test = "t12c-root";
-    let conf = "html_theme = 'basic'\nhtml_static_path = '/x'\n";
-    let index = ("index.rst", "Title\n=====\n");
-    let src = temp_source(test, &[("conf.py", conf), index]);
-    let (result, written, out) = sphinx_build_warnings(test, &src, &[]);
-    assert!(result.status.success(), "{}", stderr_of(&result));
-    let record = "WARNING: html_static_path entry 'x' does not exist\n";
-    assert_eq!(written, record);
-    let notice = "NOTICE: html_static_path entry '/' is a file-system root and is not copied\n";
-    assert_eq!(stderr_of(&result), format!("{notice}{record}"));
     let theme = quiet_build("t12c-root-theme", "html_theme = 'basic'\n", &[]);
-    assert_eq!(
-        sorted_names(&out.join("_static")),
-        sorted_names(&theme.join("_static"))
-    );
+    for key in ["html_static_path", "html_extra_path"] {
+        let test = format!("t12c-root-{key}");
+        let conf = format!("html_theme = 'basic'\n{key} = '/x'\nexclude_patterns = ['./**']\n");
+        let index = ("index.rst", "Title\n=====\n");
+        let src = temp_source(&test, &[("conf.py", &conf), index]);
+        let (result, written, out) = sphinx_build_warnings(&test, &src, &[]);
+        assert!(result.status.success(), "{}", stderr_of(&result));
+        let record = format!("WARNING: {key} entry 'x' does not exist\n");
+        assert_eq!(written, record);
+        let notice = format!("NOTICE: {key} entry '/' is a file-system root and is not copied\n");
+        assert_eq!(stderr_of(&result), format!("{record}{notice}"));
+        assert!(out.join("index.html").is_file(), "{key}");
+        assert_eq!(sorted_names(&out), sorted_names(&theme), "{key}");
+        assert_eq!(
+            sorted_names(&out.join("_static")),
+            sorted_names(&theme.join("_static")),
+            "{key}"
+        );
+    }
 }
 
 /// A link to the root below an entry, and a chain of links that ends there,

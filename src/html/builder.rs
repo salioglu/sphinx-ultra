@@ -228,8 +228,8 @@ impl HtmlWriteStep {
         let build = self.build();
         copy_download_files(build, env, sink)?;
         copy_theme_static(build, sink)?;
-        copy_project_static(build, sink)?;
-        copy_extra_files(build, sink)
+        copy_project_static(build, sink, &notice)?;
+        copy_extra_files(build, sink, &notice)
     }
 
     /// `write_doc` (`:650-665`).
@@ -1043,6 +1043,68 @@ mod tests {
         );
         assert!(at(&outdir, "_static/empty/below").is_dir());
         assert!(!at(&outdir, "_static/broken").exists());
+    }
+
+    /// An entry that is a file-system root is left out with a NOTICE; the
+    /// entries after it, the logo and the favicon are copied. Sphinx copies
+    /// the disk (`S5b/t12c/fix3/root_list.out`). The pattern leaves nothing
+    /// for a walk, so that no disk is copied if this fails; it does not reach
+    /// entries that are files.
+    #[test]
+    fn a_root_entry_is_not_copied() {
+        for (key, target) in [("html_static_path", "_static/"), ("html_extra_path", "")] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut roots = vec!["/"];
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::symlink("/", dir.path().join("disk")).unwrap();
+                roots.extend(["disk", "/usr/.."]);
+            }
+            let entries = [&roots[..], &["ok.txt"]].concat();
+            let conf_py = format!(
+                "{key} = {entries:?}\nexclude_patterns = ['**']\n\
+                 html_logo = 'logo.png'\nhtml_favicon = 'fav.ico'\n"
+            );
+            write_files(
+                dir.path(),
+                &[
+                    ("conf.py", conf_py.as_bytes()),
+                    ("ok.txt", b"ok\n"),
+                    ("logo.png", b"png"),
+                    ("fav.ico", b"ico"),
+                ],
+            );
+            let outdir = dir.path().join("_out");
+            std::fs::create_dir(&outdir).unwrap();
+            let mut config = BuildConfig::from_conf_py(dir.path().join("conf.py")).unwrap();
+            let end = config_inited(&mut config, dir.path(), &outdir, &clock());
+            assert!(end.records.is_empty(), "{:?}", end.records);
+            let dirs = BuildDirs {
+                srcdir: dir.path().to_path_buf(),
+                confdir: dir.path().to_path_buf(),
+                outdir: outdir.clone(),
+            };
+            let step = HtmlWriteStep::init(&config, dirs).unwrap();
+            prepare(&step).0.unwrap();
+
+            let notices = std::cell::RefCell::new(Vec::new());
+            let notice = |text: &str| notices.borrow_mut().push(text.to_string());
+            let mut sink = DiagnosticSink::default();
+            copy_project_static(step.build(), &mut sink, &notice).unwrap();
+            copy_extra_files(step.build(), &mut sink, &notice).unwrap();
+            let records = sink.into_ordered();
+            assert!(records.is_empty(), "{records:?}");
+            let expected = roots.iter().map(|entry| {
+                format!("{key} entry '{entry}' is a file-system root and is not copied")
+            });
+            assert_eq!(notices.into_inner(), Vec::from_iter(expected));
+            let mut expected = ["_static/fav.ico", "_static/logo.png"]
+                .map(String::from)
+                .to_vec();
+            expected.push(format!("{target}ok.txt"));
+            expected.sort();
+            assert_eq!(project_files(&outdir), expected, "{key}");
+        }
     }
 
     /// Below an entry with `..`, the files of a link to a directory land

@@ -5033,6 +5033,49 @@ mod tests {
         assert_eq!(config_line(&found), expected);
     }
 
+    /// An entry that is a file-system root is not copied, and still hashed.
+    // oracle: `S5b/t12c/fix3/root_list.out`.
+    #[test]
+    fn the_buildinfo_hash_reads_a_root_entry() {
+        for (key, hash) in [
+            ("html_static_path", "a030890b3bb68fb3ff8ce1f2b0000def"),
+            ("html_extra_path", "b18605a9090d90019c551486b1ed6930"),
+        ] {
+            let (_dir, config) = test_config(&format!("{key} = ['/']\n"), &[]);
+            let found = sphinx_build_info_contents(&config, &config.tags).unwrap();
+            let line = format!("config: {hash}");
+            assert_eq!(found.lines().nth(2), Some(line.as_str()), "{key}");
+        }
+    }
+
+    /// Without the pattern, discovery follows a link to the root and reads
+    /// the documents of the whole disk. This reads the patterns only: a test
+    /// that ran discovery would walk the disk when it fails.
+    // oracle: the asset paths, `S5b/t12c/fix3/root_list.out`.
+    #[test]
+    fn discovery_excludes_a_root_entry() {
+        for key in ["html_static_path", "html_extra_path"] {
+            let dir = TempDir::new().unwrap();
+            let conf_py = dir.path().join("conf.py");
+            let mut entries = vec!["/"];
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::symlink("/", dir.path().join("disk")).unwrap();
+                entries.push("disk");
+            }
+            std::fs::write(&conf_py, format!("{key} = {entries:?}\n")).unwrap();
+            let mut config = BuildConfig::from_conf_py(&conf_py).unwrap();
+            let out = dir.path().join("_out");
+            let inited = config.html_config_inited(dir.path(), &out);
+            assert!(inited.records.is_empty(), "{:?}", inited.records);
+            let builder = SphinxBuilder::new(config, dir.path().to_path_buf(), out).unwrap();
+            let excludes = builder.discovery_excludes();
+            for entry in entries {
+                assert!(excludes.iter().any(|p| p == entry), "{key}: {excludes:?}");
+            }
+        }
+    }
+
     /// Discovery leaves out `templates_path` and, for the HTML builder, the
     /// asset paths its validators keep
     /// (`SP/sphinx/environment/__init__.py:485-495`,

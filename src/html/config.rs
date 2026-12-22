@@ -6,7 +6,6 @@
 
 use std::path::{Path, PathBuf};
 
-use super::notice;
 use super::pytext::{py_repr, PyLiteral};
 use super::static_files::pygments_css;
 use super::theme::Theme;
@@ -919,7 +918,7 @@ fn validate_extra_path(
     outdir: &Path,
 ) -> (Vec<String>, Option<SphinxCrash>) {
     let handler = "validate_html_extra_path";
-    validate_path_list(config, "html_extra_path", handler, confdir, outdir, notice)
+    validate_path_list(config, "html_extra_path", handler, confdir, outdir)
 }
 
 /// `validate_html_static_path`: the records of the entries it drops, and
@@ -930,7 +929,7 @@ fn validate_static_path(
     outdir: &Path,
 ) -> (Vec<String>, Option<SphinxCrash>) {
     let handler = "validate_html_static_path";
-    validate_path_list(config, "html_static_path", handler, confdir, outdir, notice)
+    validate_path_list(config, "html_static_path", handler, confdir, outdir)
 }
 
 /// The two validators (`SP/sphinx/builders/html/__init__.py:1364-1401`):
@@ -938,15 +937,15 @@ fn validate_static_path(
 /// exist outside the output directory stay, as a list. A dict's keys come
 /// sorted, where Sphinx has them as written.
 ///
-/// Sphinx keeps an entry that is a file-system root and copies the disk;
-/// here it is left out, and `notice` is told.
+/// An entry that is a file-system root stays, as in Sphinx: discovery leaves
+/// out what the list names. The copy refuses it
+/// ([`super::static_files::copy_project_static`]).
 fn validate_path_list(
     config: &mut BuildConfig,
     key: &'static str,
     handler: &str,
     confdir: &Path,
     outdir: &Path,
-    mut notice: impl FnMut(&str),
 ) -> (Vec<String>, Option<SphinxCrash>) {
     use serde_json::Value;
 
@@ -992,13 +991,6 @@ fn validate_path_list(
             }
         };
         let path = resolved(&confdir.join(&entry));
-        if is_file_system_root(&path) {
-            let entry = py_repr_str(&entry);
-            notice(&format!(
-                "{key} entry {entry} is a file-system root and is not copied"
-            ));
-            continue;
-        }
         // Sphinx has made the output directory by now
         // (`SP/sphinx/application.py:304-306`), and with it its parents.
         let problem = if !path.exists() && !outdir.starts_with(&path) {
@@ -2569,38 +2561,33 @@ mod tests {
         }
     }
 
-    // oracle: the records, `S5b/t12c/fix1/root_sphinx.out`; the notice and
-    // the root left out are this crate's own.
+    /// The copy refuses a file-system root; the list keeps it, for
+    /// discovery's exclusions and the `.buildinfo` hash.
+    // oracle: `S5b/t12c/fix3/root_list.out`.
     #[test]
-    fn a_file_system_root_is_left_out_with_a_notice() {
+    fn a_file_system_root_stays_in_the_list() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("ok")).unwrap();
         for key in ["html_static_path", "html_extra_path"] {
-            let check = |value: &str, notices: &[&str], missing: &[&str], list: &[&str]| {
+            let validate = match key {
+                "html_static_path" => validate_static_path,
+                _ => validate_extra_path,
+            };
+            let check = |value: &str, missing: &[&str], list: &[&str]| {
                 let mut config = from_conf(&format!("{key} = {value}\n"));
-                let mut found = Vec::new();
-                let outdir = dir.path().join("_out");
-                let (records, crash) =
-                    validate_path_list(&mut config, key, "handler", dir.path(), &outdir, |text| {
-                        found.push(text.to_string())
-                    });
+                let (records, crash) = validate(&mut config, dir.path(), &dir.path().join("_out"));
                 assert_eq!(crash, None, "{value}");
-                let expected = notices.iter().map(|entry| {
-                    format!("{key} entry '{entry}' is a file-system root and is not copied")
-                });
-                assert_eq!(found, Vec::from_iter(expected), "{value}");
                 let expected = missing
                     .iter()
                     .map(|entry| format!("{key} entry '{entry}' does not exist"));
                 assert_eq!(records, Vec::from_iter(expected), "{value}");
                 assert_eq!(config.conf_values[key], serde_json::json!(list), "{value}");
             };
-            check("'/x'", &["/"], &["x"], &[]);
-            check("['/']", &["/"], &[], &[]);
-            check("['/', 'nope', 'ok']", &["/"], &["nope"], &["ok"]);
-            // `/tmp` is a link on macOS, and `/tmp/..` no root there.
+            check("'/x'", &["x"], &["/"]);
+            check("['/']", &[], &["/"]);
+            check("['/', 'nope', 'ok']", &["nope"], &["/", "ok"]);
             if cfg!(unix) {
-                check("['/usr/..']", &["/usr/.."], &[], &[]);
+                check("['/usr/..']", &[], &["/usr/.."]);
             }
         }
     }
