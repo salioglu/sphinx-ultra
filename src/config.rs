@@ -453,8 +453,9 @@ pub struct BuildConfig {
 
     /// Each value the HTML writer follows whose `conf.py` assignment this
     /// crate cannot evaluate, with the `<conf.py path>:<line>` of the last
-    /// one: Sphinx's default stands for it, which [`Self::html_notices`]
-    /// says unless a `-D` sets the value.
+    /// one: Sphinx's default, or the entries a `-A` or a dotted `-D` adds,
+    /// stands for it, which [`Self::html_notices`] says unless a whole `-D`
+    /// sets the value.
     #[serde(skip)]
     pub unevaluated_html_keys: Vec<(String, String)>,
 
@@ -632,14 +633,29 @@ const CONFVAL_TYPE_CHECKED_KEYS: [(&str, &str); 9] = [
 /// The config keys whose only valid type is `bool` and that this crate
 /// types, whose `-D` value takes Sphinx's bool grammar: `convert_overrides`
 /// turns `'0'` and `'1'` into `False` and `True` and raises `ConfigError`
-/// for anything else (`config.py:366-374`). The crate's other bool keys
-/// still also take `true`/`false`.
-const STRICT_BOOL_KEYS: [&str; 5] = [
+/// for anything else (`config.py:366-374`). Every such key of
+/// [`html_config::CLASSIFICATION`] is here or, with no typed field of
+/// Sphinx's shape, converted by [`BuildConfig::override_html_value`]. The
+/// crate's other bool keys still also take `true`/`false`.
+const STRICT_BOOL_KEYS: [&str; 18] = [
     "keep_warnings",
     "trim_doctest_flags",
     "smartquotes",
     "math_number_all",
     "math_numfig",
+    "html_use_index",
+    "html_copy_source",
+    "html_show_sourcelink",
+    "html_show_copyright",
+    "html_show_sphinx",
+    "numfig",
+    "strip_signature_backslash",
+    "add_function_parentheses",
+    "toc_object_entries",
+    "python_use_unqualified_type_names",
+    "python_trailing_comma_in_multi_line_signatures",
+    "python_display_short_literal_types",
+    "add_module_names",
 ];
 
 /// `smartquotes_excludes` as `SphinxSmartQuotes.is_available` reads it
@@ -4286,14 +4302,14 @@ output:
     fn numfig_family_is_overridable_from_the_command_line() {
         let mut config = BuildConfig::default();
 
-        // sphinx-build spells booleans as 0/1; `true`/`True` work too.
+        // sphinx-build spells booleans as 0/1, and nothing else.
         assert!(config.apply_override("numfig", "1").unwrap().is_none());
         assert!(config.numfig);
         assert!(config.apply_override("numfig", "0").unwrap().is_none());
         assert!(!config.numfig);
-        assert!(config.apply_override("numfig", "true").unwrap().is_none());
-        assert!(config.numfig);
+        assert!(config.apply_override("numfig", "true").is_err());
         assert!(config.apply_override("numfig", "yes").is_err());
+        assert!(!config.numfig);
 
         assert!(config
             .apply_override("numfig_secnum_depth", "2")

@@ -9188,6 +9188,29 @@ fn table_keys_override_as_in_sphinx() {
     );
 }
 
+/// A bool value the read phase follows too takes `0` and `1` from a `-D`,
+/// and any other text ends the build with Sphinx 9.1.0's error and exit
+/// status (`S5b/t10b/fix1/probe.after.out`).
+#[test]
+fn a_bool_override_of_other_text_is_sphinxs_error() {
+    let files = [("conf.py", ""), ("index.rst", "Title\n=====\n")];
+    for key in ["html_use_index", "add_module_names"] {
+        for value in ["x", "true"] {
+            let test = format!("t10b-bool-{key}-{value}");
+            let src = temp_source(&test, &files);
+            let define = format!("{key}={value}");
+            let (result, written) = warning_stream(&src, &out_dir(&test), &["-D", &define]);
+            let error = format!(
+                "\nConfiguration error!\n\n    sphinx.errors.ConfigError: '{key}' must be '0' or \
+                 '1', got '{value}'\n"
+            );
+            assert_eq!(result.status.code(), Some(2), "{define}");
+            assert_eq!(stderr_of(&result), error, "{define}");
+            assert_eq!(written, error, "{define}");
+        }
+    }
+}
+
 /// The top-level keys of a native configuration file that carry a Sphinx
 /// name configure the build as `conf.py`'s do: the hash is the one Sphinx
 /// 9.1.0 writes for `project = 'Native'` and `html_title = 'Native Title'`
@@ -9345,6 +9368,42 @@ fn unevaluable_html_keys_use_sphinx_defaults_with_one_notice_each() {
             .collect();
         assert_eq!(stderr_of(&result), expected, "{test}");
         assert_eq!(buildinfo_config_hash(&out), hash, "{test}");
+    }
+
+    // A dict takes entries, from a `-A` or a dotted `-D`, which do not stand
+    // for the dict `conf.py` gives (Sphinx holds `{'a': 1, 'x': 1}` and
+    // `{'a': 1, 'x': '1'}`, `S5b/t10b/fix1/probe.after.out`); a whole `-D`
+    // does stand for a value of another type.
+    let context = "html_context = dict(a=1)\n";
+    let default = "sphinx-ultra cannot evaluate html_context; the build uses Sphinx's default for \
+                   it; set its entries with -D html_context.<name>=<value>\n";
+    let entries = "sphinx-ultra cannot evaluate html_context; the build uses only the entries the \
+                   command line gives; set the others with -D html_context.<name>=<value>\n";
+    for (test, conf, extra, notice) in [
+        ("t10b-context", context, &[][..], Some(default)),
+        ("t10b-context-a", context, &["-A", "x=1"][..], Some(entries)),
+        (
+            "t10b-context-d",
+            context,
+            &["-D", "html_context.x=1"][..],
+            Some(entries),
+        ),
+        (
+            "t10b-title-d",
+            "html_title = str(5)\n",
+            &["-D", "html_title=T"][..],
+            None,
+        ),
+    ] {
+        let src = temp_source(test, &[("conf.py", conf), ("index.rst", "Title\n=====\n")]);
+        let (result, written) = warning_stream(&src, &out_dir(test), extra);
+        let stderr = stderr_of(&result);
+        assert_eq!(result.status.code(), Some(0), "{test}: {stderr}");
+        assert_eq!(written, "", "{test}");
+        let expected = notice.map_or(String::new(), |notice| {
+            format!("NOTICE: {}:1: {notice}", src.join("conf.py").display())
+        });
+        assert_eq!(stderr, expected, "{test}");
     }
 
     // An earlier assignment the reader evaluated stands, not the default:

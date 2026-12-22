@@ -444,13 +444,7 @@ impl HtmlConfig {
                 .collect(),
             html_domain_indices: match values.literal("html_domain_indices") {
                 None => DomainIndices::All,
-                Some(value) => match texts(&value) {
-                    Some(names) => DomainIndices::Named(names),
-                    // Sphinx builds no index for a true `str` (`'x'`), and of
-                    // `['py-modindex', 1]` the one it names.
-                    None if value.is_truthy() => DomainIndices::All,
-                    None => DomainIndices::None,
-                },
+                Some(value) => domain_indices(value),
             },
             html_permalinks: values.flag("html_permalinks"),
             html_permalinks_icon: values.text("html_permalinks_icon"),
@@ -583,6 +577,31 @@ fn texts(value: &PyLiteral) -> Option<Vec<String>> {
         .collect()
 }
 
+/// `html_domain_indices` as Sphinx selects by it: `True` takes every index,
+/// a collection those its `str` items (a dict's keys) name, and a `str` or a
+/// false value none. A true number, on which Sphinx crashes, reads as
+/// `True`.
+fn domain_indices(value: PyLiteral) -> DomainIndices {
+    let names: Vec<String> = match value {
+        PyLiteral::List(items) | PyLiteral::Tuple(items) => items
+            .into_iter()
+            .filter_map(|item| match item {
+                PyLiteral::Str(name) => Some(name),
+                _ => None,
+            })
+            .collect(),
+        PyLiteral::Dict(items) => items.into_iter().map(|(name, _)| name).collect(),
+        PyLiteral::Str(_) => Vec::new(),
+        value if value.is_truthy() => return DomainIndices::All,
+        _ => Vec::new(),
+    };
+    if names.is_empty() {
+        DomainIndices::None
+    } else {
+        DomainIndices::Named(names)
+    }
+}
+
 /// The items of a dict; `None` for any other value.
 fn items(value: Option<PyLiteral>) -> Option<Vec<(String, PyLiteral)>> {
     match value {
@@ -593,7 +612,8 @@ fn items(value: Option<PyLiteral>) -> Option<Vec<(String, PyLiteral)>> {
 
 /// The NOTICE lines of a configuration, without their prefix, the overrides
 /// in: one for each value of [`BuildConfig::unevaluated_html_keys`] no
-/// override sets, then one for each value of [`CLASSIFICATION`] this module
+/// whole override sets (an entry of a dict, from a dotted `-D` or a `-A`,
+/// is not the dict `conf.py` gives), then one for each value of [`CLASSIFICATION`] this module
 /// answers for that is set to something this crate does not support, in
 /// table order, then one for each key of
 /// [`BuildConfig::native_table_keys`]. `native` words the first for the
@@ -603,20 +623,30 @@ pub(crate) fn notices(config: &BuildConfig, native: bool) -> Vec<String> {
     let ignored = |name: &str| format!("{name} is not supported by sphinx-ultra and is ignored");
     let mut lines = Vec::new();
     for (key, place) in &config.unevaluated_html_keys {
-        if config.conf_values.contains_key(key) {
+        if config.raw_under_overrides.contains_key(key) {
             continue;
         }
+        let default = "Sphinx's default for it";
+        let (used, set, entry) = if !matches!(default_of(key), Some(PyLiteral::Dict(_))) {
+            (default, "the value", "")
+        } else if config.conf_values.contains_key(key) {
+            // Its `conf.py` value is not there: these are the entries.
+            let entries = "only the entries the command line gives";
+            (entries, "the others", ".<name>")
+        } else {
+            (default, "its entries", ".<name>")
+        };
         let form = if native {
             format!(
-                "`sphinx-ultra SOURCEDIR OUTPUTDIR -D {key}=<value>` (`sphinx-ultra build` takes \
-                 no -D)"
+                "`sphinx-ultra SOURCEDIR OUTPUTDIR -D {key}{entry}=<value>` (`sphinx-ultra build` \
+                 takes no -D)"
             )
         } else {
-            format!("-D {key}=<value>")
+            format!("-D {key}{entry}=<value>")
         };
         lines.push(format!(
-            "{place}: sphinx-ultra cannot evaluate {key}; the build uses Sphinx's default for it; \
-             set the value with {form}"
+            "{place}: sphinx-ultra cannot evaluate {key}; the build uses {used}; set {set} with \
+             {form}"
         ));
     }
     for row in CLASSIFICATION {
@@ -645,13 +675,12 @@ pub(crate) fn notices(config: &BuildConfig, native: bool) -> Vec<String> {
                     .map(|key| ignored(&format!("html_context['{key}']"))),
             ),
             _ => {
-                let set = match default_of(name) {
-                    Some(PyLiteral::Bool(false)) => value.is_truthy(),
-                    Some(default) => value.to_json() != default.to_json(),
-                    // `mathjax2_config`, whose default is `mathjax_config`.
-                    None => value != PyLiteral::None,
-                };
-                if set {
+                // A false value uses no feature, but an empty `locale_dirs`
+                // changes what Sphinx reads. (`mathjax2_config`, whose
+                // default is `mathjax_config`, has none in the table.)
+                let changed =
+                    default_of(name).is_none_or(|default| value.to_json() != default.to_json());
+                if changed && (value.is_truthy() || name == "locale_dirs") {
                     lines.push(ignored(name));
                 }
             }
@@ -903,20 +932,6 @@ mod tests {
         );
         assert_eq!(style("html_style = []\n"), Some(vec![]));
         assert_eq!(style("html_style = 5\n"), None);
-        // `S5b/t10b/domain_indices_truthiness.out`: the indices each builds.
-        let indices = |conf_py: &str| view(conf_py).html_domain_indices;
-        assert_eq!(
-            indices("html_domain_indices = ['py-modindex']\n"),
-            DomainIndices::Named(vec!["py-modindex".to_string()])
-        );
-        assert_eq!(indices("html_domain_indices = True\n"), DomainIndices::All);
-        for off in ["''", "0", "None", "False"] {
-            assert_eq!(
-                indices(&format!("html_domain_indices = {off}\n")),
-                DomainIndices::None,
-                "{off}"
-            );
-        }
         assert_eq!(
             view("html_css_files = [('print.css', {'media': 'print'})]\n").html_css_files,
             [t([s("print.css"), d([("media", s("print"))])])]
@@ -951,6 +966,75 @@ mod tests {
             view("mathjax3_config = {'b': [1], 'a': 2}\n").mathjax3_config,
             Some(d([("b", l([i(1)])), ("a", i(2))]))
         );
+    }
+
+    /// The indices Sphinx 9.1.0 builds for a project with one Python module
+    /// (`S5b/t10b/domain_indices_truthiness.out`).
+    #[test]
+    fn html_domain_indices_names_what_sphinx_builds() {
+        let named =
+            |names: &[&str]| DomainIndices::Named(names.iter().map(|n| n.to_string()).collect());
+        let modindex = || named(&["py-modindex"]);
+        for (value, expected) in [
+            ("''", DomainIndices::None),
+            ("0", DomainIndices::None),
+            ("[]", DomainIndices::None),
+            ("()", DomainIndices::None),
+            ("None", DomainIndices::None),
+            ("False", DomainIndices::None),
+            ("{}", DomainIndices::None),
+            ("True", DomainIndices::All),
+            ("'x'", DomainIndices::None),
+            ("'py-modindex'", DomainIndices::None),
+            ("['py-modindex']", modindex()),
+            ("('py-modindex',)", modindex()),
+            ("['nope']", named(&["nope"])),
+            ("[1]", DomainIndices::None),
+            ("['py-modindex', 1]", modindex()),
+            ("{'py-modindex': 1}", modindex()),
+        ] {
+            let indices = view(&format!("html_domain_indices = {value}\n")).html_domain_indices;
+            assert_eq!(indices, expected, "{value}");
+        }
+        for (value, expected) in [
+            ("", DomainIndices::None),
+            ("0", DomainIndices::None),
+            ("1", DomainIndices::All),
+            ("x", DomainIndices::None),
+            ("py-modindex", DomainIndices::None),
+        ] {
+            let mut config = from_conf("");
+            config.apply_override("html_domain_indices", value).unwrap();
+            let indices = HtmlConfig::new(&config, Path::new("conf")).html_domain_indices;
+            assert_eq!(indices, expected, "-D {value}");
+        }
+    }
+
+    /// `convert_overrides` (`SP/sphinx/config.py:366-374`): a value whose
+    /// one type is `bool` takes `0` and `1` from a `-D` and nothing else.
+    /// `html_domain_indices` has other types too.
+    #[test]
+    fn every_bool_value_takes_sphinxs_override_grammar() {
+        let mut strict = 0;
+        for (name, default, _) in defaults() {
+            if !matches!(default, PyLiteral::Bool(_)) || name == "html_domain_indices" {
+                continue;
+            }
+            strict += 1;
+            for value in ["x", "true", "False", "", "a,b"] {
+                let error = BuildConfig::default()
+                    .apply_override(&name, value)
+                    .unwrap_err()
+                    .to_string();
+                assert_eq!(error, format!("'{name}' must be '0' or '1', got '{value}'"));
+            }
+            for (value, held) in [("0", false), ("1", true)] {
+                let mut config = BuildConfig::default();
+                assert_eq!(config.apply_override(&name, value).unwrap(), None);
+                assert_eq!(config.conf_values[&name], serde_json::json!(held), "{name}");
+            }
+        }
+        assert_eq!(strict, 27);
     }
 
     #[test]
@@ -1019,11 +1103,40 @@ mod tests {
              option_emphasise_placeholders = False\nlocale_dirs = ['locales']\n",
             "language = None\n",
             "html_split_index = 0\nshow_authors = None\n",
+            // False in Python's sense, whatever Sphinx's default is.
+            "html_use_opensearch = False\n",
+            "html_use_opensearch = None\n",
+            "html_search_options = None\n",
+            "html_additional_pages = []\nhtml_search_scorer = 0\nmathjax_config = {}\n\
+             mathjax2_config = {}\n",
             // Another task's lines.
             "html_theme_path = ['x']\nhtml_output_encoding = 'latin-1'\n",
         ] {
             assert_eq!(notices(&from_conf(quiet), false), [""; 0], "{quiet}");
         }
+        // Sphinx reads `locales` for the default and nothing for `[]`.
+        assert_eq!(
+            notices(&from_conf("locale_dirs = []\n"), false),
+            [ignored("locale_dirs")]
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let yaml = |text: &str| {
+            let path = dir.path().join("sphinx-ultra.yaml");
+            std::fs::write(&path, text).unwrap();
+            notices(&BuildConfig::from_file(&path).unwrap(), true)
+        };
+        assert_eq!(
+            yaml("html_use_opensearch: true\nhtml_search_options:\n  a: 1\n"),
+            [
+                ignored("html_use_opensearch"),
+                ignored("html_search_options")
+            ]
+        );
+        assert_eq!(
+            yaml("html_use_opensearch: false\nhtml_search_options: null\n"),
+            [""; 0]
+        );
     }
 
     /// Ruling 5's lines: a value `conf.py` computes reads as its default and
@@ -1068,6 +1181,58 @@ mod tests {
 
         let config = read("html_split_index = 0\nshow_authors = False\n");
         assert_eq!(notices(&config, false), [""; 0]);
+
+        // A dict is set entry by entry. An entry of the command line, which
+        // a `-A` and a dotted `-D` add, does not stand for the dict.
+        let dotted = |key: &str, native: bool| {
+            if native {
+                format!(
+                    "`sphinx-ultra SOURCEDIR OUTPUTDIR -D {key}.<name>=<value>` \
+                     (`sphinx-ultra build` takes no -D)"
+                )
+            } else {
+                format!("-D {key}.<name>=<value>")
+            }
+        };
+        let dict_line = |key: &str, entries: bool, native: bool| {
+            let (used, set) = if entries {
+                ("only the entries the command line gives", "the others")
+            } else {
+                ("Sphinx's default for it", "its entries")
+            };
+            format!(
+                "{}:1: sphinx-ultra cannot evaluate {key}; the build uses {used}; set {set} with \
+                 {}",
+                path.display(),
+                dotted(key, native)
+            )
+        };
+        for key in [
+            "html_theme_options",
+            "html_context",
+            "html_sidebars",
+            "mathjax_options",
+            "highlight_options",
+            "numfig_format",
+        ] {
+            for native in [false, true] {
+                let mut config = read(&format!("{key} = dict(a=1)\n"));
+                assert_eq!(notices(&config, native), [dict_line(key, false, native)]);
+                // Sphinx refuses it, so it sets nothing.
+                assert!(config.apply_override(key, "x").unwrap().is_some());
+                assert_eq!(notices(&config, native), [dict_line(key, false, native)]);
+                config.apply_override(&format!("{key}.x"), "1").unwrap();
+                assert_eq!(notices(&config, native), [dict_line(key, true, native)]);
+            }
+        }
+        let mut config = read("html_context = dict(a=1)\n");
+        config.define_html_context("x", "1");
+        for native in [false, true] {
+            assert_eq!(
+                notices(&config, native),
+                [dict_line("html_context", true, native)]
+            );
+        }
 
         // One line per key, the last assignment's, in the file's order.
         let config = read("release = f(1)\nhtml_title = f(2)\nrelease = f(3)\n");
