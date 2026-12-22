@@ -659,9 +659,10 @@ fn configure(args: &RunArgs) -> Result<Configured> {
             .as_deref()
             .and_then(sphinx_ultra::source_date_epoch::source_date_epoch_config_crash)
     });
-    // ... and otherwise rewrites the copyright's year, then the type checks
-    // and `check_primary_domain`.
-    if crash.is_none() {
+    // ... and otherwise rewrites the copyright's year, then the type checks,
+    // which a `project` that is no string crashes, and
+    // `check_primary_domain`.
+    let crash = crash.or_else(|| {
         config.correct_copyright_year();
         records.extend(
             config
@@ -669,7 +670,8 @@ fn configure(args: &RunArgs) -> Result<Configured> {
                 .into_iter()
                 .map(config_record),
         );
-    }
+        config.project_type_crash()
+    });
     Ok(Configured {
         config,
         confdir,
@@ -775,15 +777,19 @@ async fn run_build(args: RunArgs) -> Result<i32> {
     }
     // A `config-inited` handler that crashed Sphinx ends the build after
     // the records logged before it (decision 13).
-    if let Some(crash) = config_crash {
+    let warning_file = args.warning_file.clone();
+    let crashed = |stream: &mut WarningStream, crash: SphinxCrash| {
         if !sphinx_mode {
-            stream.open(args.warning_file.as_deref())?;
+            stream.open(warning_file.as_deref())?;
             for record in &config_records {
                 stream.write_record(record)?;
             }
         }
         stream.raw(&crash.report())?;
-        return Ok(2);
+        Ok(2)
+    };
+    if let Some(crash) = config_crash {
+        return crashed(&mut stream, crash);
     }
 
     // `config-inited`'s last handler, the one `sphinx.ext.intersphinx`
@@ -806,6 +812,11 @@ async fn run_build(args: RunArgs) -> Result<i32> {
         }
         stream.raw(&config_error_report(&anyhow::Error::new(error)))?;
         return Ok(2);
+    }
+    // The configuration is complete: a `release` or a `version` that is no
+    // string crashes Sphinx's build, which stops here before it starts.
+    if let Some(crash) = config.release_or_version_type_crash() {
+        return crashed(&mut stream, crash);
     }
 
     // Save the fail_on_warning flag before moving config

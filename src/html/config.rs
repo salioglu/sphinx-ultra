@@ -941,7 +941,8 @@ fn convert_highlight_options(config: &mut BuildConfig) {
 /// range there, becomes that year. Then `check_confval_types`' own rewrite
 /// of `copyright` (`:817-818`), a list into a tuple. The correction sets
 /// `epub_copyright`, whose default is `copyright`, to what it makes of the
-/// list, which the type check then reports: it takes a `str`.
+/// list, which the type check then reports: it takes a `str`. Only an
+/// `epub_copyright` known to be unset is ([`BuildConfig::epub_copyright_set`]).
 pub(crate) fn correct_copyright_year(
     config: &mut BuildConfig,
     epoch: Option<&str>,
@@ -973,8 +974,7 @@ pub(crate) fn correct_copyright_year(
             PyLiteral::List(lines) | PyLiteral::Tuple(lines) => lines.iter_mut().for_each(correct),
             line => correct(line),
         }
-        if matches!(value, PyLiteral::List(_)) && !config.conf_values.contains_key("epub_copyright")
-        {
+        if matches!(value, PyLiteral::List(_)) && !config.epub_copyright_set {
             config.note_confval_type_mismatch("epub_copyright", "list");
         }
     }
@@ -1498,6 +1498,62 @@ mod tests {
         copyright_placeholders(&mut config, &clock_in_2030()).unwrap();
         let copyright = HtmlConfig::new(&config, Path::new("conf")).copyright;
         assert_eq!(copyright, Copyright::Str("2030".to_string()));
+    }
+
+    /// The `epub_copyright` record only when the value is known to be
+    /// unset: Sphinx 9.1.0 over the same assignments,
+    /// `S5b/t10c/fix1/epub.after.out`.
+    #[test]
+    fn a_set_epub_copyright_is_not_reported() {
+        let list = "copyright = ['2030, A', '2030, B']\n";
+        let records = |config: &mut BuildConfig| {
+            correct_copyright_year(config, Some("1622505600"), &clock_in_2030());
+            config.validate_confval_types()
+        };
+        let record = ["The config value `epub_copyright' has type `list'; expected `str'."];
+        for unset in [
+            "",
+            "# epub_copyright = 'E'\n",
+            "my_epub_copyright = 'E' + 'x'\n",
+            "def f():\n    epub_copyright = 'E' + 'x'\n",
+        ] {
+            let mut config = from_conf(&format!("{list}{unset}"));
+            assert_eq!(records(&mut config), record, "{unset}");
+        }
+        for set in [
+            "epub_copyright = 'E'\n",
+            "epub_copyright = ', '.join(copyright)\n",
+            "epub_copyright = 'x' + 'y'\n",
+            "epub_copyright = \\\n  ', '.join(copyright)\n",
+            "epub_copyright: str = 'E' + 'x'\n",
+            "a = epub_copyright = 'E'\n",
+            "epub_copyright, a = 'E', 'F'\n",
+            "(epub_copyright) = 'E'\n",
+            "if True:\n    epub_copyright = 'E' + 'x'\n",
+            "for epub_copyright in ['E']:\n    pass\n",
+            "globals()['epub_copyright'] = 'E'\n",
+            "def f():\n    global epub_copyright\n    epub_copyright = 'E' + 'x'\nf()\n",
+            "from os import sep as epub_copyright\n",
+            "import os; epub_copyright = os.sep\n",
+        ] {
+            let mut config = from_conf(&format!("{list}{set}"));
+            assert_eq!(records(&mut config), [""; 0], "{set}");
+        }
+        for value in ["E", ""] {
+            let mut config = from_conf(list);
+            config.apply_override("epub_copyright", value).unwrap();
+            // Another override's round trip keeps what the first set.
+            config.apply_override("html_title", "T").unwrap();
+            assert_eq!(records(&mut config), [""; 0], "-D epub_copyright={value}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sphinx-ultra.yaml");
+        let list = "project_copyright: ['2030, A']\n";
+        for (rest, expected) in [("", &record[..]), ("epub_copyright: E\n", &[])] {
+            std::fs::write(&path, format!("{list}{rest}")).unwrap();
+            let mut config = BuildConfig::from_file(&path).unwrap();
+            assert_eq!(records(&mut config), expected, "{rest}");
+        }
     }
 
     #[test]

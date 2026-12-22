@@ -51,7 +51,16 @@ pub struct PythonConfigParser {
     /// than by name (`globals()`, `exec`, a star import, ...): no name is
     /// then known to hold a plain dict ([`Self::plain_dict_item`]).
     namespace_reached: bool,
+    /// The keys of [`WATCHED_KEYS`] whose value at the end of `conf.py` is
+    /// not known, each with whether no later assignment makes it known
+    /// ([`Self::watch`]).
+    uncertain: HashMap<&'static str, bool>,
 }
+
+/// The keys this reader must be sure of before it says what Sphinx makes of
+/// their value, or of their absence: the three names a value of another
+/// type crashes it on, and `epub_copyright`, whose default it reports.
+const WATCHED_KEYS: [&str; 4] = ["project", "version", "release", "epub_copyright"];
 
 /// The names a statement that reaches the module's namespace otherwise
 /// than by a name it binds holds ([`PythonConfigParser::plain_dict_item`]).
@@ -536,7 +545,45 @@ impl PythonConfigParser {
             plain_dicts: HashSet::new(),
             rebindable: HashSet::new(),
             namespace_reached: false,
+            uncertain: HashMap::new(),
         })
+    }
+
+    /// Whether `conf.py` sets `epub_copyright`, evaluated here or not, or
+    /// may set it.
+    pub(crate) fn may_set_epub_copyright(&self) -> bool {
+        self.conf_namespace.contains_key("epub_copyright")
+            || self.uncertain.contains_key("epub_copyright")
+    }
+
+    /// Notes what `stmt`, at `indent` in `scopes`, tells of the keys of
+    /// [`WATCHED_KEYS`]. One it may bind is uncertain until a literal is
+    /// assigned to it at the top level, unconditionally: an assignment
+    /// binds its one target, any other statement may bind every name in
+    /// it, and one that reaches the module's namespace otherwise than by
+    /// name ([`reaches_namespace`]) every key. What a `def` or a `class`
+    /// body may bind stays uncertain, as a call may bind it at any later
+    /// point.
+    fn watch(&mut self, stmt: &str, indent: usize, scopes: &[Scope]) {
+        let words = words_of(stmt);
+        let reached = reaches_namespace(stmt, &words);
+        // An `=` in the value may be a second target's, or a walrus's.
+        let target = split_assignment(stmt).filter(|(_, value)| !value.contains('='));
+        for key in WATCHED_KEYS {
+            let bound = match target {
+                Some((name, _)) => name == key && binds_module_name(scopes, name),
+                None => words.contains(key),
+            };
+            if bound || reached {
+                *self.uncertain.entry(key).or_default() |= !scopes.is_empty();
+            }
+        }
+        let Some((name, value)) = target.filter(|_| indent == 0 && scopes.is_empty()) else {
+            return;
+        };
+        if self.uncertain.get(name) == Some(&false) && parse_python_literal_typed(value).is_ok() {
+            self.uncertain.remove(name);
+        }
     }
 
     /// Whether `stmt`, at `indent` in `scopes`, assigns only items of a
@@ -555,12 +602,8 @@ impl PythonConfigParser {
     /// a body names may be rebound by a call; a reach into the namespace
     /// forgets every name.
     fn plain_dict_item(&mut self, stmt: &str, indent: usize, scopes: &[Scope]) -> bool {
-        let words: HashSet<&str> = stmt
-            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-            .filter(|word| !word.is_empty())
-            .collect();
-        let star_import = imported_names(stmt).is_some() && stmt.contains('*');
-        if star_import || NAMESPACE_REACHES.iter().any(|word| words.contains(word)) {
+        let words = words_of(stmt);
+        if reaches_namespace(stmt, &words) {
             self.namespace_reached = true;
         }
         if !scopes.is_empty() {
@@ -699,6 +742,8 @@ impl PythonConfigParser {
             while scopes.last().is_some_and(|scope| scope.indent >= indent) {
                 scopes.pop();
             }
+
+            self.watch(stmt, indent, &scopes);
 
             // A change in place of a key's list or dict, read in the
             // scopes around the statement, before a header opens its own.
@@ -1416,6 +1461,10 @@ impl PythonConfigParser {
         config.python_maximum_signature_line_length =
             extract_none_default_int("python_maximum_signature_line_length");
         for key in crate::config::HTML_TYPE_CHECKED_KEYS {
+            // The value this reader holds may not be the last one.
+            if self.uncertain.contains_key(key) {
+                continue;
+            }
             if let Some(value) = self.conf_namespace.get(key) {
                 // The ordered reader gives every type but `bytes`.
                 let (literal, type_name) = match self.ordered_literals.get(key) {
@@ -2024,6 +2073,21 @@ impl Scope {
     fn declares_global(&self, name: &str) -> bool {
         self.globals.iter().any(|global| global == name)
     }
+}
+
+/// The words of `stmt`: its names, and those its strings hold.
+fn words_of(stmt: &str) -> HashSet<&str> {
+    stmt.split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
+/// Whether `stmt`, whose words are `words`, reaches the module's namespace
+/// otherwise than by a name it binds ([`NAMESPACE_REACHES`], a star
+/// import).
+fn reaches_namespace(stmt: &str, words: &HashSet<&str>) -> bool {
+    imported_names(stmt).is_some() && stmt.contains('*')
+        || NAMESPACE_REACHES.iter().any(|word| words.contains(word))
 }
 
 /// Whether a binding of `name` in `scopes`, innermost last, binds the

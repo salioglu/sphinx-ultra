@@ -463,6 +463,13 @@ pub struct BuildConfig {
     #[serde(skip)]
     pub unevaluated_html_keys: Vec<(String, String)>,
 
+    /// Whether `epub_copyright` is set, or may be: `conf.py` names it in a
+    /// statement, evaluated or dropped, or a configuration file or a `-D`
+    /// gives it. The list a corrected `copyright` leaves in it is reported
+    /// only when it is not ([`Self::correct_copyright_year`]).
+    #[serde(skip)]
+    pub epub_copyright_set: bool,
+
     // --- Object-signature / py-domain family (research spec §1-5, §7) ---
     //
     // The first ten keys below are rebuild category `'env'` in sphinx, i.e.
@@ -609,6 +616,9 @@ const NONE_DEFAULT_INT_KEYS: [&str; 2] = [
 /// find mistyped here ([`BuildConfig::confval_type_mismatches`]), in
 /// Sphinx's registration order, the order it reports them in, each with the
 /// types its warning names, `sorted` by their backticked spelling:
+/// `project`, `version` and `release` (`config.py:217-226`), on which it
+/// then crashes ([`BuildConfig::project_type_crash`],
+/// [`BuildConfig::release_or_version_type_crash`]),
 /// `exclude_patterns` and `include_patterns` (`config.py:245-246`),
 /// `templates_path` (`:259`; the enum `toc_object_entries_show_parents`,
 /// `:251`, which [`BuildConfig::validate_confval_types`] checks on its
@@ -625,7 +635,10 @@ const NONE_DEFAULT_INT_KEYS: [&str; 2] = [
 /// [`HTML_TYPE_CHECKED_KEYS`], of the HTML builder, its math renderer and
 /// the C, C++ and JavaScript domains (`S5b/t10c/types_b.after.out`); an
 /// enum's row holds its candidates instead, as its warning prints them.
-const CONFVAL_TYPE_CHECKED_KEYS: [(&str, &str); 19] = [
+const CONFVAL_TYPE_CHECKED_KEYS: [(&str, &str); 22] = [
+    ("project", "`str'"),
+    ("version", "`str'"),
+    ("release", "`str'"),
     ("exclude_patterns", "`str'"),
     ("include_patterns", "`str'"),
     ("templates_path", "`list'"),
@@ -656,10 +669,13 @@ const CONFVAL_TYPE_CHECKED_KEYS: [(&str, &str); 19] = [
     ),
 ];
 
-/// The keys of [`CONFVAL_TYPE_CHECKED_KEYS`] no field types: a value of
-/// one is checked as it is set, by `conf.py`, a configuration file or a
+/// The keys of [`CONFVAL_TYPE_CHECKED_KEYS`] no field types, or whose field
+/// holds only a `str` ([`NAME_KEYS`]): a value of one is checked as it is set, by `conf.py`, a configuration file or a
 /// `-D` ([`html_type_mismatch`]).
-pub(crate) const HTML_TYPE_CHECKED_KEYS: [&str; 9] = [
+pub(crate) const HTML_TYPE_CHECKED_KEYS: [&str; 12] = [
+    "project",
+    "version",
+    "release",
     "html_domain_indices",
     LINENOS_STYLE,
     "mathjax_config",
@@ -670,6 +686,9 @@ pub(crate) const HTML_TYPE_CHECKED_KEYS: [&str; 9] = [
     "cpp_maximum_signature_line_length",
     "javascript_maximum_signature_line_length",
 ];
+
+/// Those Sphinx crashes on when they are no `str`.
+const NAME_KEYS: [&str; 3] = ["project", "version", "release"];
 
 /// The one enum among them, whose warning prints the value given.
 const LINENOS_STYLE: &str = "html_codeblock_linenos_style";
@@ -682,11 +701,15 @@ const LINENOS_STYLE: &str = "html_codeblock_linenos_style";
 /// candidate cannot be hashed (`ENUM.match`, `SP/sphinx/config.py:88-91`).
 ///
 /// A `bytes` is read as the `str` of its bytes' code points, and only the
-/// whole value is told from one.
+/// whole value is told from one. A `bytes` given to one of [`NAME_KEYS`] is
+/// that `str` here, and not reported.
 pub(crate) fn html_type_mismatch(key: &str, value: &PyLiteral, type_name: &str) -> Option<String> {
     let (_, permitted) = CONFVAL_TYPE_CHECKED_KEYS
         .iter()
         .find(|(checked, _)| *checked == key)?;
+    if NAME_KEYS.contains(&key) && type_name == "bytes" {
+        return None;
+    }
     if key != LINENOS_STYLE {
         // An `int` where the default is a `bool` shares its base.
         let accepted = permitted.contains(&format!("`{type_name}'"))
@@ -1365,6 +1388,7 @@ impl Default for BuildConfig {
             raw_under_overrides: std::collections::BTreeMap::new(),
             native_table_keys: Vec::new(),
             unevaluated_html_keys: Vec::new(),
+            epub_copyright_set: false,
 
             // Object-signature / py-domain family, probe-verified against
             // sphinx 9.1.0 (task-2 brief, "Probe outcomes").
@@ -1482,6 +1506,7 @@ impl BuildConfig {
     fn take_file_entries(&mut self, entries: Vec<(String, PyLiteral)>) -> Result<()> {
         let typed = serde_json::to_value(&*self)?;
         for (name, literal) in entries {
+            self.epub_copyright_set |= name == "epub_copyright";
             if NATIVE_TABLES.contains(&name.as_str()) {
                 if let PyLiteral::Dict(items) = &literal {
                     self.native_table_keys
@@ -1539,6 +1564,7 @@ impl BuildConfig {
         }
         let mut config = parsed?.to_build_config()?;
         config.unevaluated_html_keys = unevaluated;
+        config.epub_copyright_set = parser.may_set_epub_copyright();
         Ok(config)
     }
 
@@ -1662,6 +1688,11 @@ impl BuildConfig {
         // (`config.py:251`) stands between `include_patterns` (`:246`) and
         // `templates_path` (`:259`).
         for (key, permitted) in CONFVAL_TYPE_CHECKED_KEYS {
+            // The check ends where it crashes, at `epub_basename`, which
+            // the EPUB builder registers first.
+            if key == "epub_copyright" && self.type_mismatch("project").is_some() {
+                return warnings;
+            }
             let outside_enum = |key: &str, candidates: &str, given: &str| {
                 format!(
                     "The config value `{key}` has to be a one of {candidates}, but `{given}` is \
@@ -1683,12 +1714,7 @@ impl BuildConfig {
                     &self.toc_object_entries_show_parents,
                 ));
             }
-            let noted = |key: &str| {
-                self.confval_type_mismatches
-                    .iter()
-                    .find(|(mismatched, _)| mismatched == key)
-                    .map(|(_, type_name)| type_name.as_str())
-            };
+            let noted = |key: &str| self.type_mismatch(key);
             // `mathjax2_config`'s default is `mathjax_config`, whose type,
             // whatever it is, it so may have.
             if key == "mathjax2_config" {
@@ -1906,6 +1932,45 @@ impl BuildConfig {
         ))
     }
 
+    /// What [`Self::confval_type_mismatches`] holds for `key`.
+    fn type_mismatch(&self, key: &str) -> Option<&str> {
+        self.confval_type_mismatches
+            .iter()
+            .find(|(mismatched, _)| mismatched == key)
+            .map(|(_, type_name)| type_name.as_str())
+    }
+
+    /// The crash of `check_confval_types` on a `project` that is no `str`:
+    /// it computes the default of `epub_basename` from it
+    /// (`SP/sphinx/builders/epub3.py:292-297`), set or not. It follows the
+    /// records of [`Self::validate_confval_types`], which stop there.
+    pub fn project_type_crash(&self) -> Option<crate::rst::SphinxCrash> {
+        let type_name = self.type_mismatch("project")?;
+        Some(crate::rst::SphinxCrash::extension_error(
+            "Extension error (sphinx.config)",
+            "check_confval_types",
+            "config-inited",
+            &format!("expected string or bytes-like object, got '{type_name}'"),
+        ))
+    }
+
+    /// The `TypeError` of a `release` or a `version` that is no `str`.
+    /// Sphinx raises it once the documents are read, for `release`
+    /// (`StandaloneHTMLBuilder.prepare_writing`), and once the pages are
+    /// written, for `version` (`InventoryFile.dump`); here both end the
+    /// configuration, after its last handler. Ask after
+    /// [`Self::init_intersphinx_mapping`].
+    pub fn release_or_version_type_crash(&self) -> Option<crate::rst::SphinxCrash> {
+        let type_name = self
+            .type_mismatch("release")
+            .or_else(|| self.type_mismatch("version"))?;
+        Some(crate::rst::SphinxCrash::python(
+            "TypeError",
+            format!("expected string or bytes-like object, got '{type_name}'"),
+            crate::rst::LogLocation::None,
+        ))
+    }
+
     /// Record that `key` (one of [`CONFVAL_TYPE_CHECKED_KEYS`]) received a
     /// value of python type `type_name` (for an enum, the value itself), for
     /// [`Self::validate`] to report.
@@ -2046,6 +2111,7 @@ impl BuildConfig {
     /// `TypeError` Sphinx crashes on: an error here, which the CLI asks for
     /// first, as a crash ([`Self::override_crash`]).
     pub fn apply_override(&mut self, key: &str, value: &str) -> Result<Option<String>> {
+        self.epub_copyright_set |= key.split('.').next() == Some("epub_copyright");
         if let Some((name, entry)) = key.split_once('.') {
             if let Some(crash) = self.entry_override_crash(name) {
                 anyhow::bail!("{crash}");
@@ -2509,6 +2575,7 @@ impl BuildConfig {
         self.raw_under_overrides = std::mem::take(&mut from.raw_under_overrides);
         self.native_table_keys = std::mem::take(&mut from.native_table_keys);
         self.unevaluated_html_keys = std::mem::take(&mut from.unevaluated_html_keys);
+        self.epub_copyright_set = from.epub_copyright_set;
     }
 
     /// A whole `-D` override's value, put in [`Self::conf_values`] for the
@@ -2785,7 +2852,7 @@ output:
     /// The fields of [`BuildConfig`] serde skips, in declaration order:
     /// what [`BuildConfig::carry_transient_fields`] carries across a `-D`
     /// override's round trip.
-    const TRANSIENT_FIELDS: [&str; 9] = [
+    const TRANSIENT_FIELDS: [&str; 10] = [
         "source_suffix_error",
         "confval_type_mismatches",
         "unevaluable",
@@ -2795,6 +2862,7 @@ output:
         "raw_under_overrides",
         "native_table_keys",
         "unevaluated_html_keys",
+        "epub_copyright_set",
     ];
 
     /// An override's round trip through JSON keeps every field serde
@@ -2822,6 +2890,7 @@ output:
             &conf,
             "rst_prolog = f'{x}'\nrst_epilog = 1\nsource_suffix = 1\n\
              exclude_patterns = ('_build',)\nhtml_logo = f'{x}'\n\
+             epub_copyright = 'E'\n\
              def setup(app):\n    del app.config.rst_prolog\n",
         )
         .unwrap();
@@ -2840,6 +2909,7 @@ output:
                 format!("{:?}", config.raw_under_overrides.get("html_title")),
                 format!("{:?}", config.native_table_keys),
                 format!("{:?}", config.unevaluated_html_keys),
+                format!("{:?}", config.epub_copyright_set),
             ]
         };
         let before = transient(&config);
@@ -4817,9 +4887,6 @@ output:
         BuildConfig::from_file(&path).unwrap()
     }
 
-    /// `conf_literals` follows every kind of command-line override as
-    /// `conf_values` does: the value a `-D` replaces, the entry a dotted
-    /// `-D` or an `-A` adds, in the place Python's dict gives it.
     /// `check_confval_types` over the HTML builder's and the C-like
     /// domains' values, from `conf.py`, from a `-D` over it and from a YAML
     /// file. Every record is Sphinx 9.1.0's (`S5b/t10c/types_b.after.out`),
@@ -5042,6 +5109,143 @@ output:
         assert!(config.language_none_record().is_some());
     }
 
+    /// A `project`, `version` or `release` that is no `str` is reported,
+    /// then crashes Sphinx 9.1.0: `S5b/t10c/names_b.before.out` and
+    /// `S5b/t10c/fix1/names_two.after.out`. A `bytes` reads as a `str`.
+    #[test]
+    fn a_name_that_is_no_string_warns_and_crashes() {
+        let crash = |config: &BuildConfig| {
+            let crash = config
+                .project_type_crash()
+                .or_else(|| config.release_or_version_type_crash());
+            crash.map(|crash| crash.to_string())
+        };
+        let record = |key: &str, type_name: &str| {
+            format!("The config value `{key}' has type `{type_name}'; expected `str'.")
+        };
+        let report = |key: &str, type_name: &str| {
+            let cause = format!("expected string or bytes-like object, got '{type_name}'");
+            Some(match key {
+                "project" => format!(
+                    "sphinx.errors.ExtensionError: Handler <function check_confval_types at \
+                     0x...> for event 'config-inited' threw an exception (exception: {cause})"
+                ),
+                _ => format!("TypeError: {cause}"),
+            })
+        };
+        for key in ["project", "version", "release"] {
+            for (value, type_name) in [
+                ("1.0", "float"),
+                ("1e16", "float"),
+                ("2", "int"),
+                ("0", "int"),
+                ("9223372036854775808", "int"),
+                ("True", "bool"),
+                ("False", "bool"),
+                ("None", "NoneType"),
+                ("['a', 1]", "list"),
+                ("[]", "list"),
+                ("('a',)", "tuple"),
+                ("{'a': 1}", "dict"),
+            ] {
+                let mut config = configured(&format!("{key} = {value}\n"));
+                let warnings = config.validate_confval_types();
+                assert_eq!(warnings, [record(key, type_name)], "{key} = {value}");
+                assert_eq!(crash(&config), report(key, type_name), "{key} = {value}");
+                // The text of a `-D` replaces it.
+                assert_eq!(config.apply_override(key, "1.0").unwrap(), None);
+                assert_eq!(config.validate_confval_types(), [""; 0], "{key} = {value}");
+                assert_eq!(crash(&config), None, "{key} = {value}");
+            }
+            for value in ["'1.0'", "''", "b'x'", "str(5)"] {
+                let config = configured(&format!("{key} = {value}\n"));
+                assert_eq!(config.validate_confval_types(), [""; 0], "{key} = {value}");
+                assert_eq!(crash(&config), None, "{key} = {value}");
+            }
+            let mut config = configured("");
+            config.apply_override(&format!("{key}.x"), "1").unwrap();
+            assert_eq!(config.validate_confval_types(), [record(key, "dict")]);
+            assert_eq!(crash(&config), report(key, "dict"));
+        }
+
+        // Sphinx meets `project`'s crash first, then `release`'s; it reports
+        // the types in its own order.
+        let config = configured("release = 1\nversion = 1.5\n");
+        let (version, release) = (record("version", "float"), record("release", "int"));
+        assert_eq!(config.validate_confval_types(), [version, release]);
+        assert_eq!(crash(&config), report("release", "int"));
+        let config = configured("release = 1\nversion = 1\nproject = []\n");
+        assert_eq!(config.validate_confval_types().len(), 3);
+        assert_eq!(crash(&config), report("project", "list"));
+
+        // What a later or a conditional statement may have bound is not
+        // known: the value this crate holds is no reason to stop a build
+        // Sphinx finishes (`S5b/t10c/fix1/uncertain.after.out`).
+        for rest in [
+            "release = str(release)\n",
+            "with open('v') as f:\n    release = f.read()\n",
+            "for release in ['1']:\n    pass\n",
+            "a = release = '1'\n",
+            "release, a = '1', '2'\n",
+            "from os import sep as release\n",
+            "from os import *\n",
+            "globals()['release'] = '1'\n",
+            "exec(\"release = '1'\")\n",
+            "def f():\n    global release\n    release = str(1)\nf()\n",
+            "del release\n",
+            "try:\n    from os import sep as release\nexcept ImportError:\n    release = None\n",
+        ] {
+            let config = configured(&format!("release = None\n{rest}"));
+            assert_eq!(config.validate_confval_types(), [""; 0], "{rest}");
+            assert_eq!(crash(&config), None, "{rest}");
+        }
+        let conf = "def f():\n    global release\n    release = str(1)\nrelease = None\nf()\n";
+        assert_eq!(crash(&configured(conf)), None);
+        for conf in [
+            "import os\nexec('')\nrelease = str(1)\nrelease = 5\nversion = release\n",
+            "release = 5\nhtml_title = f'{release}'\ndef f():\n    release = '1'\n",
+        ] {
+            let config = configured(conf);
+            assert_eq!(crash(&config), report("release", "int"), "{conf}");
+        }
+
+        // `project`'s ends the check where the EPUB builder's values start.
+        let conf = "smartquotes = 'x'\nhtml_domain_indices = 'x'\nprimary_domain = 'nosuch'\n";
+        let config = configured(&format!("project = 5\n{conf}"));
+        let smartquotes = "The config value `smartquotes' has type `str'; expected `bool'.";
+        assert_eq!(
+            config.validate_confval_types(),
+            [record("project", "int").as_str(), smartquotes]
+        );
+        let config = configured(&format!("release = 5\n{conf}"));
+        assert_eq!(config.validate_confval_types().len(), 4);
+
+        // A YAML or JSON file's typed reader takes a number as its text, or
+        // refuses it; its null is `None`.
+        let dir = TempDir::new().unwrap();
+        let read = |name: &str, content: &str| {
+            let path = dir.path().join(name);
+            fs::write(&path, content).unwrap();
+            BuildConfig::from_file(&path)
+        };
+        let config = read("a.yaml", "project: 5\nversion: 1.10\nrelease: true\n").unwrap();
+        assert_eq!(config.version.as_deref(), Some("1.10"));
+        assert_eq!(config.conf_values["version"], "1.10");
+        assert_eq!(config.validate_confval_types(), [""; 0]);
+        assert_eq!(crash(&config), None);
+        for (name, content) in [("b.yaml", "version:\n"), ("b.json", "{\"version\": null}")] {
+            let config = read(name, content).unwrap();
+            let warnings = config.validate_confval_types();
+            assert_eq!(warnings, [record("version", "NoneType")], "{name}");
+            assert_eq!(crash(&config), report("version", "NoneType"), "{name}");
+        }
+        assert!(read("c.json", "{\"version\": 1.1}").is_err());
+        assert!(read("c.yaml", "version: [1]\n").is_err());
+    }
+
+    /// `conf_literals` follows every kind of command-line override as
+    /// `conf_values` does: the value a `-D` replaces, the entry a dotted
+    /// `-D` or an `-A` adds, in the place Python's dict gives it.
     #[test]
     fn overrides_keep_the_ordered_literals_in_step() {
         use super::test_literals::{big, d, i, l, s, t};

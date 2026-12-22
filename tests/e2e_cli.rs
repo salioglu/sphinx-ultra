@@ -9776,6 +9776,147 @@ fn a_non_string_language_crashes_while_translations_load() {
     );
 }
 
+/// A `project`, `version` or `release` that is no `str`: Sphinx 9.1.0
+/// reports its type, then crashes, on `project` in the type check itself,
+/// on `release` before it writes a page and on `version` after the pages.
+/// Here all three end the configuration, after intersphinx's own error for
+/// the last two (`S5b/t10c/names_b.before.out`,
+/// `S5b/t10c/fix1/names_two.after.out`).
+#[test]
+fn a_name_that_is_no_string_crashes_as_sphinx_does() {
+    let record = |key: &str, type_name: &str| {
+        format!("WARNING: The config value `{key}' has type `{type_name}'; expected `str'.\n")
+    };
+    let cause =
+        |type_name: &str| format!("expected string or bytes-like object, got '{type_name}'");
+    let project_crash = |type_name: &str| {
+        crash_report(
+            Some("Extension error (sphinx.config)"),
+            &format!(
+                "sphinx.errors.ExtensionError: Handler <function check_confval_types at 0x...> \
+                 for event 'config-inited' threw an exception (exception: {})",
+                cause(type_name)
+            ),
+            None,
+        )
+    };
+    let type_error =
+        |type_name: &str| crash_report(None, &format!("TypeError: {}", cause(type_name)), None);
+    let unknown = "WARNING: unknown config value 'nosuch' in override, ignoring\n";
+    let smartquotes = "WARNING: The config value `smartquotes' has type `str'; expected `bool'.\n";
+    let domain = "WARNING: primary_domain 'nosuch' not found, ignored.\n";
+    let others = "smartquotes = 'x'\nprimary_domain = 'nosuch'\n";
+    for (test, conf, extra, expected) in [
+        (
+            "t10c-project-int",
+            format!("project = 5\n{others}"),
+            &["-D", "nosuch=1", "-W"][..],
+            format!(
+                "{unknown}{}{smartquotes}{}",
+                record("project", "int"),
+                project_crash("int")
+            ),
+        ),
+        (
+            "t10c-version-float",
+            format!("version = 1.5\n{others}"),
+            &[][..],
+            format!(
+                "{}{smartquotes}{domain}{}",
+                record("version", "float"),
+                type_error("float")
+            ),
+        ),
+        (
+            "t10c-release-none",
+            "release = None\n".to_string(),
+            &[][..],
+            format!(
+                "{}{}",
+                record("release", "NoneType"),
+                type_error("NoneType")
+            ),
+        ),
+        (
+            "t10c-version-release",
+            "release = 1\nversion = 1.5\n".to_string(),
+            &[][..],
+            format!(
+                "{}{}{}",
+                record("version", "float"),
+                record("release", "int"),
+                type_error("int")
+            ),
+        ),
+        (
+            "t10c-project-release",
+            "release = 1\nproject = []\n".to_string(),
+            &[][..],
+            format!(
+                "{}{}{}",
+                record("project", "list"),
+                record("release", "int"),
+                project_crash("list")
+            ),
+        ),
+        (
+            "t10c-release-intersphinx",
+            "release = 5\nextensions = ['sphinx.ext.intersphinx']\n\
+             intersphinx_mapping = {'a': 5}\n"
+                .to_string(),
+            &[][..],
+            format!(
+                "{}ERROR: Invalid value `5` in intersphinx_mapping['a']. Expected a two-element \
+                 tuple or list.\n{}",
+                record("release", "int"),
+                configuration_error("Invalid `intersphinx_mapping` configuration (1 error).")
+            ),
+        ),
+    ] {
+        let files = [("conf.py", conf.as_str()), ("index.rst", "Title\n=====\n")];
+        assert_eq!(crash_stream(test, &files, &[], extra), expected, "{test}");
+    }
+    let files = [
+        ("conf.py", "version = 2\n"),
+        ("index.rst", "Title\n=====\n"),
+    ];
+    assert_eq!(
+        native_crash_stream("t10c-version-native", &files, &[]),
+        format!("{}{}", record("version", "int"), type_error("int"))
+    );
+    for key in ["project", "version", "release"] {
+        let conf = format!("{key} = 1.5\n");
+        let test = format!("t10c-{key}-d");
+        quiet_build(&test, &conf, &["-W", "-D", &format!("{key}=1.5")]);
+    }
+}
+
+/// An `epub_copyright` this crate cannot evaluate is set all the same:
+/// Sphinx 9.1.0 does not report the list a corrected `copyright` leaves in
+/// an unset one (`S5b/t10c/fix1/epub.after.out`).
+#[test]
+fn an_unevaluable_epub_copyright_is_not_reported_as_a_list() {
+    let test = "t10c-epub-copyright";
+    let conf = "copyright = ['%Y, A', '%Y, B']\nepub_copyright = ', '.join(copyright)\n";
+    let src = temp_source(test, &[("conf.py", conf), ("index.rst", "Title\n=====\n")]);
+    let out = out_dir(test);
+    let log = out.with_extension("w");
+    let result = bin()
+        .arg(&src)
+        .arg(&out)
+        .args(["-q", "-W", "-w"])
+        .arg(&log)
+        .env("SOURCE_DATE_EPOCH", "1622505600")
+        .output()
+        .expect("binary should run");
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "");
+    assert_eq!(
+        buildinfo_config_hash(&out),
+        "1e896608468853f5ea24dcc8f67b03aa"
+    );
+}
+
 /// Sphinx's type warnings for the values only the HTML builder and the
 /// C-like domains read, from `conf.py` and from a `-D`: they count for
 /// `-W`. Records and hashes are Sphinx 9.1.0's
