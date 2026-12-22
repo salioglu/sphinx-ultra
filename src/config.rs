@@ -172,9 +172,9 @@ pub struct BuildConfig {
     /// A YAML or JSON configuration file's top-level keys that carry the
     /// name of a value the HTML builder has are here as `conf.py`'s are.
     /// [`Self::html_config_inited`] and [`Self::correct_copyright_year`]
-    /// then rewrite `copyright` (under both its names), a missing
-    /// `html_logo` or `html_favicon` and `highlight_options`, as Sphinx's
-    /// `config-inited` handlers do.
+    /// then rewrite `copyright` (under both its names), `html_extra_path`
+    /// and `html_static_path`, a missing `html_logo` or `html_favicon` and
+    /// `highlight_options`, as Sphinx's `config-inited` handlers do.
     ///
     /// The typed fields above can't tell "unset" from "set to the default"
     /// (`html_static_path = ['_static']` is both sphinx-quickstart's
@@ -2099,6 +2099,20 @@ impl BuildConfig {
         self.html_logo = html_logo;
         self.html_favicon = html_favicon;
         messages
+    }
+
+    /// Sets `key`, `html_static_path` or `html_extra_path`, to the entries
+    /// the HTML builder's validator keeps, wherever the setting is held: it
+    /// is a list from then on, whatever `conf.py` wrote.
+    pub(crate) fn set_validated_path_list(&mut self, key: &str, entries: Vec<String>) {
+        let paths = entries.iter().map(PathBuf::from).collect();
+        match key {
+            "html_static_path" => self.html_static_path = paths,
+            "html_extra_path" => self.html_extra_path = paths,
+            _ => unreachable!("{key} is no validated path list"),
+        }
+        self.conf_values.insert(key.to_string(), entries.into());
+        self.discovery_types.remove(key);
     }
 
     /// The value an `-A name=value` stores in `html_context`, as Sphinx's

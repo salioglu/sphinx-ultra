@@ -4026,12 +4026,14 @@ fn the_harness_discovers_as_its_dummy_oracle_does() {
         "Sphinx's defaults"
     );
 
-    let set = BuildConfig {
-        templates_path: vec![PathBuf::from("_templates")],
-        html_static_path: vec![PathBuf::from("_static")],
-        html_extra_path: vec![PathBuf::from("_extra")],
-        ..harness_config()
-    };
+    let mut set = harness_config();
+    for (key, value) in [
+        ("templates_path", "_templates"),
+        ("html_static_path", "_static"),
+        ("html_extra_path", "_extra"),
+    ] {
+        assert_eq!(set.apply_override(key, value).unwrap(), None, "{key}");
+    }
     let files = [
         ("index.rst", "Index\n=====\n".to_string()),
         ("_templates/t.rst", bogus("T")),

@@ -13140,3 +13140,97 @@ fn theme_static_files_follow_the_style_and_the_theme() {
     let hash = "1b388fea98a202d0b79e4bd27b7b56fb";
     assert_eq!(buildinfo_config_hash(&out), hash);
 }
+
+/// `html_extra_path`, then `html_static_path` are checked after the asset
+/// lists and before the logo: the records of the entries they drop, and the
+/// crash on a value that is no list of paths, after the records before it
+/// (`S5b/plan5b1/probes/ws_static_probe.out`, `S5b/t12c/validators.out`).
+#[test]
+fn html_path_validators_keep_their_place_in_the_stream() {
+    let index = ("index.rst", "Title\n=====\n");
+    let css = "WARNING: invalid css_file: 5, ignored\n".repeat(2);
+
+    let conf = "html_css_files = [5]\nhtml_static_path = ['missing_static']\n\
+                html_extra_path = ['missing_extra']\nhtml_logo = 'missing.png'\n";
+    let test = "t12c-validators-records";
+    let src = temp_source(test, &[("conf.py", conf), index]);
+    let (result, written, _) = sphinx_build_warnings(test, &src, &[]);
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(
+        written,
+        format!(
+            "{css}WARNING: html_extra_path entry 'missing_extra' does not exist\n\
+             WARNING: html_static_path entry 'missing_static' does not exist\n\
+             WARNING: logo file 'missing.png' does not exist\n"
+        )
+    );
+
+    // Built into a directory of the source directory.
+    let test = "t12c-validators-inside";
+    let conf = "html_static_path = ['_build/keep']\nhtml_extra_path = ['_build/keep']\n";
+    let src = temp_source(
+        test,
+        &[("conf.py", conf), index, ("_build/keep/k.txt", "k\n")],
+    );
+    let (result, written) = warning_stream(&src, &src.join("_build"), &[]);
+    assert!(result.status.success(), "{}", stderr_of(&result));
+    assert_eq!(
+        written,
+        "WARNING: html_extra_path entry '_build/keep' is placed inside outdir\n\
+         WARNING: html_static_path entry '_build/keep' is placed inside outdir\n"
+    );
+
+    let report = |key: &str, cause: &str| {
+        crash_report(
+            Some("Extension error (sphinx.builders.html)"),
+            &format!(
+                "sphinx.errors.ExtensionError: Handler <function validate_{key} at 0x...> for \
+                 event 'config-inited' threw an exception (exception: {cause})"
+            ),
+            None,
+        )
+    };
+    let no_path = "unsupported operand type(s) for /: '_StrPath' and 'int'";
+    for (test, conf, records, key, cause) in [
+        (
+            "t12c-validators-extra-none",
+            "html_css_files = [5]\nhtml_extra_path = None\nhtml_logo = 'missing.png'\n",
+            css.as_str(),
+            "html_extra_path",
+            "'NoneType' object is not iterable",
+        ),
+        (
+            "t12c-validators-static-int",
+            "html_static_path = 5\n",
+            "",
+            "html_static_path",
+            "'int' object is not iterable",
+        ),
+        (
+            "t12c-validators-static-bytes",
+            "html_static_path = b'_s'\n",
+            "",
+            "html_static_path",
+            no_path,
+        ),
+        (
+            "t12c-validators-static-item",
+            "html_static_path = ['missing', 5]\n",
+            "WARNING: html_static_path entry 'missing' does not exist\n",
+            "html_static_path",
+            no_path,
+        ),
+        (
+            "t12c-validators-both-none",
+            "html_extra_path = None\nhtml_static_path = None\n",
+            "",
+            "html_extra_path",
+            "'NoneType' object is not iterable",
+        ),
+    ] {
+        let stream = crash_stream(test, &[("conf.py", conf), index], &[], &[]);
+        assert_eq!(stream, format!("{records}{}", report(key, cause)), "{test}");
+        let out = std::env::temp_dir().join(format!("sphinx-ultra-e2e-{test}"));
+        assert!(!out.join("_static").exists(), "{test}");
+    }
+}

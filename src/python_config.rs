@@ -1394,9 +1394,9 @@ impl PythonConfigParser {
         // `html_static_path` and `html_extra_path` (a list or a tuple) never
         // are: its `validate_html_static_path` and `validate_html_extra_path`
         // (800, before `check_confval_types`) leave a list of a `str`'s or a
-        // dict's entries, and crash on any other type, which is not
-        // modelled. Discovery reads every one's type
-        // ([`ConfPyConfig::discovery_types`]).
+        // dict's entries, and crash on any other type
+        // ([`BuildConfig::html_config_inited`]). Discovery reads every one's
+        // type ([`ConfPyConfig::discovery_types`]).
         for (key, valid) in [
             ("exclude_patterns", &["list", "str"][..]),
             ("include_patterns", &["list", "str"][..]),
@@ -9183,10 +9183,10 @@ e = 'esc\n'
     /// takes a list alone, so a `str` warns too. `html_static_path` and
     /// `html_extra_path` never warn: the HTML builder's validators, which
     /// run first, leave a list of a `str`'s or a dict's entries (and
-    /// crash on `None`, an int or a `bytes`, which is not modelled). The
-    /// other checked keys report a literal's Python type too, a tuple as
-    /// `tuple` (`smartquotes_tuple.json`, `tuple_others.json`). Each
-    /// discovery key's literal type reaches the build configuration.
+    /// crash on `None`, an int or a `bytes`). The other checked keys report
+    /// a literal's Python type too, a tuple as `tuple`
+    /// (`smartquotes_tuple.json`, `tuple_others.json`). Each discovery key's
+    /// literal type reaches the build configuration.
     #[test]
     fn the_discovery_keys_warn_under_their_literal_type() {
         let rows: [(&str, &[(&str, &str)]); 12] = [

@@ -11,8 +11,9 @@ use super::static_files::pygments_css;
 use super::theme::Theme;
 use crate::config::{literal_of_json, BuildConfig, ConfigInited, Setting};
 use crate::pydate::Clock;
+use crate::python_config::python_type_name;
 use crate::rst::{LogLocation, SphinxCrash};
-use crate::utils::py_repr_str;
+use crate::utils::{canonicalize_simplified, py_repr_str};
 use crate::vendored;
 
 /// What this crate does with a configuration value of Sphinx's.
@@ -912,21 +913,92 @@ fn js_file_records(config: &BuildConfig) -> Vec<String> {
 /// `validate_html_extra_path`: the records of the entries it drops, and the
 /// crash on one that is no path.
 fn validate_extra_path(
-    _config: &mut BuildConfig,
-    _confdir: &Path,
-    _outdir: &Path,
+    config: &mut BuildConfig,
+    confdir: &Path,
+    outdir: &Path,
 ) -> (Vec<String>, Option<SphinxCrash>) {
-    (Vec::new(), None) // 5b-T12c
+    let handler = "validate_html_extra_path";
+    validate_path_list(config, "html_extra_path", handler, confdir, outdir)
 }
 
 /// `validate_html_static_path`: the records of the entries it drops, and
 /// the crash on one that is no path.
 fn validate_static_path(
-    _config: &mut BuildConfig,
-    _confdir: &Path,
-    _outdir: &Path,
+    config: &mut BuildConfig,
+    confdir: &Path,
+    outdir: &Path,
 ) -> (Vec<String>, Option<SphinxCrash>) {
-    (Vec::new(), None) // 5b-T12c
+    let handler = "validate_html_static_path";
+    validate_path_list(config, "html_static_path", handler, confdir, outdir)
+}
+
+/// The two validators (`SP/sphinx/builders/html/__init__.py:1364-1401`):
+/// of the entries Python iterates the value `key` is set to as, those that
+/// exist outside the output directory stay, as a list. A dict's keys come
+/// sorted, where Sphinx has them as written.
+fn validate_path_list(
+    config: &mut BuildConfig,
+    key: &'static str,
+    handler: &str,
+    confdir: &Path,
+    outdir: &Path,
+) -> (Vec<String>, Option<SphinxCrash>) {
+    use serde_json::Value;
+
+    let Some(value) = config.conf_values.get(key) else {
+        return (Vec::new(), None);
+    };
+    let raised = |cause: String| {
+        let category = "Extension error (sphinx.builders.html)";
+        SphinxCrash::extension_error(category, handler, "config-inited", &cause)
+    };
+    let type_name = config.discovery_types.get(key).copied();
+    let type_name = type_name.unwrap_or_else(|| python_type_name(value));
+    // Each entry, or the type of one that is no `str`.
+    let entries: Vec<Result<String, &str>> = match value {
+        // A `bytes` holds ints.
+        Value::String(bytes) if type_name == "bytes" => {
+            bytes.chars().take(1).map(|_| Err("int")).collect()
+        }
+        Value::String(text) => text.chars().map(|c| Ok(c.to_string())).collect(),
+        Value::Array(items) => {
+            let entry = |item: &Value| match item {
+                Value::String(entry) => Ok(entry.clone()),
+                other => Err(python_type_name(other)),
+            };
+            items.iter().map(entry).collect()
+        }
+        Value::Object(items) => items.keys().cloned().map(Ok).collect(),
+        _ => {
+            let cause = format!("'{type_name}' object is not iterable");
+            return (Vec::new(), Some(raised(cause)));
+        }
+    };
+
+    // One that does not exist holds no entry.
+    let outdir = canonicalize_simplified(outdir).ok();
+    let mut records = Vec::new();
+    let mut kept = Vec::new();
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(name) => {
+                let cause = format!("unsupported operand type(s) for /: '_StrPath' and '{name}'");
+                return (records, Some(raised(cause)));
+            }
+        };
+        let problem = match (canonicalize_simplified(confdir.join(&entry)), &outdir) {
+            (Err(_), _) => "does not exist",
+            (Ok(path), Some(outdir)) if path.starts_with(outdir) => "is placed inside outdir",
+            (Ok(_), _) => {
+                kept.push(entry);
+                continue;
+            }
+        };
+        records.push(format!("{key} entry {} {problem}", py_repr_str(&entry)));
+    }
+    config.set_validated_path_list(key, kept);
+    (records, None)
 }
 
 /// `error_on_html_sidebars_string_values`
@@ -2310,5 +2382,141 @@ mod tests {
                 "{configured:?} with {extensions:?}"
             );
         }
+    }
+
+    // oracle: `S5b/plan5b1/probes/ws_static_probe.out` and
+    // `write_step_probe.out`.
+    #[test]
+    fn path_validators_follow_sphinx() {
+        type Validator = fn(&mut BuildConfig, &Path, &Path) -> (Vec<String>, Option<SphinxCrash>);
+        // The value, the records without the key, the list left (`None`:
+        // the value is not changed) and the cause of the crash.
+        type Row<'a> = (&'a str, Vec<String>, Option<&'a [&'a str]>, Option<String>);
+        let missing = |names: &[&str]| -> Vec<String> {
+            let names = names.iter();
+            names
+                .map(|name| format!("entry '{name}' does not exist"))
+                .collect()
+        };
+        let not_iterable = |name: &str| Some(format!("'{name}' object is not iterable"));
+        let no_path = |name: &str| {
+            Some(format!(
+                "unsupported operand type(s) for /: '_StrPath' and '{name}'"
+            ))
+        };
+        let dir = tempfile::tempdir().unwrap();
+        for (parent, name) in [("_static", "a.css"), ("assets", "extra.css")] {
+            let parent = dir.path().join(parent);
+            std::fs::create_dir(&parent).unwrap();
+            std::fs::write(parent.join(name), "").unwrap();
+        }
+        let rows: [Row; 13] = [
+            (
+                "['_static', 'missing_static', 'assets/extra.css']",
+                missing(&["missing_static"]),
+                Some(&["_static", "assets/extra.css"]),
+                None,
+            ),
+            ("('_static',)", vec![], Some(&["_static"]), None),
+            (
+                "'_static'",
+                missing(&["_", "s", "t", "a", "t", "i", "c"]),
+                Some(&[]),
+                None,
+            ),
+            (
+                "{'_static': 1, 'nope': 2}",
+                missing(&["nope"]),
+                Some(&["_static"]),
+                None,
+            ),
+            ("b''", vec![], Some(&[]), None),
+            ("None", vec![], None, not_iterable("NoneType")),
+            ("5", vec![], None, not_iterable("int")),
+            ("True", vec![], None, not_iterable("bool")),
+            ("1.5", vec![], None, not_iterable("float")),
+            ("b'_s'", vec![], None, no_path("int")),
+            ("['_static', 2]", vec![], None, no_path("int")),
+            ("[None]", vec![], None, no_path("NoneType")),
+            (
+                "['missing', 5]",
+                missing(&["missing"]),
+                None,
+                no_path("int"),
+            ),
+        ];
+        let validators: [(&str, Validator); 2] = [
+            ("html_static_path", validate_static_path),
+            ("html_extra_path", validate_extra_path),
+        ];
+        for (key, validate) in validators {
+            let run = |conf_py: &str| {
+                let path = dir.path().join("conf.py");
+                std::fs::write(&path, conf_py).unwrap();
+                let mut config = BuildConfig::from_conf_py(&path).unwrap();
+                let before = config.conf_values.get(key).cloned();
+                let end = validate(&mut config, dir.path(), &dir.path().join("_out"));
+                (config, before, end)
+            };
+            let (config, _, end) = run("");
+            assert_eq!(end, (vec![], None), "{key} unset");
+            assert!(!config.conf_values.contains_key(key));
+
+            for (value, records, list, cause) in &rows {
+                let conf_py = format!("{key} = {value}\n");
+                let (config, before, (found, crash)) = run(&conf_py);
+                let records: Vec<String> = records.iter().map(|r| format!("{key} {r}")).collect();
+                assert_eq!(found, records, "{conf_py}");
+                let after = &config.conf_values[key];
+                match list {
+                    Some(list) => {
+                        assert_eq!(*after, serde_json::json!(list), "{conf_py}");
+                        assert!(!config.discovery_types.contains_key(key), "{conf_py}");
+                        let typed = match key {
+                            "html_static_path" => &config.html_static_path,
+                            _ => &config.html_extra_path,
+                        };
+                        let list: Vec<PathBuf> = list.iter().map(PathBuf::from).collect();
+                        assert_eq!(*typed, list, "{conf_py}");
+                    }
+                    None => assert_eq!(Some(after), before.as_ref(), "{conf_py}"),
+                }
+                let crash = crash.map(|crash| {
+                    assert_eq!(crash.exception, "sphinx.errors.ExtensionError");
+                    let category = "Extension error (sphinx.builders.html)";
+                    assert_eq!(crash.category, Some(category));
+                    assert!(!crash.deliberate);
+                    crash.message
+                });
+                let expected = cause.as_ref().map(|cause| {
+                    format!(
+                        "Handler <function validate_{key} at 0x...> for event 'config-inited' \
+                         threw an exception (exception: {cause})"
+                    )
+                });
+                assert_eq!(crash, expected, "{conf_py}");
+            }
+        }
+    }
+
+    // oracle: `S5b/plan5b1/probes/ws_static_probe.out`, "inside outdir".
+    #[test]
+    fn an_entry_inside_the_output_directory_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let outdir = dir.path().join("_out");
+        std::fs::create_dir_all(outdir.join("keep")).unwrap();
+        std::fs::create_dir(dir.path().join("_static")).unwrap();
+        let mut config = from_conf("html_static_path = ['_out/keep', '_out', '_static']\n");
+        let (records, crash) = validate_static_path(&mut config, dir.path(), &outdir);
+        assert_eq!(crash, None);
+        assert_eq!(
+            records,
+            [
+                "html_static_path entry '_out/keep' is placed inside outdir",
+                "html_static_path entry '_out' is placed inside outdir",
+            ]
+        );
+        let expected = serde_json::json!(["_static"]);
+        assert_eq!(config.conf_values["html_static_path"], expected);
     }
 }

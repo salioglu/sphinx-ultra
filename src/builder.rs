@@ -1498,19 +1498,19 @@ impl SphinxBuilder {
     /// asset paths, each entry as written, a pattern matched against the
     /// srcdir-relative path; then `Project.discover`'s
     /// [`SPHINX_EXCLUDE_PATHS`]. Only the HTML builder has asset paths,
-    /// `html_extra_path` and `html_static_path`
+    /// `html_extra_path` and `html_static_path` as its validators leave them
     /// (`SP/sphinx/builders/html/__init__.py:406-407`); the dummy builder's
     /// are the base builder's `[]` (`SP/sphinx/builders/__init__.py:
     /// 209-211`). That is all of Sphinx's, and all of sphinx-build mode's
     /// ([`Self::discover_as_sphinx`]); the native subcommand adds
     /// [`NATIVE_EXCLUDE_PATHS`].
     fn discovery_excludes(&self) -> Vec<String> {
-        let as_pattern = |path: &PathBuf| path.to_string_lossy().into_owned();
+        let html = html_config::HtmlConfig::new(&self.config, &self.confdir);
         let mut patterns = self.config.exclude_patterns.clone();
-        patterns.extend(self.config.templates_path.iter().map(as_pattern));
+        patterns.extend(html.templates_path);
         if self.builder_kind == BuilderKind::Html {
-            patterns.extend(self.config.html_extra_path.iter().map(as_pattern));
-            patterns.extend(self.config.html_static_path.iter().map(as_pattern));
+            patterns.extend(html.html_extra_path);
+            patterns.extend(html.html_static_path);
         }
         patterns.extend(SPHINX_EXCLUDE_PATHS.map(str::to_string));
         if !self.sphinx_discovery {
@@ -5011,5 +5011,57 @@ mod tests {
         for name in ["_static", "_sources"] {
             assert!(!out.join(name).exists(), "{name}");
         }
+    }
+
+    /// `BuildInfo` is computed once the validators have run
+    /// (`SP/sphinx/builders/html/__init__.py:1364-1401`): the hash is of
+    /// the lists they leave. This case has a missing entry in both.
+    #[test]
+    fn the_buildinfo_hash_reads_the_validated_path_lists() {
+        let case = "core/html_projects/html_static_files";
+        let (config, _) = captured_case_config(case);
+        let config_line = |text: &str| {
+            let mut lines = text.lines();
+            lines
+                .find(|line| line.starts_with("config: "))
+                .map(str::to_string)
+        };
+        let expected = String::from_utf8(capture::reference_file(case, ".buildinfo")).unwrap();
+        let expected = config_line(&expected);
+        assert!(expected.is_some());
+        let found = sphinx_build_info_contents(&config, &config.tags).unwrap();
+        assert_eq!(config_line(&found), expected);
+    }
+
+    /// Discovery leaves out `templates_path` and, for the HTML builder, the
+    /// asset paths its validators keep
+    /// (`SP/sphinx/environment/__init__.py:485-495`,
+    /// `SP/sphinx/builders/html/__init__.py:406-407`).
+    #[test]
+    fn discovery_reads_the_validated_lists_of_the_one_view() {
+        let read = |conf_py: &str, kind: BuilderKind, as_sphinx: bool| {
+            let page: &[u8] = b"T\n=\n\ntext\n";
+            let files = ["index.rst", "_static/page.rst", "_templates/t.rst"];
+            let (dir, config) = test_config(conf_py, &files.map(|file| (file, page)));
+            let srcdir = dir.path().to_path_buf();
+            let mut builder = SphinxBuilder::new(config, srcdir, dir.path().join("_out")).unwrap();
+            builder.set_builder_kind(kind);
+            if as_sphinx {
+                builder.discover_as_sphinx();
+            }
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(builder.build()).unwrap().files_processed
+        };
+        assert_eq!(read("", BuilderKind::Html, true), 3);
+        let both = "html_static_path = ['_static']\ntemplates_path = ['_templates']\n";
+        assert_eq!(read(both, BuilderKind::Html, true), 1);
+        assert_eq!(read(both, BuilderKind::Dummy, true), 2);
+        let missing = "html_static_path = ['_static', 'nope']\n";
+        assert_eq!(read(missing, BuilderKind::Html, true), 2);
+        // The native subcommand's own patterns.
+        assert_eq!(read("", BuilderKind::Html, false), 1);
     }
 }
