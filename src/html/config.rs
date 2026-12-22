@@ -626,15 +626,15 @@ pub(crate) fn notices(config: &BuildConfig, native: bool) -> Vec<String> {
         if config.raw_under_overrides.contains_key(key) {
             continue;
         }
-        let default = "Sphinx's default for it";
-        let (used, set, entry) = if !matches!(default_of(key), Some(PyLiteral::Dict(_))) {
-            (default, "the value", "")
-        } else if config.conf_values.contains_key(key) {
-            // Its `conf.py` value is not there: these are the entries.
-            let entries = "only the entries the command line gives";
+        let (entries, set, entry) = if config.conf_values.contains_key(key) {
+            // Its `conf.py` value is not there: these are the entries the
+            // command line gives, whatever the default is.
+            let entries = " with the entries the command line gives";
             (entries, "the others", ".<name>")
+        } else if matches!(default_of(key), Some(PyLiteral::Dict(_))) {
+            ("", "its entries", ".<name>")
         } else {
-            (default, "its entries", ".<name>")
+            ("", "the value", "")
         };
         let form = if native {
             format!(
@@ -645,8 +645,8 @@ pub(crate) fn notices(config: &BuildConfig, native: bool) -> Vec<String> {
             format!("-D {key}{entry}=<value>")
         };
         lines.push(format!(
-            "{place}: sphinx-ultra cannot evaluate {key}; the build uses {used}; set {set} with \
-             {form}"
+            "{place}: sphinx-ultra cannot evaluate {key}; the build uses Sphinx's default for \
+             it{entries}; set {set} with {form}"
         ));
     }
     for row in CLASSIFICATION {
@@ -676,11 +676,16 @@ pub(crate) fn notices(config: &BuildConfig, native: bool) -> Vec<String> {
             ),
             _ => {
                 // A false value uses no feature, but an empty `locale_dirs`
-                // changes what Sphinx reads. (`mathjax2_config`, whose
-                // default is `mathjax_config`, has none in the table.)
+                // changes what Sphinx reads, and the two suffixes are used
+                // unless they are `None`. (`mathjax2_config`, whose default
+                // is `mathjax_config`, has none in the table.)
+                let any_value = matches!(
+                    name,
+                    "locale_dirs" | "html_file_suffix" | "html_link_suffix"
+                );
                 let changed =
                     default_of(name).is_none_or(|default| value.to_json() != default.to_json());
-                if changed && (value.is_truthy() || name == "locale_dirs") {
+                if changed && (any_value || value.is_truthy()) {
                     lines.push(ignored(name));
                 }
             }
@@ -1119,6 +1124,17 @@ mod tests {
             notices(&from_conf("locale_dirs = []\n"), false),
             [ignored("locale_dirs")]
         );
+        // Sphinx tests these two with `is not None`: `''` takes the suffix
+        // off (`S5b/t10b/fix2/false_values.after.out`).
+        for key in ["html_file_suffix", "html_link_suffix"] {
+            assert_eq!(
+                notices(&from_conf(&format!("{key} = ''\n")), false),
+                [ignored(key)]
+            );
+            let mut config = from_conf("");
+            assert_eq!(config.apply_override(key, "").unwrap(), None);
+            assert_eq!(notices(&config, false), [ignored(key)], "-D {key}=");
+        }
 
         let dir = tempfile::tempdir().unwrap();
         let yaml = |text: &str| {
@@ -1196,7 +1212,10 @@ mod tests {
         };
         let dict_line = |key: &str, entries: bool, native: bool| {
             let (used, set) = if entries {
-                ("only the entries the command line gives", "the others")
+                (
+                    "Sphinx's default for it with the entries the command line gives",
+                    "the others",
+                )
             } else {
                 ("Sphinx's default for it", "its entries")
             };
@@ -1232,6 +1251,25 @@ mod tests {
                 notices(&config, native),
                 [dict_line("html_context", true, native)]
             );
+        }
+        // Sphinx's default for these is `None`, which a whole `-D` sets.
+        for key in ["mathjax3_config", "mathjax4_config"] {
+            for native in [false, true] {
+                let mut config = read(&format!("{key} = dict(a=1)\n"));
+                let whole = if native {
+                    format!(
+                        "`sphinx-ultra SOURCEDIR OUTPUTDIR -D {key}=<value>` (`sphinx-ultra \
+                         build` takes no -D)"
+                    )
+                } else {
+                    format!("-D {key}=<value>")
+                };
+                assert_eq!(notices(&config, native), [line(1, key, &whole)]);
+                config.apply_override(&format!("{key}.x"), "1").unwrap();
+                assert_eq!(notices(&config, native), [dict_line(key, true, native)]);
+                config.apply_override(key, "y").unwrap();
+                assert_eq!(notices(&config, native), [""; 0]);
+            }
         }
 
         // One line per key, the last assignment's, in the file's order.

@@ -9372,21 +9372,42 @@ fn unevaluable_html_keys_use_sphinx_defaults_with_one_notice_each() {
 
     // A dict takes entries, from a `-A` or a dotted `-D`, which do not stand
     // for the dict `conf.py` gives (Sphinx holds `{'a': 1, 'x': 1}` and
-    // `{'a': 1, 'x': '1'}`, `S5b/t10b/fix1/probe.after.out`); a whole `-D`
+    // `{'a': 1, 'x': '1'}`, `S5b/t10b/fix2/entries.after.out`); a whole `-D`
     // does stand for a value of another type.
     let context = "html_context = dict(a=1)\n";
     let default = "sphinx-ultra cannot evaluate html_context; the build uses Sphinx's default for \
                    it; set its entries with -D html_context.<name>=<value>\n";
-    let entries = "sphinx-ultra cannot evaluate html_context; the build uses only the entries the \
-                   command line gives; set the others with -D html_context.<name>=<value>\n";
+    let entries = |key: &str| {
+        format!(
+            "sphinx-ultra cannot evaluate {key}; the build uses Sphinx's default for it with the \
+             entries the command line gives; set the others with -D {key}.<name>=<value>\n"
+        )
+    };
     for (test, conf, extra, notice) in [
-        ("t10b-context", context, &[][..], Some(default)),
-        ("t10b-context-a", context, &["-A", "x=1"][..], Some(entries)),
+        ("t10b-context", context, &[][..], Some(default.to_string())),
+        (
+            "t10b-context-a",
+            context,
+            &["-A", "x=1"][..],
+            Some(entries("html_context")),
+        ),
         (
             "t10b-context-d",
             context,
             &["-D", "html_context.x=1"][..],
-            Some(entries),
+            Some(entries("html_context")),
+        ),
+        (
+            "t10b-numfig-format-d",
+            "numfig_format = dict(figure='F %s')\n",
+            &["-D", "numfig_format.table=T %s"][..],
+            Some(entries("numfig_format")),
+        ),
+        (
+            "t10b-mathjax3-d",
+            "mathjax3_config = dict(a=1)\n",
+            &["-D", "mathjax3_config.x=1"][..],
+            Some(entries("mathjax3_config")),
         ),
         (
             "t10b-title-d",
