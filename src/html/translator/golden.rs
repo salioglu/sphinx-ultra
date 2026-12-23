@@ -186,7 +186,8 @@ pub(crate) fn resolved_document(
     Ok((read, resolved))
 }
 
-fn translate_doctree(
+/// The translation of `doctree` as the document `docname`.
+pub(crate) fn translate_doctree(
     config: &WriterConfig,
     docname: &str,
     doctree: &Doctree,

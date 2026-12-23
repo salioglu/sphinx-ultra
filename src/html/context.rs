@@ -10,9 +10,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use minijinja::value::{from_args, Kwargs};
 use minijinja::Value;
 
+use super::assets::{add_js_file, css_tag, js_tag, AssetLists, Attributes, JsFile, Priority};
 #[cfg(test)]
 use super::assets::{asset_lists, CssFile};
-use super::assets::{css_tag, js_tag, AssetLists, JsFile};
 #[cfg(test)]
 use super::config::{config_inited, correct_copyright_year};
 use super::config::{Copyright, HtmlConfig};
@@ -23,7 +23,7 @@ use super::jinja::globals::{py_str_value, without_names};
 use super::jinja::globals::{to_value, tuple_value};
 use super::jinja::{failure, unsupported, warnings_so_far, TemplateFailure, RENDER_FAILURE};
 use super::page::{is_utf8_spelling, sidebars, PageCx};
-use super::pytext::PyLiteral;
+use super::pytext::{py_json_dumps, PyLiteral};
 use super::static_files::warning;
 #[cfg(test)]
 use super::theme::load_theme;
@@ -331,7 +331,10 @@ pub(super) fn page_context_with(
     let mut script_files = build.assets.script_files.clone();
     let has_maths = context.get("has_maths_elements");
     let has_maths = has_maths.is_some_and(Value::is_true);
-    mathjax_scripts(build, has_maths, &mut script_files, sink)?;
+    mathjax_scripts(build, has_maths, &mut script_files, sink).map_err(|error| match error {
+        HtmlError::Crash(crash) => cx.crash(crash),
+        error => error,
+    })?;
     alabaster_context(&mut context, config);
 
     let mut css_files = build.assets.css_files.clone();
@@ -539,16 +542,157 @@ fn alabaster_context(context: &mut Context, config: &HtmlConfig) {
     }
 }
 
+/// The default priority of a script
+/// (`SP/sphinx/builders/html/_assets.py:73`).
+const SCRIPT_PRIORITY: i64 = 500;
+
 /// `install_mathjax` (`SP/sphinx/ext/mathjax.py:81-139`): the scripts a page
 /// adds to those of every page. Called for every page.
+///
+/// The values for MathJax 2 and `mathjax_config_path` are not supported
+/// (`config::notices` says so): they add no script, and the loader is
+/// deferred whatever they are.
 fn mathjax_scripts(
-    _build: &HtmlBuild,
-    _has_maths: bool,
-    _script_files: &mut Vec<JsFile>,
+    build: &HtmlBuild,
+    has_maths: bool,
+    script_files: &mut Vec<JsFile>,
     _sink: &mut DiagnosticSink,
 ) -> Result<(), HtmlError> {
-    // 5b-T24
+    let config = &build.config;
+    if !config.mathjax_path.is_truthy() {
+        // Sphinx's hook does nothing under another renderer.
+        if build.other_math_renderer {
+            return Ok(());
+        }
+        let message = "mathjax_path config value must be set for the mathjax extension to work";
+        return Err(HtmlError::Crash(SphinxCrash {
+            category: Some("Extension error"),
+            deliberate: true,
+            ..SphinxCrash::python(
+                "sphinx.errors.ExtensionError",
+                message.to_string(),
+                LogLocation::None,
+            )
+        }));
+    }
+    if !has_maths {
+        return Ok(());
+    }
+    let configs = [&config.mathjax3_config, &config.mathjax4_config];
+    for value in configs.into_iter().flatten().filter(|v| v.is_truthy()) {
+        let body = PyLiteral::Str(format!("window.MathJax = {}", py_json_dumps(value)));
+        let attributes = vec![("body".to_string(), body)];
+        add_js_file(script_files, "", SCRIPT_PRIORITY.into(), attributes);
+    }
+    let failed = |cause: String| {
+        let category = "Extension error (sphinx.ext.mathjax)";
+        SphinxCrash::extension_error(category, "install_mathjax", "html-page-context", &cause)
+    };
+    let (path, options) = loader(&config.mathjax_path, &config.mathjax_options).map_err(failed)?;
+
+    let mut priority = Priority::from(SCRIPT_PRIORITY);
+    let mut attributes = Vec::new();
+    for (name, value) in options {
+        if name != "priority" {
+            attributes.push((name, value));
+            continue;
+        }
+        // Raised by the sort of the scripts, which follows the hook. The
+        // priority it is compared with is taken to be an `int`: it is one
+        // unless an entry of `html_js_files` has another.
+        let message = format!(
+            "'<' not supported between instances of '{}' and 'int'",
+            value.type_name()
+        );
+        priority = Priority::of(value)
+            .ok_or_else(|| SphinxCrash::python("TypeError", message, LogLocation::None))?;
+    }
+    add_js_file(script_files, path, priority, attributes);
     Ok(())
+}
+
+/// The arguments of `add_js_file(mathjax_path, **options)`, `defer` among
+/// the options unless they say how the script loads. `Err` is the message of
+/// the exception the call raises.
+fn loader<'c>(path: &'c PyLiteral, options: &PyLiteral) -> Result<(&'c str, Attributes), String> {
+    let mut options = dict_of(options)?;
+    let mut names = options.iter().map(|(name, _)| name.as_str());
+    if !names.any(|name| matches!(name, "async" | "defer")) {
+        let defer = PyLiteral::Str("defer".to_string());
+        options.push(("defer".to_string(), defer));
+    }
+    let mut names = options.iter().map(|(name, _)| name.as_str());
+    if let Some(name) = names.find(|name| matches!(*name, "self" | "filename")) {
+        return Err(format!(
+            "StandaloneHTMLBuilder.add_js_file() got multiple values for argument '{name}'"
+        ));
+    }
+    match path {
+        PyLiteral::Str(path) => Ok((path, options)),
+        // `'://' not in filename`, then `posixpath.join('_static', filename)`.
+        // One that holds the item `'://'` fails later, in the page's render.
+        PyLiteral::List(_) | PyLiteral::Tuple(_) | PyLiteral::Dict(_) => Err(format!(
+            "join() argument must be str, bytes, or os.PathLike object, not '{}'",
+            path.type_name()
+        )),
+        path => Err(format!(
+            "argument of type '{}' is not iterable",
+            path.type_name()
+        )),
+    }
+}
+
+/// `dict(value)` of a true value, an empty dict for any other, as the
+/// keywords of a call. `Err` is the message of the exception Python raises,
+/// but for a key without a hash, which has the message of any key that is no
+/// `str`.
+fn dict_of(value: &PyLiteral) -> Result<Attributes, String> {
+    let chars = |text: &str| -> Vec<PyLiteral> {
+        let chars = text.chars();
+        chars.map(|c| PyLiteral::Str(c.to_string())).collect()
+    };
+    let elements = match value {
+        value if !value.is_truthy() => return Ok(Vec::new()),
+        PyLiteral::Dict(items) => return Ok(items.clone()),
+        PyLiteral::List(items) | PyLiteral::Tuple(items) => items.clone(),
+        PyLiteral::Str(text) => chars(text),
+        value => return Err(format!("'{}' object is not iterable", value.type_name())),
+    };
+    let mut items: Attributes = Vec::new();
+    let mut only_strings = true;
+    for (at, element) in elements.into_iter().enumerate() {
+        let pair = match element {
+            PyLiteral::List(pair) | PyLiteral::Tuple(pair) => pair,
+            PyLiteral::Str(text) => chars(&text),
+            PyLiteral::Dict(pair) => {
+                let names = pair.into_iter().map(|(name, _)| PyLiteral::Str(name));
+                names.collect()
+            }
+            _ => {
+                return Err(format!(
+                    "cannot convert dictionary update sequence element #{at} to a sequence"
+                ))
+            }
+        };
+        let [name, value]: [PyLiteral; 2] = pair.try_into().map_err(|pair: Vec<_>| {
+            format!(
+                "dictionary update sequence element #{at} has length {}; 2 is required",
+                pair.len()
+            )
+        })?;
+        let PyLiteral::Str(name) = name else {
+            only_strings = false;
+            continue;
+        };
+        match items.iter_mut().find(|(known, _)| *known == name) {
+            Some((_, known)) => *known = value,
+            None => items.push((name, value)),
+        }
+    }
+    if !only_strings {
+        return Err("keywords must be strings".to_string());
+    }
+    Ok(items)
 }
 
 /// `_get_local_toctree` (`:1022-1032`): the result of a template's
@@ -898,7 +1042,9 @@ mod tests {
 
     use super::*;
     use crate::builder::BuilderKind;
+    use crate::config::test_literals::{i, s};
     use crate::html::assets::crc32_hex;
+    use crate::html::builder::{prepared, BuildDirs};
     use crate::html::jinja::globals::{named_tuple_value, NamedTuple};
     use crate::html::jinja::loader::SphinxLoader;
     use crate::html::jinja::CompatEnv;
@@ -1558,6 +1704,289 @@ mod tests {
             ("c", "{'author': 'Me', 'nosearch': '', 'tocdepth': 1}"),
         ] {
             assert_eq!(printed(&document(&build, docname), "meta"), expected);
+        }
+    }
+
+    const MATHJAX: &str = "https://cdn.jsdelivr.net/npm/mathjax@4/tex-mml-chtml.js";
+
+    /// The slot's result for a page of a project with this `conf.py`, and
+    /// the scripts it adds.
+    fn mathjax(conf_py: &str, has_maths: bool) -> (Result<(), HtmlError>, Vec<JsFile>) {
+        let (dir, config) = test_config(conf_py, &[]);
+        let dirs = BuildDirs {
+            srcdir: dir.path().to_path_buf(),
+            confdir: dir.path().to_path_buf(),
+            outdir: dir.path().join("_out"),
+        };
+        let (step, copied, _) = prepared(&config, dirs);
+        copied.unwrap();
+        let build = step.build();
+        let mut scripts = build.assets.script_files.clone();
+        let mut sink = DiagnosticSink::default();
+        let result = mathjax_scripts(build, has_maths, &mut scripts, &mut sink);
+        assert_eq!(sink.into_ordered(), [], "{conf_py}");
+        let known = build.assets.script_files.len();
+        assert_eq!(scripts[..known], build.assets.script_files, "{conf_py}");
+        (result, scripts.split_off(known))
+    }
+
+    // oracle: `S5b/plan5b2/probes/p06_mathjax.out`; the values of another
+    // type, `S5b/t24/probe_types.out`.
+    #[test]
+    fn mathjax_scripts_rows() {
+        type Attribute<'a> = (&'a str, PyLiteral);
+        let file = |filename: &str, priority: PyLiteral, attributes: &[Attribute]| JsFile {
+            filename: filename.to_string(),
+            priority: Priority::of(priority).unwrap(),
+            attributes: attributes
+                .iter()
+                .map(|(name, value)| (name.to_string(), value.clone()))
+                .collect(),
+        };
+        let loader = |attributes: &[Attribute]| file(MATHJAX, i(500), attributes);
+        let body = |text: &str| file("", i(500), &[("body", s(text))]);
+        let defer = || ("defer", s("defer"));
+        let default = || vec![loader(&[defer()])];
+        let project = |priority: &str| {
+            format!("html_js_files = [('{MATHJAX}', {{'defer': 'defer'{priority}}})]\n")
+        };
+        for (conf_py, has_maths, expected) in [
+            ("", true, default()),
+            ("", false, vec![]),
+            ("mathjax3_config = {'three': 3}\n", false, vec![]),
+            (
+                "mathjax_path = 'mj/tex.js'\n",
+                true,
+                vec![file("_static/mj/tex.js", i(500), &[defer()])],
+            ),
+            (
+                "mathjax_path = '/abs/mj.js'\n",
+                true,
+                vec![file("/abs/mj.js", i(500), &[defer()])],
+            ),
+            (
+                "mathjax_path = 'https://example.org/mj.js?config=a&b'\n",
+                true,
+                vec![file(
+                    "https://example.org/mj.js?config=a&b",
+                    i(500),
+                    &[defer()],
+                )],
+            ),
+            (
+                "mathjax_options = {'async': 'async'}\n",
+                true,
+                vec![loader(&[("async", s("async"))])],
+            ),
+            (
+                "mathjax_options = {'defer': 'x'}\n",
+                true,
+                vec![loader(&[("defer", s("x"))])],
+            ),
+            (
+                "mathjax_options = {'integrity': 'sha384-x', 'crossorigin': 'anonymous'}\n",
+                true,
+                vec![loader(&[
+                    ("integrity", s("sha384-x")),
+                    ("crossorigin", s("anonymous")),
+                    defer(),
+                ])],
+            ),
+            (
+                "mathjax_options = {'nomodule': None, 'id': ''}\n",
+                true,
+                vec![loader(&[
+                    ("nomodule", PyLiteral::None),
+                    ("id", s("")),
+                    defer(),
+                ])],
+            ),
+            (
+                "mathjax_options = {'priority': 100}\n",
+                true,
+                vec![file(MATHJAX, i(100), &[defer()])],
+            ),
+            (
+                "mathjax_options = {'priority': 199.5}\n",
+                true,
+                vec![file(MATHJAX, PyLiteral::Float(199.5), &[defer()])],
+            ),
+            (
+                "mathjax_options = {'body': 'ignored()'}\n",
+                true,
+                vec![loader(&[("body", s("ignored()")), defer()])],
+            ),
+            (
+                "mathjax_options = {'data-n': 1}\n",
+                true,
+                vec![loader(&[("data-n", i(1)), defer()])],
+            ),
+            (
+                "mathjax3_config = {'tex': {'inlineMath': [['$', '$'], ['\\\\(', '\\\\)']]}, \
+                 'b': True, 'n': None, 'f': 1.5, 'é': '</script>'}\n",
+                true,
+                vec![
+                    body(
+                        r#"window.MathJax = {"tex": {"inlineMath": [["$", "$"], ["\\(", "\\)"]]}, "b": true, "n": null, "f": 1.5, "\u00e9": "</script>"}"#,
+                    ),
+                    loader(&[defer()]),
+                ],
+            ),
+            (
+                "mathjax4_config = {'four': 4}\nmathjax3_config = {'three': 3}\n",
+                true,
+                vec![
+                    body(r#"window.MathJax = {"three": 3}"#),
+                    body(r#"window.MathJax = {"four": 4}"#),
+                    loader(&[defer()]),
+                ],
+            ),
+            (
+                "mathjax3_config = {}\nmathjax4_config = {}\n",
+                true,
+                default(),
+            ),
+            (
+                "mathjax3_config = [1, 'a']\n",
+                true,
+                vec![body(r#"window.MathJax = [1, "a"]"#), loader(&[defer()])],
+            ),
+            ("mathjax_config = {'a': 1}\n", true, default()),
+            ("mathjax2_config = {'a': 1}\n", true, default()),
+            ("mathjax_config_path = 'mjconf.js'\n", true, default()),
+            (&project(", 'priority': 500"), true, vec![]),
+            (&project(""), true, default()),
+            // Another renderer: no error, and no loader.
+            (
+                "extensions = ['sphinx.ext.imgmath']\nmathjax_path = ''\n",
+                true,
+                vec![],
+            ),
+            ("mathjax_path = 5\n", false, vec![]),
+            ("mathjax_options = None\n", true, default()),
+            ("mathjax_options = 0\n", true, default()),
+            ("mathjax_options = []\n", true, default()),
+            (
+                "mathjax_options = [['a', 'b'], ('defer', 'x'), 'cd', ('a', 'e')]\n",
+                true,
+                vec![loader(&[("a", s("e")), ("defer", s("x")), ("c", s("d"))])],
+            ),
+        ] {
+            let (result, added) = mathjax(conf_py, has_maths);
+            assert!(result.is_ok(), "{conf_py}: {result:?}");
+            // The equality of `JsFile` ignores the order of the attributes.
+            assert_eq!(format!("{added:?}"), format!("{expected:?}"), "{conf_py}");
+        }
+    }
+
+    fn mathjax_crash(conf_py: &str, has_maths: bool) -> SphinxCrash {
+        match mathjax(conf_py, has_maths).0 {
+            Err(HtmlError::Crash(crash)) => crash,
+            result => panic!("{conf_py}: {result:?}"),
+        }
+    }
+
+    // oracle: `S5b/plan5b2/probes/p06_c8.out`, `p06_c8b.out`,
+    // `S5b/t24/probe_types.out`.
+    #[test]
+    fn mathjax_errors_follow_sphinx() {
+        // Before it looks for math.
+        for value in ["''", "None", "0", "[]"] {
+            for has_maths in [false, true] {
+                let crash = mathjax_crash(&format!("mathjax_path = {value}\n"), has_maths);
+                assert_eq!(crash.exception, "sphinx.errors.ExtensionError", "{value}");
+                assert_eq!(crash.category, Some("Extension error"), "{value}");
+                assert!(crash.deliberate, "{value}");
+                assert_eq!(
+                    crash.report(),
+                    "\nExtension error!\n\n    sphinx.errors.ExtensionError: mathjax_path config \
+                     value must be set for the mathjax extension to work\n",
+                    "{value}"
+                );
+            }
+        }
+
+        let twice = |key: &str| {
+            format!("StandaloneHTMLBuilder.add_js_file() got multiple values for argument '{key}'")
+        };
+        let length = |at: usize, length: usize| {
+            format!("dictionary update sequence element #{at} has length {length}; 2 is required")
+        };
+        let join = |name: &str| {
+            format!("join() argument must be str, bytes, or os.PathLike object, not '{name}'")
+        };
+        for (conf_py, cause) in [
+            ("mathjax_options = {'filename': 'x.js'}", twice("filename")),
+            ("mathjax_options = {'self': 'x'}", twice("self")),
+            (
+                "mathjax_options = {'self': 'x', 'filename': 'y'}",
+                twice("self"),
+            ),
+            (
+                "mathjax_options = {'filename': 'x', 'self': 'y'}",
+                twice("filename"),
+            ),
+            (
+                "mathjax_options = True",
+                "'bool' object is not iterable".to_string(),
+            ),
+            ("mathjax_options = 'ab'", length(0, 1)),
+            ("mathjax_options = [('a', 'b'), 'xyz']", length(1, 3)),
+            ("mathjax_options = [{'a': 1}]", length(0, 1)),
+            (
+                "mathjax_options = [('a', 'b'), None]",
+                "cannot convert dictionary update sequence element #1 to a sequence".to_string(),
+            ),
+            (
+                "mathjax_options = [('filename', 'x'), (1, 'y')]",
+                "keywords must be strings".to_string(),
+            ),
+            (
+                "mathjax_path = 5",
+                "argument of type 'int' is not iterable".to_string(),
+            ),
+            ("mathjax_path = ['a']", join("list")),
+            ("mathjax_path = {'a': 1}", join("dict")),
+            // The arguments are bound before the path is read, and the
+            // priority is read last.
+            (
+                "mathjax_path = 5\nmathjax_options = {'filename': 'x'}",
+                twice("filename"),
+            ),
+            (
+                "mathjax_path = 5\nmathjax_options = {'priority': 'x'}",
+                "argument of type 'int' is not iterable".to_string(),
+            ),
+        ] {
+            let conf_py = format!("{conf_py}\n");
+            let crash = mathjax_crash(&conf_py, true);
+            assert_eq!(crash.exception, "sphinx.errors.ExtensionError", "{conf_py}");
+            assert_eq!(
+                crash.category,
+                Some("Extension error (sphinx.ext.mathjax)"),
+                "{conf_py}"
+            );
+            assert!(!crash.deliberate, "{conf_py}");
+            assert_eq!(
+                crash.message,
+                format!(
+                    "Handler <function install_mathjax at 0x...> for event 'html-page-context' \
+                     threw an exception (exception: {cause})"
+                )
+            );
+            assert!(mathjax(&conf_py, false).0.is_ok(), "{conf_py}");
+        }
+
+        for (value, name) in [("'x'", "str"), ("None", "NoneType")] {
+            let conf_py = format!("mathjax_options = {{'priority': {value}}}\n");
+            let crash = mathjax_crash(&conf_py, true);
+            assert_eq!(crash.exception, "TypeError");
+            assert_eq!(
+                crash.message,
+                format!("'<' not supported between instances of '{name}' and 'int'")
+            );
+            assert_eq!(crash.category, None);
+            assert!(mathjax(&conf_py, false).0.is_ok());
         }
     }
 }

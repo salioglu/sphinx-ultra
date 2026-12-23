@@ -178,7 +178,6 @@ pub(crate) fn py_repr(value: &PyLiteral) -> String {
 
 /// Python `json.dumps(value)` with its defaults (CPython 3.12.2,
 /// `Lib/json/encoder.py`).
-#[allow(dead_code)] // 5b-T24: mathjax_scripts, commit B
 pub(crate) fn py_json_dumps(value: &PyLiteral) -> String {
     match value {
         PyLiteral::None => "null".to_string(),

@@ -78,6 +78,7 @@ pub(crate) struct HtmlWriteStep {
     dirs: BuildDirs,
     theme: Theme,
     unbuilt_theme: Option<String>,
+    other_math_renderer: bool,
     modindex_common_prefix: Vec<String>,
     /// The `-t` tags and those of the HTML builder.
     tags: Tags,
@@ -132,8 +133,9 @@ impl HtmlWriteStep {
             StyleChoice::Crash(crash) => return Err(crash.into()),
         }
         let renderer = math_renderer(view.html_math_renderer.as_deref(), &config.extensions);
-        if let Some(text) = renderer.map_err(ConfigError)? {
-            notice(&text);
+        let other_renderer = renderer.map_err(ConfigError)?;
+        if let Some(text) = &other_renderer {
+            notice(text);
         }
         if let Some(text) = encoding_notice(&view.html_output_encoding) {
             notice(&text);
@@ -145,6 +147,7 @@ impl HtmlWriteStep {
             dirs,
             theme,
             unbuilt_theme,
+            other_math_renderer: other_renderer.is_some(),
             modindex_common_prefix: config.modindex_common_prefix.clone(),
             tags: Tags::new(config.tags.iter().cloned().chain(own_tags)),
             include_patterns: config.include_patterns.clone(),
@@ -222,6 +225,7 @@ impl HtmlWriteStep {
             templates: CompatEnv::new(Arc::new(loader)),
             uris: UriPolicy::new(BuilderKind::Html),
             assets,
+            other_math_renderer: self.other_math_renderer,
             global,
             checksums: Checksums::new(outdir),
             srcdir: srcdir.clone(),

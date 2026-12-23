@@ -105,6 +105,10 @@ pub(crate) struct HtmlBuild {
     pub(crate) templates: CompatEnv,
     pub(crate) uris: UriPolicy,
     pub(crate) assets: AssetLists,
+    /// Whether Sphinx's math renderer for this build is not MathJax
+    /// ([`config::math_renderer`]). Math is written for MathJax all the
+    /// same.
+    pub(crate) other_math_renderer: bool,
     pub(crate) global: Context,
     pub(crate) checksums: Checksums,
     pub(crate) srcdir: PathBuf,

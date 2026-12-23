@@ -263,7 +263,6 @@ pub(crate) mod testing {
     use crate::env::genindex::{create_index, IndexGroup};
     use crate::env::py_domain::{generate_modindex, PyModindex};
     use crate::env::DocPaths;
-    use crate::html::assets::{JsFile, Priority};
     use crate::html::builder::{prepared_with, BuildDirs, HtmlWriteStep};
     use crate::html::context::{
         captured_case_config, mismatches_where, page_context, test_config, Context, PageShared,
@@ -271,7 +270,6 @@ pub(crate) mod testing {
     use crate::html::jinja::capture::{self, CapturedCase, CapturedPage};
     use crate::html::jinja::globals::py_str_value;
     use crate::html::notice;
-    use crate::html::pytext::PyLiteral;
     use crate::html::translator::WriteCx;
     use crate::html::uri::{relative_uri, UriPolicy};
     use crate::pydate::FixedClock;
@@ -467,11 +465,6 @@ text
     /// task that ends it, the entry and its pages.
     pub(crate) const EXCEPTED: &[(&str, Entry, Pages)] = &[
         (
-            "5b-T24",
-            Entry::Keys(&["script_files"]),
-            Pages::Of("core/docutils_snippets/docutils-0516", &["index"]),
-        ),
-        (
             "5b-T26",
             Entry::Keys(&["title"]),
             Pages::Of(
@@ -564,22 +557,6 @@ text
         })
     }
 
-    /// The captured `script_files` as the objects a template gets.
-    fn script_files(captured: &Json) -> Value {
-        let literal = |value: &Json| PyLiteral::from_py_json(value).unwrap();
-        let file = |file: &Json| {
-            let PyLiteral::Dict(attributes) = literal(&file["attributes"]) else {
-                panic!("{file}");
-            };
-            Value::from_object(JsFile {
-                filename: file["filename"].as_str().unwrap_or_default().to_string(),
-                priority: Priority::of(literal(&file["priority"])).unwrap(),
-                attributes,
-            })
-        };
-        captured.as_array().unwrap().iter().map(file).collect()
-    }
-
     /// The text of a captured page under the context of `cx` and `addctx`,
     /// what [`EXCEPTED`] names taken from the capture. Each call of the five
     /// functions must be the recorded one, with its result.
@@ -595,14 +572,7 @@ text
         let context = page_context(cx, &shared, addctx, &mut sink);
         let mut context = context.map_err(|error| format!("{error:?}"))?;
         for key in excepted_keys(case, page) {
-            let value = captured(page, key);
-            context.set(
-                key,
-                match key {
-                    "script_files" => script_files(value),
-                    _ => decoded(value),
-                },
-            );
+            context.set(key, decoded(captured(page, key)));
         }
 
         let next = Arc::new(AtomicUsize::new(0));
@@ -1291,7 +1261,7 @@ mod tests {
 
     #[test]
     fn document_page_contexts_match_captured() {
-        assert_eq!(EXCEPTED.len(), 5);
+        assert_eq!(EXCEPTED.len(), 4);
         let mut pages = 0;
         let mut mismatches = Vec::new();
         let mut records = Vec::new();

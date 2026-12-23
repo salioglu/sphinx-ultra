@@ -12,6 +12,7 @@ pub(crate) mod golden;
 pub(crate) mod inline;
 pub(crate) mod kinds;
 pub(crate) mod lists;
+pub(crate) mod math;
 pub(crate) mod notes;
 pub(crate) mod tables;
 pub(crate) mod tag;
@@ -501,8 +502,8 @@ pub(crate) const KINDS: &[(&str, KindState)] = &[
     ("literal_emphasis", Ported(core::visit_emphasis)),
     ("literal_strong", Ported(core::visit_strong)),
     ("manpage", Ported(core::visit_emphasis)),
-    ("math", Pending("5b-T24")),
-    ("math_block", Pending("5b-T24")),
+    ("math", Ported(math::visit_math)),
+    ("math_block", Ported(math::visit_math_block)),
     ("meta", Ported(inline::visit_meta)),
     ("note", Ported(blocks::visit_admonition)),
     ("number_reference", Pending("5b-T26")),

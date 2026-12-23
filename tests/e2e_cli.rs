@@ -15959,3 +15959,347 @@ fn the_writer_s_modelled_crashes_end_the_build_as_sphinx_does() {
         );
     }
 }
+
+/// The pages of the MathJax pins: `m` is between `a` and `z` in the order
+/// the pages are written, and `a` has a resolve record.
+fn math_project<'a>(conf: &'a str, m: &'a str) -> [(&'a str, &'a str); 5] {
+    [
+        ("conf.py", conf),
+        ("index.rst", "I\n=\n\n.. toctree::\n\n   a\n   m\n   z\n"),
+        ("a.rst", "A\n=\n\n:ref:`nolabel-a`\n"),
+        ("m.rst", m),
+        ("z.rst", "Z\n=\n\ntext\n"),
+    ]
+}
+
+/// `m.rst` with a formula between two resolve records, with a display
+/// equation after one, with an equation that is not wrapped, and with no
+/// mathematics.
+const MATH_INLINE: &str = "M\n=\n\n:ref:`nolabel-m`\n\n:math:`x`\n\n:ref:`nolabel-m2`\n";
+const MATH_DISPLAY: &str = "M\n=\n\n:ref:`nolabel-m`\n\n.. math::\n\n   x\n";
+const MATH_NOWRAP: &str = "M\n=\n\n.. math::\n   :nowrap:\n\n   x\n";
+const MATH_NONE: &str = "M\n=\n\ntext\n";
+
+const MATH_RECORD_A: &str = "<SRCDIR>/a.rst:4: WARNING: undefined label: 'nolabel-a' [ref.ref]\n";
+const MATH_RECORD_M: &str = "<SRCDIR>/m.rst:4: WARNING: undefined label: 'nolabel-m' [ref.ref]\n";
+const MATH_RECORD_M2: &str = "<SRCDIR>/m.rst:8: WARNING: undefined label: 'nolabel-m2' [ref.ref]\n";
+
+/// The output directory of a build of `files` that exits 0, `stream` in its
+/// `-w` file and `notices`, then `stream`, on stderr.
+fn math_build(test: &str, files: &[(&str, &str)], notices: &str, stream: &str) -> PathBuf {
+    let src = temp_source(test, files);
+    let out = out_dir(test);
+    let (result, written) = warning_stream(&src, &out, &[]);
+    let stderr = srcdir_spelled(&result.stderr, &src);
+    assert_eq!(result.status.code(), Some(0), "{test}: {stderr}");
+    assert_eq!(written, stream, "{test}");
+    assert_eq!(stderr, format!("{notices}{stream}"), "{test}");
+    out
+}
+
+/// What is left of a build that ended at the page `m`: the sources of the
+/// pages before it, and no final file.
+fn assert_ended_at_m(test: &str) {
+    // `out_dir` would empty it.
+    let out = std::env::temp_dir().join(format!("sphinx-ultra-e2e-{test}"));
+    assert_eq!(
+        sorted_names(&out.join("_sources")),
+        ["a.rst.txt", "index.rst.txt"],
+        "{test}"
+    );
+    for file in [".buildinfo", "searchindex.js", "objects.inv"] {
+        assert!(!out.join(file).exists(), "{test}: {file}");
+    }
+}
+
+/// Sphinx 9.1.0 looks for `mathjax_path` on every page, before it asks
+/// whether the page has mathematics: without one the build ends at the first
+/// page. A false value of another type is no path either. Under another math
+/// renderer it does not look.
+//
+// oracle: S5b/plan5b2/probes/p06_c8.out, "row 7"; p06_c8b.out, the last
+// row; S5b/t24/probe_types.out.
+#[test]
+fn an_empty_mathjax_path_ends_the_build_at_the_first_page() {
+    let report = "\nExtension error!\n\n    sphinx.errors.ExtensionError: mathjax_path config \
+                  value must be set for the mathjax extension to work\n";
+    let none = "WARNING: The config value `mathjax_path' has type `NoneType'; expected `str'.\n";
+    for (row, conf, extra, m, before) in [
+        ("conf", "mathjax_path = ''\n", &[][..], MATH_INLINE, ""),
+        ("override", "", &["-D", "mathjax_path="], MATH_INLINE, ""),
+        ("no-math", "mathjax_path = ''\n", &[], MATH_NONE, ""),
+        ("none", "mathjax_path = None\n", &[], MATH_INLINE, none),
+    ] {
+        let test = format!("t24-mathjax-path-{row}");
+        assert_eq!(
+            page_failure_stream(&test, &math_project(conf, m), extra, "", &[]),
+            format!("{before}{MATH_RECORD_A}{report}"),
+            "{row}"
+        );
+        // `out_dir` would empty it.
+        let out = std::env::temp_dir().join(format!("sphinx-ultra-e2e-{test}"));
+        assert!(out.join("_static").join("basic.css").is_file(), "{row}");
+        assert_eq!(sorted_names(&out.join("_sources")), [""; 0], "{row}");
+    }
+
+    let conf = "extensions = ['sphinx.ext.imgmath']\nmathjax_path = ''\n";
+    let notice = "NOTICE: html_math_renderer 'imgmath' is not supported by sphinx-ultra: math is \
+                  written for MathJax\n";
+    let out = math_build(
+        "t24-mathjax-path-imgmath",
+        &math_project(conf, MATH_INLINE),
+        notice,
+        &format!("{MATH_RECORD_A}{MATH_RECORD_M}{MATH_RECORD_M2}"),
+    );
+    let page = std::fs::read_to_string(out.join("m.html")).unwrap();
+    let formula = r#"<span class="math notranslate nohighlight">\(x\)</span>"#;
+    assert!(page.contains(formula), "{page}");
+    let mut scripts = page.lines().filter(|line| line.contains("<script"));
+    assert!(!scripts.any(|line| line.contains("mathjax")), "{page}");
+}
+
+/// `mathjax_inline` and `mathjax_display` give the text before and after an
+/// equation. Sphinx 9.1.0 crashes on a list of fewer than two items at the
+/// first node that needs it: the resolve records of its page are in the
+/// stream, and the pages before it on disk.
+//
+// oracle: S5b/plan5b2/probes/p06_c8.out, "row 8: delimiters".
+#[test]
+fn a_short_mathjax_delimiter_list_ends_the_build_at_the_first_math_node() {
+    let report = crash_report(
+        None,
+        "IndexError: list index out of range",
+        Some("<SRCDIR>/m.rst:6"),
+    );
+    for (row, conf, m, records) in [
+        (
+            "inline",
+            "mathjax_inline = ['$']\n",
+            MATH_INLINE,
+            format!("{MATH_RECORD_M}{MATH_RECORD_M2}"),
+        ),
+        (
+            "display",
+            "mathjax_display = ['$$']\n",
+            MATH_DISPLAY,
+            MATH_RECORD_M.to_string(),
+        ),
+    ] {
+        let test = format!("t24-mathjax-delimiters-{row}");
+        let files = math_project(conf, m);
+        assert_eq!(
+            page_failure_stream(&test, &files, &[], "", &["a.html", "index.html"]),
+            format!("{MATH_RECORD_A}{records}{report}"),
+            "{row}"
+        );
+        assert_ended_at_m(&test);
+    }
+
+    // No node needs the short list.
+    let conf = "mathjax_display = ['$$']\n";
+    let files = math_project(conf, MATH_NOWRAP);
+    let out = math_build("t24-mathjax-delimiters-nowrap", &files, "", MATH_RECORD_A);
+    let page = std::fs::read_to_string(out.join("m.html")).unwrap();
+    let equation = "<div class=\"math notranslate nohighlight\">\nx</div>";
+    assert!(page.contains(equation), "{page}");
+    math_build(
+        "t24-mathjax-delimiters-unused",
+        &math_project(conf, MATH_INLINE),
+        "",
+        &format!("{MATH_RECORD_A}{MATH_RECORD_M}{MATH_RECORD_M2}"),
+    );
+}
+
+/// What Sphinx 9.1.0 cannot make a script of ends the build at the first
+/// page with mathematics, after its resolve records: an attribute that is no
+/// `str` in the render of the page, an option named like a parameter and a
+/// value of a type Sphinx does not expect in the hook before it, a priority
+/// that is no number in the sort between the two.
+//
+// oracle: S5b/plan5b2/probes/p06_c8.out, "row 8: mathjax_options";
+// p06_c8b.out; S5b/t24/probe_types.out.
+#[test]
+fn a_mathjax_option_that_is_no_str_ends_the_build_at_the_page_with_math() {
+    let hook = |cause: &str| {
+        (
+            Some("Extension error (sphinx.ext.mathjax)"),
+            format!(
+                "sphinx.errors.ExtensionError: Handler <function install_mathjax at 0x...> for \
+                 event 'html-page-context' threw an exception (exception: {cause})"
+            ),
+        )
+    };
+    let wrong_type = |name: &str, found: &str, expected: &str| {
+        format!("WARNING: The config value `{name}' has type `{found}'; expected `{expected}'.\n")
+    };
+    for (row, conf, before, (category, exception)) in [
+        (
+            "attribute",
+            "mathjax_options = {'data-n': 1}\n",
+            String::new(),
+            (
+                Some("Theme error"),
+                "sphinx.errors.ThemeError: An error happened in rendering the page m.\n    \
+                 Reason: AttributeError(\"'int' object has no attribute 'replace'\")"
+                    .to_string(),
+            ),
+        ),
+        (
+            "parameter",
+            "mathjax_options = {'filename': 'x.js'}\n",
+            String::new(),
+            hook("StandaloneHTMLBuilder.add_js_file() got multiple values for argument 'filename'"),
+        ),
+        (
+            "priority",
+            "mathjax_options = {'priority': 'x'}\n",
+            String::new(),
+            (
+                None,
+                "TypeError: '<' not supported between instances of 'str' and 'int'".to_string(),
+            ),
+        ),
+        (
+            "options",
+            "mathjax_options = 'ab'\n",
+            wrong_type("mathjax_options", "str", "dict"),
+            hook("dictionary update sequence element #0 has length 1; 2 is required"),
+        ),
+        (
+            "path",
+            "mathjax_path = 5\n",
+            wrong_type("mathjax_path", "int", "str"),
+            hook("argument of type 'int' is not iterable"),
+        ),
+    ] {
+        let test = format!("t24-mathjax-options-{row}");
+        let files = math_project(conf, MATH_INLINE);
+        let report = crash_report(category, &exception, Some("<SRCDIR>/m.rst"));
+        assert_eq!(
+            page_failure_stream(&test, &files, &[], "", &["a.html", "index.html"]),
+            format!("{before}{MATH_RECORD_A}{MATH_RECORD_M}{MATH_RECORD_M2}{report}"),
+            "{row}"
+        );
+        assert_ended_at_m(&test);
+    }
+}
+
+/// A page with mathematics has the scripts of `mathjax3_config` and
+/// `mathjax4_config` and the loader with `mathjax_options`, by their
+/// priority between those of the project; the other pages have none.
+//
+// oracle: S5b/plan5b2/probes/p06_mathjax.out, "both, with options and a user
+// file".
+#[test]
+fn mathjax_scripts_follow_the_configuration() {
+    let conf = "mathjax3_config = {'three': 3}\nmathjax4_config = {'four': 4}\n\
+                mathjax_options = {'async': 'async'}\n\
+                html_js_files = ['user.js', ('early.js', {'priority': 300})]\n";
+    let out = math_build(
+        "t24-mathjax-scripts",
+        &math_project(conf, MATH_INLINE),
+        "",
+        &format!("{MATH_RECORD_A}{MATH_RECORD_M}{MATH_RECORD_M2}"),
+    );
+    // The scripts of the head after the builder's own.
+    let scripts = |page: &str| -> Vec<String> {
+        let text = std::fs::read_to_string(out.join(page)).unwrap();
+        let lines = text.lines().map(str::trim);
+        lines
+            .skip_while(|line| !line.contains("_static/sphinx_highlight.js"))
+            .skip(1)
+            .take_while(|line| line.starts_with("<script"))
+            .map(str::to_string)
+            .collect()
+    };
+    let (early, user) = (
+        r#"<script src="_static/early.js"></script>"#,
+        r#"<script src="_static/user.js"></script>"#,
+    );
+    assert_eq!(
+        scripts("m.html"),
+        [
+            early,
+            r#"<script>window.MathJax = {"three": 3}</script>"#,
+            r#"<script>window.MathJax = {"four": 4}</script>"#,
+            r#"<script async="async" src="https://cdn.jsdelivr.net/npm/mathjax@4/tex-mml-chtml.js"></script>"#,
+            user,
+        ]
+    );
+    for page in ["a.html", "index.html", "z.html", "genindex.html"] {
+        assert_eq!(scripts(page), [early, user], "{page}");
+    }
+    let search = std::fs::read_to_string(out.join("search.html")).unwrap();
+    for line in [early, user] {
+        assert!(search.contains(line), "{line}\n{search}");
+    }
+    for text in ["window.MathJax", "mathjax@4"] {
+        assert!(!search.contains(text), "{text}\n{search}");
+    }
+}
+
+/// Under `numfig` an equation has the number of the figure numbering, with
+/// `math_numsep` before its last part; one in a document no toctree reaches
+/// has none. Else it has its own.
+//
+// oracle: S5b/plan5b2/probes/p06_math.out, "page sub of a two-document
+// project"; the orphan, S5b/t24/probe_orphan.out.
+#[test]
+fn equation_numbers_follow_the_figure_numbering() {
+    let index = "T\n=\n\n.. toctree::\n   :numbered:\n\n   sub\n";
+    let sub = "Sub\n===\n\n.. math::\n   :label: a\n\n   x\n\nInner\n-----\n\n\
+               .. math::\n   :label: b\n\n   y\n\n.. math::\n   :label: c\n\n   z\n";
+    let orphan = ":orphan:\n\nO\n=\n\n.. math::\n   :label: o\n\n   x\n";
+    for (row, conf, numbers, orphan_number) in [
+        ("numfig", "numfig = True\n", ["1.1", "1.2", "1.3"], ""),
+        (
+            "numsep",
+            "numfig = True\nmath_numsep = '-'\n",
+            ["1-1", "1-2", "1-3"],
+            "",
+        ),
+        (
+            "depth",
+            "numfig = True\nnumfig_secnum_depth = 2\n",
+            ["1.1", "1.1.1", "1.1.2"],
+            "",
+        ),
+        (
+            "depth-numsep",
+            "numfig = True\nnumfig_secnum_depth = 2\nmath_numsep = '::'\n",
+            ["1::1", "1.1::1", "1.1::2"],
+            "",
+        ),
+        (
+            "depth-zero",
+            "numfig = True\nnumfig_secnum_depth = 0\n",
+            ["1", "2", "3"],
+            "",
+        ),
+        (
+            "own",
+            "numfig = True\nmath_numfig = False\n",
+            ["1", "2", "3"],
+            "1",
+        ),
+        ("plain", "", ["1", "2", "3"], "1"),
+    ] {
+        let files = [
+            ("conf.py", conf),
+            ("index.rst", index),
+            ("sub.rst", sub),
+            ("o.rst", orphan),
+        ];
+        let out = math_build(&format!("t24-equation-numbers-{row}"), &files, "", "");
+        let equations = ["a", "b", "c"].into_iter().zip(numbers);
+        let equations = equations.map(|(label, number)| ("sub.html", label, number));
+        for (page, label, number) in equations.chain([("o.html", "o", orphan_number)]) {
+            let text = std::fs::read_to_string(out.join(page)).unwrap();
+            let span = format!(
+                "<span class=\"eqno\">({number})<a class=\"headerlink\" href=\"#equation-{label}\" \
+                 title=\"Link to this equation\">¶</a></span>"
+            );
+            assert!(text.contains(&span), "{row}: {span}\n{text}");
+        }
+    }
+}

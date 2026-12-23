@@ -317,9 +317,10 @@ pub(crate) enum DomainIndices {
 
 /// The configuration values the HTML writer follows, each field named as
 /// its value and holding Sphinx's default when the value is not set or has
-/// a type the writer cannot use (the titles, `has_source` and a false
-/// `html_last_updated_fmt` are read as Sphinx reads them). The typed fields
-/// of [`BuildConfig`] are not read: they have defaults of their own.
+/// a type the writer cannot use (the titles, `has_source`, `mathjax_path`,
+/// `mathjax_options` and a false `html_last_updated_fmt` are read as Sphinx
+/// reads them). The typed fields of [`BuildConfig`] are not read: they have
+/// defaults of their own.
 #[derive(Debug, Clone)]
 pub(crate) struct HtmlConfig {
     /// The directory the paths below are relative to.
@@ -390,15 +391,12 @@ pub(crate) struct HtmlConfig {
     pub(crate) html_baseurl: String,
     pub(crate) html_codeblock_linenos_style: String,
     pub(crate) html_math_renderer: Option<String>,
-    #[allow(dead_code)] // 5b-T24
-    pub(crate) mathjax_path: String,
-    #[allow(dead_code)] // 5b-T24
-    pub(crate) mathjax_options: Vec<(String, PyLiteral)>,
+    /// The value given, of any type, as the next one is.
+    pub(crate) mathjax_path: PyLiteral,
+    pub(crate) mathjax_options: PyLiteral,
     pub(crate) mathjax_inline: Vec<String>,
     pub(crate) mathjax_display: Vec<String>,
-    #[allow(dead_code)] // 5b-T24
     pub(crate) mathjax3_config: Option<PyLiteral>,
-    #[allow(dead_code)] // 5b-T24
     pub(crate) mathjax4_config: Option<PyLiteral>,
 }
 
@@ -498,8 +496,8 @@ impl HtmlConfig {
             html_baseurl: values.text("html_baseurl"),
             html_codeblock_linenos_style: values.text("html_codeblock_linenos_style"),
             html_math_renderer: values.optional_text("html_math_renderer"),
-            mathjax_path: values.text("mathjax_path"),
-            mathjax_options: values.dict("mathjax_options"),
+            mathjax_path: values.value("mathjax_path"),
+            mathjax_options: values.value("mathjax_options"),
             mathjax_inline: values.texts("mathjax_inline"),
             mathjax_display: values.texts("mathjax_display"),
             mathjax3_config: values.optional_literal("mathjax3_config"),
@@ -529,18 +527,13 @@ pub(crate) struct WriterConfig {
     /// By language: the items of the configured dict.
     #[allow(dead_code)] // 5b-T38
     pub(crate) highlight_options: Vec<(String, PyLiteral)>,
-    #[allow(dead_code)] // 5b-T24
     pub(crate) numfig: bool,
     /// The configured entries over the default ones. An entry may be `None`.
     #[allow(dead_code)] // 5b-T26
     pub(crate) numfig_format: Vec<(String, PyLiteral)>,
-    #[allow(dead_code)] // 5b-T24
     pub(crate) math_numfig: bool,
-    #[allow(dead_code)] // 5b-T24
     pub(crate) math_numsep: String,
-    #[allow(dead_code)] // 5b-T24
     pub(crate) mathjax_inline: Vec<String>,
-    #[allow(dead_code)] // 5b-T24
     pub(crate) mathjax_display: Vec<String>,
 }
 
@@ -609,6 +602,12 @@ impl Values<'_> {
             .get(name)
             .cloned()
             .or_else(|| config.conf_values.get(name).map(literal_of_json))
+    }
+
+    /// The value set for `name`, of any type, or its default.
+    fn value(&self, name: &str) -> PyLiteral {
+        let value = self.literal(name).or_else(|| default_of(name));
+        value.unwrap_or(PyLiteral::None)
     }
 
     /// The value set for `name`, `None` for Python's `None` too.
@@ -1534,8 +1533,8 @@ mod tests {
             "html_baseurl" => text(&c.html_baseurl),
             "html_codeblock_linenos_style" => text(&c.html_codeblock_linenos_style),
             "html_math_renderer" => optional(&c.html_math_renderer),
-            "mathjax_path" => text(&c.mathjax_path),
-            "mathjax_options" => dict(&c.mathjax_options),
+            "mathjax_path" => c.mathjax_path.clone(),
+            "mathjax_options" => c.mathjax_options.clone(),
             "mathjax_inline" => texts(&c.mathjax_inline),
             "mathjax_display" => texts(&c.mathjax_display),
             "mathjax3_config" => literal(&c.mathjax3_config),
@@ -1695,6 +1694,9 @@ mod tests {
             view("mathjax3_config = {'b': [1], 'a': 2}\n").mathjax3_config,
             Some(d([("b", l([i(1)])), ("a", i(2))]))
         );
+        // The hook of MathJax reads these two as they are.
+        assert_eq!(view("mathjax_path = None\n").mathjax_path, PyLiteral::None);
+        assert_eq!(view("mathjax_options = 'ab'\n").mathjax_options, s("ab"));
     }
 
     /// The links of an asset list of another type are those of the list

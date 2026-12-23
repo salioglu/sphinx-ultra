@@ -21,8 +21,8 @@ use crate::utils::{py_repr_str, resolve_path};
 
 /// The attributes of an asset in insertion order. Each is a `str` or
 /// `None`, which a tag leaves out, but for a script's `body`, any hashable
-/// value.
-type Attributes = Vec<(String, PyLiteral)>;
+/// value, and for those of `mathjax_options`, which may be of any type.
+pub(crate) type Attributes = Vec<(String, PyLiteral)>;
 
 /// The priority of an asset: an `int`, a `bool` or a `float`, kept as
 /// written and compared as Python compares numbers, by their exact values.
@@ -292,7 +292,7 @@ fn add_css_file(
 }
 
 /// `add_js_file`: an empty filename stays empty.
-fn add_js_file(
+pub(crate) fn add_js_file(
     files: &mut Vec<JsFile>,
     filename: &str,
     priority: Priority,
@@ -456,7 +456,7 @@ pub(crate) fn css_tag(
     pathto: &dyn Fn(&str, bool) -> String,
     checksums: &Checksums,
 ) -> Result<String, String> {
-    let attributes = tag_attributes(css.attributes.iter());
+    let attributes = tag_attributes(css.attributes.iter())?;
     let uri = versioned_uri(&css.filename, pathto, checksums)?;
     Ok(format!(r#"<link {attributes} href="{uri}" />"#))
 }
@@ -470,7 +470,7 @@ pub(crate) fn js_tag(
 ) -> Result<String, String> {
     let (body, others): (Vec<_>, Vec<_>) =
         js.attributes.iter().partition(|(name, _)| name == "body");
-    let mut attributes = tag_attributes(others.into_iter());
+    let mut attributes = tag_attributes(others.into_iter())?;
     if !attributes.is_empty() {
         attributes.insert(0, ' ');
     }
@@ -490,15 +490,28 @@ pub(crate) fn js_tag(
     Ok(format!(r#"<script{attributes} src="{uri}"></script>"#))
 }
 
-/// `name="value"` of each attribute that is not `None`, sorted: each is a
-/// `str`, a script's `body` not being among them.
-fn tag_attributes<'a>(attributes: impl Iterator<Item = &'a (String, PyLiteral)>) -> String {
-    let mut attributes: Vec<String> = attributes
-        .filter(|(_, value)| *value != PyLiteral::None)
-        .map(|(name, value)| format!(r#"{name}="{}""#, html_escape_quote(&py_str(value))))
-        .collect();
-    attributes.sort();
-    attributes.join(" ")
+/// `name="value"` of each attribute that is not `None`, sorted. The error is
+/// the `repr` of what `html.escape` raises for a value that is no `str`.
+fn tag_attributes<'a>(
+    attributes: impl Iterator<Item = &'a (String, PyLiteral)>,
+) -> Result<String, String> {
+    let mut printed = Vec::new();
+    for (name, value) in attributes {
+        match value {
+            PyLiteral::None => {}
+            PyLiteral::Str(text) => {
+                printed.push(format!(r#"{name}="{}""#, html_escape_quote(text)))
+            }
+            value => {
+                let type_name = value.type_name();
+                return Err(format!(
+                    "AttributeError(\"'{type_name}' object has no attribute 'replace'\")"
+                ));
+            }
+        }
+    }
+    printed.sort();
+    Ok(printed.join(" "))
 }
 
 /// The URI of a file from the page, with its checksum as the version.
@@ -523,6 +536,7 @@ mod tests {
 
     use super::*;
     use crate::builder::BuilderKind;
+    use crate::config::test_literals::{big, d, i, l, s, t};
     use crate::config::BuildConfig;
     use crate::html::jinja::capture::{capture, reference_file, CapturedCase};
     use crate::html::theme::load_theme;
@@ -1210,5 +1224,83 @@ mod tests {
     fn checksums_are_shared_between_threads() {
         fn shared<T: Send + Sync>() {}
         shared::<Checksums>();
+    }
+
+    // oracle: `S5b/plan5b2/probes/p06_mathjax.out`, `p06_c8.out`.
+    #[test]
+    fn a_tag_attribute_that_is_no_str_fails_its_tag() {
+        const URL: &str = "https://cdn.jsdelivr.net/npm/mathjax@4/tex-mml-chtml.js";
+        let out = tempfile::tempdir().unwrap();
+        let checksums = Checksums::new(out.path());
+        let pathto = |uri: &str, _: bool| uri.to_string();
+        let owned = |attributes: &[(&str, PyLiteral)]| -> Attributes {
+            let attributes = attributes.iter();
+            attributes
+                .map(|(name, value)| (name.to_string(), value.clone()))
+                .collect()
+        };
+        let tag = |filename: &str, attributes: &[(&str, PyLiteral)]| {
+            let file = JsFile {
+                filename: filename.to_string(),
+                priority: 500.into(),
+                attributes: owned(attributes),
+            };
+            js_tag(&file, &pathto, &checksums)
+        };
+        let failure =
+            |name: &str| format!("AttributeError(\"'{name}' object has no attribute 'replace'\")");
+        let defer = || ("defer", s("defer"));
+
+        for (name, value, expected) in [
+            ("data-n", i(1), "int"),
+            ("defer", PyLiteral::Bool(true), "bool"),
+            ("x", PyLiteral::Float(1.5), "float"),
+            ("x", l([s("l")]), "list"),
+            ("x", d([("k", s("v"))]), "dict"),
+            ("x", t([s("t")]), "tuple"),
+            ("x", big("9223372036854775808"), "int"),
+        ] {
+            let found = tag(URL, &[(name, value), ("id", s("y"))]);
+            assert_eq!(found, Err(failure(expected)), "{name}");
+        }
+        // The first of two counts, in the order they were added.
+        let two = [("b", i(1)), ("a", PyLiteral::Bool(true))];
+        assert_eq!(tag(URL, &two), Err(failure("int")));
+
+        for (attributes, expected) in [
+            // A body beside a file is not printed.
+            (&[("body", i(1)), defer()][..], "defer=\"defer\""),
+            (
+                &[
+                    ("integrity", s("sha384-x")),
+                    ("crossorigin", s("anonymous")),
+                    defer(),
+                ],
+                "crossorigin=\"anonymous\" defer=\"defer\" integrity=\"sha384-x\"",
+            ),
+            (
+                &[("data-x", s("a\"b<c>&'d")), defer()],
+                "data-x=\"a&quot;b&lt;c&gt;&amp;&#x27;d\" defer=\"defer\"",
+            ),
+            (
+                &[("nomodule", PyLiteral::None), ("id", s("")), defer()],
+                "defer=\"defer\" id=\"\"",
+            ),
+        ] {
+            let expected = format!("<script {expected} src=\"{URL}\"></script>");
+            assert_eq!(tag(URL, attributes), Ok(expected));
+        }
+        let config = "window.MathJax = {\"three\": 3}";
+        assert_eq!(
+            tag("", &[("body", s(config))]),
+            Ok(format!("<script>{config}</script>"))
+        );
+
+        let style = CssFile {
+            filename: URL.to_string(),
+            priority: 500.into(),
+            attributes: owned(&[("title", i(1))]),
+        };
+        assert_eq!(css_tag(&style, &pathto, &checksums), Err(failure("int")));
     }
 }
