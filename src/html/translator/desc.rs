@@ -20,9 +20,11 @@ const OPTIONAL_CLOSE: &str = "<span class=\"optional\">]</span>";
 #[derive(Debug, Default)]
 pub(crate) struct State {
     is_first_param: bool,
-    /// The number of optional groups that are open.
-    optional_param_level: usize,
-    max_optional_param_level: usize,
+    /// The number of optional groups that are open. A list inside a group
+    /// sets it to 0 and the group still takes its one away, so this goes
+    /// below zero.
+    optional_param_level: i64,
+    max_optional_param_level: i64,
     /// The parameters to come in the innermost optional group. An outer
     /// group does not get its count back when an inner one ends, so this
     /// goes below zero.
@@ -286,7 +288,7 @@ pub(crate) fn depart_desc_optional(
     let multi_line = state.multi_line_parameter_list;
     // The first bracket that closes after the innermost group.
     if multi_line
-        && level + 1 == state.max_optional_param_level
+        && level == state.max_optional_param_level - 1
         && (!state.is_last_group() || level > 0 || state.trailing_comma)
     {
         tr.body.push_str(state.param_separator);
@@ -755,10 +757,68 @@ mod tests {
         }
     }
 
-    /// Python raises an `AttributeError` for these; no producer builds them.
+    /// `[a(x *)], [b], c`, the group of `a` holding a list of its own: the
+    /// inner list's state stays for the rest of the outer one, whose groups
+    /// end at the level -1. No source builds it. The `*` is no parameter; it
+    /// keeps the group index inside the inner list, past which Python raises.
+    //
+    // oracle: `S5b/t21/probe_nested.out`, section 2.
     #[test]
-    fn a_parameter_or_a_group_outside_a_list_is_written() {
-        for node in [parameter("a"), elem("desc_optional", vec![parameter("a")])] {
+    fn a_parameter_list_inside_an_optional_parameter() {
+        let list = |multi_line, children| {
+            let list = elem("desc_parameterlist", children);
+            let list = with_int(list, "multi_line_parameter_list", multi_line);
+            with_int(list, "multi_line_trailing_comma", multi_line)
+        };
+        for (outer, inner, expected) in [
+            (
+                0,
+                0,
+                "<dt class=\"sig sig-object\">\n<span class=\"sig-paren\">(</span><span class=\"optional\">[</span><em class=\"sig-param\"><span class=\"n\"><span class=\"pre\">a</span></span><span class=\"sig-paren\">(</span><em class=\"sig-param\"><span class=\"n\"><span class=\"pre\">x</span></span></em><span class=\"o\"><span class=\"pre\">*</span></span><span class=\"sig-paren\">)</span></em><span class=\"optional\">]</span><span class=\"optional\">[</span>, <em class=\"sig-param\"><span class=\"n\"><span class=\"pre\">b</span></span></em>, <span class=\"optional\">]</span><em class=\"sig-param\"><span class=\"n\"><span class=\"pre\">c</span></span></em>, <span class=\"sig-paren\">)</span></dt>\n",
+            ),
+            (
+                0,
+                1,
+                "<dt class=\"sig sig-object\">\n<span class=\"sig-paren\">(</span><span class=\"optional\">[</span><em class=\"sig-param\"><span class=\"n\"><span class=\"pre\">a</span></span><span class=\"sig-paren\">(</span>\n\n<dl>\n<dd><em class=\"sig-param\"><span class=\"n\"><span class=\"pre\">x</span></span></em><span class=\"o\"><span class=\"pre\">*</span></span></dl>\n\n<span class=\"sig-paren\">)</span></em><span class=\"optional\">]</span><span class=\"optional\">[</span>,</dd>\n<dd><em class=\"sig-param\"><span class=\"n\"><span class=\"pre\">b</span></span></em>,</dd>\n,<span class=\"optional\">]</span><dd><em class=\"sig-param\"><span class=\"n\"><span class=\"pre\">c</span></span></em><span class=\"sig-paren\">)</span></dt>\n",
+            ),
+            (
+                1,
+                0,
+                "<dt class=\"sig sig-object\">\n<span class=\"sig-paren\">(</span>\n\n<dl>\n<dd><span class=\"optional\">[</span><em class=\"sig-param\"><span class=\"n\"><span class=\"pre\">a</span></span><span class=\"sig-paren\">(</span><em class=\"sig-param\"><span class=\"n\"><span class=\"pre\">x</span></span></em><span class=\"o\"><span class=\"pre\">*</span></span><span class=\"sig-paren\">)</span></em><span class=\"optional\">]</span><span class=\"optional\">[</span>, <em class=\"sig-param\"><span class=\"n\"><span class=\"pre\">b</span></span></em>, <span class=\"optional\">]</span><em class=\"sig-param\"><span class=\"n\"><span class=\"pre\">c</span></span></em>, </dl>\n\n<span class=\"sig-paren\">)</span></dt>\n",
+            ),
+            (
+                1,
+                1,
+                "<dt class=\"sig sig-object\">\n<span class=\"sig-paren\">(</span>\n\n<dl>\n<dd><span class=\"optional\">[</span><em class=\"sig-param\"><span class=\"n\"><span class=\"pre\">a</span></span><span class=\"sig-paren\">(</span>\n\n<dl>\n<dd><em class=\"sig-param\"><span class=\"n\"><span class=\"pre\">x</span></span></em><span class=\"o\"><span class=\"pre\">*</span></span></dl>\n\n<span class=\"sig-paren\">)</span></em><span class=\"optional\">]</span><span class=\"optional\">[</span>,</dd>\n<dd><em class=\"sig-param\"><span class=\"n\"><span class=\"pre\">b</span></span></em>,</dd>\n,<span class=\"optional\">]</span><dd><em class=\"sig-param\"><span class=\"n\"><span class=\"pre\">c</span></span></em></dl>\n\n<span class=\"sig-paren\">)</span></dt>\n",
+            ),
+        ] {
+            let star = classed(elem("desc_sig_operator", vec![text("*")]), &["o"]);
+            let mut a = parameter("a");
+            a.children.push(list(inner, vec![parameter("x"), star]));
+            let groups = vec![
+                elem("desc_optional", vec![a]),
+                elem("desc_optional", vec![parameter("b")]),
+                parameter("c"),
+            ];
+            let signature = elem("desc_signature", vec![list(outer, groups)]);
+            let signature = classed(signature, &["sig", "sig-object"]);
+            assert_eq!(body(signature), expected, "outer {outer}, inner {inner}");
+        }
+    }
+
+    /// Python raises an `AttributeError` for the first two and an
+    /// `IndexError` for the last; no producer builds them.
+    #[test]
+    fn trees_python_raises_for_are_written() {
+        let mut nested = parameter("a");
+        let inner = elem("desc_parameterlist", vec![parameter("x")]);
+        nested.children.push(inner);
+        let group = elem("desc_optional", vec![nested]);
+        for node in [
+            parameter("a"),
+            elem("desc_optional", vec![parameter("a")]),
+            elem("desc_parameterlist", vec![group]),
+        ] {
             let body = body(node);
             assert!(body.contains("<em class=\"sig-param\">"), "{body}");
         }
