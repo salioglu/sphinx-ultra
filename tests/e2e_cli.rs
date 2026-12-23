@@ -14058,14 +14058,13 @@ fn a_directory_is_copied_onto_itself() {
         let src = linked_output(&test, key, "css/loop/**", &files, &links);
         let out = src.join("_build").join("html");
         let result = sphinx_build(&[src.to_str().unwrap(), out.to_str().unwrap(), "-q"]);
-        // Only the start, and no exit status: after the copy, the sum of the
-        // output's sizes fails on a link cycle in the output.
         let stderr = stderr_of(&result);
+        assert!(result.status.success(), "{stderr}");
         let notice = format!(
             "NOTICE: {key} entry 'st': 'css/loop' is a link to a directory that is being \
              copied and is not followed\n"
         );
-        assert!(stderr.starts_with(&notice), "{stderr}");
+        assert_eq!(stderr, notice);
         assert_eq!(paths_below(&src.join("st")), paths + 1, "{key}");
     }
 }
@@ -14639,4 +14638,74 @@ fn a_link_cycle_in_the_sources_is_not_followed() {
     assert!(out.join("a.html").is_file());
     assert!(!out.join("l1").exists());
     assert!(!out.join("l2").exists());
+}
+
+/// The sum of the output's sizes follows no link and never ends a build: a
+/// link cycle, a broken link and a link to a large directory in the output
+/// change neither the exit status nor the size (`p01_size_sum.out` S0 to S3).
+#[cfg(unix)]
+#[test]
+fn a_link_in_the_output_does_not_end_the_build() {
+    use std::os::unix::fs::symlink;
+
+    let index = ("index.rst", "Title\n=====\n");
+    let output_with_links = |test: &str| {
+        let out = out_dir(test);
+        std::fs::create_dir_all(out.join("keep")).unwrap();
+        symlink(".", out.join("keep").join("loop")).unwrap();
+        symlink("nowhere", out.join("gone")).unwrap();
+        out
+    };
+
+    let test = "t44-output-links";
+    let src = temp_source(test, &[("conf.py", ""), index]);
+    let out = output_with_links(test);
+    let (result, written) = warning_stream(&src, &out, &[]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert_eq!(written, "");
+    assert_eq!(stderr_of(&result), "");
+
+    let size = |out: &Path| -> f64 {
+        let result = build(&src, out, &[]);
+        let stderr = stderr_of(&result);
+        assert_eq!(result.status.code(), Some(0), "{stderr}");
+        let sizes: Vec<&str> = stderr
+            .lines()
+            .filter_map(|line| line.split_once("Output size: ")?.1.strip_suffix(" MB"))
+            .collect();
+        assert_eq!(sizes.len(), 1, "{stderr}");
+        sizes[0].parse().unwrap()
+    };
+    let test = "t44-output-size";
+    let out = out_dir(test);
+    std::fs::create_dir_all(&out).unwrap();
+    let without_links = size(&out);
+    let big = out_dir("t44-output-size-big");
+    std::fs::create_dir_all(&big).unwrap();
+    std::fs::write(big.join("f.bin"), vec![b'x'; 3_000_000]).unwrap();
+    let out = output_with_links(test);
+    symlink(&big, out.join("big")).unwrap();
+    let with_links = size(&out);
+    assert!(
+        (with_links - without_links).abs() < 0.5,
+        "{without_links} MB, with links {with_links} MB"
+    );
+
+    // Sphinx builds this too, with one record: `cannot copy static file
+    // FileExistsError(17, 'File exists')` (`p01_links.out` B1).
+    let conf = "html_static_path = ['st']\nexclude_patterns = ['_build']\n";
+    let files = [("conf.py", conf), index, ("st/css/a.css", "a{}\n")];
+    let src = temp_source("t44-static-link", &files);
+    symlink(".", src.join("st").join("css").join("loop")).unwrap();
+    let out = src.join("_build").join("html");
+    std::fs::create_dir_all(&out).unwrap();
+    symlink("../../st", out.join("_static")).unwrap();
+    let (result, written) = warning_stream(&src, &out, &[]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert_eq!(written, "");
+    assert_eq!(
+        stderr_of(&result),
+        "NOTICE: html_static_path entry 'st': 'css/loop' is a link to a directory that is being \
+         copied and is not followed\n"
+    );
 }

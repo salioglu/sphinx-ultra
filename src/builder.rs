@@ -1310,7 +1310,7 @@ impl SphinxBuilder {
         .await?;
 
         let build_time = start_time.elapsed();
-        let output_size = utils::calculate_directory_size(&self.output_dir).await?;
+        let output_size = utils::directory_size(&self.output_dir);
 
         let records = self.records.lock().unwrap();
         let errors = self.errors.lock().unwrap();
