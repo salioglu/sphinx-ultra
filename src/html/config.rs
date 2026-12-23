@@ -516,7 +516,6 @@ pub(crate) struct WriterConfig {
     #[allow(dead_code)] // 5b-T26
     pub(crate) html_secnumber_suffix: String,
     /// docutils' setting `compact_lists` of a page.
-    #[allow(dead_code)] // 5b-T14
     pub(crate) html_compact_lists: bool,
     #[allow(dead_code)] // 5b-T25a
     pub(crate) html_scaled_image_link: bool,

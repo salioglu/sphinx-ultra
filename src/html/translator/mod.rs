@@ -5,5 +5,929 @@
 
 pub(crate) mod attrs;
 pub(crate) mod escape;
+#[cfg(test)]
+pub(crate) mod golden;
 pub(crate) mod kinds;
 pub(crate) mod tag;
+
+use std::path::Path;
+
+use crate::diagnostics::{Category, Diagnostic, DiagnosticSink, Location, Severity};
+use crate::doctree::kinds as node_kinds;
+use crate::doctree::{Doctree, Node, Span};
+use crate::env::resolve::contributes_location;
+use crate::env::BuildEnvironment;
+use crate::html::config::WriterConfig;
+use crate::html::uri::UriPolicy;
+use crate::rst::{LogLocation, SphinxCrash};
+use tag::Atts;
+use KindState::{Never, Pending, Ported};
+
+/// What one translation reads.
+pub(crate) struct WriteCx<'a> {
+    pub(crate) config: &'a WriterConfig,
+    pub(crate) docname: &'a str,
+    pub(crate) doctree: &'a Doctree,
+    /// The absolute path of the document's source.
+    pub(crate) source_path: &'a Path,
+    /// The source directory (`builder.srcdir`).
+    pub(crate) srcdir: &'a Path,
+    pub(crate) env: &'a BuildEnvironment,
+    pub(crate) uris: UriPolicy,
+    /// The URI of `_images` relative to the page
+    /// (`SP/sphinx/builders/html/__init__.py:655`).
+    pub(crate) imgpath: &'a str,
+    /// The URI of `_downloads` relative to the page (`:656`).
+    pub(crate) dlpath: &'a str,
+}
+
+/// The docutils settings that differ between a page and a partial render.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Settings {
+    pub(crate) cloak_email_addresses: bool,
+    pub(crate) compact_lists: bool,
+}
+
+impl Settings {
+    /// `builder.docsettings` (`SP/sphinx/builders/html/__init__.py:442-445`).
+    pub(crate) fn page(config: &WriterConfig) -> Settings {
+        Settings {
+            cloak_email_addresses: true,
+            compact_lists: config.html_compact_lists,
+        }
+    }
+
+    /// `builder._settings` (`:155-160`).
+    pub(crate) fn partial() -> Settings {
+        Settings {
+            cloak_email_addresses: false,
+            compact_lists: true,
+        }
+    }
+}
+
+/// What a page takes from its translation.
+#[derive(Debug)]
+pub(crate) struct Output {
+    /// `visitor.fragment`.
+    pub(crate) body: String,
+    /// `visitor.meta[2:]`: [`VIEWPORT_META`], then one line per `meta` node.
+    pub(crate) metatags: String,
+    /// `visitor._has_maths_elements`.
+    pub(crate) has_maths: bool,
+}
+
+/// The line docutils appends to `self.meta` after the charset and generator
+/// entries (`SP/docutils/writers/html5_polyglot/__init__.py:131-132`). The
+/// page template writes a viewport line of its own above it.
+pub(crate) const VIEWPORT_META: &str =
+    "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />\n";
+
+/// The translation of the page's doctree.
+pub(crate) fn translate(
+    cx: &WriteCx<'_>,
+    sink: &mut DiagnosticSink,
+) -> Result<Output, SphinxCrash> {
+    let mut tr = Translator::new(cx, Settings::page(cx.config), sink);
+    tr.walk(&cx.doctree.root, 0)?;
+    Ok(Output {
+        body: tr.body,
+        metatags: format!("{VIEWPORT_META}{}", tr.meta),
+        has_maths: tr.has_maths,
+    })
+}
+
+/// `StandaloneHTMLBuilder.render_partial`
+/// (`SP/sphinx/builders/html/__init__.py:409-425`) of a copy of `node` under
+/// a new `document`: its `title` part for a `title`, its `fragment` part for
+/// any other node.
+pub(crate) fn render_partial(
+    cx: &WriteCx<'_>,
+    node: &Node,
+    sink: &mut DiagnosticSink,
+) -> Result<String, SphinxCrash> {
+    let mut document = Node::elem(node_kinds::DOCUMENT, Span::ZERO);
+    document.children.push(node.clone());
+    let mut tr = Translator::new(cx, Settings::partial(), sink);
+    tr.walk(&document, 0)?;
+    Ok(if node.kind == node_kinds::TITLE {
+        tr.title
+    } else {
+        tr.body
+    })
+}
+
+/// The visit half of one kind.
+pub(crate) type VisitFn = for<'t> fn(&mut Translator<'t>, &'t Node) -> Result<Close, SphinxCrash>;
+
+/// What a visit half returns: whether the children are walked, and what
+/// closes the element after them. A depart half that reads the node, the
+/// path or the state has a variant of its own.
+pub(crate) enum Close {
+    /// `raise nodes.SkipNode`: no child is walked, nothing departs.
+    Skip,
+    /// The children are walked; nothing is written after them.
+    None,
+    /// The children are walked, then this text is appended.
+    Tag(&'static str),
+    /// The same, for a text the visit half computed.
+    Text(String),
+}
+
+/// One walk over a tree, and the state docutils' and Sphinx's translators
+/// keep on themselves.
+pub(crate) struct Translator<'t> {
+    pub(crate) cx: &'t WriteCx<'t>,
+    pub(crate) settings: Settings,
+    /// `self.body`. Visitors append to it; nothing scans it again.
+    pub(crate) body: String,
+    /// `self.meta[3:]`: the lines of the `meta` nodes.
+    pub(crate) meta: String,
+    /// `visitor.title` of a partial render.
+    pub(crate) title: String,
+    /// `_has_maths_elements`.
+    pub(crate) has_maths: bool,
+    /// `section_level`: 0 outside any section.
+    pub(crate) section_level: usize,
+    /// `in_mailto`: inside a reference whose address is cloaked.
+    pub(crate) in_mailto: bool,
+    /// Sphinx's `protect_literal_text`, a counter.
+    pub(crate) protect_literal_text: usize,
+    /// From the root to the node being visited, each node with its index
+    /// among its parent's children.
+    path: Vec<(&'t Node, usize)>,
+    sink: &'t mut DiagnosticSink,
+}
+
+impl<'t> Translator<'t> {
+    pub(crate) fn new(
+        cx: &'t WriteCx<'t>,
+        settings: Settings,
+        sink: &'t mut DiagnosticSink,
+    ) -> Translator<'t> {
+        Translator {
+            cx,
+            settings,
+            body: String::new(),
+            meta: String::new(),
+            title: String::new(),
+            has_maths: false,
+            section_level: 0,
+            in_mailto: false,
+            protect_literal_text: 0,
+            path: Vec::new(),
+            sink,
+        }
+    }
+
+    /// Visits `node`, its parent's child number `index` (0 for the root),
+    /// walks its children and departs. The only recursion of the walk: its
+    /// frame bounds the nesting a stack can hold.
+    pub(crate) fn walk(&mut self, node: &'t Node, index: usize) -> Result<(), SphinxCrash> {
+        self.path.push((node, index));
+        let close = self.visit(node)?;
+        if !matches!(close, Close::Skip) {
+            for (index, child) in node.children.iter().enumerate() {
+                self.walk(child, index)?;
+            }
+            self.depart(node, close)?;
+        }
+        self.path.pop();
+        Ok(())
+    }
+
+    /// Walks the children of the node being visited: for a visit half that
+    /// writes after its children itself and returns [`Close::Skip`].
+    pub(crate) fn walk_children(&mut self, node: &'t Node) -> Result<(), SphinxCrash> {
+        for (index, child) in node.children.iter().enumerate() {
+            self.walk(child, index)?;
+        }
+        Ok(())
+    }
+
+    /// A kind that is not ported, or has no row, renders its children and
+    /// prints nothing else.
+    fn visit(&mut self, node: &'t Node) -> Result<Close, SphinxCrash> {
+        match kind_state(node.kind) {
+            Some(Ported(visit)) => visit(self, node),
+            Some(Pending(_) | Never(_)) | None => Ok(Close::None),
+        }
+    }
+
+    fn depart(&mut self, _node: &'t Node, close: Close) -> Result<(), SphinxCrash> {
+        match close {
+            Close::Skip | Close::None => {}
+            Close::Tag(text) => self.body.push_str(text),
+            Close::Text(text) => self.body.push_str(&text),
+        }
+        Ok(())
+    }
+
+    /// docutils' `node.parent` of the node being visited.
+    pub(crate) fn parent(&self) -> Option<&'t Node> {
+        self.ancestor(1)
+    }
+
+    /// The parent for 1, the parent's parent for 2.
+    pub(crate) fn ancestor(&self, n: usize) -> Option<&'t Node> {
+        let (node, _) = self.path.iter().rev().nth(n)?;
+        Some(node)
+    }
+
+    /// The parent first, the root last.
+    pub(crate) fn ancestors(&self) -> impl Iterator<Item = &'t Node> + '_ {
+        self.path.iter().rev().skip(1).map(|(node, _)| *node)
+    }
+
+    /// The index of the node being visited in `parent.children`.
+    pub(crate) fn index(&self) -> usize {
+        self.path.last().map_or(0, |(_, index)| *index)
+    }
+
+    /// The child of the parent before the node being visited, of any kind.
+    pub(crate) fn previous_sibling(&self) -> Option<&'t Node> {
+        self.parent()?.children.get(self.index().checked_sub(1)?)
+    }
+
+    /// The child of the parent after the node being visited, of any kind.
+    pub(crate) fn next_sibling(&self) -> Option<&'t Node> {
+        self.parent()?.children.get(self.index() + 1)
+    }
+
+    /// Appends [`tag::starttag`] to the body.
+    pub(crate) fn starttag(&mut self, node: &Node, tagname: &str, suffix: &str, atts: Atts<'_>) {
+        let tag = tag::starttag(node, tagname, suffix, atts, self.in_mailto);
+        self.body.push_str(&tag);
+    }
+
+    /// Appends [`tag::emptytag`] to the body.
+    pub(crate) fn emptytag(&mut self, node: &Node, tagname: &str, suffix: &str, atts: Atts<'_>) {
+        let tag = tag::emptytag(node, tagname, suffix, atts, self.in_mailto);
+        self.body.push_str(&tag);
+    }
+
+    /// `get_node_location(node)` of the node being visited: the source and
+    /// line of the nearest of the node and its ancestors that has them.
+    pub(crate) fn node_location(&self) -> Location {
+        let mut nodes = self.path.iter().rev().map(|(node, _)| *node);
+        match nodes.find(|node| contributes_location(node)) {
+            Some(node) => LogLocation::render_node(
+                &self.cx.doctree.sources,
+                self.cx.srcdir,
+                node.span.source,
+                node.span.line,
+            ),
+            None => Location::None,
+        }
+    }
+
+    /// `logger.warning(message, location=node)` for the node being visited.
+    pub(crate) fn warn_at_node(&mut self, message: String, category: Category) {
+        let location = self.node_location();
+        self.push_warning(location, message, category);
+    }
+
+    /// `logger.warning(message)`.
+    pub(crate) fn warn(&mut self, message: String, category: Category) {
+        self.push_warning(Location::None, message, category);
+    }
+
+    fn push_warning(&mut self, location: Location, message: String, category: Category) {
+        self.sink.push_next(Diagnostic {
+            location,
+            severity: Severity::Warning,
+            message,
+            category,
+        });
+    }
+
+    /// A Python exception raised at the node being visited.
+    pub(crate) fn crash(&self, exception: &'static str, message: String) -> SphinxCrash {
+        SphinxCrash::python(exception, message, LogLocation::None).rendered_at(self.node_location())
+    }
+}
+
+/// What the writer does with a kind.
+#[derive(Clone, Copy)]
+pub(crate) enum KindState {
+    /// Ported: its visit half.
+    Ported(VisitFn),
+    /// Waits for the task named.
+    Pending(&'static str),
+    /// Never reaches the writer: why.
+    Never(&'static str),
+}
+
+const DOCINFO: &str = "docinfo and its children: the metadata collector pops the docinfo";
+const C_DOMAINS: &str = "no producer: the C and C++ domains are M5";
+
+/// One row per kind, sorted by kind. The only place where a node's kind
+/// selects code.
+pub(crate) const KINDS: &[(&str, KindState)] = &[
+    ("#text", Pending("5b-T15a")),
+    ("abbreviation", Pending("5b-T15a")),
+    ("acks", Pending("5b-T20")),
+    ("acronym", Pending("5b-T15a")),
+    ("address", Never(DOCINFO)),
+    ("admonition", Pending("5b-T20")),
+    ("attention", Pending("5b-T20")),
+    ("attribution", Pending("5b-T19")),
+    ("author", Never(DOCINFO)),
+    ("authors", Never(DOCINFO)),
+    ("block_quote", Pending("5b-T19")),
+    ("bullet_list", Pending("5b-T19")),
+    ("caption", Pending("5b-T25a")),
+    ("caution", Pending("5b-T20")),
+    ("centered", Pending("5b-T20")),
+    ("citation", Pending("5b-T23")),
+    (
+        "citation_reference",
+        Never("the citation domain turns it into a pending_xref at read time"),
+    ),
+    ("classifier", Pending("5b-T19")),
+    ("colspec", Pending("5b-T22")),
+    ("comment", Pending("5b-T15b")),
+    ("compact_paragraph", Pending("5b-T19")),
+    ("compound", Pending("5b-T20")),
+    ("contact", Never(DOCINFO)),
+    ("container", Pending("5b-T20")),
+    ("copyright", Never(DOCINFO)),
+    ("danger", Pending("5b-T20")),
+    ("date", Never(DOCINFO)),
+    ("decoration", Pending("5b-T15b")),
+    ("definition", Pending("5b-T19")),
+    ("definition_list", Pending("5b-T19")),
+    ("definition_list_item", Pending("5b-T19")),
+    ("desc", Pending("5b-T21")),
+    ("desc_addname", Pending("5b-T21")),
+    ("desc_annotation", Pending("5b-T21")),
+    ("desc_content", Pending("5b-T21")),
+    ("desc_inline", Never(C_DOMAINS)),
+    ("desc_name", Pending("5b-T21")),
+    ("desc_optional", Pending("5b-T21")),
+    ("desc_parameter", Pending("5b-T21")),
+    ("desc_parameterlist", Pending("5b-T21")),
+    ("desc_returns", Pending("5b-T21")),
+    ("desc_sig_element", Never(C_DOMAINS)),
+    ("desc_sig_keyword", Pending("5b-T21")),
+    ("desc_sig_keyword_type", Never(C_DOMAINS)),
+    ("desc_sig_literal_char", Never(C_DOMAINS)),
+    ("desc_sig_literal_number", Pending("5b-T21")),
+    ("desc_sig_literal_string", Pending("5b-T21")),
+    ("desc_sig_name", Pending("5b-T21")),
+    ("desc_sig_operator", Pending("5b-T21")),
+    ("desc_sig_punctuation", Pending("5b-T21")),
+    ("desc_sig_space", Pending("5b-T21")),
+    ("desc_signature", Pending("5b-T21")),
+    ("desc_signature_line", Never(C_DOMAINS)),
+    ("desc_type", Never(C_DOMAINS)),
+    ("desc_type_parameter", Pending("5b-T21")),
+    ("desc_type_parameter_list", Pending("5b-T21")),
+    ("description", Pending("5b-T19")),
+    ("docinfo", Never(DOCINFO)),
+    ("doctest_block", Pending("5b-T20")),
+    ("document", Pending("5b-T15a")),
+    ("download_reference", Pending("5b-T26")),
+    ("emphasis", Pending("5b-T15a")),
+    ("entry", Pending("5b-T22")),
+    ("enumerated_list", Pending("5b-T19")),
+    ("error", Pending("5b-T20")),
+    ("field", Pending("5b-T19")),
+    ("field_body", Pending("5b-T19")),
+    ("field_list", Pending("5b-T19")),
+    ("field_name", Pending("5b-T19")),
+    ("figure", Pending("5b-T25a")),
+    ("footer", Pending("5b-T15b")),
+    ("footnote", Pending("5b-T23")),
+    ("footnote_reference", Pending("5b-T23")),
+    ("generated", Pending("5b-T15b")),
+    ("glossary", Pending("5b-T20")),
+    ("header", Pending("5b-T15b")),
+    (
+        "highlightlang",
+        Never("HighlightLanguageTransform removes it (src/transforms/post.rs)"),
+    ),
+    ("hint", Pending("5b-T20")),
+    ("hlist", Pending("5b-T20")),
+    ("hlistcol", Pending("5b-T20")),
+    ("image", Pending("5b-T25a")),
+    ("important", Pending("5b-T20")),
+    ("index", Pending("5b-T15b")),
+    ("inline", Pending("5b-T15a")),
+    ("label", Pending("5b-T23")),
+    ("legend", Pending("5b-T25a")),
+    ("line", Pending("5b-T19")),
+    ("line_block", Pending("5b-T19")),
+    ("list_item", Pending("5b-T19")),
+    ("literal", Pending("5b-T15b")),
+    ("literal_block", Pending("5b-T20")),
+    ("literal_emphasis", Pending("5b-T15b")),
+    ("literal_strong", Pending("5b-T15b")),
+    ("manpage", Pending("5b-T15b")),
+    ("math", Pending("5b-T24")),
+    ("math_block", Pending("5b-T24")),
+    ("meta", Pending("5b-T15b")),
+    ("note", Pending("5b-T20")),
+    ("number_reference", Pending("5b-T26")),
+    (
+        "only",
+        Never("OnlyNodeTransform removes it (src/transforms/post.rs)"),
+    ),
+    ("option", Pending("5b-T19")),
+    ("option_argument", Pending("5b-T19")),
+    ("option_group", Pending("5b-T19")),
+    ("option_list", Pending("5b-T19")),
+    ("option_list_item", Pending("5b-T19")),
+    ("option_string", Pending("5b-T19")),
+    ("organization", Never(DOCINFO)),
+    ("paragraph", Pending("5b-T15a")),
+    ("pending", Never("the read transforms resolve every one")),
+    (
+        "pending_xref",
+        Never("the resolver replaces every one (src/env/resolve.rs)"),
+    ),
+    (
+        "pending_xref_condition",
+        Never("a child of pending_xref only; the resolver takes its children"),
+    ),
+    ("problematic", Pending("5b-T15b")),
+    ("production", Pending("5b-T20")),
+    ("productionlist", Pending("5b-T20")),
+    ("raw", Pending("5b-T15b")),
+    ("reference", Pending("5b-T15b")),
+    ("revision", Never(DOCINFO)),
+    ("row", Pending("5b-T22")),
+    ("rubric", Pending("5b-T20")),
+    ("section", Pending("5b-T15a")),
+    ("seealso", Pending("5b-T20")),
+    ("sidebar", Pending("5b-T20")),
+    ("status", Never(DOCINFO)),
+    ("strong", Pending("5b-T15a")),
+    ("subscript", Pending("5b-T15a")),
+    ("substitution_definition", Pending("5b-T15b")),
+    (
+        "substitution_reference",
+        Never("the Substitutions transform replaces every one"),
+    ),
+    ("subtitle", Pending("5b-T20")),
+    ("superscript", Pending("5b-T15a")),
+    ("system_message", Pending("5b-T25c")),
+    ("table", Pending("5b-T22")),
+    ("tabular_col_spec", Pending("5b-T15b")),
+    ("target", Pending("5b-T15b")),
+    ("tbody", Pending("5b-T22")),
+    ("term", Pending("5b-T19")),
+    ("tgroup", Pending("5b-T22")),
+    ("thead", Pending("5b-T22")),
+    ("tip", Pending("5b-T20")),
+    ("title", Pending("5b-T15a")),
+    ("title_reference", Pending("5b-T15a")),
+    ("toctree", Pending("5b-T15b")),
+    ("topic", Pending("5b-T20")),
+    ("transition", Pending("5b-T15a")),
+    ("version", Never(DOCINFO)),
+    ("versionmodified", Pending("5b-T20")),
+    ("warning", Pending("5b-T20")),
+];
+
+pub(crate) fn kind_state(kind: &str) -> Option<KindState> {
+    let row = KINDS.binary_search_by_key(&kind, |(kind, _)| *kind).ok()?;
+    Some(KINDS[row].1)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::fs;
+    use std::path::Path;
+
+    use regex::Regex;
+
+    use super::golden::{translate_source, translate_tree, translated};
+    use super::*;
+    use crate::builder::BuilderKind;
+    use crate::doctree::Span;
+    use crate::html::config::HtmlConfig;
+    use crate::html::context::test_config;
+
+    fn writer_config(conf: &str) -> WriterConfig {
+        let (dir, config) = test_config(conf, &[]);
+        WriterConfig::new(&HtmlConfig::new(&config, dir.path()), &config)
+    }
+
+    /// Runs `check` over a page translator that has not begun its walk, and
+    /// returns what it logged.
+    fn with_translator(
+        doctree: &Doctree,
+        check: impl for<'t> FnOnce(&mut Translator<'t>, &'t Node),
+    ) -> Vec<Diagnostic> {
+        let config = writer_config("");
+        let cx = WriteCx {
+            config: &config,
+            docname: "index",
+            doctree,
+            source_path: Path::new("<SRCDIR>/index.rst"),
+            srcdir: Path::new("<SRCDIR>"),
+            env: &BuildEnvironment::default(),
+            uris: UriPolicy::new(BuilderKind::Html),
+            imgpath: "_images",
+            dlpath: "_downloads",
+        };
+        let mut sink = DiagnosticSink::default();
+        let mut tr = Translator::new(&cx, Settings::page(&config), &mut sink);
+        check(&mut tr, &cx.doctree.root);
+        sink.into_ordered()
+    }
+
+    fn at_line(kind: &'static str, line: u32, children: Vec<Node>) -> Node {
+        let span = Span { line, ..Span::ZERO };
+        let mut node = Node::elem(kind, span);
+        node.children = children;
+        node
+    }
+
+    fn index_tree(root: Node) -> Doctree {
+        Doctree {
+            root,
+            sources: vec!["<SRCDIR>/index.rst".to_string()],
+        }
+    }
+
+    /// Puts `node` and the first child of each node below it on the path.
+    fn enter_first_children<'t>(tr: &mut Translator<'t>, node: &'t Node) {
+        let mut next = Some(node);
+        while let Some(node) = next {
+            tr.path.push((node, 0));
+            next = node.children.first();
+        }
+    }
+
+    // oracle: `S5b/plan5b2/probes/p02_rows.out`, "empty document" and
+    // "comment only".
+    #[test]
+    fn an_empty_document_gives_the_viewport_meta_line() {
+        let rows = [
+            translated("core/docutils_snippets/docutils-0002", "index"),
+            translate_source("", "").unwrap(),
+            translate_source(".. a comment\n", "").unwrap(),
+        ];
+        for translated in rows {
+            assert_eq!(translated.output.body, "");
+            assert_eq!(translated.output.metatags, VIEWPORT_META);
+            assert!(!translated.output.has_maths);
+            assert_eq!(translated.records, []);
+        }
+    }
+
+    #[test]
+    fn a_kind_without_a_visitor_prints_nothing() {
+        assert!(kind_state("no_such_kind").is_none());
+        for kind in ["only", "no_such_kind"] {
+            let child = at_line("pending_xref", 1, vec![]);
+            let root = at_line("document", 0, vec![at_line(kind, 1, vec![child])]);
+            let translated = translate_tree(root).unwrap();
+            assert_eq!(translated.output.body, "", "{kind}");
+            assert_eq!(translated.output.metatags, VIEWPORT_META, "{kind}");
+            assert_eq!(translated.records, [], "{kind}");
+        }
+    }
+
+    // oracle: `S5b/plan5b2/probes/p02_settings.out`, section 1.
+    #[test]
+    fn settings_of_a_page_and_of_a_partial() {
+        let settings = |cloak_email_addresses, compact_lists| Settings {
+            cloak_email_addresses,
+            compact_lists,
+        };
+        assert_eq!(Settings::page(&writer_config("")), settings(true, true));
+        assert_eq!(
+            Settings::page(&writer_config("html_compact_lists = False\n")),
+            settings(true, false)
+        );
+        assert_eq!(Settings::partial(), settings(false, true));
+
+        let doctree = index_tree(at_line("document", 0, vec![]));
+        let records = with_translator(&doctree, |tr, root| {
+            let mut sink = DiagnosticSink::default();
+            assert_eq!(render_partial(tr.cx, root, &mut sink), Ok(String::new()));
+            assert_eq!(sink.into_ordered(), []);
+        });
+        assert_eq!(records, []);
+    }
+
+    #[test]
+    fn the_class_predicates_cover_the_table() {
+        let count = |is: fn(&str) -> bool| KINDS.iter().filter(|(kind, _)| is(kind)).count();
+        assert_eq!(count(kinds::is_sequential), 5);
+        assert_eq!(count(kinds::is_admonition), 14);
+        assert_eq!(count(kinds::is_invisible), 5);
+    }
+
+    #[test]
+    fn the_node_location_is_the_nearest_stamped_ancestor() {
+        let paragraph = at_line("paragraph", 7, vec![at_line("emphasis", 0, vec![])]);
+        let stamped = index_tree(at_line("document", 0, vec![paragraph]));
+        let content = at_line("desc_content", 4, vec![at_line("emphasis", 0, vec![])]);
+        let desc = at_line("desc", 3, vec![content]);
+        let unstamped = index_tree(at_line("document", 1, vec![desc]));
+        let line_7 = Location::Path {
+            path: "<SRCDIR>/index.rst".to_string(),
+            line: Some(7),
+        };
+        let rows = [
+            (stamped, line_7, Some("<SRCDIR>/index.rst:7")),
+            (unstamped, Location::None, None),
+        ];
+        for (doctree, location, rendered) in rows {
+            with_translator(&doctree, |tr, root| {
+                enter_first_children(tr, root);
+                assert_eq!(tr.node_location(), location);
+                let crash = tr.crash("AssertionError", String::new());
+                assert_eq!(crash.exception, "AssertionError");
+                assert_eq!(crash.message, "");
+                assert_eq!(crash.category, None);
+                assert!(!crash.deliberate);
+                assert_eq!(crash.rendered_location.as_deref(), rendered);
+            });
+        }
+    }
+
+    #[test]
+    fn records_keep_their_order_and_their_location() {
+        let doctree = index_tree(at_line(
+            "document",
+            0,
+            vec![at_line("paragraph", 7, vec![])],
+        ));
+        let category = Category::Type("image".to_string());
+        let records = with_translator(&doctree, |tr, root| {
+            enter_first_children(tr, root);
+            tr.warn_at_node("first".to_string(), category.clone());
+            tr.warn("second".to_string(), Category::None);
+        });
+        let warning = |location, message: &str, category| Diagnostic {
+            location,
+            severity: Severity::Warning,
+            message: message.to_string(),
+            category,
+        };
+        let line_7 = Location::Path {
+            path: "<SRCDIR>/index.rst".to_string(),
+            line: Some(7),
+        };
+        assert_eq!(
+            records,
+            [
+                warning(line_7, "first", category),
+                warning(Location::None, "second", Category::None),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_path_gives_the_ancestors_and_the_siblings() {
+        let item = at_line(
+            "list_item",
+            3,
+            vec![
+                at_line("comment", 3, vec![]),
+                at_line("paragraph", 4, vec![]),
+                at_line("target", 5, vec![]),
+            ],
+        );
+        let doctree = index_tree(at_line("document", 0, vec![item]));
+        with_translator(&doctree, |tr, root| {
+            let kind = |node: Option<&Node>| node.map(|node| node.kind);
+            tr.path.push((root, 0));
+            assert_eq!(kind(tr.parent()), None);
+            assert_eq!(kind(tr.previous_sibling()), None);
+            assert_eq!(kind(tr.next_sibling()), None);
+            let item = &root.children[0];
+            tr.path.push((item, 0));
+            tr.path.push((&item.children[1], 1));
+            assert_eq!(tr.index(), 1);
+            assert_eq!(kind(tr.parent()), Some("list_item"));
+            assert_eq!(kind(tr.ancestor(1)), Some("list_item"));
+            assert_eq!(kind(tr.ancestor(2)), Some("document"));
+            assert_eq!(kind(tr.ancestor(3)), None);
+            let ancestors: Vec<_> = tr.ancestors().map(|node| node.kind).collect();
+            assert_eq!(ancestors, ["list_item", "document"]);
+            assert_eq!(kind(tr.previous_sibling()), Some("comment"));
+            assert_eq!(kind(tr.next_sibling()), Some("target"));
+        });
+    }
+
+    #[test]
+    fn a_500_level_nested_block_quote_translates_on_a_16_mib_stack() {
+        const DEPTH: usize = 500;
+        let render = std::thread::Builder::new().stack_size(16 * 1024 * 1024);
+        let render = render.spawn(|| {
+            let mut node = at_line("paragraph", 1, vec![Node::text_node("x", Span::ZERO)]);
+            for _ in 0..DEPTH {
+                node = at_line("block_quote", 1, vec![node]);
+            }
+            translate_tree(at_line("document", 0, vec![node])).map(|translated| translated.output)
+        });
+        let output = render.unwrap().join().unwrap().unwrap();
+        let opened = output.body.matches("<blockquote").count();
+        assert!(opened == 0 || opened == DEPTH, "{opened}");
+        assert_eq!(output.body.matches("</blockquote>").count(), opened);
+    }
+
+    /// The names of the element classes of `docutils.nodes` and
+    /// `sphinx.addnodes` that name a node.
+    //
+    // oracle: `S5b/plan5b2/probes/p02_kinds.out`, the line `NODE_CLASSES`.
+    const NODE_CLASSES: &str = "\
+        abbreviation acks acronym address admonition attention attribution \
+        author authors block_quote bullet_list caption caution centered \
+        citation citation_reference classifier colspec comment \
+        compact_paragraph compound contact container copyright danger date \
+        decoration definition definition_list definition_list_item desc \
+        desc_addname desc_annotation desc_content desc_inline desc_name \
+        desc_optional desc_parameter desc_parameterlist desc_returns \
+        desc_sig_element desc_sig_keyword desc_sig_keyword_type \
+        desc_sig_literal_char desc_sig_literal_number \
+        desc_sig_literal_string desc_sig_name desc_sig_operator \
+        desc_sig_punctuation desc_sig_space desc_signature \
+        desc_signature_line desc_type desc_type_parameter \
+        desc_type_parameter_list description docinfo doctest_block \
+        document download_reference emphasis entry enumerated_list error \
+        field field_body field_list field_name figure footer footnote \
+        footnote_reference generated glossary header highlightlang hint \
+        hlist hlistcol image important index inline label legend line \
+        line_block list_item literal literal_block literal_emphasis \
+        literal_strong manpage math math_block meta note number_reference \
+        only option option_argument option_group option_list \
+        option_list_item option_string organization paragraph pending \
+        pending_xref pending_xref_condition problematic production \
+        productionlist raw reference revision row rubric section seealso \
+        sidebar start_of_file status strong subscript \
+        substitution_definition substitution_reference subtitle \
+        superscript system_message table tabular_col_spec target tbody \
+        term tgroup thead tip title title_reference toctree topic \
+        transition version versionmodified warning";
+
+    /// Lines of the fixtures that look like an element's: text of raw HTML
+    /// and of an option list.
+    const TEXT_LINES: [&str; 4] = ["b", "file", "hr", "port"];
+
+    /// The text of every `.rs` file below `dir`, the directory `skipped`
+    /// left out.
+    fn rust_sources(dir: &Path, skipped: &Path) -> Vec<String> {
+        let mut sources = Vec::new();
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                if path != skipped {
+                    sources.extend(rust_sources(&path, skipped));
+                }
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                sources.push(fs::read_to_string(path).unwrap());
+            }
+        }
+        sources
+    }
+
+    /// The kinds the crate's producers name where they make a node or change
+    /// its kind: a literal or a constant of `src/doctree/kinds.rs`. A
+    /// variable is not followed.
+    fn produced_kinds(
+        sources: &[String],
+        constants: &BTreeMap<String, String>,
+    ) -> BTreeSet<String> {
+        let made = Regex::new(r"(?:Node::elem|new_node)\(\s*([^,()]+?)\s*[,)]").unwrap();
+        let assigned = Regex::new(r"\.kind\s*=\s*([^;=]+?)\s*;").unwrap();
+        let literal = Regex::new(r#"^"([^"]+)"$"#).unwrap();
+        let constant = Regex::new(r"^(?:crate::doctree::)?kinds::(\w+)$").unwrap();
+        let mut kinds = BTreeSet::new();
+        for source in sources {
+            for found in made
+                .captures_iter(source)
+                .chain(assigned.captures_iter(source))
+            {
+                if let Some(name) = literal.captures(&found[1]) {
+                    kinds.insert(name[1].to_string());
+                } else if let Some(name) = constant.captures(&found[1]) {
+                    kinds.extend(constants.get(&name[1]).cloned());
+                }
+            }
+        }
+        kinds
+    }
+
+    /// The element names of the trees the six doctree fixtures expect.
+    fn fixture_elements(fixtures: &Path) -> BTreeSet<String> {
+        const CASES: [(&str, &[&str]); 5] = [
+            ("doctree_differential.json", &["pseudo_xml"]),
+            ("sphinx_doctree_differential.json", &["pseudo_xml"]),
+            (
+                "sphinx_docutils_doctree_differential.json",
+                &["post_read", "resolved"],
+            ),
+            ("read_state_differential.json", &["pseudo_xml"]),
+            (
+                "sphinx_smartquotes_differential.json",
+                &["pseudo_xml", "pseudo_xml_off"],
+            ),
+        ];
+        let read = |name: &str| -> serde_json::Value {
+            serde_json::from_slice(&fs::read(fixtures.join(name)).unwrap()).unwrap()
+        };
+        let element = Regex::new(r"(?m)^ *<([A-Za-z_][A-Za-z0-9_]*)( [^\n]*)?>$").unwrap();
+        let mut elements = BTreeSet::new();
+        let mut scan = |tree: &serde_json::Value| {
+            let tree = tree.as_str().unwrap();
+            elements.extend(
+                element
+                    .captures_iter(tree)
+                    .map(|found| found[1].to_string()),
+            );
+        };
+        for (name, trees) in CASES {
+            for case in read(name)["cases"].as_array().unwrap() {
+                trees.iter().for_each(|tree| scan(&case[tree]));
+            }
+        }
+        for project in read("env_differential.json")["projects"]
+            .as_array()
+            .unwrap()
+        {
+            let trees = project["expect"]["resolved_pformat"].as_object().unwrap();
+            trees.values().for_each(&mut scan);
+        }
+        elements
+    }
+
+    /// The table has a row for each kind a tree can hold, from three
+    /// sources: the producers, the expected trees of the fixtures, and the
+    /// node-class names among the string literals of `src/`, for a kind that
+    /// reaches its producer through a variable.
+    #[test]
+    fn every_kind_has_a_row() {
+        const OWNERS: [&str; 11] = [
+            "5b-T15a", "5b-T15b", "5b-T19", "5b-T20", "5b-T21", "5b-T22", "5b-T23", "5b-T24",
+            "5b-T25a", "5b-T25c", "5b-T26",
+        ];
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let src = root.join("src");
+        let constants = fs::read_to_string(src.join("doctree").join("kinds.rs")).unwrap();
+        let constants: BTreeMap<String, String> =
+            Regex::new(r#"pub const (\w+): &str = "([^"]+)";"#)
+                .unwrap()
+                .captures_iter(&constants)
+                .map(|found| (found[1].to_string(), found[2].to_string()))
+                .collect();
+        let sources = rust_sources(&src, &src.join("html"));
+
+        let produced = produced_kinds(&sources, &constants);
+        for kind in ["hlist", "glossary", "productionlist"] {
+            assert!(produced.contains(kind), "no producer of {kind} found");
+        }
+
+        let mut in_fixtures = fixture_elements(&root.join("tests").join("fixtures"));
+        for text in TEXT_LINES {
+            assert!(in_fixtures.remove(text), "no line <{text}> in the fixtures");
+            assert!(kind_state(text).is_none(), "{text} has a row");
+        }
+
+        let classes: BTreeSet<&str> = NODE_CLASSES.split_whitespace().collect();
+        let literal = Regex::new(r#""([a-z_]+)""#).unwrap();
+        let named: BTreeSet<String> = sources
+            .iter()
+            .flat_map(|source| literal.captures_iter(source))
+            .filter(|found| classes.contains(&found[1]))
+            .map(|found| found[1].to_string())
+            .collect();
+
+        let rows: Vec<&str> = KINDS.iter().map(|(kind, _)| *kind).collect();
+        let unsorted: Vec<_> = rows.windows(2).filter(|pair| pair[0] >= pair[1]).collect();
+        assert!(unsorted.is_empty(), "not in order: {unsorted:?}");
+        let found = [
+            ("made in src/", &produced),
+            ("in the fixtures", &in_fixtures),
+            ("named in src/", &named),
+        ];
+        for (source, kinds) in found {
+            let missing: Vec<_> = kinds
+                .iter()
+                .filter(|kind| kind_state(kind).is_none())
+                .collect();
+            assert!(missing.is_empty(), "{source}, without a row: {missing:?}");
+        }
+        let unfounded: Vec<_> = rows
+            .iter()
+            .filter(|kind| **kind != "#text")
+            .filter(|kind| !found.iter().any(|(_, kinds)| kinds.contains(**kind)))
+            .collect();
+        assert!(unfounded.is_empty(), "rows of no known kind: {unfounded:?}");
+        let ownerless: Vec<_> = KINDS
+            .iter()
+            .filter_map(|(kind, state)| match state {
+                KindState::Pending(owner) if !OWNERS.contains(owner) => Some((kind, owner)),
+                _ => None,
+            })
+            .collect();
+        assert!(ownerless.is_empty(), "no such task: {ownerless:?}");
+    }
+}

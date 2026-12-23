@@ -725,8 +725,11 @@ pub(crate) fn resolve_standalone_with(
     resolve: &ResolveSettings,
 ) -> StandaloneResolve {
     let mut env = read.env.clone();
-    // The one document of a standalone read is its project's root, where the
-    // figure numbering starts.
+    // The figure numbering starts at the project's root: the document is
+    // numbered as if it were that root. The numbers are Sphinx's only for a
+    // project of one document. Under `numfig = True` a page that is not the
+    // root starts at 1 where Sphinx continues the project's count, and an
+    // orphan page gets a number where Sphinx gives none.
     env.root_doc.clone_from(&read.docname);
     let post_read = read.outcome.doctree();
     let load_doctree =
