@@ -41,7 +41,6 @@ pub(crate) fn is_none(node: &Node, key: &'static str) -> bool {
 
 /// An `int`, which the doctree may hold as its digits. One that does not
 /// fit an `i64` is `None`.
-#[allow(dead_code)] // 5b-T19
 pub(crate) fn int(node: &Node, key: &'static str) -> Option<i64> {
     match node.get(key)? {
         AttrValue::Int(value) => Some(*value),

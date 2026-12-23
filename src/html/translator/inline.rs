@@ -14,7 +14,7 @@ use crate::utils::{py_isspace, py_split};
 
 const LITERAL_CLASS: &str = "docutils literal notranslate";
 
-fn has_class(node: &Node, class: &str) -> bool {
+pub(crate) fn has_class(node: &Node, class: &str) -> bool {
     node.attrs.classes.iter().any(|name| name == class)
 }
 

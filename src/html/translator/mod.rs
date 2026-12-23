@@ -9,6 +9,7 @@ pub(crate) mod escape;
 pub(crate) mod golden;
 pub(crate) mod inline;
 pub(crate) mod kinds;
+pub(crate) mod lists;
 pub(crate) mod tag;
 
 use std::path::Path;
@@ -136,7 +137,6 @@ pub(crate) enum Close {
     /// The children are walked, then this text is appended.
     Tag(&'static str),
     /// The same, for a text the visit half computed.
-    #[allow(dead_code)] // 5b-T25a
     Text(String),
     /// [`core::depart_section`].
     Section,
@@ -148,6 +148,10 @@ pub(crate) enum Close {
     Literal,
     /// [`inline::depart_reference`].
     Reference,
+    /// [`lists::depart_bullet_list`], with the flag to restore.
+    BulletList { compact_simple: bool },
+    /// [`lists::depart_field_list`].
+    FieldList,
     /// The body is cut back to `start`: what the children wrote is dropped,
     /// what they changed elsewhere stays.
     Discard { start: usize },
@@ -175,6 +179,7 @@ pub(crate) struct Translator<'t> {
     pub(crate) in_mailto: bool,
     /// Sphinx's `protect_literal_text`, a counter.
     pub(crate) protect_literal_text: usize,
+    pub(crate) lists: lists::State,
     /// From the root to the node being visited, each node with its index
     /// among its parent's children.
     path: Vec<(&'t Node, usize)>,
@@ -197,6 +202,7 @@ impl<'t> Translator<'t> {
             section_level: 0,
             in_mailto: false,
             protect_literal_text: 0,
+            lists: lists::State::default(),
             path: Vec::new(),
             sink,
         }
@@ -241,6 +247,8 @@ impl<'t> Translator<'t> {
             Close::Paragraph => core::depart_paragraph(self, node)?,
             Close::Literal => inline::depart_literal(self, node)?,
             Close::Reference => inline::depart_reference(self, node)?,
+            Close::BulletList { compact_simple } => lists::depart_bullet_list(self, compact_simple),
+            Close::FieldList => lists::depart_field_list(self),
             Close::Discard { start } => self.body.truncate(start),
             Close::DocumentTitle { start } => self.title = self.body.split_off(start),
         }
@@ -259,7 +267,7 @@ impl<'t> Translator<'t> {
     }
 
     /// The parent first, the root last.
-    #[allow(dead_code)] // 5b-T19
+    #[allow(dead_code)] // 5b-T25c
     pub(crate) fn ancestors(&self) -> impl Iterator<Item = &'t Node> + '_ {
         self.path.iter().rev().skip(1).map(|(node, _)| *node)
     }
@@ -270,13 +278,12 @@ impl<'t> Translator<'t> {
     }
 
     /// The child of the parent before the node being visited, of any kind.
-    #[allow(dead_code)] // 5b-T19
+    #[allow(dead_code)] // 5b-T23
     pub(crate) fn previous_sibling(&self) -> Option<&'t Node> {
         self.parent()?.children.get(self.index().checked_sub(1)?)
     }
 
     /// The child of the parent after the node being visited, of any kind.
-    #[allow(dead_code)] // 5b-T19
     pub(crate) fn next_sibling(&self) -> Option<&'t Node> {
         self.parent()?.children.get(self.index() + 1)
     }
@@ -362,11 +369,11 @@ pub(crate) const KINDS: &[(&str, KindState)] = &[
     ("address", Never(DOCINFO)),
     ("admonition", Pending("5b-T20")),
     ("attention", Pending("5b-T20")),
-    ("attribution", Pending("5b-T19")),
+    ("attribution", Ported(lists::visit_attribution)),
     ("author", Never(DOCINFO)),
     ("authors", Never(DOCINFO)),
-    ("block_quote", Pending("5b-T19")),
-    ("bullet_list", Pending("5b-T19")),
+    ("block_quote", Ported(lists::visit_block_quote)),
+    ("bullet_list", Ported(lists::visit_bullet_list)),
     ("caption", Pending("5b-T25a")),
     ("caution", Pending("5b-T20")),
     ("centered", Pending("5b-T20")),
@@ -375,10 +382,10 @@ pub(crate) const KINDS: &[(&str, KindState)] = &[
         "citation_reference",
         Never("the citation domain turns it into a pending_xref at read time"),
     ),
-    ("classifier", Pending("5b-T19")),
+    ("classifier", Ported(lists::visit_classifier)),
     ("colspec", Pending("5b-T22")),
     ("comment", Ported(inline::visit_skipped)),
-    ("compact_paragraph", Pending("5b-T19")),
+    ("compact_paragraph", Ported(lists::visit_transparent)),
     ("compound", Pending("5b-T20")),
     ("contact", Never(DOCINFO)),
     ("container", Pending("5b-T20")),
@@ -386,9 +393,12 @@ pub(crate) const KINDS: &[(&str, KindState)] = &[
     ("danger", Pending("5b-T20")),
     ("date", Never(DOCINFO)),
     ("decoration", Ported(inline::visit_decoration)),
-    ("definition", Pending("5b-T19")),
-    ("definition_list", Pending("5b-T19")),
-    ("definition_list_item", Pending("5b-T19")),
+    ("definition", Ported(lists::visit_definition)),
+    ("definition_list", Ported(lists::visit_definition_list)),
+    (
+        "definition_list_item",
+        Ported(lists::visit_definition_list_item),
+    ),
     ("desc", Pending("5b-T21")),
     ("desc_addname", Pending("5b-T21")),
     ("desc_annotation", Pending("5b-T21")),
@@ -414,19 +424,19 @@ pub(crate) const KINDS: &[(&str, KindState)] = &[
     ("desc_type", Never(C_DOMAINS)),
     ("desc_type_parameter", Pending("5b-T21")),
     ("desc_type_parameter_list", Pending("5b-T21")),
-    ("description", Pending("5b-T19")),
+    ("description", Ported(lists::visit_description)),
     ("docinfo", Never(DOCINFO)),
     ("doctest_block", Pending("5b-T20")),
     ("document", Ported(core::visit_document)),
     ("download_reference", Pending("5b-T26")),
     ("emphasis", Ported(core::visit_emphasis)),
     ("entry", Pending("5b-T22")),
-    ("enumerated_list", Pending("5b-T19")),
+    ("enumerated_list", Ported(lists::visit_enumerated_list)),
     ("error", Pending("5b-T20")),
-    ("field", Pending("5b-T19")),
-    ("field_body", Pending("5b-T19")),
-    ("field_list", Pending("5b-T19")),
-    ("field_name", Pending("5b-T19")),
+    ("field", Ported(lists::visit_field)),
+    ("field_body", Ported(lists::visit_field_body)),
+    ("field_list", Ported(lists::visit_field_list)),
+    ("field_name", Ported(lists::visit_field_name)),
     ("figure", Pending("5b-T25a")),
     ("footer", Ported(inline::visit_discarded)),
     ("footnote", Pending("5b-T23")),
@@ -447,9 +457,9 @@ pub(crate) const KINDS: &[(&str, KindState)] = &[
     ("inline", Ported(core::visit_inline)),
     ("label", Pending("5b-T23")),
     ("legend", Pending("5b-T25a")),
-    ("line", Pending("5b-T19")),
-    ("line_block", Pending("5b-T19")),
-    ("list_item", Pending("5b-T19")),
+    ("line", Ported(lists::visit_line)),
+    ("line_block", Ported(lists::visit_line_block)),
+    ("list_item", Ported(lists::visit_list_item)),
     ("literal", Ported(inline::visit_literal)),
     ("literal_block", Pending("5b-T20")),
     ("literal_emphasis", Ported(core::visit_emphasis)),
@@ -464,12 +474,12 @@ pub(crate) const KINDS: &[(&str, KindState)] = &[
         "only",
         Never("OnlyNodeTransform removes it (src/transforms/post.rs)"),
     ),
-    ("option", Pending("5b-T19")),
-    ("option_argument", Pending("5b-T19")),
-    ("option_group", Pending("5b-T19")),
-    ("option_list", Pending("5b-T19")),
-    ("option_list_item", Pending("5b-T19")),
-    ("option_string", Pending("5b-T19")),
+    ("option", Ported(lists::visit_option)),
+    ("option_argument", Ported(lists::visit_option_argument)),
+    ("option_group", Ported(lists::visit_option_group)),
+    ("option_list", Ported(lists::visit_option_list)),
+    ("option_list_item", Ported(lists::visit_transparent)),
+    ("option_string", Ported(lists::visit_transparent)),
     ("organization", Never(DOCINFO)),
     ("paragraph", Ported(core::visit_paragraph)),
     ("pending", Never("the read transforms resolve every one")),
@@ -507,7 +517,7 @@ pub(crate) const KINDS: &[(&str, KindState)] = &[
     ("tabular_col_spec", Ported(inline::visit_skipped)),
     ("target", Ported(inline::visit_target)),
     ("tbody", Pending("5b-T22")),
-    ("term", Pending("5b-T19")),
+    ("term", Ported(lists::visit_term)),
     ("tgroup", Pending("5b-T22")),
     ("thead", Pending("5b-T22")),
     ("tip", Pending("5b-T20")),
@@ -842,8 +852,8 @@ mod tests {
         });
         let output = output.unwrap();
         let opened = output.body.matches("<blockquote").count();
-        assert!(opened == 0 || opened == DEPTH, "{opened}");
-        assert_eq!(output.body.matches("</blockquote>").count(), opened);
+        assert_eq!(opened, DEPTH);
+        assert_eq!(output.body.matches("</blockquote>").count(), DEPTH);
     }
 
     /// The names of the element classes of `docutils.nodes` and
