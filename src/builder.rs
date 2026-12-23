@@ -5086,11 +5086,14 @@ mod tests {
         assert_eq!(read(sources.join("index.rst.txt")), INDEX);
         assert_eq!(read(sources.join("sub").join("page.rst.txt")), PAGE);
         let search = read(out.join("searchindex.js"));
+        // A docname has `/`; a filename is `doc2path(docname, base=False)`,
+        // which has the platform's separator: `\\` in the JSON on Windows.
+        let separator = std::path::MAIN_SEPARATOR_STR.escape_default();
         for entry in [
-            "\"docnames\":[\"index\",\"sub/page\"]",
-            "\"filenames\":[\"index.rst\",\"sub/page.rst\"]",
+            "\"docnames\":[\"index\",\"sub/page\"]".to_string(),
+            format!("\"filenames\":[\"index.rst\",\"sub{separator}page.rst\"]"),
         ] {
-            assert!(search.contains(entry), "{entry}: {search}");
+            assert!(search.contains(&entry), "{entry}: {search}");
         }
         let snapshot = builder.snapshot_env();
         let resolved = snapshot["resolved_pformat"].as_object().unwrap();

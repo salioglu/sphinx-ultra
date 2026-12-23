@@ -15260,8 +15260,10 @@ fn silent_build(src: &Path, out: &Path) -> BTreeMap<String, Vec<u8>> {
 /// page: its records are in the stream, those of later pages are not, and
 /// the pages before it are on disk. A file a page links and cannot check is
 /// Sphinx 9.1.0's `ThemeError`; a template this crate's layer cannot render
-/// is an error of this crate's own, which says when Sphinx fails too. Sphinx
-/// builds the projects of `import` and `method` (a divergence, C20).
+/// is an error of this crate's own, which says when Sphinx fails too, but
+/// for the block that prints itself: Sphinx fails there with a
+/// `RecursionError`, and the error does not say so. Sphinx builds the
+/// projects of `import` and `method` (a divergence, C20).
 //
 // oracle: S5b/t18b/c/probe_c.out, 22.1 to 22.8.
 #[test]
@@ -15481,8 +15483,9 @@ fn a_crash_on_a_page_leaves_the_pages_before_it() {
 /// The records of a page stand together, whatever `-j` is: those of its
 /// resolve, then the sidebar patterns', then its templates'. The pages come
 /// in docname order, then `genindex` and `search`. This is Sphinx 9.1.0's
-/// stream under its default `-j 1`; its `-j 4` prints the same records and
-/// holds back those of the pages its workers render.
+/// stream under its default `-j 1`. Its `-j 4` prints the same records in
+/// another order: for the documents its workers render, the resolve records
+/// come earlier, together, and the sidebar and template records after them.
 //
 // oracle: S5b/plan5b2/probes/p04_pins.out, 5; S5b/t18b/c/probe_c.out, 25;
 // S5b/t18b/c/probe_c2.out.
@@ -15519,6 +15522,9 @@ fn every_j_prints_one_stream() {
 /// linked file that cannot be read back ends the build at the first page, as
 /// Sphinx 9.1.0 ends it. A stemmer, which no page links with a checksum, is
 /// only a record. The rest of the copy's record is the platform's text.
+/// One state is a divergence and is not pinned: a `doctools.js` with other
+/// content that can be written and not read ends Sphinx's build, while this
+/// crate writes it, keeps the checksum of what it wrote and exits 0.
 //
 // oracle: S5b/plan5b2/probes/p04_checksum_states.out.
 #[test]
