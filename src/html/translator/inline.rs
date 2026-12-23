@@ -186,25 +186,66 @@ pub(crate) fn visit_generated<'t>(
 }
 
 /// `H5:326-333`: a line of the page's head. The attributes, whose names the
-/// source chooses, are keywords of docutils' `emptytag`; a `class` is
-/// therefore read as one.
+/// source chooses, are keywords of docutils' `emptytag`: a `class` is read as
+/// one, a `suffix` stands for the newline after the tag, and the name of
+/// another parameter ends the build ([`meta_crash`]).
 pub(crate) fn visit_meta<'t>(
     tr: &mut Translator<'t>,
     node: &'t Node,
 ) -> Result<Close, SphinxCrash> {
+    if let Some((exception, message)) = meta_crash(node) {
+        return Err(tr.crash(exception, message));
+    }
     let mut atts = Atts::new();
     for (name, value) in &node.attrs.extra {
         atts = match (name.as_ref(), value) {
             ("class", AttrValue::Str(class)) => atts.class(class),
+            ("suffix", _) => atts,
             (name, value) => atts.attr(name, attrs::py_str(value)),
         };
     }
     if let Some(lang) = node.get("lang") {
         atts = atts.attr("xml:lang", attrs::py_str(lang));
     }
-    let line = tag::emptytag(node, "meta", "\n", atts, tr.in_mailto);
+    let suffix = attrs::text(node, "suffix").unwrap_or("\n");
+    let line = tag::emptytag(node, "meta", suffix, atts, tr.in_mailto);
     tr.meta.push_str(&line);
     Ok(Close::None)
+}
+
+/// The exception and the message of Python for a `meta` attribute that
+/// `emptytag` (`B:616-618`) or `starttag` (`B:550-585`) cannot take as a
+/// keyword, in the order they reach the names. Python names the first of
+/// `self`, `node` and `tagname` in the source; the doctree keeps attributes
+/// sorted, so of two of them this is the first by name.
+fn meta_crash(node: &Node) -> Option<(&'static str, String)> {
+    let has = |name| node.get(name).is_some();
+    if let Some(name) = ["node", "self", "tagname"]
+        .into_iter()
+        .find(|name| has(name))
+    {
+        let message =
+            format!("HTMLTranslator.emptytag() got multiple values for argument '{name}'");
+        return Some(("TypeError", message));
+    }
+    let (exception, message) = if has("empty") {
+        (
+            "TypeError",
+            "docutils.writers._html_base.HTMLTranslator.starttag() got multiple values for keyword argument 'empty'",
+        )
+    } else if has("classes") {
+        (
+            "TypeError",
+            "can only concatenate str (not \"list\") to str",
+        )
+    } else if has("id") {
+        ("AssertionError", "")
+    } else if has("ids") {
+        ("AttributeError", "'str' object has no attribute 'extend'")
+    } else {
+        return None;
+    };
+    Some((exception, message.to_string()))
 }
 
 /// `B:875-879`.
@@ -847,6 +888,84 @@ mod tests {
             let rst = format!(".. meta::\n   :d {attributes}: c\n\nText.\n");
             let output = translate_source(&rst, "").unwrap().output;
             assert_eq!(output.metatags, format!("{VIEWPORT_META}{line}\n"));
+        }
+    }
+
+    // oracle: `S5b/t15b/probe_meta.out`.
+    #[test]
+    fn a_suffix_of_a_meta_node_stands_for_the_newline() {
+        for (attributes, line) in [
+            ("suffix=X", "<meta content=\"c\" name=\"d\" />X"),
+            ("suffix=<@", "<meta content=\"c\" name=\"d\" /><@"),
+            ("suffix=\"\"", "<meta content=\"c\" name=\"d\" />"),
+            (
+                "suffix=X class=a",
+                "<meta class=\"a\" content=\"c\" name=\"d\" />X",
+            ),
+        ] {
+            let rst = format!(".. meta::\n   :d {attributes}: c\n\nText.\n");
+            let output = translate_source(&rst, "").unwrap().output;
+            assert_eq!(output.metatags, format!("{VIEWPORT_META}{line}"));
+        }
+    }
+
+    // oracle: `S5b/t15b/probe_meta.out`.
+    #[test]
+    fn a_meta_attribute_named_like_a_parameter_is_sphinxs_crash() {
+        const SELF: (&str, &str) = (
+            "TypeError",
+            "HTMLTranslator.emptytag() got multiple values for argument 'self'",
+        );
+        const NODE: (&str, &str) = (
+            "TypeError",
+            "HTMLTranslator.emptytag() got multiple values for argument 'node'",
+        );
+        const TAGNAME: (&str, &str) = (
+            "TypeError",
+            "HTMLTranslator.emptytag() got multiple values for argument 'tagname'",
+        );
+        const EMPTY: (&str, &str) = (
+            "TypeError",
+            "docutils.writers._html_base.HTMLTranslator.starttag() got multiple values for keyword argument 'empty'",
+        );
+        const CLASSES: (&str, &str) = (
+            "TypeError",
+            "can only concatenate str (not \"list\") to str",
+        );
+        const ID: (&str, &str) = ("AssertionError", "");
+        const IDS: (&str, &str) = ("AttributeError", "'str' object has no attribute 'extend'");
+        for (field, (exception, message)) in [
+            ("d self=X", SELF),
+            ("d node=X", NODE),
+            ("d tagname=X", TAGNAME),
+            ("d empty=X", EMPTY),
+            ("d classes=X", CLASSES),
+            ("d id=X", ID),
+            ("d ids=X", IDS),
+            // The first word, an empty value, upper case.
+            ("id=X", ID),
+            ("d classes=\"\"", CLASSES),
+            ("d ID=X", ID),
+            // Two names: which one Sphinx raises for.
+            ("d node=X self=Y", NODE),
+            ("d node=X tagname=Y", NODE),
+            ("d self=X tagname=Y", SELF),
+            ("d tagname=X empty=Y", TAGNAME),
+            ("d empty=X tagname=Y", TAGNAME),
+            ("d empty=X classes=Y", EMPTY),
+            ("d classes=X empty=Y", EMPTY),
+            ("d classes=X id=Y", CLASSES),
+            ("d id=X classes=Y", CLASSES),
+            ("d id=X ids=Y", ID),
+            ("d ids=X id=Y", ID),
+            ("d suffix=X ids=Y", IDS),
+        ] {
+            let rst = format!(".. meta::\n   :{field}: c\n\nText.\n");
+            let crash = translate_source(&rst, "").expect_err(field);
+            assert_eq!(crash.exception, exception, "{field}");
+            assert_eq!(crash.message, message, "{field}");
+            assert_eq!(crash.category, None, "{field}");
+            assert!(!crash.deliberate, "{field}");
         }
     }
 }
