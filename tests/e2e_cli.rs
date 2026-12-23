@@ -14719,3 +14719,41 @@ fn a_link_in_the_output_does_not_end_the_build() {
          copied and is not followed\n"
     );
 }
+
+/// Sphinx 9.1.0 writes these files with these lines
+/// (`S5b/plan5b2/probes/p03_index_pages.out`, 1 and 2; `S5b/t17/real_build.out`).
+#[test]
+fn index_pages_are_written_beside_the_documents() {
+    let test = "t17-index-pages";
+    let document = "Root\n====\n\n.. py:module:: m\n\n.. index:: single: entry\n\ntext\n";
+    let src = temp_source(test, &[("conf.py", ""), ("index.rst", document)]);
+    let (result, written, out) = sphinx_build_warnings(test, &src, &[]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert_eq!(written, "");
+    assert_eq!(stderr_of(&result), "");
+    for (name, texts) in [
+        (
+            "genindex.html",
+            &[
+                "<h1 id=\"index\">Index</h1>",
+                "<a href=\"index.html#index-0\">entry</a>",
+            ][..],
+        ),
+        ("py-modindex.html", &["<h1>Python Module Index</h1>"]),
+        (
+            "search.html",
+            &["<h1 id=\"search-documentation\">Search</h1>"],
+        ),
+    ] {
+        let page = std::fs::read_to_string(out.join(name)).unwrap();
+        for text in texts {
+            assert!(page.contains(text), "{name}: {text}\n{page}");
+        }
+    }
+
+    let test = "t17-no-genindex";
+    let (result, _, out) = sphinx_build_warnings(test, &src, &["-D", "html_use_index=0"]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert!(!out.join("genindex.html").exists());
+    assert!(out.join("search.html").is_file());
+}

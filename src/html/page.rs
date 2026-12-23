@@ -1,5 +1,3 @@
-#![allow(dead_code)] // 5b-T17: HtmlWriteStep::finish renders the first page
-
 //! One page of the output: `StandaloneHTMLBuilder.handle_page`
 //! (`SP/sphinx/builders/html/__init__.py:1070-1257`).
 
@@ -97,6 +95,7 @@ fn render_page_with(
 }
 
 /// [`render_page`] without the two writes: the text of the page.
+#[cfg(test)]
 pub(crate) fn page_text(
     cx: &PageCx<'_>,
     template: &str,
@@ -261,6 +260,8 @@ pub(crate) mod testing {
     use crate::builder::BuilderKind;
     use crate::config::BuildConfig;
     use crate::diagnostics::DiagnosticSink;
+    use crate::env::genindex::{create_index, IndexGroup};
+    use crate::env::py_domain::{generate_modindex, PyModindex};
     use crate::env::DocPaths;
     use crate::html::assets::{JsFile, Priority};
     use crate::html::builder::{prepared_with, BuildDirs, HtmlWriteStep};
@@ -296,6 +297,28 @@ pub(crate) mod testing {
         imgpath: String,
         dlpath: String,
     }
+
+    /// A document with a module, a function and an index entry of each form,
+    /// with the characters that are escaped in a page.
+    pub(crate) const INDEXED: &str = "Root
+====
+
+.. py:module:: zeta.mod
+   :synopsis: A <b> & \"c\"
+   :platform: Unix & <x>
+   :deprecated:
+
+.. py:function:: f()
+
+.. index:: single: a <b> & \"c\"
+.. index:: pair: p&q; r<s
+.. index:: see: x<y; z&w
+.. index:: single: <angle first
+.. index:: single: main entry; sub <i>
+.. index:: !bang & main
+
+text
+";
 
     /// 2023-11-14 22:13:20 UTC, the date of the captured builds.
     pub(crate) fn clock() -> FixedClock {
@@ -408,6 +431,17 @@ pub(crate) mod testing {
             }
         }
 
+        /// The general index and the module index, as the build makes them.
+        pub(crate) fn indices(&self, common_prefix: &[String]) -> (Vec<IndexGroup>, PyModindex) {
+            let env = &self.project.env;
+            let uris = UriPolicy::new(BuilderKind::Html);
+            let rel_uri = |docname: &str| Some(uris.relative_uri("genindex", docname));
+            let mut messages = Vec::new();
+            let genindex = create_index(env, &rel_uri, &mut messages);
+            assert_eq!(messages, []);
+            (genindex, generate_modindex(&env.py, common_prefix))
+        }
+
         pub(crate) fn outdir(&self) -> PathBuf {
             self.dir.path().join("_out")
         }
@@ -458,13 +492,25 @@ pub(crate) mod testing {
         ("5b-T28", Entry::Call("toctree"), Pages::All),
     ];
 
+    /// The captured builds have this date where the environment gives one:
+    /// `prepare` takes it from there.
+    pub(crate) fn has_the_captured_date(case: &str) -> bool {
+        case != "core/html_projects/html_last_updated"
+            || std::env::var("SOURCE_DATE_EPOCH").map_or(true, |epoch| epoch == "1700000000")
+    }
+
+    /// Whether a page of a case is a document's; the others are index pages.
+    pub(crate) fn is_document(case: &CapturedCase, page: &CapturedPage) -> bool {
+        case.all_docs.contains(&page.pagename)
+    }
+
     /// The entries of [`EXCEPTED`] for a page of a case.
     fn excepted(case: &CapturedCase, page: &CapturedPage) -> Vec<Entry> {
         let of_page = |pages: &Pages| match pages {
             Pages::Of(name, pagenames) => {
                 case.case == *name && pagenames.contains(&page.pagename.as_str())
             }
-            Pages::Documents => case.all_docs.contains(&page.pagename),
+            Pages::Documents => is_document(case, page),
             Pages::All => true,
         };
         let rows = EXCEPTED.iter().filter(|(_, _, pages)| of_page(pages));
@@ -1243,13 +1289,6 @@ mod tests {
         }
     }
 
-    /// The captured builds have this date where the environment gives one:
-    /// `prepare` takes it from there.
-    fn has_the_captured_date(case: &str) -> bool {
-        case != "core/html_projects/html_last_updated"
-            || std::env::var("SOURCE_DATE_EPOCH").map_or(true, |epoch| epoch == "1700000000")
-    }
-
     #[test]
     fn document_page_contexts_match_captured() {
         assert_eq!(EXCEPTED.len(), 5);
@@ -1259,7 +1298,7 @@ mod tests {
         for case in &capture().cases {
             let build = case_build(case);
             for page in &case.pages {
-                if !case.all_docs.contains(&page.pagename) {
+                if !is_document(case, page) {
                     continue;
                 }
                 pages += 1;
@@ -1312,7 +1351,7 @@ mod tests {
         for case in &capture().cases {
             let build = case_build(case);
             for page in &case.pages {
-                if !case.all_docs.contains(&page.pagename) {
+                if !is_document(case, page) {
                     continue;
                 }
                 pages += 1;

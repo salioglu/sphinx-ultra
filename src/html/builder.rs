@@ -10,6 +10,7 @@ use super::config::{
     math_renderer, pygments_style, DomainIndices, HtmlConfig, StyleChoice, WriterConfig,
 };
 use super::context::{global_context, last_updated, DateCrash, DomainIndexLink, GlobalInputs};
+use super::indices::write_index_pages;
 use super::jinja::loader::SphinxLoader;
 use super::jinja::CompatEnv;
 use super::page::encoding_notice;
@@ -49,7 +50,6 @@ pub(crate) struct PageInput<'a> {
 }
 
 /// What the pages after the documents are made of.
-#[allow(dead_code)] // 5b-T17
 pub(crate) struct FinishInput<'a> {
     pub(crate) env: &'a BuildEnvironment,
     pub(crate) genindex: &'a [IndexGroup],
@@ -299,11 +299,14 @@ impl HtmlWriteStep {
 
     fn finish_here(
         &self,
-        _input: &FinishInput<'_>,
-        _sink: &mut DiagnosticSink,
+        input: &FinishInput<'_>,
+        sink: &mut DiagnosticSink,
     ) -> Result<(), HtmlError> {
-        // 5b-T17
-        Ok(())
+        let links = self.domain_indices(input.env).into_iter();
+        let domain_indices: Vec<_> = links.map(|link| (link, input.py_modindex)).collect();
+        let (build, paths) = (self.shared(), self.paths());
+        write_index_pages(build, paths, input.genindex, &domain_indices, sink)?;
+        copy_image_files(build, input.env, sink)
     }
 
     /// What [`Self::prepare`] made.
@@ -322,7 +325,6 @@ impl HtmlWriteStep {
 
     /// The documents' files as [`Self::note_sources`] noted them. A call
     /// before it fixes a table without a file for the whole build.
-    #[allow(dead_code)] // 5b-T17
     pub(crate) fn paths(&self) -> &Arc<DocPaths> {
         self.paths.get_or_init(|| Arc::new(self.no_paths()))
     }
@@ -380,6 +382,16 @@ fn copy_download_files(
     Ok(())
 }
 
+/// `copy_image_files` (`:762-784`).
+fn copy_image_files(
+    _build: &HtmlBuild,
+    _env: &BuildEnvironment,
+    _sink: &mut DiagnosticSink,
+) -> Result<(), HtmlError> {
+    // 5b-T25a
+    Ok(())
+}
+
 #[cfg(test)]
 fn clock() -> crate::pydate::FixedClock {
     let now = chrono::DateTime::parse_from_rfc3339("2030-06-01T12:00:00+00:00");
@@ -422,6 +434,7 @@ mod tests {
     use crate::html::context::{captured_case_config, test_config};
     use crate::html::jinja::capture::{capture, reference_file};
     use crate::html::jinja::globals::py_str_value;
+    use crate::html::page::testing::{project_build, ProjectBuild, INDEXED};
     use crate::transforms::test_support::merge_project;
     use crate::utils::canonicalize_simplified;
 
@@ -1442,5 +1455,181 @@ mod tests {
             assert!(records[0].starts_with(start), "{}", records[0]);
             assert_eq!(project_files(&outdir), expected);
         }
+    }
+
+    /// The project with this `conf.py`, these files and one document.
+    fn indexed(conf_py: &str, files: &[(&str, &[u8])], document: &str) -> ProjectBuild {
+        project_build(conf_py, files, &[("index", document)])
+    }
+
+    /// `finish`, with the records it leaves.
+    fn finish(build: &ProjectBuild) -> (Result<(), HtmlError>, Vec<Diagnostic>) {
+        let (genindex, py_modindex) = build.indices(&[]);
+        let input = FinishInput {
+            env: &build.project.env,
+            genindex: &genindex,
+            py_modindex: &py_modindex,
+        };
+        let mut sink = DiagnosticSink::default();
+        let result = build.step.finish(&input, &mut sink);
+        (result, sink.into_ordered())
+    }
+
+    const INDEX_PAGES: [&str; 3] = ["genindex.html", "py-modindex.html", "search.html"];
+
+    fn is_page(path: &Path) -> bool {
+        let text = std::fs::read_to_string(path).unwrap();
+        text.starts_with("<!DOCTYPE html>")
+    }
+
+    // oracle: `S5b/plan5b2/probes/p03_index_pages.out`, 2 and 3. Sphinx
+    // writes more pages under the last two options.
+    #[test]
+    fn finish_writes_the_pages_sphinx_writes() {
+        let no_genindex = &INDEX_PAGES[1..];
+        let no_modindex = &["genindex.html", "search.html"][..];
+        let plain = "Root\n====\n\ntext\n";
+        for (conf_py, document, expected) in [
+            ("", INDEXED, &INDEX_PAGES[..]),
+            ("html_use_index = False\n", INDEXED, no_genindex),
+            ("html_domain_indices = False\n", INDEXED, no_modindex),
+            ("html_domain_indices = []\n", INDEXED, no_modindex),
+            (
+                "html_domain_indices = ['nosuch-index']\n",
+                INDEXED,
+                no_modindex,
+            ),
+            (
+                "html_domain_indices = ['py-modindex']\n",
+                INDEXED,
+                &INDEX_PAGES,
+            ),
+            (
+                "html_domain_indices = ('py-modindex',)\n",
+                INDEXED,
+                &INDEX_PAGES,
+            ),
+            ("", plain, no_modindex),
+            (
+                "html_split_index = True\nhtml_use_opensearch = 'https://e.org'\n",
+                INDEXED,
+                &INDEX_PAGES,
+            ),
+        ] {
+            let build = indexed(conf_py, &[], document);
+            let (result, records) = finish(&build);
+            result.unwrap();
+            assert_eq!(records, [], "{conf_py}");
+            let out = build.outdir();
+            let mut pages = entries(&out);
+            pages.retain(|name| name.ends_with(".html"));
+            pages.sort();
+            assert_eq!(pages, expected, "{conf_py}");
+            for name in pages {
+                assert!(is_page(&out.join(&name)), "{conf_py}{name}");
+            }
+            assert!(!out.join("_static").join("opensearch.xml").exists());
+            if document == plain {
+                let genindex = std::fs::read_to_string(out.join("genindex.html")).unwrap();
+                assert!(genindex.contains("<div class=\"genindex-jumpbox\">"));
+                assert!(!genindex.contains("<h2"), "{genindex}");
+            }
+        }
+    }
+
+    // oracle: `S5b/plan5b2/probes/p03_index_pages.out`, 6.
+    #[test]
+    fn index_pages_raise_their_records_in_page_order() {
+        let layout = b"{% extends \"!layout.html\" %}\n\
+            {% block footer %}{{ warning(\"tpl \" + pagename) }}{{ super() }}{% endblock %}\n";
+        let build = indexed(
+            "html_sidebars = {'**': ['searchbox.html'], '*': ['localtoc.html']}\n\
+             templates_path = ['_templates']\n",
+            &[("_templates/layout.html", layout)],
+            INDEXED,
+        );
+        let (result, records) = finish(&build);
+        result.unwrap();
+        let expected = ["genindex", "py-modindex", "search"].map(|page| {
+            [
+                format!("page {page} matches two patterns in html_sidebars: '**' and '*'"),
+                format!("in rendering {page}.html: tpl {page}"),
+            ]
+        });
+        let messages: Vec<String> = records.into_iter().map(|record| record.message).collect();
+        assert_eq!(messages, expected.concat());
+    }
+
+    // oracle: `S5b/plan5b2/probes/p03_index_pages.out`, 4.
+    #[test]
+    fn index_pages_replace_copied_files() {
+        const EXTRA: &[u8] = b"EXTRA\n";
+        for (option, kept) in [
+            ("", None),
+            ("html_use_index = False\n", Some("genindex.html")),
+            ("html_domain_indices = False\n", Some("py-modindex.html")),
+        ] {
+            let build = indexed(
+                &format!("html_extra_path = ['extra']\n{option}"),
+                &[
+                    ("extra/genindex.html", EXTRA),
+                    ("extra/search.html", EXTRA),
+                    ("extra/py-modindex.html", EXTRA),
+                ],
+                INDEXED,
+            );
+            let out = build.outdir();
+            let read = || INDEX_PAGES.map(|name| std::fs::read(out.join(name)).unwrap());
+            assert!(read().iter().all(|bytes| bytes == EXTRA));
+
+            finish(&build).0.unwrap();
+            let written = read();
+            for (name, bytes) in INDEX_PAGES.iter().zip(&written) {
+                if kept == Some(*name) {
+                    assert_eq!(bytes, EXTRA, "{option}{name}");
+                } else {
+                    assert!(is_page(&out.join(name)), "{option}{name}");
+                }
+            }
+            finish(&build).0.unwrap();
+            assert!(read() == written, "{option}");
+        }
+    }
+
+    // oracle: `S5b/plan5b2/probes/p03_write_failures.out`, 2.
+    #[test]
+    fn an_index_page_that_cannot_be_written_is_a_record() {
+        let build = indexed("", &[], INDEXED);
+        let out = build.outdir();
+        let blocked = ["genindex.html", "search.html"].map(|name| out.join(name));
+        for path in &blocked {
+            std::fs::create_dir(path).unwrap();
+        }
+        let (result, records) = finish(&build);
+        result.unwrap();
+        assert_eq!(records.len(), 2, "{records:?}");
+        for (record, path) in records.iter().zip(&blocked) {
+            let expected = format!("error writing file {}: ", path.display());
+            assert!(record.message.starts_with(&expected), "{}", record.message);
+        }
+        assert!(is_page(&out.join("py-modindex.html")));
+    }
+
+    // oracle: `S5b/plan5b2/probes/p03_tag_errors.out`.
+    #[test]
+    fn a_failed_index_page_ends_finish() {
+        let build = indexed("html_css_files = ['']\n", &[], INDEXED);
+        let (result, records) = finish(&build);
+        let Err(HtmlError::Crash(crash)) = result else {
+            panic!("no crash: {result:?}");
+        };
+        assert_eq!(
+            crash.message,
+            "An error happened in rendering the page genindex.\n    \
+             Reason: IsADirectoryError(21, 'Is a directory')"
+        );
+        assert_eq!(crash.rendered_location, None);
+        assert_eq!(records, []);
+        assert!(!build.outdir().join("search.html").exists());
     }
 }
