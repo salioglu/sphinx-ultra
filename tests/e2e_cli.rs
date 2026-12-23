@@ -4675,51 +4675,251 @@ fn nitpicky_resolves_python_refs_and_counts_cross_domain_ones() {
     );
 }
 
+/// A project one level down in the test's own directory, for the tests that
+/// give the binary an output directory at or above the sources: a build that
+/// fails to refuse one deletes nothing outside the first path returned.
+struct Enclosed {
+    root: PathBuf,
+    /// `root/project`, the output directory above the sources.
+    project: PathBuf,
+    /// `root/project/docs`, the source directory.
+    docs: PathBuf,
+    files: Vec<(PathBuf, &'static str)>,
+}
+
+impl Enclosed {
+    fn new(test: &str) -> Self {
+        let root = out_dir(test);
+        let project = root.join("project");
+        let docs = project.join("docs");
+        let files = vec![
+            (project.join("README.txt"), "beside the sources\n"),
+            (docs.join("conf.py"), "project = 'Temp'\n"),
+            (
+                docs.join("index.rst"),
+                "Title\n=====\n\n.. toctree::\n\n   guide/a\n",
+            ),
+            (docs.join("guide").join("a.rst"), "A\n=\n"),
+        ];
+        for (path, text) in &files {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        Self {
+            root,
+            project,
+            docs,
+            files,
+        }
+    }
+
+    /// Every file is there with its bytes, and the build added nothing.
+    fn assert_untouched(&self, case: &str) {
+        for (path, text) in &self.files {
+            assert_eq!(
+                std::fs::read_to_string(path).ok().as_deref(),
+                Some(*text),
+                "{case}: {}",
+                path.display()
+            );
+        }
+        let count = |dir: &Path| std::fs::read_dir(dir).unwrap().count();
+        assert_eq!(
+            (count(&self.project), count(&self.docs)),
+            (2, 3),
+            "{case}: something was written"
+        );
+    }
+}
+
+/// `sphinx-ultra build --output DIR` with DIR the source directory: refused
+/// before anything is removed or written, with `--clean` and without.
+#[test]
+fn native_build_refuses_the_source_directory_as_output() {
+    let project = Enclosed::new("native-overlap-same");
+    for extra in [&["--clean"][..], &[]] {
+        let result = build(&project.docs, &project.docs, extra);
+        project.assert_untouched(&format!("{extra:?}"));
+        assert_eq!(result.status.code(), Some(2), "{}", stderr_of(&result));
+        assert!(
+            stderr_of(&result).contains("is same as source directory!"),
+            "{}",
+            stderr_of(&result)
+        );
+    }
+}
+
+/// The same directory in another spelling: through a part that does not
+/// exist yet, which the build would create.
+#[test]
+fn native_build_refuses_other_spellings_of_the_source_directory() {
+    let project = Enclosed::new("native-overlap-spelled");
+    let spelled = project.docs.join("new").join("..");
+    let result = build(&project.docs, &spelled, &["--clean"]);
+    project.assert_untouched("docs/new/..");
+    assert_eq!(result.status.code(), Some(2), "{}", stderr_of(&result));
+}
+
+/// An output directory above the sources, `--source` naming an existing
+/// directory or not.
+#[test]
+fn native_build_refuses_an_output_directory_above_the_sources() {
+    let project = Enclosed::new("native-overlap-above");
+    let missing = project.project.join("no-such-docs");
+    for source in [&project.docs, &missing] {
+        for extra in [&["--clean"][..], &[]] {
+            let case = format!("{} {extra:?}", source.display());
+            let result = build(source, &project.project, extra);
+            project.assert_untouched(&case);
+            assert_eq!(
+                result.status.code(),
+                Some(1),
+                "{case}: {}",
+                stderr_of(&result)
+            );
+            assert!(
+                stderr_of(&result).contains("directory contains source directory!"),
+                "{case}: {}",
+                stderr_of(&result)
+            );
+        }
+    }
+}
+
+/// The usual layout, an output directory inside the source directory, is
+/// built and cleaned; the sources stay.
+#[test]
+fn native_build_cleans_an_output_directory_inside_the_sources() {
+    let project = Enclosed::new("native-overlap-inside");
+    let out = project.docs.join("_build");
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::write(out.join("stale.html"), "old").unwrap();
+    let result = build(&project.docs, &out, &["--clean"]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert!(out.join("index.html").is_file());
+    assert!(!out.join("stale.html").exists());
+    std::fs::remove_dir_all(&out).unwrap();
+    project.assert_untouched("docs/_build");
+}
+
+/// The comparison is of resolved paths, whichever side is a link.
+/// Symbolic links need a privilege on Windows.
+#[cfg(unix)]
+#[test]
+fn native_build_refuses_a_link_to_the_source_directory() {
+    let project = Enclosed::new("native-overlap-link");
+    let link = project.root.join("link");
+    std::os::unix::fs::symlink(&project.docs, &link).unwrap();
+    for (source, output, status) in [
+        (&project.docs, &link, 2),
+        (&link, &project.docs, 2),
+        (&link, &project.project, 1),
+    ] {
+        let case = format!("{} to {}", source.display(), output.display());
+        let result = build(source, output, &["--clean"]);
+        project.assert_untouched(&case);
+        assert!(link.symlink_metadata().is_ok(), "{case}");
+        assert_eq!(
+            result.status.code(),
+            Some(status),
+            "{case}: {}",
+            stderr_of(&result)
+        );
+    }
+}
+
+/// The second guard: a directory that holds a `conf.py` is never removed,
+/// though it is no overlap with this build's own sources.
+#[test]
+fn clean_refuses_a_directory_that_holds_a_conf_py() {
+    let project = Enclosed::new("clean-conf-py");
+    let other = project.root.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("index.rst"), "Other\n=====\n").unwrap();
+    let built = build(&other, &project.docs, &["--clean"]);
+    let cleaned = bin()
+        .arg("clean")
+        .arg("--output")
+        .arg(&project.docs)
+        .output()
+        .expect("binary should run");
+    for (case, result) in [("build --clean", built), ("clean", cleaned)] {
+        for (path, text) in &project.files {
+            assert_eq!(
+                std::fs::read_to_string(path).ok().as_deref(),
+                Some(*text),
+                "{case}: {}",
+                path.display()
+            );
+        }
+        assert_eq!(
+            result.status.code(),
+            Some(1),
+            "{case}: {}",
+            stderr_of(&result)
+        );
+        let expected = format!(
+            "sphinx-ultra does not remove '{}': the directory holds a conf.py",
+            project.docs.display()
+        );
+        assert!(
+            stderr_of(&result).contains(&expected),
+            "{case}: {}",
+            stderr_of(&result)
+        );
+    }
+}
+
+/// sphinx-build mode. Statuses and the report of the build into the source
+/// directory probed on Sphinx 9.1.0 (`final2/fix-cli/p1/probe_x7.out`); it
+/// prints the make-mode errors to stdout, this crate to stderr, and builds
+/// where the output directory contains the source, which this crate refuses.
 #[test]
 fn sphinx_build_refuses_output_overlapping_source() {
-    let src = temp_source("sb-overlap", &[("index.rst", "Title\n=====\n\nBody.\n")]);
+    let project = Enclosed::new("sb-overlap");
+    let docs = project.docs.to_str().unwrap();
+    let above = project.project.to_str().unwrap();
+    for (args, status, text) in [
+        (
+            &["-M", "clean", docs, docs][..],
+            1,
+            "is same as source directory!",
+        ),
+        (
+            &["-M", "html", docs, docs],
+            1,
+            "is same as source directory!",
+        ),
+        (
+            &["-M", "clean", docs, above],
+            1,
+            "directory contains source directory!",
+        ),
+        (&[docs, above], 1, "directory contains source directory!"),
+    ] {
+        let result = sphinx_build(args);
+        project.assert_untouched(&format!("{args:?}"));
+        assert_eq!(
+            result.status.code(),
+            Some(status),
+            "{args:?}: {}",
+            stderr_of(&result)
+        );
+        assert!(
+            stderr_of(&result).contains(text),
+            "{args:?}: {}",
+            stderr_of(&result)
+        );
+    }
 
-    // OUTPUTDIR == SOURCEDIR: sphinx-build refuses; sources must survive.
-    let same = sphinx_build(&["-M", "clean", src.to_str().unwrap(), src.to_str().unwrap()]);
-    assert_eq!(
-        same.status.code(),
-        Some(1),
-        "-M clean into the source dir must refuse, stderr: {}",
-        stderr_of(&same)
-    );
-    assert!(
-        stderr_of(&same).contains("is same as source directory"),
-        "stderr: {}",
-        stderr_of(&same)
-    );
-    assert!(
-        src.join("index.rst").is_file() && src.join("conf.py").is_file(),
-        "sources must be untouched after the refused clean"
-    );
-
-    // Plain build into the source dir is refused the same way.
-    let build_same = sphinx_build(&[src.to_str().unwrap(), src.to_str().unwrap()]);
-    assert_eq!(build_same.status.code(), Some(1));
-
-    // OUTPUTDIR being an ancestor of SOURCEDIR is refused too.
-    let parent = src.parent().unwrap();
-    let contains = sphinx_build(&[
-        "-M",
-        "clean",
-        src.to_str().unwrap(),
-        parent.to_str().unwrap(),
-    ]);
-    assert_eq!(
-        contains.status.code(),
-        Some(1),
-        "stderr: {}",
-        stderr_of(&contains)
-    );
-    assert!(
-        stderr_of(&contains).contains("directory contains source directory"),
-        "stderr: {}",
-        stderr_of(&contains)
-    );
+    let log = project.root.join("w.log");
+    let same = sphinx_build(&[docs, docs, "-w", log.to_str().unwrap()]);
+    project.assert_untouched("a build into the source directory");
+    let report = "\nApplication error!\n\n    sphinx.errors.ApplicationError: \
+                  Source directory and destination directory cannot be identical\n";
+    assert_eq!(same.status.code(), Some(2));
+    assert_eq!(stderr_of(&same), report);
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), report);
 }
 
 #[test]

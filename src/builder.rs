@@ -1119,8 +1119,26 @@ impl SphinxBuilder {
         self.config.fail_on_warning
     }
 
+    /// Fail when `dir` directly holds a `conf.py`: it is a documentation
+    /// source directory, which a clean must never delete, whatever its
+    /// caller checked.
+    pub fn refuse_to_remove_sources(dir: &Path) -> Result<()> {
+        if dir.join("conf.py").symlink_metadata().is_ok() {
+            anyhow::bail!(
+                "sphinx-ultra does not remove '{}': the directory holds a conf.py, so it is a \
+                 source directory",
+                dir.display()
+            );
+        }
+        Ok(())
+    }
+
+    /// Remove the output directory and forget what earlier builds saved.
+    /// Refuses a directory that holds a `conf.py`
+    /// ([`Self::refuse_to_remove_sources`]).
     pub async fn clean(&mut self) -> Result<()> {
         if self.output_dir.exists() {
+            Self::refuse_to_remove_sources(&self.output_dir)?;
             tokio::fs::remove_dir_all(&self.output_dir).await?;
         }
         // A clean build must not reuse documents cached before the clean

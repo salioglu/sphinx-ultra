@@ -3,7 +3,7 @@ use clap::{ArgAction, Parser, Subcommand};
 use log::{info, warn};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use sphinx_ultra::diagnostics::{Category, Diagnostic, Location, Severity, WarningFilter};
 use sphinx_ultra::error::ConfigError;
@@ -1048,11 +1048,19 @@ async fn run_sphinx_build_mode(sb: SphinxBuildCli) -> i32 {
     };
     init_logging(default_level);
 
-    // Refuse to build or clean into the source tree (sphinx-build parity:
-    // make-mode errors "is same as source directory!" / "directory contains
-    // source directory!" with exit 1).
-    if let Some(reason) = output_overlaps_source(&sb.sourcedir, &sb.outputdir) {
-        to_stderr(&format!("Error: {reason}\n"));
+    // Refuse to build or clean into the source tree. Sphinx's make-mode
+    // clean ends with exit 1 for both overlaps, and a build into the source
+    // directory itself is its `ApplicationError`, exit 2
+    // (`SP/sphinx/application.py:226-229`). A build into a directory that
+    // contains the source is refused by this crate alone: Sphinx builds.
+    if let Some(overlap) = output_overlaps_source(&sb.sourcedir, &sb.outputdir) {
+        if overlap.same && sb.make_mode.is_none() {
+            return application_error(
+                sb.warning_file.as_deref(),
+                "Source directory and destination directory cannot be identical",
+            );
+        }
+        to_stderr(&format!("Error: {}\n", overlap.reason));
         return 1;
     }
 
@@ -1151,26 +1159,69 @@ async fn run_sphinx_build_mode(sb: SphinxBuildCli) -> i32 {
     }
 }
 
+/// End a sphinx-build mode run that never reached the configuration:
+/// Sphinx's report of an `ApplicationError`, to both halves of the warning
+/// stream. Returns the exit status, 2.
+fn application_error(warning_file: Option<&Path>, message: &str) -> i32 {
+    let mut stream = WarningStream::new(true);
+    let report = format!("\nApplication error!\n\n    sphinx.errors.ApplicationError: {message}\n");
+    if let Err(error) = stream.open(warning_file).and_then(|()| stream.raw(&report)) {
+        to_stderr(&format!("Error: {error:#}\n"));
+    }
+    2
+}
+
+/// An output directory that is the source directory or contains it.
+struct OutputOverlap {
+    /// The two are one directory; otherwise the output contains the source.
+    same: bool,
+    reason: String,
+}
+
 /// Refuse output locations that would clobber the sources: equal dirs, or an
-/// output dir that is an ancestor of the source dir. Compared canonicalized
-/// so `docs` vs `./docs/` still match; a nonexistent output dir cannot
-/// overlap an existing source.
-fn output_overlaps_source(source: &std::path::Path, output: &std::path::Path) -> Option<String> {
-    let source = sphinx_ultra::utils::canonicalize_simplified(source).ok()?;
-    let output = sphinx_ultra::utils::canonicalize_simplified(output).ok()?;
-    if source == output {
-        Some(format!(
-            "'{}' is same as source directory!",
-            output.display()
-        ))
-    } else if source.starts_with(&output) {
-        Some(format!(
+/// output dir that is an ancestor of the source dir. An output dir inside
+/// the source dir (`docs/_build`) is the usual layout and no overlap.
+/// Compared as [`resolved_leniently`], so `docs` matches `./docs/`, a link to
+/// it, and `docs/new/..`, which exists once a build has created `docs/new`.
+fn output_overlaps_source(source: &Path, output: &Path) -> Option<OutputOverlap> {
+    let source = resolved_leniently(source);
+    let output = resolved_leniently(output);
+    let same = source == output;
+    if !same && !source.starts_with(&output) {
+        return None;
+    }
+    let reason = if same {
+        format!("'{}' is same as source directory!", output.display())
+    } else {
+        format!(
             "'{}' directory contains source directory!",
             output.display()
-        ))
-    } else {
-        None
+        )
+    };
+    Some(OutputOverlap { same, reason })
+}
+
+/// `path` as Python's `Path.resolve()` gives it: absolute, with the links of
+/// the part that exists followed, and `..` taken from the resolved path. The
+/// part that does not exist yet is kept as it is spelled.
+fn resolved_leniently(path: &Path) -> PathBuf {
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut resolved = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            Component::Normal(name) => {
+                resolved.push(name);
+                if let Ok(real) = sphinx_ultra::utils::canonicalize_simplified(&resolved) {
+                    resolved = real;
+                }
+            }
+            other => resolved.push(other),
+        }
     }
+    resolved
 }
 
 /// Remove the contents of `dir` but keep the directory itself
@@ -1214,6 +1265,13 @@ async fn main() -> Result<()> {
             fail_on_warning,
             warning_file,
         } => {
+            // Before anything is removed or written: `--clean` would delete
+            // the sources with the output directory. The same exit statuses
+            // as a build in sphinx-build mode.
+            if let Some(overlap) = output_overlaps_source(&source, &output) {
+                to_stderr(&format!("Error: {}\n", overlap.reason));
+                std::process::exit(if overlap.same { 2 } else { 1 });
+            }
             let code = run_build(RunArgs {
                 config_file: cli.config,
                 jobs,
@@ -1232,6 +1290,7 @@ async fn main() -> Result<()> {
         Commands::Clean { output } => {
             info!("Cleaning output directory: {}", output.display());
             if output.exists() {
+                SphinxBuilder::refuse_to_remove_sources(&output)?;
                 std::fs::remove_dir_all(&output)?;
                 info!("Clean completed");
             } else {
