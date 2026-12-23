@@ -509,9 +509,7 @@ impl HtmlConfig {
 /// page and the reference to it come from one value.
 #[derive(Debug, Clone)]
 pub(crate) struct WriterConfig {
-    #[allow(dead_code)] // 5b-T15a
     pub(crate) html_permalinks: bool,
-    #[allow(dead_code)] // 5b-T15a
     pub(crate) html_permalinks_icon: String,
     #[allow(dead_code)] // 5b-T26
     pub(crate) html_secnumber_suffix: String,
