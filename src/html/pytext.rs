@@ -176,6 +176,60 @@ pub(crate) fn py_repr(value: &PyLiteral) -> String {
     }
 }
 
+/// Python `json.dumps(value)` with its defaults (CPython 3.12.2,
+/// `Lib/json/encoder.py`).
+#[allow(dead_code)] // 5b-T24: mathjax_scripts, commit B
+pub(crate) fn py_json_dumps(value: &PyLiteral) -> String {
+    match value {
+        PyLiteral::None => "null".to_string(),
+        PyLiteral::Bool(value) => value.to_string(),
+        PyLiteral::Int(value) => value.to_string(),
+        PyLiteral::BigInt(digits) => digits.clone(),
+        PyLiteral::Float(value) if value.is_nan() => "NaN".to_string(),
+        PyLiteral::Float(f64::INFINITY) => "Infinity".to_string(),
+        PyLiteral::Float(f64::NEG_INFINITY) => "-Infinity".to_string(),
+        PyLiteral::Float(value) => float_repr(*value),
+        PyLiteral::Str(text) => json_string(text),
+        PyLiteral::List(items) | PyLiteral::Tuple(items) => {
+            let items: Vec<String> = items.iter().map(py_json_dumps).collect();
+            format!("[{}]", items.join(", "))
+        }
+        PyLiteral::Dict(items) => {
+            let entries: Vec<String> = items
+                .iter()
+                .map(|(key, value)| format!("{}: {}", json_string(key), py_json_dumps(value)))
+                .collect();
+            format!("{{{}}}", entries.join(", "))
+        }
+    }
+}
+
+/// `py_encode_basestring_ascii`: a character outside printable ASCII is
+/// written as its UTF-16 code units.
+fn json_string(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            ' '..='~' => out.push(c),
+            c => {
+                for unit in c.encode_utf16(&mut [0; 2]) {
+                    out.push_str(&format!("\\u{unit:04x}"));
+                }
+            }
+        }
+    }
+    out.push('"');
+    out
+}
+
 /// `markupsafe.escape(text)` (`SP/markupsafe/_native.py:1-8`).
 pub(crate) fn markupsafe_escape(text: &str) -> String {
     text.replace('&', "&amp;")
@@ -293,6 +347,7 @@ fn html5(name: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::test_literals::{big, d, i, l, s, t};
     use serde_json::{json, Value};
 
     #[test]
@@ -348,6 +403,19 @@ mod tests {
             }
         }
 
+        let rows = fixture["json_dumps"].as_array().unwrap();
+        assert!(rows.len() >= 100, "json_dumps: {} rows", rows.len());
+        for (index, row) in rows.iter().enumerate() {
+            let input = &row["value"];
+            let actual = py_json_dumps(&PyLiteral::from_py_json(input).unwrap());
+            check(
+                format!("json_dumps[{index}]"),
+                input,
+                &row["json"],
+                actual.into(),
+            );
+        }
+
         assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
     }
 
@@ -389,6 +457,46 @@ mod tests {
         assert_eq!(py_str(&floats), "[0.1, 1e+16]");
         let quotes = PyLiteral::Str("both ' and \"".to_string());
         assert_eq!(py_repr(&quotes), r#"'both \' and "'"#);
+
+        // oracle: `S5b/plan5b2/probes/p06_json.out`.
+        let delimiters = l([l([s("$"), s("$")]), l([s("\\("), s("\\)")])]);
+        for (value, expected) in [
+            (big("9223372036854775808"), "9223372036854775808"),
+            (
+                d([("n", big("-9223372036854775809"))]),
+                r#"{"n": -9223372036854775809}"#,
+            ),
+            (PyLiteral::Float(f64::INFINITY), "Infinity"),
+            (PyLiteral::Float(f64::NEG_INFINITY), "-Infinity"),
+            (PyLiteral::Float(f64::NAN), "NaN"),
+            (PyLiteral::Float(1e16), "1e+16"),
+            (PyLiteral::Float(-0.0), "-0.0"),
+            (PyLiteral::Float(1.0), "1.0"),
+            (PyLiteral::Float(5e-324), "5e-324"),
+            (s("</script><!-- & ' >"), r#""</script><!-- & ' >""#),
+            (
+                s("quote \" backslash \\ slash /"),
+                r#""quote \" backslash \\ slash /""#,
+            ),
+            (s("\u{8}\u{c}\n\r\t"), r#""\b\f\n\r\t""#),
+            (s("\u{0}\u{1}\u{1f}"), r#""\u0000\u0001\u001f""#),
+            (s("\u{7f}"), r#""\u007f""#),
+            (s("café ☃"), r#""caf\u00e9 \u2603""#),
+            (s("\u{1f600}"), r#""\ud83d\ude00""#),
+            (s("\u{2028}\u{2029}"), r#""\u2028\u2029""#),
+            (t([i(1), s("a"), PyLiteral::None]), r#"[1, "a", null]"#),
+            (t([]), "[]"),
+            (l([l([])]), "[[]]"),
+            (d([("b", i(1)), ("a", i(2))]), r#"{"b": 1, "a": 2}"#),
+            (d([]), "{}"),
+            (d([("é", PyLiteral::Bool(true))]), r#"{"\u00e9": true}"#),
+            (
+                d([("tex", d([("inlineMath", delimiters)]))]),
+                r#"{"tex": {"inlineMath": [["$", "$"], ["\\(", "\\)"]]}}"#,
+            ),
+        ] {
+            assert_eq!(py_json_dumps(&value), expected, "{value:?}");
+        }
     }
 
     #[test]
