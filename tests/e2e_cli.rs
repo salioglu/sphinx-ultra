@@ -4792,7 +4792,8 @@ fn native_build_refuses_an_output_directory_above_the_sources() {
 fn native_build_cleans_an_output_directory_inside_the_sources() {
     let project = Enclosed::new("native-overlap-inside");
     let out = project.docs.join("_build");
-    std::fs::create_dir_all(&out).unwrap();
+    let first = build(&project.docs, &out, &[]);
+    assert_eq!(first.status.code(), Some(0), "{}", stderr_of(&first));
     std::fs::write(out.join("stale.html"), "old").unwrap();
     let result = build(&project.docs, &out, &["--clean"]);
     assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
@@ -4867,6 +4868,162 @@ fn clean_refuses_a_directory_that_holds_a_conf_py() {
             "{case}: {}",
             stderr_of(&result)
         );
+    }
+}
+
+/// `sphinx-ultra clean --output DIR`.
+fn clean(out: &Path) -> Output {
+    bin()
+        .arg("clean")
+        .arg("--output")
+        .arg(out)
+        .output()
+        .expect("binary should run")
+}
+
+/// The error that ends a clean of `dir`, which no build wrote.
+fn assert_no_build_output(case: &str, result: &Output, dir: &Path) {
+    let stderr = stderr_of(result);
+    assert_eq!(result.status.code(), Some(1), "{case}: {stderr}");
+    let expected = format!(
+        "sphinx-ultra does not remove '{}': it does not look like a build output",
+        dir.display()
+    );
+    assert!(stderr.contains(&expected), "{case}: {stderr}");
+    assert!(stderr.contains("Nothing was removed"), "{case}: {stderr}");
+}
+
+/// `--clean` over a directory of documents inside the source directory: no
+/// build wrote it, so it stays, and the build does not run. The second run
+/// is refused as the first: a refused run leaves nothing behind that reads
+/// as a build's.
+#[test]
+fn build_clean_refuses_a_directory_of_documents_inside_the_sources() {
+    let project = Enclosed::new("clean-documents");
+    let guide = project.docs.join("guide");
+    for run in ["first", "second"] {
+        let result = build(&project.docs, &guide, &["--clean"]);
+        project.assert_untouched(run);
+        assert_eq!(std::fs::read_dir(&guide).unwrap().count(), 1, "{run}");
+        assert_no_build_output(run, &result, &guide);
+        assert!(
+            stderr_of(&result).contains("The build did not run"),
+            "{run}: {}",
+            stderr_of(&result)
+        );
+    }
+}
+
+/// `clean --output` over a repository whose `conf.py` is further down.
+#[test]
+fn clean_refuses_a_repository() {
+    let project = Enclosed::new("clean-repository");
+    let result = clean(&project.project);
+    project.assert_untouched("clean");
+    assert_no_build_output("clean", &result, &project.project);
+    assert!(!stderr_of(&result).contains("The build did not run"));
+}
+
+/// What `clean` and `--clean` remove: a directory a build wrote, whatever
+/// else it holds, and an empty one.
+#[test]
+fn clean_removes_an_empty_directory_and_one_with_a_mark_of_a_build() {
+    let project = Enclosed::new("clean-marked");
+    let out = project.root.join("out");
+    let files: [&[&str]; 6] = [
+        &[],
+        &[".buildinfo"],
+        &["objects.inv"],
+        &["searchindex.js"],
+        &[".doctrees/environment.pickle"],
+        &["_sources/index.rst.txt"],
+    ];
+    for marks in files {
+        let fill = || {
+            std::fs::create_dir_all(&out).unwrap();
+            for name in marks {
+                std::fs::create_dir_all(out.join(name).parent().unwrap()).unwrap();
+                std::fs::write(out.join(name), "").unwrap();
+                std::fs::write(out.join("stray.txt"), "").unwrap();
+            }
+        };
+        fill();
+        let result = clean(&out);
+        assert_eq!(
+            result.status.code(),
+            Some(0),
+            "{marks:?}: {}",
+            stderr_of(&result)
+        );
+        assert!(!out.exists(), "{marks:?}");
+
+        fill();
+        let result = build(&project.docs, &out, &["--clean"]);
+        assert_eq!(
+            result.status.code(),
+            Some(0),
+            "{marks:?}: {}",
+            stderr_of(&result)
+        );
+        assert!(!out.join("stray.txt").exists(), "{marks:?}");
+        assert!(out.join("index.html").is_file(), "{marks:?}");
+        // The next round starts from what this build wrote.
+        let result = clean(&out);
+        assert_eq!(
+            result.status.code(),
+            Some(0),
+            "{marks:?}: {}",
+            stderr_of(&result)
+        );
+        assert!(!out.exists(), "{marks:?}");
+    }
+    project.assert_untouched("the sources");
+}
+
+/// What a failed first build leaves is a build's too: with the cache in the
+/// output directory, and with `-d` elsewhere, when only pages are there
+/// (`final2/fix-cli/p5/leaves.out`).
+#[test]
+fn clean_removes_what_a_failed_build_left() {
+    let root = out_dir("clean-failed");
+    let write = |name: &str, text: &str| {
+        let path = root.join("docs").join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write("a.rst", "A\n=\n");
+    write("b.rst", "B\n=\n");
+    write("index.rst", "Title\n=====\n\n.. toctree::\n\n   a\n   b\n");
+    let docs = root.join("docs");
+    let docs = docs.to_str().unwrap();
+    let out = root.join("out");
+    let cache = root.join("cache");
+    let elsewhere = ["-d", cache.to_str().unwrap()];
+    let second_page = "html_sidebars = {'b': ['nosuch.html']}\n";
+    let file_type = "source_suffix = {'.rst': 'markdown'}\n";
+    for (conf, extra, left) in [
+        (second_page, &[][..], Some("a.html")),
+        (second_page, &elsewhere, Some("a.html")),
+        (file_type, &[], Some(".sphinx-ultra-cache")),
+        (file_type, &elsewhere, None),
+    ] {
+        let case = format!("{conf:?} {extra:?}");
+        write("conf.py", conf);
+        let mut args = vec![docs, out.to_str().unwrap()];
+        args.extend(extra);
+        let failed = sphinx_build(&args);
+        assert_eq!(failed.status.code(), Some(2), "{case}");
+        if let Some(left) = left {
+            assert!(out.join(left).exists(), "{case}");
+        }
+        let result = clean(&out);
+        assert_eq!(
+            result.status.code(),
+            Some(0),
+            "{case}: {}",
+            stderr_of(&result)
+        );
+        assert!(!out.exists(), "{case}");
     }
 }
 

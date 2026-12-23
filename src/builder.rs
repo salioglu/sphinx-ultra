@@ -384,6 +384,46 @@ pub struct SphinxBuilder {
 /// output.
 const EXCLUDED_FROM_FINGERPRINT: [&str; 2] = ["fail_on_warning", "nitpicky"];
 
+/// The cache directory a build makes in its output directory.
+const CACHE_DIR_NAME: &str = ".sphinx-ultra-cache";
+
+/// The entries at the top of an output directory that only a build writes,
+/// Sphinx's or this crate's, beside [`CACHE_DIR_NAME`]. A name a source
+/// tree may hold (`_static`, `index.html`) is none.
+///
+/// `_sources` is the one a build leaves that fails while it writes its pages
+/// with its cache elsewhere: the others come last.
+const BUILD_MARKS: [&str; 5] = [
+    ".buildinfo",
+    ".doctrees",
+    "_sources",
+    "objects.inv",
+    "searchindex.js",
+];
+
+/// Whether `dir` is empty or holds, at its top, what only a build writes
+/// ([`BUILD_MARKS`], or a cache). An empty cache directory says nothing:
+/// [`SphinxBuilder::new`] makes it before any build, in whatever directory
+/// it is given.
+fn is_build_output(dir: &Path) -> std::io::Result<bool> {
+    let mut empty = true;
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let path = entry.path();
+        if name == CACHE_DIR_NAME && path.is_dir() {
+            if std::fs::read_dir(path)?.next().is_some() {
+                return Ok(true);
+            }
+        } else if BUILD_MARKS.iter().any(|mark| name == *mark) {
+            return Ok(true);
+        } else {
+            empty = false;
+        }
+    }
+    Ok(empty)
+}
+
 /// A document's text as Python's codec `source_encoding` gives it:
 /// `utf-8-sig`, Sphinx's default, drops one byte order mark at the start,
 /// and `utf-8` keeps it. (A document is read as UTF-8 whatever codec is
@@ -834,7 +874,7 @@ impl SphinxBuilder {
         let cache_dir = config
             .doctree_dir
             .clone()
-            .unwrap_or_else(|| output_dir.join(".sphinx-ultra-cache"));
+            .unwrap_or_else(|| output_dir.join(CACHE_DIR_NAME));
         // A change to any *content-bearing* configuration value invalidates
         // cached documents (they were rendered under the old configuration);
         // the two purely operational flags in `BuildConfig` are excluded —
@@ -1130,10 +1170,14 @@ impl SphinxBuilder {
         self.config.fail_on_warning
     }
 
-    /// Fail when `dir` directly holds a `conf.py`: it is a documentation
-    /// source directory, which a clean must never delete, whatever its
-    /// caller checked.
+    /// Fail when a clean must not remove `dir`, whatever its caller checked:
+    /// it directly holds a `conf.py`, so it is a documentation source
+    /// directory, or no build wrote it ([`is_build_output`]). A path that
+    /// does not exist is no directory to refuse.
     pub fn refuse_to_remove_sources(dir: &Path) -> Result<()> {
+        if !dir.exists() {
+            return Ok(());
+        }
         if dir.join("conf.py").symlink_metadata().is_ok() {
             anyhow::bail!(
                 "sphinx-ultra does not remove '{}': the directory holds a conf.py, so it is a \
@@ -1141,11 +1185,22 @@ impl SphinxBuilder {
                 dir.display()
             );
         }
+        let written_by_a_build =
+            is_build_output(dir).with_context(|| format!("cannot read {}", dir.display()))?;
+        if !written_by_a_build {
+            anyhow::bail!(
+                "sphinx-ultra does not remove '{}': it does not look like a build output (it \
+                 holds files, and none of {} or {CACHE_DIR_NAME}). Nothing was removed; if the \
+                 directory is not needed, delete it by hand",
+                dir.display(),
+                BUILD_MARKS.join(", ")
+            );
+        }
         Ok(())
     }
 
     /// Remove the output directory and forget what earlier builds saved.
-    /// Refuses a directory that holds a `conf.py`
+    /// Removes only a directory that is empty or that a build wrote
     /// ([`Self::refuse_to_remove_sources`]).
     pub async fn clean(&mut self) -> Result<()> {
         if self.output_dir.exists() {
@@ -3668,6 +3723,43 @@ mod tests {
             .unwrap();
         assert!(output_dir.join("sub").join(".html").is_file());
         assert!(!output_dir.join("sub.html").exists());
+    }
+
+    /// `clean` has its own guard: a builder's constructor makes the cache
+    /// directory in whatever output directory it is given, which is no mark
+    /// of a build.
+    #[tokio::test]
+    async fn clean_refuses_a_directory_no_build_wrote() {
+        let tmp = TempDir::new().unwrap();
+        let (source_dir, output_dir) = (tmp.path().join("src"), tmp.path().join("notes"));
+        std::fs::create_dir_all(&source_dir).unwrap();
+        std::fs::create_dir_all(&output_dir).unwrap();
+        std::fs::write(source_dir.join("index.rst"), "Title\n=====\n").unwrap();
+        let note = output_dir.join("note.rst");
+        std::fs::write(&note, "Note\n====\n").unwrap();
+        for _ in 0..2 {
+            let mut builder = SphinxBuilder::new(
+                BuildConfig::default(),
+                source_dir.clone(),
+                output_dir.clone(),
+            )
+            .unwrap();
+            assert!(output_dir.join(CACHE_DIR_NAME).is_dir());
+            let error = builder.clean().await.unwrap_err().to_string();
+            assert!(
+                error.contains("does not look like a build output"),
+                "{error}"
+            );
+            assert_eq!(std::fs::read_to_string(&note).unwrap(), "Note\n====\n");
+        }
+        // Without the note there is only the constructor's empty cache.
+        std::fs::remove_file(&note).unwrap();
+        SphinxBuilder::new(BuildConfig::default(), source_dir, output_dir.clone())
+            .unwrap()
+            .clean()
+            .await
+            .unwrap();
+        assert!(!output_dir.join("note.rst").exists());
     }
 
     fn build_incrementally(source_dir: &Path, output_dir: &Path) -> (BuildStats, SphinxBuilder) {

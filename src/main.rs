@@ -1286,6 +1286,12 @@ async fn main() -> Result<()> {
                 to_stderr(&format!("Error: {}\n", overlap.reason));
                 std::process::exit(if overlap.same { 2 } else { 1 });
             }
+            // Here and not only in `SphinxBuilder::clean`: a refused run
+            // leaves nothing in the directory.
+            if clean {
+                SphinxBuilder::refuse_to_remove_sources(&output)
+                    .map_err(|error| anyhow::anyhow!("{error:#}. The build did not run"))?;
+            }
             let code = run_build(RunArgs {
                 config_file: cli.config,
                 jobs,
