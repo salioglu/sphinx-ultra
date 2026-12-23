@@ -15,7 +15,10 @@ use crate::html::context::{captured_case_config, test_config};
 use crate::html::jinja::capture;
 use crate::html::uri::{relative_uri, UriPolicy};
 use crate::py::PySigConfig;
-use crate::read::{read_standalone, resolve_standalone_with, ReadSettings, ResolveSettings};
+use crate::read::{
+    read_standalone, resolve_standalone_with, ReadSettings, ResolveSettings, StandaloneRead,
+    StandaloneResolve,
+};
 use crate::rst::{ParseOptions, ReadConfig, SphinxCrash};
 
 /// What the layout writes before the body.
@@ -144,6 +147,25 @@ fn translate_document(
     config: &BuildConfig,
     confdir: &Path,
 ) -> Result<Translated, SphinxCrash> {
+    let (read, resolved) = resolved_document(rst, source_path, docname, config)?;
+    translate_doctree(
+        &WriterConfig::new(&HtmlConfig::new(config, confdir), config),
+        docname,
+        &resolved.doctree,
+        &read.source_path,
+        &read.source_dir,
+        &resolved.env,
+    )
+}
+
+/// The read of `rst` as the document `docname` at `source_path`, and its
+/// resolve.
+pub(crate) fn resolved_document(
+    rst: &str,
+    source_path: &str,
+    docname: &str,
+    config: &BuildConfig,
+) -> Result<(StandaloneRead, StandaloneResolve), SphinxCrash> {
     let settings = ReadSettings::from_config(config, BuilderKind::Html);
     let parse = ParseOptions {
         source_path: source_path.to_string(),
@@ -161,14 +183,7 @@ fn translate_document(
     }
     let resolve = ResolveSettings::from_config(config);
     let resolved = resolve_standalone_with(&read, &settings, BuilderKind::Html, &resolve);
-    translate_doctree(
-        &WriterConfig::new(&HtmlConfig::new(config, confdir), config),
-        docname,
-        &resolved.doctree,
-        &read.source_path,
-        &read.source_dir,
-        &resolved.env,
-    )
+    Ok((read, resolved))
 }
 
 fn translate_doctree(

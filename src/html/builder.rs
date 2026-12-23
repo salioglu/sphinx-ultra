@@ -12,6 +12,7 @@ use super::config::{
 use super::context::{global_context, last_updated, DateCrash, DomainIndexLink, GlobalInputs};
 use super::jinja::loader::SphinxLoader;
 use super::jinja::CompatEnv;
+use super::page::encoding_notice;
 use super::pytext::PyLiteral;
 use super::static_files::{copy_extra_files, copy_project_static, copy_theme_static};
 use super::theme::{load_theme, theme_notices, Theme, EMPTY_NAME_MESSAGE, FALLBACK_THEME};
@@ -23,10 +24,11 @@ use crate::diagnostics::{Category, Diagnostic, DiagnosticSink, Location, Severit
 use crate::doctree::Doctree;
 use crate::env::genindex::IndexGroup;
 use crate::env::py_domain::{generate_modindex, PyModindex};
-use crate::env::BuildEnvironment;
+use crate::env::{BuildEnvironment, DocPaths};
 use crate::error::ConfigError;
 use crate::pydate::Clock;
 use crate::read::ReadSettings;
+use crate::transforms::tags::Tags;
 use crate::utils::py_repr_str;
 
 pub(crate) struct BuildDirs {
@@ -37,7 +39,7 @@ pub(crate) struct BuildDirs {
 }
 
 /// A document to write.
-#[allow(dead_code)] // 5b-T16b
+#[allow(dead_code)] // 5b-T18b
 pub(crate) struct PageInput<'a> {
     pub(crate) docname: &'a str,
     pub(crate) source_path: &'a Path,
@@ -61,7 +63,13 @@ pub(crate) struct HtmlWriteStep {
     dirs: BuildDirs,
     theme: Theme,
     modindex_common_prefix: Vec<String>,
-    build: OnceLock<HtmlBuild>,
+    /// The `-t` tags and those of the HTML builder.
+    tags: Tags,
+    include_patterns: Vec<String>,
+    /// `source_suffix[0]`.
+    first_suffix: String,
+    build: OnceLock<Arc<HtmlBuild>>,
+    paths: OnceLock<Arc<DocPaths>>,
 }
 
 impl HtmlWriteStep {
@@ -110,13 +118,21 @@ impl HtmlWriteStep {
         if let Some(text) = renderer.map_err(ConfigError)? {
             notice(&text);
         }
+        if let Some(text) = encoding_notice(&view.html_output_encoding) {
+            notice(&text);
+        }
+        let own_tags = BuilderKind::Html.tags().iter().map(|tag| tag.to_string());
         Ok(HtmlWriteStep {
             writer: WriterConfig::new(&view, config),
             config: view,
             dirs,
             theme,
             modindex_common_prefix: config.modindex_common_prefix.clone(),
+            tags: Tags::new(config.tags.iter().cloned().chain(own_tags)),
+            include_patterns: config.include_patterns.clone(),
+            first_suffix: config.source_suffix.first().to_string(),
             build: OnceLock::new(),
+            paths: OnceLock::new(),
         })
     }
 
@@ -179,7 +195,6 @@ impl HtmlWriteStep {
         let build = HtmlBuild {
             writer: self.writer.clone(),
             theme: self.theme.clone(),
-            theme_options,
             templates: CompatEnv::new(Arc::new(loader)),
             uris: UriPolicy::new(BuilderKind::Html),
             assets,
@@ -188,10 +203,13 @@ impl HtmlWriteStep {
             srcdir: srcdir.clone(),
             confdir: confdir.clone(),
             outdir: outdir.clone(),
+            tags: self.tags.clone(),
+            include_patterns: self.include_patterns.clone(),
+            toc_env: toctree_side(env),
             notices: Mutex::default(),
             config,
         };
-        assert!(self.build.set(build).is_ok(), "prepare runs once");
+        assert!(self.build.set(Arc::new(build)).is_ok(), "prepare runs once");
 
         // Whatever `html_copy_source` says.
         let sources = outdir.join("_sources");
@@ -266,7 +284,61 @@ impl HtmlWriteStep {
     ///
     /// Before `prepare` has run to its end.
     pub(crate) fn build(&self) -> &HtmlBuild {
+        self.shared()
+    }
+
+    /// [`Self::build`], to be shared with the functions of a page's context.
+    pub(crate) fn shared(&self) -> &Arc<HtmlBuild> {
         self.build.get().expect("prepare has run")
+    }
+
+    /// The documents' files as [`Self::note_sources`] noted them. A call
+    /// before it fixes a table without a file for the whole build.
+    #[allow(dead_code)] // 5b-T17
+    pub(crate) fn paths(&self) -> &Arc<DocPaths> {
+        self.paths.get_or_init(|| Arc::new(self.no_paths()))
+    }
+
+    fn no_paths(&self) -> DocPaths {
+        DocPaths::new(&self.dirs.srcdir, &self.first_suffix)
+    }
+
+    /// Notes every document of the build, once and before the first page:
+    /// its docname, the absolute path of its source and the source table of
+    /// its doctree.
+    #[allow(dead_code)] // 5b-T18b
+    pub(crate) fn note_sources<'d>(
+        &self,
+        documents: impl Iterator<Item = (&'d str, &'d Path, &'d [String])>,
+    ) {
+        let mut paths = self.no_paths();
+        for (docname, source_path, sources) in documents {
+            paths.note(docname, source_path, sources);
+        }
+        assert!(
+            self.paths.set(Arc::new(paths)).is_ok(),
+            "note_sources runs once, before paths"
+        );
+    }
+}
+
+/// The fields of the environment [`HtmlBuild::toc_env`] holds.
+fn toctree_side(env: &BuildEnvironment) -> BuildEnvironment {
+    BuildEnvironment {
+        root_doc: env.root_doc.clone(),
+        all_docs: env.all_docs.clone(),
+        metadata: env.metadata.clone(),
+        titles: env.titles.clone(),
+        longtitles: env.longtitles.clone(),
+        tocs: env.tocs.clone(),
+        toc_num_entries: env.toc_num_entries.clone(),
+        toc_secnumbers: env.toc_secnumbers.clone(),
+        toc_fignumbers: env.toc_fignumbers.clone(),
+        toctree_includes: env.toctree_includes.clone(),
+        files_to_rebuild: env.files_to_rebuild.clone(),
+        glob_toctrees: env.glob_toctrees.clone(),
+        numbered_toctrees: env.numbered_toctrees.clone(),
+        ..BuildEnvironment::default()
     }
 }
 
@@ -286,21 +358,31 @@ fn clock() -> crate::pydate::FixedClock {
     crate::pydate::FixedClock(now.unwrap())
 }
 
-/// `init`, `prepare` over an empty environment and `copy_assets`, the first
-/// two of which must succeed: the step, what `copy_assets` returned and the
-/// records of the two in order.
+/// [`prepared_with`] over an empty environment.
 #[cfg(test)]
 pub(crate) fn prepared(
     config: &BuildConfig,
     dirs: BuildDirs,
 ) -> (HtmlWriteStep, Result<(), HtmlError>, Vec<Diagnostic>) {
+    prepared_with(config, dirs, &BuildEnvironment::default(), &clock())
+}
+
+/// `init`, `prepare` and `copy_assets`, the first two of which must succeed:
+/// the step, what `copy_assets` returned and the records of the two in
+/// order.
+#[cfg(test)]
+pub(crate) fn prepared_with(
+    config: &BuildConfig,
+    dirs: BuildDirs,
+    env: &BuildEnvironment,
+    clock: &dyn Clock,
+) -> (HtmlWriteStep, Result<(), HtmlError>, Vec<Diagnostic>) {
     let step = HtmlWriteStep::init(config, dirs).unwrap();
-    let env = BuildEnvironment::default();
     let mut sink = DiagnosticSink::default();
-    step.prepare(&env, &clock(), &mut sink).unwrap();
+    step.prepare(env, clock, &mut sink).unwrap();
     let mut records = sink.into_ordered();
     let mut sink = DiagnosticSink::default();
-    let result = step.copy_assets(&env, &mut sink);
+    let result = step.copy_assets(env, &mut sink);
     records.extend(sink.into_ordered());
     (step, result, records)
 }
@@ -312,6 +394,7 @@ mod tests {
     use crate::html::context::{captured_case_config, test_config};
     use crate::html::jinja::capture::{capture, reference_file};
     use crate::html::jinja::globals::py_str_value;
+    use crate::transforms::test_support::merge_project;
     use crate::utils::canonicalize_simplified;
 
     /// A project with this `conf.py`: its directory, the configuration and
@@ -371,6 +454,67 @@ mod tests {
         let messages: Vec<&str> = records.iter().map(|r| r.message.as_str()).collect();
         assert_eq!(messages, ["Invalid Babel locale: 'en'."]);
         assert!(entries(&outdir).is_empty());
+    }
+
+    /// The functions of a page's context read the documents and the toctrees
+    /// from the copy, and nothing else.
+    #[test]
+    fn prepare_keeps_the_toctree_side_of_the_environment() {
+        let read = merge_project(&[
+            ("a", ":orphan:\n\nA\n=\n\n.. _label:\n\n.. index:: x\n"),
+            (
+                "index",
+                "T\n=\n\n.. toctree::\n   :numbered:\n   :glob:\n\n   a*\n",
+            ),
+        ]);
+        let mut env = read.env;
+        env.root_doc = "index".to_string();
+        let (_dir, mut config, dirs) = project("");
+        config.tags = vec!["mine".to_string()];
+        let step = HtmlWriteStep::init(&config, dirs).unwrap();
+        step.prepare(&env, &clock(), &mut DiagnosticSink::default())
+            .unwrap();
+        let build = step.build();
+
+        let mut expected = env.snapshot();
+        for (key, value) in BuildEnvironment::default().snapshot().as_object().unwrap() {
+            if [
+                "version",
+                "dependencies",
+                "included",
+                "reread_always",
+                "std",
+                "py_objects",
+                "py_modules",
+                "index_entries",
+            ]
+            .contains(&key.as_str())
+            {
+                expected[key] = value.clone();
+            }
+        }
+        assert_eq!(build.toc_env.snapshot(), expected);
+        assert_ne!(expected, env.snapshot());
+        for tag in ["mine", "html", "format_html", "builder_html"] {
+            assert_eq!(build.tags.eval_condition(tag), Ok(true), "{tag}");
+        }
+        assert_eq!(build.include_patterns, ["**"]);
+    }
+
+    #[test]
+    fn note_sources_makes_the_table_of_the_documents() {
+        let (dir, config, dirs) = project("source_suffix = ['.txt', '.rst']\n");
+        let step = HtmlWriteStep::init(&config, dirs).unwrap();
+        assert_eq!(step.paths().doc2path("a"), dir.path().join("a.txt"));
+
+        let (dir, config, dirs) = project("source_suffix = ['.txt', '.rst']\n");
+        let step = HtmlWriteStep::init(&config, dirs).unwrap();
+        let file = dir.path().join("a.rst");
+        let sources = ["one".to_string()];
+        step.note_sources([("a", file.as_path(), &sources[..])].into_iter());
+        assert_eq!(step.paths().doc2path("a"), file);
+        assert_eq!(step.paths().sources("a"), Some(&sources[..]));
+        assert_eq!(step.paths().doc2path("b"), dir.path().join("b.txt"));
     }
 
     /// `last_updated` takes the clock's date. With `SOURCE_DATE_EPOCH` in the

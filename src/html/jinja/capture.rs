@@ -27,7 +27,6 @@ pub(crate) struct CapturedCase {
     pub(crate) case: String,
     pub(crate) theme_dirs: Vec<String>,
     pub(crate) templates_path: Vec<String>,
-    #[allow(dead_code)] // 5b-T16b
     pub(crate) all_docs: Vec<String>,
     pub(crate) global: Json,
     pub(crate) static_context: Json,
@@ -156,6 +155,35 @@ fn join(dir: &Path, path: &str) -> PathBuf {
     dir.join(path.split('/').collect::<PathBuf>())
 }
 
+/// The first line that differs, or what else is wrong with `actual`.
+pub(crate) fn difference(actual: Result<String, String>, expected: &str) -> Option<String> {
+    let actual = match actual {
+        Ok(actual) if actual == expected => return None,
+        Ok(actual) => actual,
+        Err(error) => return Some(error),
+    };
+    let mut lines = (1..).zip(actual.split('\n').zip(expected.split('\n')));
+    Some(
+        match lines.find(|(_, (actual, expected))| actual != expected) {
+            Some((line, (actual, expected))) => {
+                format!("line {line}: {actual:?}, Sphinx: {expected:?}")
+            }
+            None => format!("{} bytes, Sphinx: {}", actual.len(), expected.len()),
+        },
+    )
+}
+
+pub(crate) fn reference_text(case: &CapturedCase, path: &str) -> String {
+    String::from_utf8(reference_file(&case.case, path)).unwrap()
+}
+
+pub(crate) fn expected_page(case: &CapturedCase, page: &CapturedPage) -> String {
+    match &page.output {
+        Some(output) => output.clone(),
+        None => reference_text(case, &page.outfile),
+    }
+}
+
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
@@ -241,35 +269,6 @@ mod tests {
             Ok(rendered.text)
         } else {
             Err(format!("{rendered:?}"))
-        }
-    }
-
-    /// The first line that differs, or what else is wrong with `actual`.
-    fn difference(actual: Result<String, String>, expected: &str) -> Option<String> {
-        let actual = match actual {
-            Ok(actual) if actual == expected => return None,
-            Ok(actual) => actual,
-            Err(error) => return Some(error),
-        };
-        let mut lines = (1..).zip(actual.split('\n').zip(expected.split('\n')));
-        Some(
-            match lines.find(|(_, (actual, expected))| actual != expected) {
-                Some((line, (actual, expected))) => {
-                    format!("line {line}: {actual:?}, Sphinx: {expected:?}")
-                }
-                None => format!("{} bytes, Sphinx: {}", actual.len(), expected.len()),
-            },
-        )
-    }
-
-    fn reference_text(case: &CapturedCase, path: &str) -> String {
-        String::from_utf8(reference_file(&case.case, path)).unwrap()
-    }
-
-    fn expected_page(case: &CapturedCase, page: &CapturedPage) -> String {
-        match &page.output {
-            Some(output) => output.clone(),
-            None => reference_text(case, &page.outfile),
         }
     }
 

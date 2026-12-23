@@ -163,7 +163,11 @@ impl From<LayerFailure> for Error {
 
 /// The error a filter or a global of this layer returns to fail as `kind`,
 /// at the tag that runs.
-fn failure(kind: TemplateFailure, construct: &'static str, detail: impl Into<String>) -> Error {
+pub(in crate::html) fn failure(
+    kind: TemplateFailure,
+    construct: &'static str,
+    detail: impl Into<String>,
+) -> Error {
     LayerFailure {
         kind,
         construct,
@@ -171,6 +175,12 @@ fn failure(kind: TemplateFailure, construct: &'static str, detail: impl Into<Str
         at: None,
     }
     .into()
+}
+
+/// The error a function of a page's context returns for a call Jinja2 makes
+/// and this crate does not model.
+pub(crate) fn unsupported(detail: impl Into<String>) -> Error {
+    failure(TemplateFailure::LayerOnly, JINJA2_ONLY, detail)
 }
 
 /// Stands in for a filter, test or function that Jinja2 has and minijinja
@@ -197,6 +207,11 @@ struct Collected {
 
 thread_local! {
     static COLLECTED: RefCell<Collected> = RefCell::default();
+}
+
+/// How many `warning()` calls the render that runs on this thread has made.
+pub(crate) fn warnings_so_far() -> usize {
+    COLLECTED.with_borrow(|collected| collected.warnings.len())
 }
 
 impl CompatEnv {
@@ -241,7 +256,6 @@ impl CompatEnv {
         CompatEnv { env, source, names }
     }
 
-    #[allow(dead_code)] // 5b-T16b
     pub(crate) fn render(&self, template: &str, context: Value) -> Result<Rendered, TemplateError> {
         self.collect(template, || {
             self.env.get_template(template)?.render(context)

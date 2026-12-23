@@ -147,6 +147,9 @@ pub(crate) enum Close {
     /// The body is cut back to `start`: what the children wrote is dropped,
     /// what they changed elsewhere stays.
     Discard { start: usize },
+    /// What the children wrote, the body from `start` on, moves to
+    /// [`Translator::title`].
+    DocumentTitle { start: usize },
 }
 
 /// One walk over a tree, and the state docutils' and Sphinx's translators
@@ -244,6 +247,7 @@ impl<'t> Translator<'t> {
             Close::Literal => inline::depart_literal(self, node)?,
             Close::Reference => inline::depart_reference(self, node)?,
             Close::Discard { start } => self.body.truncate(start),
+            Close::DocumentTitle { start } => self.title = self.body.split_off(start),
         }
         Ok(())
     }
@@ -754,10 +758,6 @@ mod tests {
                 tr.body.push_str(&line);
                 Ok(Close::None)
             },
-            "probe_title" => |tr, _| {
-                tr.title.push_str("the title");
-                Ok(Close::None)
-            },
             _ => return None,
         })
     }
@@ -795,10 +795,9 @@ mod tests {
     /// A `title` gives the translator's `title`, any other node the body.
     #[test]
     fn a_partial_render_returns_the_title_or_the_fragment() {
-        let children = || vec![text("x"), at_line("probe_title", 1, vec![])];
         let doctree = index_tree(at_line("document", 0, vec![]));
-        for (kind, expected) in [("title", "the title"), ("paragraph", "<p>x</p>\n")] {
-            let node = at_line(kind, 1, children());
+        for (kind, expected) in [("title", "x"), ("paragraph", "<p>x</p>\n")] {
+            let node = at_line(kind, 1, vec![text("x")]);
             with_translator(&doctree, |tr, _| {
                 let mut sink = DiagnosticSink::default();
                 let rendered = render_partial(tr.cx, &node, &mut sink).unwrap();

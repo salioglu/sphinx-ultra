@@ -146,7 +146,8 @@ pub(crate) fn copy_output(build: &HtmlBuild, relpath: &str, bytes: &[u8]) -> std
     write_output(build, relpath, bytes)
 }
 
-fn output_path(build: &HtmlBuild, relpath: &str) -> PathBuf {
+/// The file `relpath`, a path with `/`, of the output directory.
+pub(super) fn output_path(build: &HtmlBuild, relpath: &str) -> PathBuf {
     build.outdir.join(relpath.split('/').collect::<PathBuf>())
 }
 
@@ -183,7 +184,7 @@ pub(crate) fn render_static(
 }
 
 /// A record with neither a location nor a type.
-fn warning(message: String) -> Diagnostic {
+pub(super) fn warning(message: String) -> Diagnostic {
     Diagnostic {
         location: Location::None,
         severity: Severity::Warning,

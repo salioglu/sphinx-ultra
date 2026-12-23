@@ -81,10 +81,13 @@ fn section_title<'t>(tr: &mut Translator<'t>, node: &'t Node) -> Result<Close, S
     })
 }
 
-/// The title of a partial render.
-// 5b-T16b
-fn document_title<'t>(_tr: &mut Translator<'t>, _node: &'t Node) -> Result<Close, SphinxCrash> {
-    Ok(Close::None)
+/// The title of a partial render (`SP/docutils/writers/_html_base.py:1774-1786`,
+/// `SX:516-538`). docutils writes a heading around it, which `visitor.title`
+/// does not hold: [`Close::DocumentTitle`].
+fn document_title<'t>(tr: &mut Translator<'t>, _node: &'t Node) -> Result<Close, SphinxCrash> {
+    let start = tr.body.len();
+    // 5b-T26: numbering::add_secnumber
+    Ok(Close::DocumentTitle { start })
 }
 
 /// The caption of a resolved toctree (`SX:517-525`).

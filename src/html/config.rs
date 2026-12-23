@@ -48,8 +48,6 @@ pub(crate) enum NoticeOwner {
     View,
     /// The write step's `init`, in [`super::builder`].
     Init,
-    /// Nobody yet: a comment at the row names the task that is to.
-    Nobody,
 }
 
 const fn row(name: &'static str, support: Support, notice_owner: Option<NoticeOwner>) -> ConfKey {
@@ -60,7 +58,7 @@ const fn row(name: &'static str, support: Support, notice_owner: Option<NoticeOw
     }
 }
 
-use NoticeOwner::{Init, Nobody, View};
+use NoticeOwner::{Init, View};
 use Support::{Accepted, BuildError, Implemented, OutOfScope, ReadSide, Unsupported};
 
 /// Every configuration value of the HTML builder's path.
@@ -96,7 +94,7 @@ pub(crate) const CLASSIFICATION: &[ConfKey] = &[
     row("html_show_search_summary", Implemented, None),
     row("html_show_sphinx", Implemented, None),
     row("html_context", Implemented, Some(View)),
-    row("html_output_encoding", Implemented, Some(Nobody)), // 5b-T16b
+    row("html_output_encoding", Implemented, Some(Init)),
     row("html_compact_lists", Implemented, None),
     row("html_secnumber_suffix", Implemented, None),
     row("html_search_language", Unsupported, Some(View)),
@@ -322,10 +320,10 @@ pub(crate) enum DomainIndices {
 /// a type the writer cannot use (the titles, `has_source` and a false
 /// `html_last_updated_fmt` are read as Sphinx reads them). The typed fields
 /// of [`BuildConfig`] are not read: they have defaults of their own.
-#[allow(dead_code)] // 5b-T16b: the fields a page is rendered with
 #[derive(Debug, Clone)]
 pub(crate) struct HtmlConfig {
     /// The directory the paths below are relative to.
+    #[allow(dead_code)] // read by the tests of this file
     pub(crate) confdir: PathBuf,
     pub(crate) project: String,
     pub(crate) version: String,
@@ -339,15 +337,20 @@ pub(crate) struct HtmlConfig {
     pub(crate) exclude_patterns: Vec<String>,
     pub(crate) pygments_style: Option<String>,
     pub(crate) highlight_options: Option<PyLiteral>,
+    #[allow(dead_code)] // read by the table test of this file; the writer reads BuildConfig's
     pub(crate) numfig: bool,
     /// The configured entries over the default ones.
     pub(crate) numfig_format: Vec<(String, PyLiteral)>,
+    #[allow(dead_code)] // read by the table test of this file; the writer reads BuildConfig's
     pub(crate) math_numfig: bool,
+    #[allow(dead_code)] // read by the table test of this file; the writer reads BuildConfig's
     pub(crate) math_numsep: String,
     pub(crate) html_theme: String,
     pub(crate) html_theme_options: Vec<(String, PyLiteral)>,
     pub(crate) html_context: Vec<(String, PyLiteral)>,
+    #[allow(dead_code)] // read by the tests of this file
     pub(crate) html_title: String,
+    #[allow(dead_code)] // read by the tests of this file
     pub(crate) html_short_title: String,
     /// `html_title` as a template sees it: a value of another type is that
     /// value, and `html_title` its text.
@@ -387,11 +390,15 @@ pub(crate) struct HtmlConfig {
     pub(crate) html_baseurl: String,
     pub(crate) html_codeblock_linenos_style: String,
     pub(crate) html_math_renderer: Option<String>,
+    #[allow(dead_code)] // 5b-T24
     pub(crate) mathjax_path: String,
+    #[allow(dead_code)] // 5b-T24
     pub(crate) mathjax_options: Vec<(String, PyLiteral)>,
     pub(crate) mathjax_inline: Vec<String>,
     pub(crate) mathjax_display: Vec<String>,
+    #[allow(dead_code)] // 5b-T24
     pub(crate) mathjax3_config: Option<PyLiteral>,
+    #[allow(dead_code)] // 5b-T24
     pub(crate) mathjax4_config: Option<PyLiteral>,
 }
 
@@ -1624,8 +1631,7 @@ mod tests {
                 .count()
         };
         assert_eq!(owned(Some(View)), 17);
-        assert_eq!(owned(Some(Init)), 3);
-        assert_eq!(owned(Some(Nobody)), 1);
+        assert_eq!(owned(Some(Init)), 4);
         assert_eq!(owned(None), 78);
 
         let config = view("");

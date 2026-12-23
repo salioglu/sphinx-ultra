@@ -451,7 +451,6 @@ pub(crate) fn crc32_hex(bytes: &[u8]) -> String {
 
 /// `handle_page`'s `css_tag`. `pathto` is the page's, given a URI and
 /// whether it is a resource.
-#[allow(dead_code)] // 5b-T16b
 pub(crate) fn css_tag(
     css: &CssFile,
     pathto: &dyn Fn(&str, bool) -> String,
@@ -464,7 +463,6 @@ pub(crate) fn css_tag(
 
 /// `handle_page`'s `js_tag`. The body is markup, and a script with a file
 /// has none.
-#[allow(dead_code)] // 5b-T16b
 pub(crate) fn js_tag(
     js: &JsFile,
     pathto: &dyn Fn(&str, bool) -> String,

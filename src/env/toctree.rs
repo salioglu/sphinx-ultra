@@ -1474,7 +1474,7 @@ fn set_relative_uris(node: &mut Node, docname: &str, relative_uri: &dyn Fn(&str,
 /// (`SP/sphinx/environment/collectors/metadata.py:60-66`), Python's `int()`
 /// of its text, or 0 where that raises `ValueError`. A value beyond `i64` is
 /// held as the nearest `i64`: it cuts nothing, but its sign still counts.
-fn tocdepth(env: &BuildEnvironment, docname: &str) -> i64 {
+pub(crate) fn tocdepth(env: &BuildEnvironment, docname: &str) -> i64 {
     let field = env
         .metadata
         .get(docname)

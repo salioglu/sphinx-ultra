@@ -1,28 +1,38 @@
-//! What every template of a build sees: Sphinx's `builder.globalcontext`
-//! (`SP/sphinx/builders/html/__init__.py:425-558`).
+//! What a template sees: Sphinx's `builder.globalcontext`
+//! (`SP/sphinx/builders/html/__init__.py:425-558`), a document's own names
+//! (`:564-642`) and what `handle_page` adds for each page (`:1079-1206`).
 
+use std::collections::BTreeMap;
 #[cfg(test)]
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
+use minijinja::value::{from_args, Kwargs};
 use minijinja::Value;
 
-use super::assets::AssetLists;
 #[cfg(test)]
-use super::assets::{asset_lists, CssFile, JsFile};
+use super::assets::{asset_lists, CssFile};
+use super::assets::{css_tag, js_tag, AssetLists, JsFile};
 #[cfg(test)]
 use super::config::{config_inited, correct_copyright_year};
 use super::config::{Copyright, HtmlConfig};
 #[cfg(test)]
 use super::jinja::capture::{self, CapturedCase};
-#[cfg(test)]
-use super::jinja::globals::py_str_value;
-use super::jinja::globals::{to_value, tuple_value};
+use super::jinja::globals::{py_str_value, to_value, tuple_value};
+use super::jinja::{failure, unsupported, warnings_so_far, TemplateFailure, RENDER_FAILURE};
+use super::page::{is_utf8_spelling, sidebars, PageCx};
 use super::pytext::PyLiteral;
+use super::static_files::warning;
 #[cfg(test)]
 use super::theme::load_theme;
+use super::translator::{render_partial, Output, WriteCx};
+use super::{HtmlBuild, HtmlError};
 #[cfg(test)]
 use crate::config::BuildConfig;
-use crate::diagnostics::{Category, Diagnostic, Location, Severity};
+use crate::diagnostics::{Category, Diagnostic, DiagnosticSink, Location, Severity};
+use crate::env::toctree::tocdepth;
+use crate::env::DocPaths;
+use crate::error::ConfigError;
 #[cfg(test)]
 use crate::pydate::FixedClock;
 use crate::pydate::{format_date, BabelRejects, Clock};
@@ -47,20 +57,18 @@ impl Context {
         }
     }
 
-    #[allow(dead_code)] // 5b-T16b
     pub(crate) fn get(&self, key: &str) -> Option<&Value> {
         let (_, value) = self.0.iter().find(|(known, _)| known == key)?;
         Some(value)
     }
 
-    #[allow(dead_code)] // 5b-T16b
     pub(crate) fn update(&mut self, other: &Context) {
         for (key, value) in &other.0 {
             self.set(key, value.clone());
         }
     }
 
-    #[allow(dead_code)] // 5b-T16b
+    #[cfg(test)]
     pub(crate) fn keys(&self) -> impl Iterator<Item = &str> {
         self.0.iter().map(|(key, _)| key.as_str())
     }
@@ -205,6 +213,384 @@ fn static_name(file: Option<&str>) -> &str {
     file.rsplit('/').next().unwrap_or_default()
 }
 
+/// What the functions of one page's context share. A template function is
+/// `'static`: it holds an `Arc` of this and borrows nothing of the page.
+pub(crate) struct PageShared {
+    pub(crate) build: Arc<HtmlBuild>,
+    #[allow(dead_code)] // 5b-T28
+    pub(crate) paths: Arc<DocPaths>,
+    pub(crate) pagename: String,
+    raised: Mutex<Option<String>>,
+    /// Each with the number of the template's `warning()` calls before it.
+    records: Mutex<Vec<(usize, Diagnostic)>>,
+}
+
+impl PageShared {
+    pub(crate) fn new(cx: &PageCx<'_>) -> PageShared {
+        PageShared {
+            build: Arc::clone(cx.build),
+            paths: Arc::clone(cx.paths),
+            pagename: cx.pagename.to_string(),
+            raised: Mutex::default(),
+            records: Mutex::default(),
+        }
+    }
+
+    /// Ends the render as an exception raised inside a function of the
+    /// context ends Sphinx's: `reason` is the `repr` of the exception. The
+    /// first one is kept; the error returned stops the template.
+    pub(crate) fn raise(&self, reason: String) -> minijinja::Error {
+        let error = failure(TemplateFailure::Shared, RENDER_FAILURE, reason.as_str());
+        let mut raised = self.raised.lock().unwrap_or_else(PoisonError::into_inner);
+        raised.get_or_insert(reason);
+        error
+    }
+
+    /// A record a function logs while the template runs. It reaches the sink
+    /// of the page after the `warning()` calls the template made before.
+    #[allow(dead_code)] // 5b-T28
+    pub(crate) fn record(&self, record: Diagnostic) {
+        let mut records = self.records.lock().unwrap_or_else(PoisonError::into_inner);
+        records.push((warnings_so_far(), record));
+    }
+
+    /// What [`Self::raise`] kept.
+    #[allow(dead_code)] // 5b-T16c
+    pub(crate) fn take_raised(&self) -> Option<String> {
+        let mut raised = self.raised.lock().unwrap_or_else(PoisonError::into_inner);
+        raised.take()
+    }
+
+    /// What [`Self::record`] kept, each with the number of `warning()` calls
+    /// before it.
+    pub(crate) fn take_records(&self) -> Vec<(usize, Diagnostic)> {
+        let mut records = self.records.lock().unwrap_or_else(PoisonError::into_inner);
+        std::mem::take(&mut records)
+    }
+
+    fn pathto(&self, otheruri: &str, resource: bool) -> String {
+        self.build.uris.pathto(&self.pagename, otheruri, resource)
+    }
+}
+
+/// The context of a page (`handle_page`,
+/// `SP/sphinx/builders/html/__init__.py:1079-1206`): the global one, the
+/// names every page has, those of `addctx`, then what the listeners of
+/// `html-page-context` change.
+pub(crate) fn page_context(
+    cx: &PageCx<'_>,
+    shared: &Arc<PageShared>,
+    addctx: &Context,
+    sink: &mut DiagnosticSink,
+) -> Result<Context, HtmlError> {
+    let build = cx.build;
+    let config = &build.config;
+    let mut context = build.global.clone();
+    context.set("pagename", cx.pagename.into());
+    context.set("current_page_name", cx.pagename.into());
+    let encoding = config.html_output_encoding.as_str();
+    let is_utf8 = is_utf8_spelling(encoding);
+    context.set("encoding", if is_utf8 { encoding } else { "utf-8" }.into());
+    context.set("pageurl", page_url(cx).into());
+    context.set("pathto", page_function(shared, "pathto", call_pathto));
+    context.set("hasdoc", page_function(shared, "hasdoc", call_hasdoc));
+    context.set("toctree", page_function(shared, "toctree", call_toctree));
+    let default = &build.theme.sidebar_templates;
+    let (sidebars, messages) = sidebars(default, &config.html_sidebars, cx.pagename);
+    for message in messages {
+        sink.push_next(warning(message));
+    }
+    context.set("sidebars", sidebars.into());
+    context.update(addctx);
+    let content_root = build.uris.content_root(cx.pagename);
+    context.set("content_root", content_root.into());
+    context.set("css_tag", page_function(shared, "css_tag", call_css_tag));
+    context.set("js_tag", page_function(shared, "js_tag", call_js_tag));
+
+    set_resource_paths(&mut context, shared)?;
+    let mut script_files = build.assets.script_files.clone();
+    let has_maths = context.get("has_maths_elements");
+    let has_maths = has_maths.is_some_and(Value::is_true);
+    mathjax_scripts(build, has_maths, &mut script_files, sink)?;
+    alabaster_context(&mut context, config);
+
+    let mut css_files = build.assets.css_files.clone();
+    script_files.sort_by_key(|file| file.priority.clone());
+    css_files.sort_by_key(|file| file.priority.clone());
+    let script_files = script_files.into_iter().map(Value::from_object);
+    context.set("script_files", script_files.collect());
+    let css_files = css_files.into_iter().map(Value::from_object);
+    context.set("css_files", css_files.collect());
+    Ok(context)
+}
+
+/// `pageurl` (`:1087-1092`): `posixpath.join(html_baseurl, target_uri)`,
+/// `None` without a base.
+fn page_url(cx: &PageCx<'_>) -> Option<String> {
+    let base = &cx.build.config.html_baseurl;
+    let slash = if base.ends_with('/') { "" } else { "/" };
+    let uri = cx.build.uris.target_uri(cx.pagename);
+    (!base.is_empty()).then(|| format!("{base}{slash}{uri}"))
+}
+
+/// A function of the context: the positional and the keyword arguments of
+/// the call, in order. `None` for a call this crate does not model.
+type PageFunction =
+    fn(&PageShared, &[Value], &[(String, Value)]) -> Option<Result<Value, minijinja::Error>>;
+
+fn page_function(shared: &Arc<PageShared>, name: &'static str, function: PageFunction) -> Value {
+    let shared = Arc::clone(shared);
+    Value::from_function(move |args: &[Value]| -> Result<Value, minijinja::Error> {
+        let (positional, keywords): (&[Value], Kwargs) = from_args(args)?;
+        let keywords = keywords
+            .args()
+            .map(|key| Ok((key.to_string(), keywords.get(key)?)))
+            .collect::<Result<Vec<(String, Value)>, minijinja::Error>>()?;
+        function(&shared, positional, &keywords).unwrap_or_else(|| {
+            Err(unsupported(format!(
+                "{name}() called with arguments sphinx-ultra does not model"
+            )))
+        })
+    })
+}
+
+/// `pathto(otheruri, resource=False)` (`:1094-1108`).
+fn call_pathto(
+    page: &PageShared,
+    args: &[Value],
+    kwargs: &[(String, Value)],
+) -> Option<Result<Value, minijinja::Error>> {
+    let (otheruri, resource) = match (args, kwargs) {
+        ([otheruri], []) => (otheruri, false),
+        ([otheruri, resource], []) => (otheruri, resource.is_true()),
+        ([otheruri], [(key, resource)]) if key == "resource" => (otheruri, resource.is_true()),
+        _ => return None,
+    };
+    let uri = page.pathto(otheruri.as_str()?, resource);
+    Some(Ok(uri.into()))
+}
+
+/// `hasdoc(name)` (`:1112-1117`). A domain index is no document.
+fn call_hasdoc(
+    page: &PageShared,
+    args: &[Value],
+    kwargs: &[(String, Value)],
+) -> Option<Result<Value, minijinja::Error>> {
+    let ([name], []) = (args, kwargs) else {
+        return None;
+    };
+    let name = name.as_str()?;
+    let build = &page.build;
+    let has = build.toc_env.all_docs.contains_key(name)
+        || name == "search"
+        || (name == "genindex" && build.config.html_use_index);
+    Some(Ok(has.into()))
+}
+
+/// `toctree(**kwargs)` (`:1121`).
+fn call_toctree(
+    page: &PageShared,
+    args: &[Value],
+    kwargs: &[(String, Value)],
+) -> Option<Result<Value, minijinja::Error>> {
+    let toctree = args.is_empty().then(|| sidebar_toctree(page, kwargs))?;
+    Some(toctree.map(Value::from).map_err(|e| page.raise(e)))
+}
+
+/// `css_tag(css)` (`:1130-1145`).
+fn call_css_tag(
+    page: &PageShared,
+    args: &[Value],
+    kwargs: &[(String, Value)],
+) -> Option<Result<Value, minijinja::Error>> {
+    let ([css], []) = (args, kwargs) else {
+        return None;
+    };
+    let pathto = |uri: &str, resource: bool| page.pathto(uri, resource);
+    let tag = css_tag(css.downcast_object_ref()?, &pathto, &page.build.checksums);
+    Some(tag.map(Value::from).map_err(|e| page.raise(e)))
+}
+
+/// `js_tag(js)` (`:1149-1178`): of a script, or of the path of one.
+fn call_js_tag(
+    page: &PageShared,
+    args: &[Value],
+    kwargs: &[(String, Value)],
+) -> Option<Result<Value, minijinja::Error>> {
+    let ([js], []) = (args, kwargs) else {
+        return None;
+    };
+    let pathto = |uri: &str, resource: bool| page.pathto(uri, resource);
+    if let Some(path) = js.as_str() {
+        let tag = format!("<script src=\"{}\"></script>", pathto(path, true));
+        return Some(Ok(tag.into()));
+    }
+    let tag = js_tag(js.downcast_object_ref()?, &pathto, &page.build.checksums);
+    Some(tag.map(Value::from).map_err(|e| page.raise(e)))
+}
+
+/// `setup_resource_paths` (`:1329-1347`). Sphinx fails too on a true value
+/// that is no `str`, which only `html_context` can give.
+fn set_resource_paths(context: &mut Context, page: &PageShared) -> Result<(), HtmlError> {
+    for key in ["favicon_url", "logo_url"] {
+        let Some(value) = context.get(key).filter(|value| value.is_true()) else {
+            continue;
+        };
+        let Some(file) = value.as_str() else {
+            return Err(HtmlError::Config(ConfigError(format!(
+                "html_context sets {key} to {}: sphinx-ultra can only make a path of a str",
+                py_str_value(value)
+            ))));
+        };
+        if !file.contains("://") {
+            let url = page.pathto(&format!("_static/{file}"), true);
+            context.set(key, url.into());
+        }
+    }
+    Ok(())
+}
+
+/// `update_context` of alabaster (`SP/alabaster/__init__.py:15-27`), which
+/// listens under every theme.
+fn alabaster_context(context: &mut Context, config: &HtmlConfig) {
+    context.set("alabaster_version", "1.0.0".into());
+    let info = tuple_value(vec![1.into(), 0.into(), 0.into()]);
+    context.set("alabaster_version_info", info);
+    let mut options = config.html_theme_options.iter();
+    if let Some((_, shown)) = options.find(|(name, _)| name == "show_powered_by") {
+        let shown = match shown {
+            PyLiteral::Str(text) => text.to_lowercase() == "true",
+            value => value.is_truthy(),
+        };
+        context.set("show_sphinx", shown.into());
+    }
+}
+
+/// `install_mathjax` (`SP/sphinx/ext/mathjax.py:81-139`): the scripts a page
+/// adds to those of every page. Called for every page.
+fn mathjax_scripts(
+    _build: &HtmlBuild,
+    _has_maths: bool,
+    _script_files: &mut Vec<JsFile>,
+    _sink: &mut DiagnosticSink,
+) -> Result<(), HtmlError> {
+    // 5b-T24
+    Ok(())
+}
+
+/// `_get_local_toctree` (`:1022-1032`): the result of a template's
+/// `toctree(**kwargs)`, or the `repr` of the exception it raises.
+fn sidebar_toctree(_page: &PageShared, _kwargs: &[(String, Value)]) -> Result<String, String> {
+    // 5b-T28
+    Ok(String::new())
+}
+
+/// The context of a document's page: `get_doc_context` and the
+/// `has_maths_elements` of `write_doc`
+/// (`SP/sphinx/builders/html/__init__.py:564-642`, `:664`).
+#[allow(dead_code)] // 5b-T18b
+pub(crate) fn document_context(
+    cx: &PageCx<'_>,
+    write: &WriteCx<'_>,
+    output: &Output,
+    sink: &mut DiagnosticSink,
+) -> Result<Context, HtmlError> {
+    let docname = write.docname;
+    let config = &cx.build.config;
+    let relations = relations(cx, write, sink)?;
+    let link = |(link, title): (String, String)| -> Value {
+        [("link", link), ("title", title)].into_iter().collect()
+    };
+    let title = match write.env.longtitles.get(docname) {
+        Some(title) => render_partial(write, title, sink)?,
+        None => String::new(),
+    };
+    let global_rellinks = cx.build.global.get("rellinks");
+    let global_rellinks = global_rellinks.and_then(|links| links.try_iter().ok());
+    let rellinks = global_rellinks.into_iter().flatten();
+    let rellinks: Vec<Value> = rellinks.chain(relations.rellinks).collect();
+
+    let file = cx.paths.relative_of(write.source_path);
+    let suffix: String = file.chars().skip(docname.chars().count()).collect();
+    let sourcename = if config.html_copy_source {
+        let link_suffix = match &config.html_sourcelink_suffix {
+            link_suffix if *link_suffix == suffix => "",
+            link_suffix => link_suffix,
+        };
+        format!("{docname}{suffix}{link_suffix}")
+    } else {
+        String::new()
+    };
+    let meta = metadata(cx, write);
+    let (toc, display_toc) = local_toc(cx, write, sink)?;
+
+    let mut context = Context::new();
+    let parents = relations.parents.into_iter().map(link);
+    context.set("parents", parents.collect());
+    context.set("prev", relations.prev.map(link).into());
+    context.set("next", relations.next.map(link).into());
+    context.set("title", title.into());
+    context.set("meta", meta);
+    context.set("body", output.body.as_str().into());
+    context.set("metatags", output.metatags.as_str().into());
+    context.set("rellinks", rellinks.into());
+    context.set("sourcename", sourcename.into());
+    context.set("toc", toc.into());
+    context.set("display_toc", display_toc.into());
+    context.set("page_source_suffix", suffix.into());
+    context.set("has_maths_elements", output.has_maths.into());
+    Ok(context)
+}
+
+/// `env.metadata.get(docname)`. Whether a document without fields has `None`
+/// or `{}` in Sphinx depends on the toctrees it has resolved before: here
+/// the root document has `None`, any other `{}`.
+fn metadata(cx: &PageCx<'_>, write: &WriteCx<'_>) -> Value {
+    let (env, docname) = (write.env, write.docname);
+    let fields = env.metadata.get(docname);
+    if fields.is_none_or(BTreeMap::is_empty) && docname == cx.build.config.root_doc {
+        return ().into();
+    }
+    let fields = fields.into_iter().flatten();
+    fields
+        .map(|(name, text)| match name.as_str() {
+            "tocdepth" => ("tocdepth", tocdepth(env, docname).into()),
+            name => (name, Value::from(text.as_str())),
+        })
+        .collect()
+}
+
+/// The local table of contents (`:621-638`): `toc` and `display_toc`.
+fn local_toc(
+    _cx: &PageCx<'_>,
+    _write: &WriteCx<'_>,
+    _sink: &mut DiagnosticSink,
+) -> Result<(String, bool), HtmlError> {
+    // 5b-T27
+    Ok((String::new(), false))
+}
+
+/// What a document's page links to around it, each a link and a title.
+#[derive(Default)]
+struct Relations {
+    prev: Option<(String, String)>,
+    next: Option<(String, String)>,
+    parents: Vec<(String, String)>,
+    /// The rows after the global `rellinks`: of the next page, then of the
+    /// previous one.
+    rellinks: Vec<Value>,
+}
+
+/// `:566-606`.
+fn relations(
+    _cx: &PageCx<'_>,
+    _write: &WriteCx<'_>,
+    _sink: &mut DiagnosticSink,
+) -> Result<Relations, HtmlError> {
+    // 5b-T28
+    Ok(Relations::default())
+}
+
 /// What `format_date` crashes Sphinx with, and the record it logs before.
 #[derive(Debug)]
 pub(crate) struct DateCrash {
@@ -336,10 +722,19 @@ pub(crate) fn captured_global_context(case: &CapturedCase) -> Context {
 /// order, the type and the text of each value, the fields of each asset.
 #[cfg(test)]
 pub(crate) fn context_mismatches(actual: &Context, expected: &serde_json::Value) -> Vec<String> {
+    mismatches_where(actual, expected, &|_, _, _| true)
+}
+
+/// [`context_mismatches`] with the values left out for which `compared`,
+/// given the key, the value and the captured one, is false.
+#[cfg(test)]
+pub(crate) fn mismatches_where(
+    actual: &Context,
+    expected: &serde_json::Value,
+    compared: &dyn Fn(&str, &Value, &serde_json::Value) -> bool,
+) -> Vec<String> {
     let decode = |value: &serde_json::Value| {
-        capture::decode(value, &|name| {
-            panic!("a callable in a global context: {name}")
-        })
+        capture::decode(value, &|name| panic!("a callable is compared: {name}"))
     };
     let differs = |actual: &Value, expected: &Value| {
         actual.kind() != expected.kind() || py_str_value(actual) != py_str_value(expected)
@@ -366,6 +761,9 @@ pub(crate) fn context_mismatches(actual: &Context, expected: &serde_json::Value)
         let Some(actual) = actual.get(key) else {
             continue; // the keys differ
         };
+        if !compared(key, actual, &item[1]) {
+            continue;
+        }
         if !["css_files", "script_files"].contains(&key) {
             check(key, actual, &decode(&item[1]));
             continue;
@@ -412,6 +810,8 @@ mod tests {
     use crate::html::assets::crc32_hex;
     use crate::html::jinja::loader::SphinxLoader;
     use crate::html::jinja::CompatEnv;
+    use crate::html::page::page_text;
+    use crate::html::page::testing::{project_build, ProjectBuild};
     use crate::html::theme::Theme;
     use crate::html::uri::UriPolicy;
     use crate::vendored;
@@ -910,5 +1310,136 @@ mod tests {
             ["the keys: sequence ['a', 'b', 'script_files', 'c'], \
               Sphinx: sequence ['a', 'b', 'script_files']"]
         );
+    }
+
+    /// The context of a document as [`document_context`] makes it, without a
+    /// translation.
+    fn document(build: &ProjectBuild, docname: &str) -> Context {
+        document_of(build, &build.write(docname))
+    }
+
+    fn document_of(build: &ProjectBuild, write: &WriteCx<'_>) -> Context {
+        let output = Output {
+            body: String::new(),
+            metatags: String::new(),
+            has_maths: false,
+        };
+        let mut sink = DiagnosticSink::default();
+        let context = document_context(&build.cx(write.docname), write, &output, &mut sink);
+        assert_eq!(sink.into_ordered(), []);
+        context.unwrap()
+    }
+
+    // oracle: `S5b/plan5b2/probes/p03_title_partial.out` and
+    // `S5b/plan5b2/probes/p03_escaping.out`, section 1.
+    #[test]
+    fn titles_are_partial_renders() {
+        let project = "project = 'P <i>&</i> \"Q\"'\nrelease = '1.0 <&>'\n\
+                       html_baseurl = 'https://e.org/a?x=1&y=2'\n";
+        let mut last_page = String::new();
+        for (conf_py, source, title, line) in [
+            (
+                "",
+                "Mail a@b.c & *em* **st** ``lit`` H\\ :sub:`2`\\ O\n\
+                 ============================================\n",
+                "Mail a&#64;b.c &amp; <em>em</em> <strong>st</strong> \
+                 <code class=\"docutils literal notranslate\"><span class=\"pre\">lit</span>\
+                 </code> H<sub>2</sub>O",
+                "Mail a@b.c &amp; em st lit H2O &#8212; Project name not set  documentation",
+            ),
+            (
+                "",
+                ".. title:: Long <Title> & \"more\"\n\nShort\n=====\n",
+                "Long &lt;Title&gt; &amp; &quot;more&quot;",
+                "Long &lt;Title&gt; &amp; &#34;more&#34; &#8212; Project name not set  \
+                 documentation",
+            ),
+            (
+                "",
+                "",
+                "&lt;no title&gt;",
+                "&lt;no title&gt; &#8212; Project name not set  documentation",
+            ),
+            (
+                project,
+                "A <b> & \"q\" ``x<y`` *em* T's\n==============================\n",
+                "A &lt;b&gt; &amp; “q” <code class=\"docutils literal notranslate\">\
+                 <span class=\"pre\">x&lt;y</span></code> <em>em</em> T’s",
+                "A &lt;b&gt; &amp; “q” x&lt;y em T’s &#8212; P &lt;i&gt;&amp;&lt;/i&gt; \
+                 &#34;Q&#34; 1.0 &lt;&amp;&gt; documentation",
+            ),
+        ] {
+            let build = project_build(conf_py, &[], &[("index", source)]);
+            let context = document(&build, "index");
+            assert_eq!(printed(&context, "title"), title);
+            let mut sink = DiagnosticSink::default();
+            last_page = page_text(&build.cx("index"), "page.html", &context, &mut sink).unwrap();
+            let line = format!("    <title>{line}</title>");
+            assert!(last_page.lines().any(|l| l == line), "{line}\n{last_page}");
+        }
+        for text in [
+            "    <link rel=\"canonical\" href=\"https://e.org/a?x=1&amp;y=2/index.html\" />\n",
+            "<h1 class=\"logo\"><a href=\"#\">P <i>&</i> \"Q\"</a></h1>",
+        ] {
+            assert!(last_page.contains(text), "{text}\n{last_page}");
+        }
+    }
+
+    // oracle: `S5b/plan5b2/probes/p03_page_context.out`, E1 and E2.
+    #[test]
+    fn sourcename_follows_the_two_options() {
+        let documents = [("index", "Doc\n===\n"), ("sub/page", "Doc\n===\n")];
+        for (conf_py, expected) in [
+            ("", "sub/page.rst.txt"),
+            ("html_sourcelink_suffix = ''\n", "sub/page.rst"),
+            ("html_sourcelink_suffix = '.rst'\n", "sub/page.rst"),
+            ("html_sourcelink_suffix = 'x'\n", "sub/page.rstx"),
+            ("html_copy_source = False\n", ""),
+        ] {
+            let context = document(&project_build(conf_py, &[], &documents), "sub/page");
+            assert_eq!(printed(&context, "sourcename"), expected, "{conf_py}");
+            assert_eq!(printed(&context, "page_source_suffix"), ".rst");
+            let keys: Vec<&str> = context.keys().collect();
+            let at = position(&context, "sourcename").unwrap();
+            assert_eq!(keys[at - 1..=at + 1], ["rellinks", "sourcename", "toc"]);
+        }
+
+        let build = project_build("", &[], &documents);
+        let source = Path::new("<SRCDIR>").join("index.txt");
+        let write = WriteCx {
+            source_path: &source,
+            ..build.write("index")
+        };
+        let context = document_of(&build, &write);
+        assert_eq!(printed(&context, "sourcename"), "index.txt");
+        assert_eq!(printed(&context, "page_source_suffix"), ".txt");
+    }
+
+    // oracle: `S5b/plan5b2/probes/p03_page_context.out`, G1.
+    #[test]
+    fn meta_follows_ruling_q16b_1() {
+        const DOC: &str = "Doc\n===\n";
+        let build = project_build(
+            "",
+            &[],
+            &[
+                ("index", "Doc\n===\n\n.. toctree::\n\n   b\n   zz\n"),
+                ("a", DOC),
+                ("b", DOC),
+                ("c", ":author: Me\n:tocdepth: 1\n:nosearch:\n\nDoc\n===\n"),
+                ("o", ":orphan:\n\nDoc\n===\n"),
+                ("zz", DOC),
+            ],
+        );
+        for (docname, expected) in [
+            ("index", "None"),
+            ("a", "{}"),
+            ("b", "{}"),
+            ("zz", "{}"),
+            ("o", "{'orphan': ''}"),
+            ("c", "{'author': 'Me', 'nosearch': '', 'tocdepth': 1}"),
+        ] {
+            assert_eq!(printed(&document(&build, docname), "meta"), expected);
+        }
     }
 }

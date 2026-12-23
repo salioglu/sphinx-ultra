@@ -13300,12 +13300,22 @@ fn html_init_notices_stay_outside_the_stream() {
             "pygments_style = 'no.such.Style'\n",
             Some(style("no.such.Style")),
         ),
+        (
+            "t16b-notice-encoding",
+            "html_output_encoding = 'latin-1'\n",
+            Some(
+                "html_output_encoding 'latin-1' is not supported by sphinx-ultra: pages are \
+                 written as UTF-8"
+                    .to_string(),
+            ),
+        ),
         // Values that use none of the features.
         ("t12b-notice-basic", "html_theme = 'basic'\n", None),
         (
             "t12b-notice-none",
             "html_theme_path = []\ntemplate_bridge = ''\npygments_style = 'none'\n\
-             extensions = ['sphinx.ext.imgmath']\nhtml_math_renderer = 'mathjax'\n",
+             extensions = ['sphinx.ext.imgmath']\nhtml_math_renderer = 'mathjax'\n\
+             html_output_encoding = 'UTF-8'\n",
             None,
         ),
     ] {

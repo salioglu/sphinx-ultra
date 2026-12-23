@@ -8,6 +8,7 @@ pub(crate) mod config;
 pub(crate) mod context;
 pub(crate) mod entities;
 pub(crate) mod jinja;
+pub(crate) mod page;
 pub(crate) mod pytext;
 pub(crate) mod static_files;
 pub(crate) mod theme;
@@ -18,13 +19,14 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
+use crate::env::BuildEnvironment;
 use crate::error::ConfigError;
 use crate::rst::{LogLocation, SphinxCrash};
+use crate::transforms::tags::Tags;
 use assets::{AssetLists, Checksums};
 use config::{HtmlConfig, WriterConfig};
 use context::Context;
 use jinja::{CompatEnv, TemplateError};
-use pytext::PyLiteral;
 use theme::Theme;
 use uri::UriPolicy;
 
@@ -83,20 +85,25 @@ pub(crate) struct HtmlBuild {
     #[allow(dead_code)] // 5b-T18b
     pub(crate) writer: WriterConfig,
     pub(crate) theme: Theme,
-    /// The theme's options under `html_theme_options`.
-    #[allow(dead_code)] // 5b-T16b
-    pub(crate) theme_options: Vec<(String, PyLiteral)>,
     pub(crate) templates: CompatEnv,
-    #[allow(dead_code)] // 5b-T16b
     pub(crate) uris: UriPolicy,
-    #[allow(dead_code)] // 5b-T16b
     pub(crate) assets: AssetLists,
     pub(crate) global: Context,
     pub(crate) checksums: Checksums,
-    #[allow(dead_code)] // 5b-T16b
+    #[allow(dead_code)] // 5b-T18b
     pub(crate) srcdir: PathBuf,
     pub(crate) confdir: PathBuf,
     pub(crate) outdir: PathBuf,
+    /// The `-t` tags and those of the HTML builder.
+    #[allow(dead_code)] // 5b-T27
+    pub(crate) tags: Tags,
+    #[allow(dead_code)] // 5b-T28
+    pub(crate) include_patterns: Vec<String>,
+    /// What the environment knew of the documents and their toctrees when
+    /// [`builder::HtmlWriteStep::prepare`] ran; its other fields are empty.
+    /// The functions of a page's context read it: they outlive a borrow of
+    /// the build's own.
+    pub(crate) toc_env: BuildEnvironment,
     /// The NOTICE texts of the copies printed so far.
     pub(crate) notices: Mutex<HashSet<String>>,
 }
