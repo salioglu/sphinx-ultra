@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::cache::BuildCache;
 use crate::config::BuildConfig;
-use crate::diagnostics::{Diagnostic, DiagnosticSink, WarningFilter};
+use crate::diagnostics::{Category, Diagnostic, DiagnosticSink, Location, Severity, WarningFilter};
 use crate::doctree::Doctree;
 use crate::document::Document;
 use crate::env;
@@ -1298,16 +1298,12 @@ impl SphinxBuilder {
             self.validate_directives_and_roles(&processed_docs, &doctrees);
         }
 
-        // Generate cross-references and indices
-        self.generate_indices(&processed_docs).await?;
-
-        // Generate sitemap and search index
+        // The final files in Sphinx's order
+        // (`SP/sphinx/builders/html/__init__.py:680-683`, `:1264-1266`): a
+        // failed write leaves the ones before it on disk.
+        self.write_build_info().await?;
         self.generate_search_index().await?;
-        tokio::fs::write(
-            self.output_dir.join(".buildinfo"),
-            sphinx_build_info_contents(&self.config, &self.config.tags)?,
-        )
-        .await?;
+        self.generate_indices(&processed_docs).await?;
 
         let build_time = start_time.elapsed();
         let output_size = utils::directory_size(&self.output_dir);
@@ -2612,7 +2608,8 @@ impl SphinxBuilder {
         // A second `build()` on the same builder must not keep the previous
         // one's documents (one of them may since have been deleted).
         self.resolved.lock().unwrap().clear();
-        *self.search_index.lock().unwrap() = crate::search::SphinxIndexBuilder::new();
+        *self.search_index.lock().unwrap() =
+            crate::search::SphinxIndexBuilder::for_extensions(&self.config.extensions);
         let mut unresolvable_domain_refs = 0usize;
         for result in ordered {
             let mut doctree = result.outcome.doctree().clone();
@@ -3061,6 +3058,24 @@ impl SphinxBuilder {
                 unknown_total
             );
         }
+    }
+
+    /// `write_buildinfo` (`SP/sphinx/builders/html/__init__.py:950-954`): a
+    /// file that cannot be written is a record and the build goes on. The
+    /// text of the error is Rust's where Sphinx prints Python's `repr`.
+    async fn write_build_info(&self) -> Result<()> {
+        let contents = sphinx_build_info_contents(&self.config, &self.config.tags)?;
+        if let Err(error) = tokio::fs::write(self.output_dir.join(".buildinfo"), contents).await {
+            let mut sink = DiagnosticSink::default();
+            sink.push_next(Diagnostic {
+                location: Location::None,
+                severity: Severity::Warning,
+                message: format!("Failed to write build info file: {error}"),
+                category: Category::None,
+            });
+            self.flush(sink);
+        }
+        Ok(())
     }
 
     async fn generate_search_index(&self) -> Result<()> {

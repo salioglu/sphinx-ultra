@@ -15034,3 +15034,94 @@ fn index_pages_are_written_beside_the_documents() {
     assert!(!out.join("genindex.html").exists());
     assert!(out.join("search.html").is_file());
 }
+
+/// `searchindex.js` holds Sphinx's `env.version`: the versions of its own
+/// domains and those of the loaded extensions that declare one, whatever
+/// their order in `extensions` (`S5b/plan5b2/probes/p04_envversion.out`;
+/// `S5b/t18b/a/envversion_vs_sphinx.out`).
+#[test]
+fn the_search_index_names_the_env_versions_of_loaded_extensions() {
+    let base = r#""sphinx":66,"sphinx.domains.c":3,"sphinx.domains.changeset":1,"sphinx.domains.citation":1,"sphinx.domains.cpp":9,"sphinx.domains.index":1,"sphinx.domains.javascript":3,"sphinx.domains.math":2,"sphinx.domains.python":4,"sphinx.domains.rst":2,"sphinx.domains.std":2"#;
+    let rows: [(&str, &str, &[&str], &str); 5] = [
+        ("none", "project = 'P'\n", &[], ""),
+        (
+            "intersphinx",
+            "extensions = ['sphinx.ext.intersphinx']\n",
+            &[],
+            r#","sphinx.ext.intersphinx":1"#,
+        ),
+        (
+            "all-three",
+            "extensions = ['sphinx.ext.viewcode', 'sphinx.ext.todo', 'sphinx.ext.intersphinx']\n",
+            &[],
+            r#","sphinx.ext.intersphinx":1,"sphinx.ext.todo":2,"sphinx.ext.viewcode":1"#,
+        ),
+        (
+            "without-a-version",
+            "extensions = ['sphinx.ext.autodoc', 'sphinx.ext.mathjax']\n",
+            &[],
+            "",
+        ),
+        (
+            "override",
+            "extensions = ['sphinx.ext.todo']\n",
+            &[
+                "-D",
+                "extensions=sphinx.ext.intersphinx,sphinx.ext.viewcode",
+            ],
+            r#","sphinx.ext.intersphinx":1,"sphinx.ext.viewcode":1"#,
+        ),
+    ];
+    for (row, conf, extra, extras) in rows {
+        let test = format!("t18b-envversion-{row}");
+        let src = temp_source(&test, &[("conf.py", conf), ("index.rst", "Index\n=====\n")]);
+        let (result, written, out) = sphinx_build_warnings(&test, &src, extra);
+        assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+        assert_eq!(written, "", "{row}");
+        assert_eq!(stderr_of(&result), "", "{row}");
+        let index = std::fs::read_to_string(out.join("searchindex.js")).unwrap();
+        let expected = format!("\"envversion\":{{{base}{extras}}}");
+        assert!(index.contains(&expected), "{row}: {expected}\n{index}");
+    }
+}
+
+/// Sphinx writes `.buildinfo`, then `searchindex.js`, then `objects.inv`
+/// (`SP/sphinx/builders/html/__init__.py:680-683`, `:1264-1266`). A
+/// `.buildinfo` it cannot write is a record; one of the other two ends the
+/// build (`S5b/plan5b2/probes/p04_finish_order.out`, 3).
+#[test]
+fn the_final_writers_run_in_sphinx_order() {
+    let test = "t18b-final-writers";
+    let document = "Index\n=====\n\n.. py:function:: f()\n";
+    let src = temp_source(
+        test,
+        &[("conf.py", "project = 'P'\n"), ("index.rst", document)],
+    );
+    let build_beside = |directory: &str, extra: &[&str]| {
+        let out = out_dir(test);
+        std::fs::create_dir_all(out.join(directory)).unwrap();
+        let (result, written) = warning_stream(&src, &out, extra);
+        (result, written, out)
+    };
+
+    let (result, _, out) = build_beside("searchindex.js", &[]);
+    assert_eq!(result.status.code(), Some(2), "{}", stderr_of(&result));
+    assert!(out.join(".buildinfo").is_file());
+    assert!(!out.join("objects.inv").exists());
+
+    let (result, _, out) = build_beside("objects.inv", &[]);
+    assert_eq!(result.status.code(), Some(2), "{}", stderr_of(&result));
+    assert!(out.join(".buildinfo").is_file());
+    assert!(out.join("searchindex.js").is_file());
+
+    for (extra, code) in [(&[][..], 0), (&["-W"][..], 1)] {
+        let (result, written, out) = build_beside(".buildinfo", extra);
+        assert_eq!(result.status.code(), Some(code), "{}", stderr_of(&result));
+        assert_eq!(written.lines().count(), 1, "{written}");
+        // The rest of the line is the platform's text of the error.
+        let record = "WARNING: Failed to write build info file: ";
+        assert!(written.starts_with(record), "{written}");
+        assert!(out.join("searchindex.js").is_file());
+        assert!(out.join("objects.inv").is_file());
+    }
+}

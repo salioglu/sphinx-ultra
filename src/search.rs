@@ -28,6 +28,15 @@ pub fn sphinx_91_envversion() -> BTreeMap<String, u32> {
     ])
 }
 
+/// The extensions of Sphinx 9.1.0's own tree that declare an `env_version`,
+/// sorted by name, with that version. An extension from elsewhere may
+/// declare one too, which only running its `setup()` would tell.
+const EXTENSION_ENV_VERSIONS: &[(&str, u32)] = &[
+    ("sphinx.ext.intersphinx", 1),
+    ("sphinx.ext.todo", 2),
+    ("sphinx.ext.viewcode", 1),
+];
+
 // ---------------------------------------------------------------------------
 // Sphinx's IndexBuilder (sphinx/search/__init__.py:202-636)
 // ---------------------------------------------------------------------------
@@ -68,11 +77,29 @@ pub struct SphinxIndexBuilder {
     /// for the whole build gives the same terms without re-stemming the
     /// words every document repeats.
     stems: HashMap<String, String>,
+    /// The rows of [`EXTENSION_ENV_VERSIONS`] the build loads.
+    extension_versions: Vec<(&'static str, u32)>,
 }
 
 impl SphinxIndexBuilder {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// [`Self::new`], for a build that loads `extensions`:
+    /// [`Self::freeze`] adds to `envversion` the entry of each one that
+    /// declares an `env_version` (`_get_env_version`,
+    /// `SP/sphinx/environment/__init__.py:826-833`).
+    pub(crate) fn for_extensions(extensions: &[String]) -> Self {
+        let loaded = |name: &str| extensions.iter().any(|extension| extension == name);
+        Self {
+            extension_versions: EXTENSION_ENV_VERSIONS
+                .iter()
+                .copied()
+                .filter(|(name, _)| loaded(name))
+                .collect(),
+            ..Self::default()
+        }
     }
 
     /// `IndexBuilder.feed`, behind the `index_page` gate: a document whose
@@ -189,8 +216,13 @@ impl SphinxIndexBuilder {
             }
         }
 
+        let mut envversion = sphinx_91_envversion();
+        let extensions = self.extension_versions.iter();
+        envversion.extend(extensions.map(|(name, version)| (name.to_string(), *version)));
+
         freeze_search_value(FrozenSearchData {
             docnames,
+            envversion,
             filenames,
             titles,
             terms,
@@ -424,6 +456,7 @@ fn write_python_json_string(string: &str, out: &mut String) {
 
 struct FrozenSearchData {
     docnames: Vec<String>,
+    envversion: BTreeMap<String, u32>,
     filenames: Vec<String>,
     titles: Vec<String>,
     terms: BTreeMap<String, BTreeSet<usize>>,
@@ -438,6 +471,7 @@ struct FrozenSearchData {
 fn freeze_search_value(data: FrozenSearchData) -> Value {
     let FrozenSearchData {
         docnames,
+        envversion,
         filenames,
         titles,
         terms,
@@ -480,7 +514,7 @@ fn freeze_search_value(data: FrozenSearchData) -> Value {
     serde_json::json!({
         "alltitles": alltitles,
         "docnames": docnames,
-        "envversion": sphinx_91_envversion(),
+        "envversion": envversion,
         "filenames": filenames,
         "indexentries": indexentries,
         "objects": objects,
@@ -1325,6 +1359,40 @@ fn short_anchor(anchor: &str, fullname: &str, objtype: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `S5b/plan5b2/probes/p04_envversion.out`.
+    #[test]
+    fn envversion_names_the_loaded_extensions() {
+        let base = r#""sphinx":66,"sphinx.domains.c":3,"sphinx.domains.changeset":1,"sphinx.domains.citation":1,"sphinx.domains.cpp":9,"sphinx.domains.index":1,"sphinx.domains.javascript":3,"sphinx.domains.math":2,"sphinx.domains.python":4,"sphinx.domains.rst":2,"sphinx.domains.std":2"#;
+        let loading = |extensions: &[&str]| {
+            let extensions: Vec<_> = extensions.iter().map(|name| name.to_string()).collect();
+            SphinxIndexBuilder::for_extensions(&extensions)
+        };
+        let all = [
+            "sphinx.ext.viewcode",
+            "sphinx.ext.todo",
+            "sphinx.ext.intersphinx",
+            "sphinx.ext.autodoc",
+            "sphinx.ext.mathjax",
+            "my_extension",
+        ];
+        for (builder, extras) in [
+            (SphinxIndexBuilder::new(), ""),
+            (loading(&[]), ""),
+            (
+                loading(&["sphinx.ext.intersphinx"]),
+                r#","sphinx.ext.intersphinx":1"#,
+            ),
+            (
+                loading(&all),
+                r#","sphinx.ext.intersphinx":1,"sphinx.ext.todo":2,"sphinx.ext.viewcode":1"#,
+            ),
+        ] {
+            let text = dumps_sphinx_index(&builder.freeze(&BuildEnvironment::default())).unwrap();
+            let expected = format!("\"envversion\":{{{base}{extras}}}");
+            assert!(text.contains(&expected), "{expected}\n{text}");
+        }
+    }
 
     #[test]
     fn test_word_normalization() {
