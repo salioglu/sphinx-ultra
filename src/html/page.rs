@@ -463,6 +463,7 @@ text
     }
 
     /// What a page has in Sphinx and not here yet.
+    #[allow(dead_code)] // EXCEPTED has no row
     #[derive(Clone, Copy)]
     pub(crate) enum Entry {
         Keys(&'static [&'static str]),
@@ -471,6 +472,7 @@ text
     }
 
     /// The pages an [`Entry`] is of.
+    #[allow(dead_code)] // EXCEPTED has no row
     #[derive(Clone, Copy)]
     pub(crate) enum Pages {
         Documents,
@@ -478,15 +480,9 @@ text
     }
 
     /// What the tests take from the capture instead of comparing it: the
-    /// task that ends it, the entry and its pages.
-    pub(crate) const EXCEPTED: [(&str, Entry, Pages); 2] = [
-        (
-            "5b-T28",
-            Entry::Keys(&["prev", "next", "parents", "rellinks"]),
-            Pages::Documents,
-        ),
-        ("5b-T28", Entry::Call("toctree"), Pages::All),
-    ];
+    /// task that ends it, the entry and its pages. Every key and every call
+    /// is compared: it is empty.
+    pub(crate) const EXCEPTED: [(&str, Entry, Pages); 0] = [];
 
     /// The captured builds have this date where the environment gives one:
     /// `prepare` takes it from there.
@@ -1105,10 +1101,8 @@ mod tests {
         for value in ["[]", "['x']"] {
             assert_eq!(document_context(value).unwrap(), value);
         }
-        // These build. The list they become is this crate's: Sphinx keeps the
-        // type, and prints `ab` and `('a',)` (5b-T28).
-        for value in ["'ab'", "('a',)"] {
-            document_context(value).unwrap();
+        for (value, text) in [("'ab'", "ab"), ("('a',)", "('a',)")] {
+            assert_eq!(document_context(value).unwrap(), text);
         }
     }
 
@@ -1263,8 +1257,7 @@ mod tests {
 
     #[test]
     fn document_page_contexts_match_captured() {
-        let owners = EXCEPTED.map(|(owner, ..)| owner);
-        assert_eq!(owners, ["5b-T28", "5b-T28"]);
+        assert!(EXCEPTED.is_empty());
         let mut pages = 0;
         let mut mismatches = Vec::new();
         let mut records = Vec::new();

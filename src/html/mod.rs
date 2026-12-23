@@ -118,7 +118,6 @@ pub(crate) struct HtmlBuild {
     pub(crate) outdir: PathBuf,
     /// The `-t` tags and those of the HTML builder.
     pub(crate) tags: Tags,
-    #[allow(dead_code)] // 5b-T28
     pub(crate) include_patterns: Vec<String>,
     /// What the environment knew of the documents and their toctrees when
     /// [`builder::HtmlWriteStep::prepare`] ran; its other fields are empty.
@@ -128,7 +127,6 @@ pub(crate) struct HtmlBuild {
     /// `env.collect_relations()` (`SP/sphinx/builders/html/__init__.py:492`):
     /// the parent, the previous and the next document of every document the
     /// root document reaches through toctrees. The others have no entry.
-    #[allow(dead_code)] // 5b-T28
     pub(crate) relations: BTreeMap<String, Relation>,
     /// The NOTICE texts of the copies and the pages printed so far.
     pub(crate) notices: Mutex<HashSet<String>>,

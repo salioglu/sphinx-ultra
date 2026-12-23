@@ -112,7 +112,6 @@ impl<'a> PageImages<'a> {
 }
 
 /// The images of a page no pass has run over.
-#[cfg(test)]
 pub(crate) static NO_IMAGES: PageImages<'static> = PageImages {
     copied: &BuilderImages {
         files: Vec::new(),

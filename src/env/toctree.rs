@@ -1529,7 +1529,6 @@ pub(crate) fn document_toc(
 
 /// The keyword arguments of `global_toctree_for_doc`
 /// (`adapters/toctree.py:70-80`).
-#[allow(dead_code)] // 5b-T28
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct GlobalToctreeOptions {
     /// Drop every sub-list off the way to the page.
@@ -1545,7 +1544,6 @@ pub(crate) struct GlobalToctreeOptions {
 impl GlobalToctreeOptions {
     /// The defaults of the Python function. The `toctree()` of a template
     /// has others.
-    #[allow(dead_code)] // 5b-T28
     pub(crate) const PYTHON_DEFAULTS: GlobalToctreeOptions = GlobalToctreeOptions {
         collapse: false,
         includehidden: true,
@@ -1564,7 +1562,6 @@ impl GlobalToctreeOptions {
 /// `None` when none of them resolves to anything. Sphinx takes the toctrees
 /// from `env.master_doctree`; the root's toc holds a copy of each, in the
 /// same order ([`toctree_copies`]).
-#[allow(dead_code)] // 5b-T28
 pub(crate) fn global_toctree_for_doc(
     env: &BuildEnvironment,
     docname: &str,

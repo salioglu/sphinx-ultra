@@ -13017,10 +13017,10 @@ fn the_root_check_names_include_patterns_as_python_prints_them() {
 /// (the body's) and
 /// `env::toctree::tests::toc_only_children_follow_the_tags_and_keep_on_a_missing_expr`
 /// (the toc's, `keep_only_children`) prove it. The location-less record is
-/// printed for each render of the toc: here for the local toc of `a`'s page
-/// and for the toctree in the root's body. Sphinx 9.1.0 prints this stream
-/// under `basic`; its alabaster prints one more copy, from the sidebar's
-/// toctree (5b-T28; `S5b/plan5b2/probes/p08_localtoc.out`, C).
+/// printed for each render of the toc: here for the local toc of `a`'s page,
+/// for the sidebar's toctree of the same page, the only one that expands `a`,
+/// and for the toctree in the root's body
+/// (`S5b/plan5b2/probes/p08_localtoc.out`, C).
 #[test]
 fn toc_only_expression_that_does_not_evaluate_warns_per_render() {
     let src = temp_source(
@@ -13037,7 +13037,7 @@ fn toc_only_expression_that_does_not_evaluate_warns_per_render() {
     );
     let warning = "WARNING: exception while evaluating only directive expression: \
                    unexpected token 'end of template'\n  line 1\n";
-    let expected = format!("<SRCDIR>/a.rst:4: {warning}{warning}{warning}");
+    let expected = format!("<SRCDIR>/a.rst:4: {}", warning.repeat(4));
     let (result, written) = warning_stream(&src, &out_dir("t19b10-toc-only"), &[]);
     assert!(result.status.success(), "{}", stderr_of(&result));
     assert_eq!(written, expected, "sphinx-build mode");
@@ -13082,11 +13082,10 @@ fn toctree_in_an_included_file_is_located_at_its_absolute_path() {
 /// whatever their lines: Sphinx 9.1.0 runs `ReferencesResolver` in
 /// `apply_post_transforms`, then resolves the document's toctrees
 /// (`get_and_resolve_doctree`), so the `undefined label` at line 8 comes
-/// before the toctree's `doesn't have a title` at line 4. Its `-b dummy`
-/// prints this stream (`S/t19b10/item4-record-order-dummy.out`); its
-/// `-b html` prints the toctree record four more times, from the toctrees
-/// its pages render (the HTML writer's, 5b/5c;
-/// `S/t19b10/item4-record-order.out`).
+/// before the toctree's `doesn't have a title` at line 4. The toctree record
+/// is printed four more times, from the sidebars of the pages `index`,
+/// `notitle`, `genindex` and `search` (`S5b/plan5b2/probes/p08_e2e_t28.out`,
+/// 3).
 #[test]
 fn post_transform_records_print_before_toctree_records() {
     let src = temp_source(
@@ -13100,10 +13099,10 @@ fn post_transform_records_print_before_toctree_records() {
             ("notitle.rst", "Just text.\n"),
         ],
     );
-    let expected = "\
-<SRCDIR>/index.rst:8: WARNING: undefined label: 'missing' [ref.ref]
-<SRCDIR>/index.rst:4: WARNING: toctree contains reference to document 'notitle' that doesn't have a title: no link will be generated [toc.no_title]
-";
+    let expected = format!(
+        "<SRCDIR>/index.rst:8: WARNING: undefined label: 'missing' [ref.ref]\n{}",
+        no_title("index.rst:4", "notitle").repeat(5)
+    );
     let (result, written) = warning_stream(&src, &out_dir("t19b10-record-order"), &[]);
     assert!(result.status.success(), "{}", stderr_of(&result));
     assert_eq!(written, expected, "sphinx-build mode");
@@ -17192,4 +17191,369 @@ fn a_download_role_in_a_title_ends_the_build() {
     let src = temp_source(test, &[CONF, ("index.rst", source), ("f.txt", "f")]);
     let files = silent_build(&src, &out_dir(test));
     assert!(files.contains_key("index.html"));
+}
+
+/// The record of a toctree entry whose document has no title: `location`
+/// below the source directory, and the document.
+fn no_title(location: &str, docname: &str) -> String {
+    format!(
+        "<SRCDIR>/{location}: WARNING: toctree contains reference to document '{docname}' that \
+         doesn't have a title: no link will be generated [toc.no_title]\n"
+    )
+}
+
+/// The toctree of a sidebar is resolved again for every page that shows it,
+/// an index page too, and each time prints the records of the entries it
+/// expands: with `sidebar_collapse` those on the way to the page, with
+/// `sidebar_includehidden` those of a hidden toctree. `basic`'s sidebars
+/// have no such toctree.
+//
+// oracle: S5b/plan5b2/probes/p08_e2e_t28.out, 4.
+#[test]
+fn the_sidebar_repeats_a_toctree_record_per_page() {
+    const NESTED: [(&str, &str); 4] = [
+        ("index.rst", "Index\n=====\n\n.. toctree::\n\n   a\n   b\n"),
+        ("a.rst", "A\n=\n\n.. toctree::\n\n   notitle\n"),
+        ("b.rst", "B\n=\n"),
+        ("notitle.rst", "text only\n"),
+    ];
+    const HIDDEN: [(&str, &str); 3] = [
+        (
+            "index.rst",
+            "Index\n=====\n\n.. toctree::\n\n   a\n\n.. toctree::\n   :hidden:\n\n   notitle\n",
+        ),
+        ("a.rst", "A\n=\n"),
+        ("notitle.rst", "text only\n"),
+    ];
+    for (row, documents, conf, location, times) in [
+        ("nested", &NESTED[..], "", "a.rst:4", 4),
+        (
+            "nested-expanded",
+            &NESTED,
+            "html_theme_options = {'sidebar_collapse': False}\n",
+            "a.rst:4",
+            8,
+        ),
+        (
+            "nested-basic",
+            &NESTED,
+            "html_theme = 'basic'\n",
+            "a.rst:4",
+            2,
+        ),
+        ("hidden", &HIDDEN, "", "index.rst:8", 5),
+        (
+            "hidden-left-out",
+            &HIDDEN,
+            "html_theme_options = {'sidebar_includehidden': False}\n",
+            "index.rst:8",
+            0,
+        ),
+    ] {
+        let test = format!("t28-repeats-{row}");
+        let conf = format!("project = 'Temp'\n{conf}");
+        let mut files = vec![("conf.py", conf.as_str())];
+        files.extend_from_slice(documents);
+        let src = temp_source(&test, &files);
+        let (result, stream) = warning_stream(&src, &out_dir(&test), &[]);
+        assert!(result.status.success(), "{row}: {}", stderr_of(&result));
+        assert_eq!(stream, no_title(location, "notitle").repeat(times), "{row}");
+    }
+}
+
+/// The report of the `ThemeError` Sphinx 9.1.0 raises for the page
+/// `pagename`, a document of the source directory itself, when `toctree()`
+/// raises `reason`.
+fn sidebar_theme_error(pagename: &str, reason: &str) -> String {
+    crash_report(
+        Some("Theme error"),
+        &format!(
+            "sphinx.errors.ThemeError: An error happened in rendering the page {pagename}.\n    \
+             Reason: {reason}"
+        ),
+        Some(&format!("<SRCDIR>/{pagename}.rst")),
+    )
+}
+
+/// A `html_secnumber_suffix` that is no format string for a number ends the
+/// build at the first page whose sidebar shows a numbered entry, after the
+/// records of that page and before the page is written (C8 row 5): here an
+/// orphan that sorts first, whose own body and toc have no number. Under
+/// `basic` that page is written, and the root's body ends the build.
+//
+// oracle: S5b/plan5b2/probes/p08_e2e_t28.out, 5; S5b/t28/ondisk.out for the
+// two pages with records; the locations are this crate's.
+#[test]
+fn a_secnumber_suffix_crash_in_a_sidebar_is_a_theme_error() {
+    const INDEX: (&str, &str) = (
+        "index.rst",
+        "Index\n=====\n\n.. toctree::\n   :numbered:\n\n   z\n",
+    );
+    const A: (&str, &str) = ("a.rst", ":orphan:\n\nAye\n===\n\n:ref:`nope`\n");
+    const Z: (&str, &str) = ("z.rst", "Zed\n===\n\ntext\n");
+    let record = "<SRCDIR>/a.rst:6: WARNING: undefined label: 'nope' [ref.ref]\n";
+    let not_enough = "TypeError('not enough arguments for format string')";
+    for (row, suffix, reason) in [
+        ("s", "'%s '", not_enough),
+        ("bare", "'%'", "ValueError('incomplete format')"),
+    ] {
+        let conf = format!("project = 'Temp'\nhtml_secnumber_suffix = {suffix}\n");
+        let files = [("conf.py", conf.as_str()), INDEX, A, Z];
+        let stream = crash_stream(&format!("t28-suffix-{row}"), &files, &[], &[]);
+        let report = sidebar_theme_error("a", reason);
+        assert_eq!(stream, format!("{record}{report}"), "{row}");
+    }
+
+    let test = "t28-suffix-basic";
+    let conf = "project = 'Temp'\nhtml_theme = 'basic'\nhtml_secnumber_suffix = '%s '\n";
+    let src = temp_source(test, &[("conf.py", conf), INDEX, A, Z]);
+    let out = out_dir(test);
+    let (result, stream) = warning_stream(&src, &out, &[]);
+    assert_eq!(result.status.code(), Some(2), "{}", stderr_of(&result));
+    let report = crash_report(
+        None,
+        "TypeError: not enough arguments for format string",
+        Some("<SRCDIR>/index.rst:4"),
+    );
+    assert_eq!(stream, format!("{record}{report}"));
+    assert_eq!(html_pages(&out), [PathBuf::from("a.html")]);
+
+    // The orphan sorts before a numbered page with a record of its own.
+    let test = "t28-suffix-orphan-first";
+    let src = temp_source(
+        test,
+        &[
+            (
+                "conf.py",
+                "project = 'Temp'\nhtml_secnumber_suffix = '%s '\n",
+            ),
+            (
+                "index.rst",
+                "Index\n=====\n\n.. toctree::\n   :numbered:\n\n   a\n   b\n",
+            ),
+            ("0.rst", ":orphan:\n\nZero\n====\n\n:ref:`nope0`\n"),
+            ("a.rst", "Aye\n===\n\n:ref:`nope`\n"),
+            ("b.rst", "Bee\n===\n"),
+        ],
+    );
+    let out = out_dir(test);
+    let (result, stream) = warning_stream(&src, &out, &[]);
+    assert_eq!(result.status.code(), Some(2), "{}", stderr_of(&result));
+    let record = "<SRCDIR>/0.rst:6: WARNING: undefined label: 'nope0' [ref.ref]\n";
+    let report = sidebar_theme_error("0", not_enough);
+    assert_eq!(stream, format!("{record}{report}"));
+    let mut left = sorted_names(&out);
+    left.retain(|name| name != ".sphinx-ultra-cache");
+    assert_eq!(left, ["_sources", "_static"]);
+    assert_eq!(sorted_names(&out.join("_sources")), Vec::<String>::new());
+}
+
+/// The arguments of a template's `toctree()` are read as Python reads them:
+/// what raises there ends the build at the first page. Without a toctree in
+/// the root document `maxdepth` is not converted, and no value of it fails.
+//
+// oracle: S5b/plan5b2/probes/p08_e2e_t28.out, 5; S5b/t28/q_callnone.out for
+// the project without a toctree.
+#[test]
+fn toctree_arguments_fail_as_python_does() {
+    const CONF: (&str, &str) = (
+        "conf.py",
+        "project = 'Temp'\ntemplates_path = ['_templates']\n",
+    );
+    const INDEX: (&str, &str) = ("index.rst", "Index\n=====\n\n.. toctree::\n\n   a\n");
+    const A: (&str, &str) = ("a.rst", "A\n=\n");
+    let template = Path::new("_templates").join("layout.html");
+    let template = template.to_str().unwrap();
+    let layout = |call: &str| {
+        format!(
+            "{{% extends '!layout.html' %}}{{% block footer %}}{{{{ {call} }}}}{{{{ super() }}}}\
+             {{% endblock %}}\n"
+        )
+    };
+    for (row, call, reason) in [
+        (
+            "literal",
+            "toctree(maxdepth='x')",
+            "ValueError(\"invalid literal for int() with base 10: 'x'\")",
+        ),
+        (
+            "name",
+            "toctree(nosuch=1)",
+            "TypeError(\"global_toctree_for_doc() got an unexpected keyword argument 'nosuch'\")",
+        ),
+        (
+            "none",
+            "toctree(maxdepth=none)",
+            "TypeError(\"int() argument must be a string, a bytes-like object or a real number, \
+             not 'NoneType'\")",
+        ),
+    ] {
+        let layout = layout(call);
+        let files = [CONF, INDEX, A, (template, layout.as_str())];
+        let stream = crash_stream(&format!("t28-arguments-{row}"), &files, &[], &[]);
+        assert_eq!(stream, sidebar_theme_error("a", reason), "{row}");
+    }
+
+    let test = "t28-arguments-valid";
+    let valid = layout("toctree(collapse=nosuchname, maxdepth='')");
+    let src = temp_source(test, &[CONF, INDEX, A, (template, &valid)]);
+    silent_build(&src, &out_dir(test));
+
+    let test = "t28-arguments-no-toctree";
+    let unread = layout("toctree(maxdepth='x')");
+    let src = temp_source(
+        test,
+        &[CONF, ("index.rst", "Index\n=====\n"), (template, &unread)],
+    );
+    silent_build(&src, &out_dir(test));
+}
+
+/// A `download` role in the title of a document a sidebar shows ends the
+/// build at the first page with that sidebar (C8 row 22).
+//
+// oracle: S5b/plan5b2/probes/p08_e2e_t28.out, 5; the location is this
+// crate's.
+#[test]
+fn a_download_title_in_a_sidebar_is_a_theme_error() {
+    let stream = crash_stream(
+        "t28-download-title",
+        &[
+            ("conf.py", "project = 'Temp'\n"),
+            ("index.rst", "Index\n=====\n\n.. toctree::\n\n   z\n"),
+            ("0.rst", ":orphan:\n\nZero\n====\n"),
+            (
+                "z.rst",
+                "Get :download:`f.txt`\n=====================\n\ntext\n",
+            ),
+            ("f.txt", "f"),
+        ],
+        &[],
+        &[],
+    );
+    assert_eq!(stream, sidebar_theme_error("0", "KeyError('refuri')"));
+}
+
+/// The titles of the next, the previous and the parent documents are
+/// rendered for the page that links to them, outside its template: what
+/// fails there ends the build at that page, after its records.
+/// `rellinks` of `html_context` must be a list for a page with a next or a
+/// previous document.
+//
+// oracle: S5b/t28/ondisk.out; the locations are this crate's.
+#[test]
+fn a_failing_relation_link_ends_the_build_at_its_page() {
+    let record = "<SRCDIR>/a.rst:4: WARNING: undefined label: 'nope' [ref.ref]\n";
+    let stream = crash_stream(
+        "t28-relation-math",
+        &[
+            ("conf.py", "project = 'Temp'\nmathjax_inline = ['$']\n"),
+            ("index.rst", "Index\n=====\n\n.. toctree::\n\n   a\n   m\n"),
+            ("a.rst", "Aye\n===\n\n:ref:`nope`\n"),
+            ("m.rst", "Em :math:`x`\n============\n\n:ref:`nopem`\n"),
+        ],
+        &[],
+        &[],
+    );
+    let report = crash_report(
+        None,
+        "IndexError: list index out of range",
+        Some("<SRCDIR>/a.rst"),
+    );
+    assert_eq!(stream, format!("{record}{report}"));
+
+    let stream = page_failure_stream(
+        "t28-relation-rellinks",
+        &[
+            (
+                "conf.py",
+                "project = 'Temp'\nhtml_context = {'rellinks': 'ab'}\n",
+            ),
+            ("index.rst", "Index\n=====\n\n.. toctree::\n\n   b\n"),
+            ("a.rst", ":orphan:\n\nAye\n===\n\n:ref:`nope`\n"),
+            ("b.rst", "Bee\n===\n\n:ref:`nopeb`\n"),
+        ],
+        &[],
+        "",
+        &["a.html"],
+    );
+    let records = "\
+<SRCDIR>/a.rst:6: WARNING: undefined label: 'nope' [ref.ref]
+<SRCDIR>/b.rst:4: WARNING: undefined label: 'nopeb' [ref.ref]
+";
+    let report = crash_report(
+        None,
+        "AttributeError: 'str' object has no attribute 'append'",
+        Some("<SRCDIR>/b.rst"),
+    );
+    assert_eq!(stream, format!("{records}{report}"));
+}
+
+/// The links of a page below a subdirectory start from its directory: those
+/// of the sidebar's toctree and those to the documents around it.
+//
+// oracle: S5b/plan5b2/probes/p08_e2e_t28.out, 6.
+#[test]
+fn relations_and_the_sidebar_link_from_a_subdirectory() {
+    let test = "t28-subdirectory";
+    let path = |parts: &[&str]| parts.iter().collect::<PathBuf>().display().to_string();
+    let guide = path(&["guide", "index.rst"]);
+    let install = path(&["guide", "install.rst"]);
+    let more = path(&["guide", "deep", "more.rst"]);
+    let src = temp_source(
+        test,
+        &[
+            ("conf.py", "project = 'Temp'\n"),
+            (
+                "index.rst",
+                "Index\n=====\n\n.. toctree::\n   :maxdepth: 3\n\n   intro\n   guide/index\n",
+            ),
+            ("intro.rst", "Intro\n=====\n"),
+            (
+                &guide,
+                "Guide\n=====\n\n.. toctree::\n\n   install\n   deep/more\n",
+            ),
+            (&install, "Install\n=======\n"),
+            (&more, "More\n====\n\nSec\n---\n"),
+        ],
+    );
+    let files = silent_build(&src, &out_dir(test));
+    let page = |name: &str| String::from_utf8(files[name].clone()).unwrap();
+    for (name, parts) in [
+        (
+            "guide/deep/more.html",
+            &[
+                "    <link rel=\"prev\" title=\"Install\" href=\"../install.html\" />",
+                "<li class=\"toctree-l1\"><a class=\"reference internal\" \
+                 href=\"../../intro.html\">Intro</a></li>",
+                "<li class=\"toctree-l1 current\"><a class=\"reference internal\" \
+                 href=\"../index.html\">Guide</a><ul class=\"current\">",
+                "<li class=\"toctree-l2 current\"><a class=\"current reference internal\" \
+                 href=\"#\">More</a><ul>",
+                "<li class=\"toctree-l3\"><a class=\"reference internal\" \
+                 href=\"#sec\">Sec</a></li>",
+                "  <li><a href=\"../../index.html\">Documentation overview</a><ul>",
+                "  <li><a href=\"../index.html\">Guide</a><ul>",
+                "      <li>Previous: <a href=\"../install.html\" \
+                 title=\"previous chapter\">Install</a></li>",
+            ][..],
+        ),
+        (
+            "guide/index.html",
+            &[
+                "    <link rel=\"next\" title=\"Install\" href=\"install.html\" />",
+                "    <link rel=\"prev\" title=\"Intro\" href=\"../intro.html\" />",
+            ],
+        ),
+        (
+            "genindex.html",
+            &["<li class=\"toctree-l1\"><a class=\"reference internal\" \
+                 href=\"guide/index.html\">Guide</a></li>"],
+        ),
+    ] {
+        let text = page(name);
+        for part in parts {
+            assert!(text.contains(part), "{name}: {part}\n{text}");
+        }
+    }
+    assert!(!page("guide/deep/more.html").contains("rel=\"next\""));
 }

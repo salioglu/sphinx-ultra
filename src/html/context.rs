@@ -8,12 +8,13 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use minijinja::value::{from_args, Kwargs};
+use minijinja::value::{from_args, Kwargs, ValueKind};
 use minijinja::Value;
 
 use super::assets::{add_js_file, css_tag, js_tag, AssetLists, Attributes, JsFile, Priority};
 #[cfg(test)]
 use super::assets::{asset_lists, CssFile};
+use super::builder::dlpath;
 #[cfg(test)]
 use super::config::{config_inited, correct_copyright_year};
 use super::config::{default_of, Copyright, HtmlConfig};
@@ -28,16 +29,21 @@ use super::pytext::{py_json_dumps, PyLiteral};
 use super::static_files::warning;
 #[cfg(test)]
 use super::theme::load_theme;
+use super::translator::media::NO_IMAGES;
 use super::translator::{render_partial, Output, WriteCx};
-use super::{HtmlBuild, HtmlError};
+use super::{uri, HtmlBuild, HtmlError};
 use crate::config::BuildConfig;
 use crate::diagnostics::{Category, Diagnostic, DiagnosticSink, Location, Severity};
-use crate::doctree::{kinds, Node};
-use crate::env::toctree::{document_toc, tocdepth};
+use crate::doctree::{kinds, Doctree, Node, Span};
+use crate::env::toctree::{
+    document_toc, global_toctree_for_doc, tocdepth, toctree_copies, GlobalToctreeOptions,
+    ToctreeLocations,
+};
 use crate::env::DocPaths;
 #[cfg(test)]
 use crate::pydate::FixedClock;
 use crate::pydate::{format_date, BabelRejects, Clock};
+use crate::pyformat;
 use crate::read::BuildDate;
 use crate::rst::{LogLocation, SphinxCrash};
 use crate::utils::py_repr_str;
@@ -219,7 +225,6 @@ fn static_name(file: Option<&str>) -> &str {
 /// `'static`: it holds an `Arc` of this and borrows nothing of the page.
 pub(crate) struct PageShared {
     pub(crate) build: Arc<HtmlBuild>,
-    #[allow(dead_code)] // 5b-T28
     pub(crate) paths: Arc<DocPaths>,
     pub(crate) pagename: String,
     raised: Mutex<Option<String>>,
@@ -250,7 +255,6 @@ impl PageShared {
 
     /// A record a function logs while the template runs. It reaches the sink
     /// of the page after the `warning()` calls the template made before.
-    #[allow(dead_code)] // 5b-T28
     pub(crate) fn record(&self, record: Diagnostic) {
         let mut records = self.records.lock().unwrap_or_else(PoisonError::into_inner);
         records.push((warnings_so_far(), record));
@@ -747,10 +751,169 @@ fn dict_of(value: &PyLiteral) -> Result<Attributes, String> {
 }
 
 /// `_get_local_toctree` (`:1022-1032`): the result of a template's
-/// `toctree(**kwargs)`, or the `repr` of the exception it raises.
-fn sidebar_toctree(_page: &PageShared, _kwargs: &[(String, Value)]) -> Result<String, String> {
-    // 5b-T28
-    Ok(String::new())
+/// `toctree(**kwargs)` on a document's page or an index page, or the `repr`
+/// of the exception it raises. Each call resolves the toctrees again and
+/// logs their records again, as Sphinx does. Where Sphinx stops at the
+/// toctree that raises, the records of the later ones are logged too.
+fn sidebar_toctree(page: &PageShared, kwargs: &[(String, Value)]) -> Result<String, String> {
+    let (build, paths, pagename) = (&page.build, &page.paths, page.pagename.as_str());
+    let env = &build.toc_env;
+    // `int(maxdepth)` runs for each toctree of the root document: without one
+    // no value of it fails.
+    let root_toc = env.tocs.get(&env.root_doc);
+    if root_toc.is_none_or(|toc| toctree_copies(toc).is_empty()) {
+        check_toctree_names(kwargs)?;
+        return Ok(String::new());
+    }
+    let opts = toctree_options(kwargs)?;
+    let locations = ToctreeLocations {
+        source_dir: paths.source_dir(),
+        doc2path: &|docname| paths.doc2path(docname),
+        sources: &|docname| paths.sources(docname),
+        include_patterns: &build.include_patterns,
+        exclude_patterns: &build.config.exclude_patterns,
+    };
+    let relative_uri = |from: &str, to: &str| build.uris.relative_uri(from, to);
+    let mut sink = DiagnosticSink::default();
+    let toctree = global_toctree_for_doc(
+        env,
+        pagename,
+        &opts,
+        &relative_uri,
+        &build.tags,
+        &locations,
+        &mut sink,
+    );
+    for record in sink.into_ordered() {
+        page.record(record);
+    }
+    let Some(toctree) = toctree else {
+        return Ok(String::new());
+    };
+    if holds_download_without_uri(&toctree) {
+        // `refnode['refuri']` of every `reference` of a resolved toctree
+        // (`SP/sphinx/environment/adapters/toctree.py:216`).
+        return Err("KeyError('refuri')".to_string());
+    }
+
+    let source_path = paths.doc2path(pagename);
+    let document = Doctree {
+        root: Node::elem(kinds::DOCUMENT, Span::ZERO),
+        sources: vec![source_path.display().to_string()],
+    };
+    let page_uri = build.uris.target_uri(pagename);
+    let write = WriteCx {
+        config: &build.writer,
+        docname: pagename,
+        doctree: &document,
+        source_path: &source_path,
+        srcdir: &build.srcdir,
+        env,
+        uris: build.uris,
+        imgpath: &uri::relative_uri(&page_uri, "_images"),
+        images: &NO_IMAGES,
+        dlpath: &dlpath(build.uris, pagename),
+    };
+    let mut sink = DiagnosticSink::default();
+    let text = render_partial(&write, &toctree, &mut sink);
+    for record in sink.into_ordered() {
+        page.record(record);
+    }
+    text.map_err(|crash| exception_repr(&crash))
+}
+
+/// The keyword arguments of `toctree()` as Python reads them. `Err` is the
+/// `repr` of the exception a call with them raises.
+pub(crate) fn toctree_options(kwargs: &[(String, Value)]) -> Result<GlobalToctreeOptions, String> {
+    check_toctree_names(kwargs)?;
+    let mut opts = GlobalToctreeOptions {
+        collapse: true,
+        includehidden: false,
+        ..GlobalToctreeOptions::PYTHON_DEFAULTS
+    };
+    for (name, value) in kwargs {
+        match name.as_str() {
+            "collapse" => opts.collapse = value.is_true(),
+            "includehidden" => opts.includehidden = value.is_true(),
+            "titles_only" => opts.titles_only = value.is_true(),
+            _ => opts.maxdepth = maxdepth_of(value)?,
+        }
+    }
+    Ok(opts)
+}
+
+/// Python refuses the names of a call before it reads a value: first `tags`,
+/// which Sphinx passes itself, then a name no parameter has.
+fn check_toctree_names(kwargs: &[(String, Value)]) -> Result<(), String> {
+    let message = if kwargs.iter().any(|(name, _)| name == "tags") {
+        "sphinx.environment.adapters.toctree.global_toctree_for_doc() got multiple values for \
+         keyword argument 'tags'"
+            .to_string()
+    } else {
+        let known = ["collapse", "includehidden", "maxdepth", "titles_only"];
+        let mut names = kwargs.iter().map(|(name, _)| name.as_str());
+        let Some(name) = names.find(|name| !known.contains(name)) else {
+            return Ok(());
+        };
+        format!("global_toctree_for_doc() got an unexpected keyword argument '{name}'")
+    };
+    Err(python_repr("TypeError", &message))
+}
+
+/// `int(maxdepth)`, of which `''` is 0. A number beyond `i64` is held as the
+/// nearest `i64`. An undefined value does not know the name the template
+/// gives it: the message has the argument's.
+fn maxdepth_of(value: &Value) -> Result<i64, String> {
+    let type_name = match value.kind() {
+        ValueKind::Undefined => {
+            return Err(python_repr("UndefinedError", "maxdepth is undefined"));
+        }
+        ValueKind::Bool => return Ok(value.is_true().into()),
+        ValueKind::Number => {
+            let limits = (i128::from(i64::MIN), i128::from(i64::MAX));
+            let integer = i128::try_from(value.clone());
+            return Ok(match integer {
+                Ok(integer) => integer.clamp(limits.0, limits.1) as i64,
+                // `as` cuts at the point and at the ends of `i64`.
+                Err(_) => f64::try_from(value.clone()).map_or(i64::MAX, |float| float as i64),
+            });
+        }
+        ValueKind::String => {
+            let text = value.as_str().unwrap_or_default();
+            if text.is_empty() {
+                return Ok(0);
+            }
+            let (negative, digits) =
+                pyformat::int(text).map_err(|message| python_repr("ValueError", &message))?;
+            return Ok(if negative {
+                format!("-{digits}").parse().unwrap_or(i64::MIN)
+            } else {
+                digits.parse().unwrap_or(i64::MAX)
+            });
+        }
+        ValueKind::None => "NoneType",
+        ValueKind::Seq | ValueKind::Iterable => "list",
+        _ => "dict",
+    };
+    Err(python_repr(
+        "TypeError",
+        &format!(
+            "int() argument must be a string, a bytes-like object or a real number, not \
+             '{type_name}'"
+        ),
+    ))
+}
+
+/// Python's `repr` of an exception this crate holds as a crash.
+pub(crate) fn exception_repr(crash: &SphinxCrash) -> String {
+    python_repr(crash.exception, &crash.message)
+}
+
+fn python_repr(exception: &str, message: &str) -> String {
+    if message.is_empty() {
+        return format!("{exception}()");
+    }
+    format!("{exception}({})", py_repr_str(message))
 }
 
 /// The context of a document's page: `get_doc_context` and the
@@ -779,10 +942,13 @@ pub(crate) fn document_context(
         Some(title) => render_partial(write, title, sink)?,
         None => String::new(),
     };
-    let global_rellinks = cx.build.global.get("rellinks");
-    let global_rellinks = global_rellinks.and_then(|links| links.try_iter().ok());
-    let rellinks = global_rellinks.into_iter().flatten();
-    let rellinks: Vec<Value> = rellinks.chain(relations.rellinks).collect();
+    // A value of `html_context` keeps its type; `relations` lets rows through
+    // for a list only.
+    let mut rellinks = cx.build.global.get("rellinks").cloned();
+    if !relations.rellinks.is_empty() {
+        let global = rellinks.iter().flat_map(Value::try_iter).flatten();
+        rellinks = Some(global.chain(relations.rellinks).collect());
+    }
 
     let file = cx.paths.relative_of(write.source_path);
     let suffix: String = file.chars().skip(docname.chars().count()).collect();
@@ -880,6 +1046,13 @@ fn holds_download(node: &Node) -> bool {
     node.kind == kinds::DOWNLOAD_REFERENCE || node.children.iter().any(holds_download)
 }
 
+/// Whether `node` or a node below it is a `download_reference` of a file: one
+/// of a URL has a `refuri`.
+fn holds_download_without_uri(node: &Node) -> bool {
+    (node.kind == kinds::DOWNLOAD_REFERENCE && node.get("refuri").is_none())
+        || node.children.iter().any(holds_download_without_uri)
+}
+
 /// What a document's page links to around it, each a link and a title.
 #[derive(Default)]
 struct Relations {
@@ -891,14 +1064,70 @@ struct Relations {
     rellinks: Vec<Value>,
 }
 
-/// `:566-606`.
+/// `:566-606`. A document without a title in the environment (`genindex` in a
+/// toctree) is left out. A crash is outside the template, and names the
+/// document of the page: the title can be another document's.
 fn relations(
-    _cx: &PageCx<'_>,
-    _write: &WriteCx<'_>,
-    _sink: &mut DiagnosticSink,
+    cx: &PageCx<'_>,
+    write: &WriteCx<'_>,
+    sink: &mut DiagnosticSink,
 ) -> Result<Relations, HtmlError> {
-    // 5b-T28
-    Ok(Relations::default())
+    let mut found = Relations::default();
+    let related = cx.build.relations.get(write.docname);
+    let Some((mut parent, previous, next)) = related.map(|(p, q, n)| (p.as_ref(), q, n)) else {
+        return Ok(found);
+    };
+    let mut link_to = |docname: &str| -> Result<Option<(String, String)>, HtmlError> {
+        let Some(title) = write.env.titles.get(docname) else {
+            return Ok(None);
+        };
+        let title = render_partial(write, title, sink).map_err(|crash| cx.crash(crash))?;
+        let link = cx.build.uris.relative_uri(write.docname, docname);
+        Ok(Some((link, title)))
+    };
+
+    let rows = [
+        (next, &mut found.next, "N", "next"),
+        (previous, &mut found.prev, "P", "previous"),
+    ];
+    for (docname, slot, key, text) in rows {
+        let Some(docname) = docname else {
+            continue;
+        };
+        let Some((link, title)) = link_to(docname)? else {
+            continue;
+        };
+        check_append(&cx.build.config).map_err(|crash| cx.crash(crash))?;
+        let row = [docname, title.as_str(), key, text];
+        let row = tuple_value(row.map(Value::from).to_vec());
+        found.rellinks.push(row);
+        *slot = Some((link, title));
+    }
+    while let Some(docname) = parent {
+        found.parents.extend(link_to(docname)?);
+        let related = cx.build.relations.get(docname);
+        parent = related.and_then(|(parent, ..)| parent.as_ref());
+    }
+    // The last is the root document, which every page links to.
+    found.parents.pop();
+    found.parents.reverse();
+    Ok(found)
+}
+
+/// `rellinks.append(…)`, which only a value of `html_context` can fail.
+fn check_append(config: &HtmlConfig) -> Result<(), SphinxCrash> {
+    match html_context_value(config, "rellinks") {
+        Some(value @ (PyLiteral::Str(_) | PyLiteral::Tuple(_))) => {
+            let type_name = value.type_name();
+            let message = format!("'{type_name}' object has no attribute 'append'");
+            Err(SphinxCrash::python(
+                "AttributeError",
+                message,
+                LogLocation::None,
+            ))
+        }
+        _ => Ok(()),
+    }
 }
 
 /// What `format_date` crashes Sphinx with, and the record it logs before.
@@ -1115,8 +1344,6 @@ pub(crate) fn mismatches_where(
 mod tests {
     use std::sync::Arc;
 
-    use minijinja::value::ValueKind;
-
     use super::*;
     use crate::builder::BuilderKind;
     use crate::config::test_literals::{i, s};
@@ -1128,6 +1355,7 @@ mod tests {
     use crate::html::page::page_text;
     use crate::html::page::testing::{project_build, ProjectBuild};
     use crate::html::theme::Theme;
+    use crate::html::translator::golden::resolved_document;
     use crate::html::uri::UriPolicy;
     use crate::vendored;
 
@@ -1756,8 +1984,8 @@ mod tests {
         local_toc(&build.cx(docname), &build.write(docname), sink)
     }
 
-    /// `tests/fixtures/toctree_adapters.json`, the rows of `document_toc`:
-    /// what Sphinx 9.1.0 renders each to
+    /// `tests/fixtures/toctree_adapters.json`, the rows of `document_toc` and
+    /// `global_toctree`: what Sphinx 9.1.0 renders each to
     /// (`tools/gen_toctree_adapter_fixture.py`).
     #[derive(serde::Deserialize)]
     struct AdapterFixture {
@@ -1769,6 +1997,32 @@ mod tests {
         name: String,
         documents: Vec<(String, String)>,
         document_toc: Vec<LocalTocRow>,
+        global_toctree: Vec<SidebarRow>,
+    }
+
+    impl AdapterProject {
+        fn build(&self) -> ProjectBuild {
+            let documents = self.documents.iter();
+            let documents: Vec<(&str, &str)> = documents
+                .map(|(docname, source)| (docname.as_str(), source.as_str()))
+                .collect();
+            project_build("", &[], &documents)
+        }
+    }
+
+    fn adapter_projects() -> Vec<AdapterProject> {
+        let fixture = include_str!("../../tests/fixtures/toctree_adapters.json");
+        serde_json::from_str::<AdapterFixture>(fixture)
+            .unwrap()
+            .projects
+    }
+
+    /// The lines the records print.
+    fn printed_lines(records: impl IntoIterator<Item = Diagnostic>) -> Vec<String> {
+        let texts = records.into_iter().map(|record| record.render(true));
+        let texts: Vec<String> = texts.collect();
+        let lines = texts.iter().flat_map(|text| text.split('\n'));
+        lines.map(str::to_string).collect()
     }
 
     #[derive(serde::Deserialize)]
@@ -1780,22 +2034,27 @@ mod tests {
         toc_num_entries: Option<u32>,
     }
 
+    #[derive(serde::Deserialize)]
+    struct SidebarRow {
+        docname: String,
+        collapse: bool,
+        includehidden: bool,
+        maxdepth: i64,
+        titles_only: bool,
+        warnings: Vec<String>,
+        html: String,
+    }
+
     #[test]
     fn local_tocs_follow_sphinx() {
         const F: &str = "<a class=\"reference internal\" href=\"#mymod.f\">\
                          <code class=\"docutils literal notranslate\">\
                          <span class=\"pre\">f()</span></code></a>";
-        let fixture = include_str!("../../tests/fixtures/toctree_adapters.json");
-        let fixture: AdapterFixture = serde_json::from_str(fixture).unwrap();
+        let projects = adapter_projects();
         let mut rows = 0;
         let mut named = Vec::new();
-        for project in &fixture.projects {
-            let documents: Vec<(&str, &str)> = project
-                .documents
-                .iter()
-                .map(|(docname, source)| (docname.as_str(), source.as_str()))
-                .collect();
-            let build = project_build("", &[], &documents);
+        for project in &projects {
+            let build = project.build();
             for row in &project.document_toc {
                 rows += 1;
                 let docname = row.docname.as_str();
@@ -1814,9 +2073,7 @@ mod tests {
                         assert_eq!(html, row.html, "{}, {docname}", project.name);
                     }
                 }
-                let records = sink.into_ordered().into_iter();
-                let records: Vec<String> = records.map(|record| record.render(true)).collect();
-                let lines: Vec<&str> = records.iter().flat_map(|text| text.split('\n')).collect();
+                let lines = printed_lines(sink.into_ordered());
                 assert_eq!(lines, row.warnings, "{}, {docname}", project.name);
 
                 let html = row.html.as_str();
@@ -1954,6 +2211,28 @@ mod tests {
         check(&build, "z", html, false);
     }
 
+    // oracle: `S5b/t28/smart_off.out`. The harness of the projects educates
+    // quotes whatever the `conf.py` says: this document is read on its own.
+    #[test]
+    fn a_local_toc_keeps_a_straight_quote_without_smartquotes() {
+        let source = "Say \"q\"\n=======\n";
+        let conf_py = "smartquotes = False\n";
+        let build = project_build(conf_py, &[], &[("index", source)]);
+        let (_dir, config) = test_config(conf_py, &[]);
+        let read = resolved_document(source, "<SRCDIR>/index.rst", "index", &config, None);
+        let (_, resolved) = read.unwrap();
+        let write = WriteCx {
+            env: &resolved.env,
+            ..build.write("index")
+        };
+        let mut sink = DiagnosticSink::default();
+        let toc = local_toc(&build.cx("index"), &write, &mut sink).unwrap();
+        let html = "<ul>\n<li><a class=\"reference internal\" href=\"#\">\
+                    Say &quot;q&quot;</a></li>\n</ul>\n";
+        assert_eq!(toc, (html.to_string(), false));
+        assert_eq!(sink.into_ordered(), []);
+    }
+
     // oracle: `S5b/plan5b2/probes/p08_secnum.out`, B, and
     // `S5b/plan5b2/probes/p08_k07.out`, 4; the location is this crate's.
     #[test]
@@ -2034,6 +2313,412 @@ mod tests {
         let toc = toc_of(&build, "index", &mut sink).unwrap();
         assert_eq!(toc, (html.to_string(), true));
         assert_eq!(sink.into_ordered(), []);
+    }
+
+    /// The keyword arguments of a template's `toctree()`.
+    fn keywords(pairs: &[(&str, Value)]) -> Vec<(String, Value)> {
+        let pairs = pairs.iter();
+        pairs
+            .map(|(name, value)| (name.to_string(), value.clone()))
+            .collect()
+    }
+
+    /// `toctree(includehidden=…, collapse=…)` as alabaster's `navigation.html`
+    /// calls it by default.
+    fn alabaster_call() -> Vec<(String, Value)> {
+        keywords(&[("includehidden", true.into()), ("collapse", true.into())])
+    }
+
+    // oracle: `S5b/plan5b2/probes/p08_sidebar.out`, G; `S5b/t28/q_call.out` for
+    // `tags` beside another name and for the empty containers.
+    #[test]
+    fn toctree_options_follow_python() {
+        const D: GlobalToctreeOptions = GlobalToctreeOptions {
+            collapse: true,
+            includehidden: false,
+            maxdepth: 0,
+            titles_only: false,
+        };
+        const UNKNOWN: &str =
+            "TypeError(\"global_toctree_for_doc() got an unexpected keyword argument 'unknown'\")";
+        const TAGS: &str = "TypeError(\"sphinx.environment.adapters.toctree.\
+             global_toctree_for_doc() got multiple values for keyword argument 'tags'\")";
+        let depth = |maxdepth| GlobalToctreeOptions { maxdepth, ..D };
+        let not_int = |type_name: &str| {
+            format!(
+                "TypeError(\"int() argument must be a string, a bytes-like object or a real \
+                 number, not '{type_name}'\")"
+            )
+        };
+        let not_literal = |text: &str| {
+            format!("ValueError(\"invalid literal for int() with base 10: '{text}'\")")
+        };
+        let text = |text: &str| Value::from(text);
+        let none = || Value::from(());
+        let list = |items: Vec<i64>| Value::from(items);
+        let map: Value = [("a", 1)].into_iter().collect();
+
+        let one = |name: &str, value: Value, options: GlobalToctreeOptions| {
+            let options: Result<GlobalToctreeOptions, String> = Ok(options);
+            (keywords(&[(name, value)]), options)
+        };
+        let fails = |pairs: &[(&str, Value)], reason: &str| {
+            let reason: Result<GlobalToctreeOptions, String> = Err(reason.to_string());
+            (keywords(pairs), reason)
+        };
+        let expanded = GlobalToctreeOptions {
+            collapse: false,
+            ..D
+        };
+        let hidden = GlobalToctreeOptions {
+            includehidden: true,
+            ..D
+        };
+        let titles = GlobalToctreeOptions {
+            titles_only: true,
+            ..D
+        };
+        for (kwargs, expected) in [
+            (Vec::new(), Ok(D)),
+            one("collapse", false.into(), expanded),
+            one("collapse", text(""), expanded),
+            one("collapse", 0.into(), expanded),
+            one("collapse", none(), expanded),
+            one("collapse", Value::UNDEFINED, expanded),
+            one("collapse", true.into(), D),
+            one("collapse", text("false"), D),
+            one("collapse", text("true"), D),
+            one("includehidden", true.into(), hidden),
+            one("includehidden", text("true"), hidden),
+            one("includehidden", text("false"), hidden),
+            one("includehidden", false.into(), D),
+            one("includehidden", text(""), D),
+            one("titles_only", true.into(), titles),
+            one("titles_only", text("false"), titles),
+            one("titles_only", text(""), D),
+            one("maxdepth", 1.into(), depth(1)),
+            one("maxdepth", text("1"), depth(1)),
+            one("maxdepth", text(" 1 "), depth(1)),
+            one("maxdepth", true.into(), depth(1)),
+            one("maxdepth", text(""), D),
+            one("maxdepth", 0.into(), D),
+            one("maxdepth", (-1).into(), depth(-1)),
+            one("maxdepth", 3.into(), depth(3)),
+            one("maxdepth", 2.9.into(), depth(2)),
+            one("maxdepth", (-0.5).into(), D),
+            one("maxdepth", (i128::MAX).into(), depth(i64::MAX)),
+            one("maxdepth", text("-99999999999999999999"), depth(i64::MIN)),
+            fails(&[("maxdepth", text("x"))], &not_literal("x")),
+            fails(&[("maxdepth", text("1.5"))], &not_literal("1.5")),
+            fails(&[("maxdepth", none())], &not_int("NoneType")),
+            fails(&[("maxdepth", list(vec![1]))], &not_int("list")),
+            fails(&[("maxdepth", list(vec![]))], &not_int("list")),
+            fails(&[("maxdepth", map)], &not_int("dict")),
+            fails(
+                &[("maxdepth", Value::UNDEFINED)],
+                "UndefinedError('maxdepth is undefined')",
+            ),
+            fails(&[("unknown", 1.into())], UNKNOWN),
+            fails(&[("unknown", 1.into()), ("maxdepth", text("x"))], UNKNOWN),
+            fails(&[("maxdepth", text("x")), ("unknown", 1.into())], UNKNOWN),
+            fails(&[("tags", 1.into())], TAGS),
+            fails(&[("unknown", 1.into()), ("tags", 1.into())], TAGS),
+            // The call of alabaster, then two of the captured cases:
+            // `html_theme_basic` and `html_user_templates`.
+            (
+                keywords(&[("includehidden", text("true")), ("collapse", text("true"))]),
+                Ok(hidden),
+            ),
+            (
+                keywords(&[
+                    ("includehidden", true.into()),
+                    ("collapse", false.into()),
+                    ("maxdepth", 2.into()),
+                ]),
+                Ok(GlobalToctreeOptions {
+                    collapse: false,
+                    includehidden: true,
+                    ..depth(2)
+                }),
+            ),
+            (
+                keywords(&[
+                    ("maxdepth", 1.into()),
+                    ("collapse", false.into()),
+                    ("titles_only", true.into()),
+                ]),
+                Ok(GlobalToctreeOptions {
+                    collapse: false,
+                    titles_only: true,
+                    ..depth(1)
+                }),
+            ),
+        ] {
+            assert_eq!(toctree_options(&kwargs), expected, "{kwargs:?}");
+        }
+
+        for (exception, message, repr) in [
+            (
+                "TypeError",
+                "not enough arguments for format string",
+                "TypeError('not enough arguments for format string')",
+            ),
+            ("AssertionError", "", "AssertionError()"),
+        ] {
+            let crash = SphinxCrash::python(exception, message.to_string(), LogLocation::None);
+            assert_eq!(exception_repr(&crash), repr);
+        }
+    }
+
+    #[test]
+    fn sidebar_toctrees_follow_sphinx() {
+        const P2: &str = "<p class=\"caption\" role=\"heading\">\
+             <span class=\"caption-text\">Cap</span></p>\n\
+             <ul class=\"current\">\n\
+             <li class=\"toctree-l1 current\">\
+             <a class=\"current reference internal\" href=\"#\">Title</a></li>\n\
+             <li class=\"toctree-l1\">\
+             <a class=\"reference external\" href=\"https://example.org/\">Ext</a></li>\n\
+             <li class=\"toctree-l1\">\
+             <a class=\"reference internal\" href=\"genindex.html\">Index</a></li>\n</ul>\n";
+        let projects = adapter_projects();
+        let (mut rows, mut named) = (0, Vec::new());
+        for project in &projects {
+            let build = project.build();
+            for row in &project.global_toctree {
+                rows += 1;
+                let docname = row.docname.as_str();
+                let page = PageShared::new(&build.cx(docname));
+                let kwargs = keywords(&[
+                    ("collapse", row.collapse.into()),
+                    ("includehidden", row.includehidden.into()),
+                    ("maxdepth", row.maxdepth.into()),
+                    ("titles_only", row.titles_only.into()),
+                ]);
+                let html = sidebar_toctree(&page, &kwargs);
+                let name = format!("{}, {docname}, {kwargs:?}", project.name);
+                assert_eq!(html.as_deref(), Ok(row.html.as_str()), "{name}");
+                let records = page.take_records().into_iter().map(|(_, record)| record);
+                let lines = printed_lines(records);
+                assert_eq!(lines, row.warnings, "{name}");
+
+                match (project.name.as_str(), docname, row.includehidden) {
+                    ("p3", "index", false) => assert_eq!(row.html, ""),
+                    ("p2", "index", true) => assert_eq!(row.html, P2),
+                    ("edgeprobe", "index", _) => assert_eq!(
+                        lines,
+                        [
+                            "<SRCDIR>/index.rst:4: WARNING: toctree contains reference to \
+                             document 'notitle' that doesn't have a title: no link will be \
+                             generated [toc.no_title]"
+                        ]
+                    ),
+                    _ => continue,
+                }
+                named.push((project.name.as_str(), docname));
+            }
+        }
+        assert_eq!(rows, 37);
+        assert_eq!(named.len(), 3, "{named:?}");
+    }
+
+    // oracle: `S5b/plan5b2/probes/p08_sidebar.out`, H.
+    #[test]
+    fn relations_follow_sphinx() {
+        let index = "Index\n=====\n\n.. toctree::\n   :numbered:\n\n   intro\n   guide/index\n   \
+                     genindex\n\n.. toctree::\n\n   Ext <https://e.org/>\n   last\n";
+        let guide = "Guide\n=====\n\n.. toctree::\n\n   install\n   deep/more\n";
+        let build = project_build(
+            "html_secnumber_suffix = ' - '\n",
+            &[],
+            &[
+                ("index", index),
+                ("intro", "Intro & <b>\n===========\n"),
+                ("guide/index", guide),
+                ("guide/install", "Install\n=======\n"),
+                ("guide/deep/more", "More\n====\n"),
+                ("last", "Last\n====\n"),
+                ("orphan", ":orphan:\n\nOrphan\n======\n"),
+            ],
+        );
+        let numbered = |number: &str, title: &str| {
+            format!("<span class=\"section-number\">{number} - </span>{title}")
+        };
+        let intro = numbered("1", "Intro &amp; &lt;b&gt;");
+        let guide = numbered("2", "Guide");
+        let install = numbered("2.1", "Install");
+        let more = numbered("2.2", "More");
+
+        type Link<'a> = (&'a str, &'a str);
+        /// The page, then its previous, next and parent link, then the
+        /// documents of its next and previous row.
+        type Row<'a> = (
+            &'a str,
+            Option<Link<'a>>,
+            Option<Link<'a>>,
+            Option<Link<'a>>,
+            [Option<&'a str>; 2],
+        );
+        let rows: [Row; 7] = [
+            (
+                "index",
+                None,
+                Some(("intro.html", &intro)),
+                None,
+                [Some("intro"), None],
+            ),
+            (
+                "intro",
+                Some(("index.html", "Index")),
+                Some(("guide/index.html", &guide)),
+                None,
+                [Some("guide/index"), Some("index")],
+            ),
+            (
+                "guide/index",
+                Some(("../intro.html", &intro)),
+                Some(("install.html", &install)),
+                None,
+                [Some("guide/install"), Some("intro")],
+            ),
+            (
+                "guide/install",
+                Some(("index.html", &guide)),
+                Some(("deep/more.html", &more)),
+                Some(("index.html", &guide)),
+                [Some("guide/deep/more"), Some("guide/index")],
+            ),
+            // The next document is `genindex`, which has no title.
+            (
+                "guide/deep/more",
+                Some(("../install.html", &install)),
+                None,
+                Some(("../index.html", &guide)),
+                [None, Some("guide/install")],
+            ),
+            ("last", None, None, None, [None, None]),
+            ("orphan", None, None, None, [None, None]),
+        ];
+        for (docname, prev, next, parent, [next_doc, prev_doc]) in rows {
+            let mut sink = DiagnosticSink::default();
+            let actual = relations(&build.cx(docname), &build.write(docname), &mut sink).unwrap();
+            assert_eq!(sink.into_ordered(), [], "{docname}");
+            let owned = |(link, title): Link<'_>| (link.to_string(), title.to_string());
+            assert_eq!(actual.prev, prev.map(owned), "{docname}");
+            assert_eq!(actual.next, next.map(owned), "{docname}");
+            let parents: Vec<(String, String)> = parent.map(owned).into_iter().collect();
+            assert_eq!(actual.parents, parents, "{docname}");
+
+            let row = |docname: Option<&str>, link: Option<Link<'_>>, key: &str, text: &str| {
+                let (docname, (_, title)) = docname.zip(link)?;
+                let fields = [docname, title, key, text];
+                Some(tuple_value(fields.map(Value::from).to_vec()))
+            };
+            let expected = [
+                row(next_doc, next, "N", "next"),
+                row(prev_doc, prev, "P", "previous"),
+            ];
+            let expected: Vec<Value> = expected.into_iter().flatten().collect();
+            let printed = |rows: Vec<Value>| py_str_value(&Value::from(rows));
+            assert_eq!(printed(actual.rellinks), printed(expected), "{docname}");
+        }
+    }
+
+    // oracle: `S5b/t28/q_rel.out`; the location is this crate's.
+    #[test]
+    fn rellinks_of_html_context_keep_their_type() {
+        let alone = [("index", "Index\n=====\n")];
+        let untitled = [("index", "Index\n=====\n\n.. toctree::\n\n   genindex\n")];
+        let related = [
+            ("index", "Index\n=====\n\n.. toctree::\n\n   z\n"),
+            ("z", "Zed\n===\n"),
+        ];
+        for (value, type_name) in [("'ab'", "str"), ("('a',)", "tuple"), ("()", "tuple")] {
+            let conf_py = format!("html_context = {{'rellinks': {value}}}\n");
+            for documents in [&alone, &untitled] {
+                let build = project_build(&conf_py, &[], documents);
+                let context = document(&build, "index");
+                let expected = value.trim_matches('\'');
+                assert_eq!(printed(&context, "rellinks"), expected);
+            }
+            let build = project_build(&conf_py, &[], &related);
+            for docname in ["index", "z"] {
+                let mut sink = DiagnosticSink::default();
+                let result = relations(&build.cx(docname), &build.write(docname), &mut sink);
+                let Err(HtmlError::Crash(crash)) = result else {
+                    panic!("{value}, {docname}: no crash");
+                };
+                let message = format!("'{type_name}' object has no attribute 'append'");
+                assert_eq!(crash.exception, "AttributeError");
+                assert_eq!(crash.message, message, "{docname}");
+                let location = format!("<SRCDIR>/{docname}.rst");
+                assert_eq!(crash.rendered_location, Some(location));
+            }
+        }
+        let build = project_build("html_context = {'rellinks': ['x']}\n", &[], &related);
+        let context = document(&build, "index");
+        let expected = "['x', ('z', 'Zed', 'N', 'next')]";
+        assert_eq!(printed(&context, "rellinks"), expected);
+    }
+
+    // oracle: `S5b/plan5b2/probes/p08_secnum.out`, C, `p08_k07.out`, 3, and
+    // `p08_sidebar.out`, K; `S5b/t28/q_callnone.out` for the arguments without
+    // a toctree.
+    #[test]
+    fn sidebar_errors_are_reprs() {
+        let sidebar = |build: &ProjectBuild, pagename: &str, kwargs: &[(String, Value)]| {
+            let page = PageShared::new(&build.cx(pagename));
+            let result = sidebar_toctree(&page, kwargs);
+            assert!(page.take_records().is_empty(), "{pagename}");
+            result
+        };
+        let alabaster = alabaster_call();
+
+        let documents = [
+            (
+                "index",
+                "Index\n=====\n\n.. toctree::\n   :numbered:\n\n   z\n",
+            ),
+            ("z", "Zed\n===\n"),
+        ];
+        let suffix = |suffix: &str| {
+            let conf_py = format!("html_secnumber_suffix = '{suffix}'\n");
+            project_build(&conf_py, &[], &documents)
+        };
+        for (text, reason) in [
+            ("%s ", "TypeError('not enough arguments for format string')"),
+            ("%", "ValueError('incomplete format')"),
+        ] {
+            let result = sidebar(&suffix(text), "genindex", &alabaster);
+            assert_eq!(result, Err(reason.to_string()));
+        }
+        let html = sidebar(&suffix("%% "), "genindex", &alabaster).unwrap();
+        assert!(html.contains(">1% Zed</a>"), "{html}");
+
+        let index = ("index", "Index\n=====\n\n.. toctree::\n\n   z\n");
+        let title = "Get :download:`f.txt`\n=====================\n";
+        let build = project_build("", &[("f.txt", &b"f"[..])], &[index, ("z", title)]);
+        for pagename in ["index", "search"] {
+            let result = sidebar(&build, pagename, &alabaster);
+            assert_eq!(result, Err("KeyError('refuri')".to_string()), "{pagename}");
+        }
+        let title = "Get :download:`https://e.org/f.zip`\n===================================\n";
+        let build = project_build("", &[], &[index, ("z", title)]);
+        let html = sidebar(&build, "index", &alabaster).unwrap();
+        let link = "<a class=\"reference download external\" download=\"\" \
+                    href=\"https://e.org/f.zip\">";
+        assert!(html.contains(link), "{html}");
+
+        // Python converts `maxdepth` for each toctree of the root document.
+        let build = project_build("", &[], &[("index", "Index\n=====\n")]);
+        let depth = keywords(&[("maxdepth", "x".into())]);
+        for pagename in ["index", "genindex", "search"] {
+            for kwargs in [&[][..], &alabaster, &depth] {
+                assert_eq!(sidebar(&build, pagename, kwargs), Ok(String::new()));
+            }
+            let unknown = sidebar(&build, pagename, &keywords(&[("unknown", 1.into())]));
+            assert!(unknown.unwrap_err().starts_with("TypeError("), "{pagename}");
+        }
     }
 
     // oracle: `S5b/plan5b2/probes/p03_page_context.out`, E1 and E2.

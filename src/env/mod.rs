@@ -557,7 +557,6 @@ impl BuildEnvironment {
 #[derive(Debug, Clone)]
 pub(crate) struct DocPaths {
     source_dir: PathBuf,
-    #[allow(dead_code)] // 5b-T28
     first_suffix: String,
     /// docname -> its source file and its [`Doctree::sources`].
     ///
@@ -589,7 +588,6 @@ impl DocPaths {
     /// `env.doc2path(docname)`: the document's source file, or for a docname
     /// that is no document of the build (`genindex`, one since removed) the
     /// file it would have with the first suffix.
-    #[allow(dead_code)] // 5b-T28
     pub(crate) fn doc2path(&self, docname: &str) -> PathBuf {
         match self.files.get(docname) {
             Some((path, _)) => path.clone(),
@@ -609,14 +607,12 @@ impl DocPaths {
     }
 
     /// The source table of the document `docname`, if it is one of the build.
-    #[allow(dead_code)] // 5b-T28
     pub(crate) fn sources(&self, docname: &str) -> Option<&[String]> {
         self.files
             .get(docname)
             .map(|(_, sources)| sources.as_slice())
     }
 
-    #[allow(dead_code)] // 5b-T28
     pub(crate) fn source_dir(&self) -> &Path {
         &self.source_dir
     }
