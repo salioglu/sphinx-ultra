@@ -224,7 +224,7 @@ pub(crate) fn visit_superscript<'t>(
 
 /// `H5:249-277`. Sphinx empties `supported_inline_tags` (`SX:53`), so a
 /// class never becomes the tag. The line numbers of a `code` block (the
-/// class `ln`) are the block's own work.
+/// class `ln`) are left to the block's visitor (5b-T20).
 pub(crate) fn visit_inline<'t>(
     tr: &mut Translator<'t>,
     node: &'t Node,
@@ -482,11 +482,10 @@ mod tests {
 
     #[test]
     fn a_title_outside_the_ported_contexts_prints_its_text() {
-        let topic = elem("topic", vec![elem("title", vec![text("T")])]);
-        let body = translate_tree(elem("document", vec![topic])).unwrap();
-        let body = body.output.body;
-        assert!(body.contains('T'), "{body}");
-        assert!(!body.contains("<h"), "{body}");
+        // A parent `visit_title` has no arm for.
+        let only = elem("only", vec![elem("title", vec![text("T")])]);
+        let translated = translate_tree(elem("document", vec![only])).unwrap();
+        assert_eq!(translated.output.body, "T");
     }
 
     /// What Sphinx writes inside the element that holds the paragraph.

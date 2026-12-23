@@ -8,6 +8,7 @@ pub(crate) mod core;
 pub(crate) mod escape;
 #[cfg(test)]
 pub(crate) mod golden;
+pub(crate) mod inline;
 pub(crate) mod kinds;
 pub(crate) mod tag;
 
@@ -139,6 +140,13 @@ pub(crate) enum Close {
     Heading { tag: u8, backref: bool },
     /// [`core::depart_paragraph`].
     Paragraph,
+    /// [`inline::depart_literal`].
+    Literal,
+    /// [`inline::depart_reference`].
+    Reference,
+    /// The body is cut back to `start`: what the children wrote is dropped,
+    /// what they changed elsewhere stays.
+    Discard { start: usize },
 }
 
 /// One walk over a tree, and the state docutils' and Sphinx's translators
@@ -233,6 +241,9 @@ impl<'t> Translator<'t> {
             Close::Section => core::depart_section(self, node)?,
             Close::Heading { tag, backref } => core::depart_heading(self, node, tag, backref)?,
             Close::Paragraph => core::depart_paragraph(self, node)?,
+            Close::Literal => inline::depart_literal(self, node)?,
+            Close::Reference => inline::depart_reference(self, node)?,
+            Close::Discard { start } => self.body.truncate(start),
         }
         Ok(())
     }
@@ -360,7 +371,7 @@ pub(crate) const KINDS: &[(&str, KindState)] = &[
     ),
     ("classifier", Pending("5b-T19")),
     ("colspec", Pending("5b-T22")),
-    ("comment", Pending("5b-T15b")),
+    ("comment", Ported(inline::visit_skipped)),
     ("compact_paragraph", Pending("5b-T19")),
     ("compound", Pending("5b-T20")),
     ("contact", Never(DOCINFO)),
@@ -368,7 +379,7 @@ pub(crate) const KINDS: &[(&str, KindState)] = &[
     ("copyright", Never(DOCINFO)),
     ("danger", Pending("5b-T20")),
     ("date", Never(DOCINFO)),
-    ("decoration", Pending("5b-T15b")),
+    ("decoration", Ported(inline::visit_decoration)),
     ("definition", Pending("5b-T19")),
     ("definition_list", Pending("5b-T19")),
     ("definition_list_item", Pending("5b-T19")),
@@ -411,12 +422,12 @@ pub(crate) const KINDS: &[(&str, KindState)] = &[
     ("field_list", Pending("5b-T19")),
     ("field_name", Pending("5b-T19")),
     ("figure", Pending("5b-T25a")),
-    ("footer", Pending("5b-T15b")),
+    ("footer", Ported(inline::visit_discarded)),
     ("footnote", Pending("5b-T23")),
     ("footnote_reference", Pending("5b-T23")),
-    ("generated", Pending("5b-T15b")),
+    ("generated", Ported(inline::visit_generated)),
     ("glossary", Pending("5b-T20")),
-    ("header", Pending("5b-T15b")),
+    ("header", Ported(inline::visit_discarded)),
     (
         "highlightlang",
         Never("HighlightLanguageTransform removes it (src/transforms/post.rs)"),
@@ -426,21 +437,21 @@ pub(crate) const KINDS: &[(&str, KindState)] = &[
     ("hlistcol", Pending("5b-T20")),
     ("image", Pending("5b-T25a")),
     ("important", Pending("5b-T20")),
-    ("index", Pending("5b-T15b")),
+    ("index", Ported(inline::visit_skipped)),
     ("inline", Ported(core::visit_inline)),
     ("label", Pending("5b-T23")),
     ("legend", Pending("5b-T25a")),
     ("line", Pending("5b-T19")),
     ("line_block", Pending("5b-T19")),
     ("list_item", Pending("5b-T19")),
-    ("literal", Pending("5b-T15b")),
+    ("literal", Ported(inline::visit_literal)),
     ("literal_block", Pending("5b-T20")),
-    ("literal_emphasis", Pending("5b-T15b")),
-    ("literal_strong", Pending("5b-T15b")),
-    ("manpage", Pending("5b-T15b")),
+    ("literal_emphasis", Ported(core::visit_emphasis)),
+    ("literal_strong", Ported(core::visit_strong)),
+    ("manpage", Ported(core::visit_emphasis)),
     ("math", Pending("5b-T24")),
     ("math_block", Pending("5b-T24")),
-    ("meta", Pending("5b-T15b")),
+    ("meta", Ported(inline::visit_meta)),
     ("note", Pending("5b-T20")),
     ("number_reference", Pending("5b-T26")),
     (
@@ -464,11 +475,11 @@ pub(crate) const KINDS: &[(&str, KindState)] = &[
         "pending_xref_condition",
         Never("a child of pending_xref only; the resolver takes its children"),
     ),
-    ("problematic", Pending("5b-T15b")),
+    ("problematic", Ported(inline::visit_problematic)),
     ("production", Pending("5b-T20")),
     ("productionlist", Pending("5b-T20")),
-    ("raw", Pending("5b-T15b")),
-    ("reference", Pending("5b-T15b")),
+    ("raw", Ported(inline::visit_raw)),
+    ("reference", Ported(inline::visit_reference)),
     ("revision", Never(DOCINFO)),
     ("row", Pending("5b-T22")),
     ("rubric", Pending("5b-T20")),
@@ -478,7 +489,7 @@ pub(crate) const KINDS: &[(&str, KindState)] = &[
     ("status", Never(DOCINFO)),
     ("strong", Ported(core::visit_strong)),
     ("subscript", Ported(core::visit_subscript)),
-    ("substitution_definition", Pending("5b-T15b")),
+    ("substitution_definition", Ported(inline::visit_skipped)),
     (
         "substitution_reference",
         Never("the Substitutions transform replaces every one"),
@@ -487,8 +498,8 @@ pub(crate) const KINDS: &[(&str, KindState)] = &[
     ("superscript", Ported(core::visit_superscript)),
     ("system_message", Pending("5b-T25c")),
     ("table", Pending("5b-T22")),
-    ("tabular_col_spec", Pending("5b-T15b")),
-    ("target", Pending("5b-T15b")),
+    ("tabular_col_spec", Ported(inline::visit_skipped)),
+    ("target", Ported(inline::visit_target)),
     ("tbody", Pending("5b-T22")),
     ("term", Pending("5b-T19")),
     ("tgroup", Pending("5b-T22")),
@@ -496,7 +507,7 @@ pub(crate) const KINDS: &[(&str, KindState)] = &[
     ("tip", Pending("5b-T20")),
     ("title", Ported(core::visit_title)),
     ("title_reference", Ported(core::visit_title_reference)),
-    ("toctree", Pending("5b-T15b")),
+    ("toctree", Ported(inline::visit_skipped)),
     ("topic", Pending("5b-T20")),
     ("transition", Ported(core::visit_transition)),
     ("version", Never(DOCINFO)),
@@ -580,15 +591,11 @@ mod tests {
     // "comment only".
     #[test]
     fn an_empty_document_gives_the_viewport_meta_line() {
-        let mut rows = vec![
+        for translated in [
             translated("core/docutils_snippets/docutils-0002", "index"),
             translate_source("", "").unwrap(),
-        ];
-        // The text of a comment renders until 5b-T15b ports the kind.
-        if matches!(kind_state("comment"), Some(Ported(_))) {
-            rows.push(translate_source(".. a comment\n", "").unwrap());
-        }
-        for translated in rows {
+            translate_source(".. a comment\n", "").unwrap(),
+        ] {
             assert_eq!(translated.output.body, "");
             assert_eq!(translated.output.metatags, VIEWPORT_META);
             assert!(!translated.output.has_maths);
@@ -738,7 +745,6 @@ mod tests {
     /// kind shows, under kinds of their own.
     pub(super) fn probe(kind: &str) -> Option<VisitFn> {
         Some(match kind {
-            "probe_skip" => |_, _| Ok(Close::Skip),
             "probe_text" => |_, _| Ok(Close::Text("</computed>".to_string())),
             "probe_index" => |tr, _| {
                 let kind = |node: Option<&Node>| node.map_or("none", |node| node.kind);
@@ -763,7 +769,7 @@ mod tests {
     #[test]
     fn the_walk_visits_each_child_and_closes_as_the_visit_half_says() {
         let rows = [
-            (at_line("probe_skip", 1, vec![text("x")]), ""),
+            (at_line("comment", 1, vec![text("x")]), ""),
             (at_line("probe_text", 1, vec![text("x")]), "x</computed>"),
             (at_line("emphasis", 1, vec![text("x")]), "<em>x</em>"),
             (at_line("only", 1, vec![text("x")]), "x"),
@@ -778,11 +784,11 @@ mod tests {
 
         let index = || at_line("probe_index", 1, vec![]);
         let inner = at_line("only", 1, vec![text("a"), text("b"), index()]);
-        let skipped = at_line("probe_skip", 1, vec![index()]);
+        let skipped = at_line("comment", 1, vec![index()]);
         let root = at_line("document", 0, vec![index(), inner, skipped, index()]);
         assert_eq!(
             translate_tree(root).unwrap().output.body,
-            "[0 none only]ab[2 #text none][3 probe_skip none]"
+            "[0 none only]ab[2 #text none][3 comment none]"
         );
     }
 
