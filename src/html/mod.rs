@@ -117,7 +117,6 @@ pub(crate) struct HtmlBuild {
     pub(crate) confdir: PathBuf,
     pub(crate) outdir: PathBuf,
     /// The `-t` tags and those of the HTML builder.
-    #[allow(dead_code)] // 5b-T27
     pub(crate) tags: Tags,
     #[allow(dead_code)] // 5b-T28
     pub(crate) include_patterns: Vec<String>,

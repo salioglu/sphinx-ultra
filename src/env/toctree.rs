@@ -1492,7 +1492,6 @@ pub(crate) fn tocdepth(env: &BuildEnvironment, docname: &str) -> i64 {
 /// evaluated against `tags` (their records go to `sink`), with every
 /// reference pointing at its `anchorname`, or at `#` when that is empty. A
 /// docname without a toc gives an empty `paragraph`.
-#[allow(dead_code)] // 5b-T27
 pub(crate) fn document_toc(
     env: &BuildEnvironment,
     docname: &str,

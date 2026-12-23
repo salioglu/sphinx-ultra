@@ -32,7 +32,8 @@ use super::translator::{render_partial, Output, WriteCx};
 use super::{HtmlBuild, HtmlError};
 use crate::config::BuildConfig;
 use crate::diagnostics::{Category, Diagnostic, DiagnosticSink, Location, Severity};
-use crate::env::toctree::tocdepth;
+use crate::doctree::{kinds, Node};
+use crate::env::toctree::{document_toc, tocdepth};
 use crate::env::DocPaths;
 #[cfg(test)]
 use crate::pydate::FixedClock;
@@ -849,14 +850,34 @@ fn metadata(cx: &PageCx<'_>, write: &WriteCx<'_>) -> Value {
         .collect()
 }
 
-/// The local table of contents (`:621-638`): `toc` and `display_toc`.
+/// The local table of contents (`:621-638`): `toc` and `display_toc`. A
+/// crash here is outside the template: Sphinx reports the bare exception.
 fn local_toc(
-    _cx: &PageCx<'_>,
-    _write: &WriteCx<'_>,
-    _sink: &mut DiagnosticSink,
+    cx: &PageCx<'_>,
+    write: &WriteCx<'_>,
+    sink: &mut DiagnosticSink,
 ) -> Result<(String, bool), HtmlError> {
-    // 5b-T27
-    Ok((String::new(), false))
+    let (env, docname) = (write.env, write.docname);
+    let toc = document_toc(env, docname, &cx.build.tags, sink);
+    if holds_download(&toc) {
+        // `node['anchorname']` of every `reference` of the toc
+        // (`SP/sphinx/environment/adapters/toctree.py:65-66`): a
+        // `download_reference` is one, and has no such attribute.
+        let message = "'anchorname'".to_string();
+        let crash = SphinxCrash::python("KeyError", message, LogLocation::None);
+        return Err(cx.crash(crash));
+    }
+    // The links of a toc have no place in the source: a crash names the
+    // document.
+    let text = render_partial(write, &toc, sink).map_err(|crash| cx.crash(crash))?;
+    // Counted before the cut at `:tocdepth:`.
+    let entries = env.toc_num_entries.get(docname);
+    Ok((text, entries.is_some_and(|entries| *entries > 1)))
+}
+
+/// Whether `node` or a node below it is a `download_reference`.
+fn holds_download(node: &Node) -> bool {
+    node.kind == kinds::DOWNLOAD_REFERENCE || node.children.iter().any(holds_download)
 }
 
 /// What a document's page links to around it, each a link and a title.
@@ -1724,6 +1745,295 @@ mod tests {
             let context = document(&build, docname);
             assert_eq!(printed(&context, "title"), title, "{docname}");
         }
+    }
+
+    /// The local toc of the document `docname`.
+    fn toc_of(
+        build: &ProjectBuild,
+        docname: &str,
+        sink: &mut DiagnosticSink,
+    ) -> Result<(String, bool), HtmlError> {
+        local_toc(&build.cx(docname), &build.write(docname), sink)
+    }
+
+    /// `tests/fixtures/toctree_adapters.json`, the rows of `document_toc`:
+    /// what Sphinx 9.1.0 renders each to
+    /// (`tools/gen_toctree_adapter_fixture.py`).
+    #[derive(serde::Deserialize)]
+    struct AdapterFixture {
+        projects: Vec<AdapterProject>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct AdapterProject {
+        name: String,
+        documents: Vec<(String, String)>,
+        document_toc: Vec<LocalTocRow>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct LocalTocRow {
+        docname: String,
+        warnings: Vec<String>,
+        html: String,
+        /// `None` for a docname without a toc.
+        toc_num_entries: Option<u32>,
+    }
+
+    #[test]
+    fn local_tocs_follow_sphinx() {
+        const F: &str = "<a class=\"reference internal\" href=\"#mymod.f\">\
+                         <code class=\"docutils literal notranslate\">\
+                         <span class=\"pre\">f()</span></code></a>";
+        let fixture = include_str!("../../tests/fixtures/toctree_adapters.json");
+        let fixture: AdapterFixture = serde_json::from_str(fixture).unwrap();
+        let mut rows = 0;
+        let mut named = Vec::new();
+        for project in &fixture.projects {
+            let documents: Vec<(&str, &str)> = project
+                .documents
+                .iter()
+                .map(|(docname, source)| (docname.as_str(), source.as_str()))
+                .collect();
+            let build = project_build("", &[], &documents);
+            for row in &project.document_toc {
+                rows += 1;
+                let docname = row.docname.as_str();
+                let mut sink = DiagnosticSink::default();
+                match row.toc_num_entries {
+                    Some(entries) => {
+                        let toc = toc_of(&build, docname, &mut sink).unwrap();
+                        let expected = (row.html.clone(), entries > 1);
+                        assert_eq!(toc, expected, "{}, {docname}", project.name);
+                    }
+                    None => {
+                        let write = build.write("index");
+                        let tags = &build.step.build().tags;
+                        let toc = document_toc(write.env, docname, tags, &mut sink);
+                        let html = render_partial(&write, &toc, &mut sink).unwrap();
+                        assert_eq!(html, row.html, "{}, {docname}", project.name);
+                    }
+                }
+                let records = sink.into_ordered().into_iter();
+                let records: Vec<String> = records.map(|record| record.render(true)).collect();
+                let lines: Vec<&str> = records.iter().flat_map(|text| text.split('\n')).collect();
+                assert_eq!(lines, row.warnings, "{}, {docname}", project.name);
+
+                let html = row.html.as_str();
+                match (project.name.as_str(), docname) {
+                    ("edgeprobe", "notitle") => {
+                        assert_eq!(html, "<ul class=\"simple\">\n</ul>\n");
+                    }
+                    ("tocprobe", "index") => assert_eq!(
+                        html,
+                        "<ul>\n<li><a class=\"reference internal\" href=\"#\">Probe Root</a>\
+                         <ul>\n</ul>\n</li>\n</ul>\n"
+                    ),
+                    ("tocprobe", "ghost") => assert_eq!(html, "<p></p>\n"),
+                    ("p2", "index") => assert!(html.contains(F), "{html}"),
+                    ("only", "index") => assert_eq!(
+                        lines,
+                        [
+                            "WARNING: exception while evaluating only directive expression: \
+                             unexpected token 'end of template'",
+                            "  line 1"
+                        ]
+                    ),
+                    _ => continue,
+                }
+                named.push((project.name.as_str(), docname));
+            }
+        }
+        assert_eq!(rows, 13);
+        assert_eq!(named.len(), 5, "{named:?}");
+    }
+
+    // oracle: `S5b/plan5b2/probes/p08_localtoc.out`, A and D; `S5b/t27/smart.out`
+    // for `mark` (the harness educates quotes, which project B of the former
+    // turns off).
+    #[test]
+    fn local_toc_named_rows() {
+        let check = |build: &ProjectBuild, docname: &str, html: &str, display: bool| {
+            let mut sink = DiagnosticSink::default();
+            let toc = toc_of(build, docname, &mut sink).unwrap();
+            assert_eq!(toc, (html.to_string(), display), "{docname}");
+            assert_eq!(sink.into_ordered(), [], "{docname}");
+        };
+
+        let documents = [
+            (
+                "index",
+                "Index\n=====\n\n.. toctree::\n   :numbered:\n\n   one\n   many\n   depth\n   none\n",
+            ),
+            ("one", "One\n===\n\ntext\n"),
+            (
+                "many",
+                "Many\n====\n\nFirst\n-----\n\nDeep\n~~~~\n\nSecond\n------\n",
+            ),
+            ("depth", ":tocdepth: 1\n\nDepth\n=====\n\nCut\n---\n"),
+            ("none", "no title here\n"),
+        ];
+        let numbered = project_build("", &[], &documents);
+        for (docname, html, display) in [
+            (
+                "one",
+                "<ul>\n<li><a class=\"reference internal\" href=\"#\">1. One</a></li>\n</ul>\n",
+                false,
+            ),
+            (
+                "many",
+                "<ul>\n<li><a class=\"reference internal\" href=\"#\">2. Many</a><ul>\n\
+                 <li><a class=\"reference internal\" href=\"#first\">2.1. First</a><ul>\n\
+                 <li><a class=\"reference internal\" href=\"#deep\">2.1.1. Deep</a></li>\n\
+                 </ul>\n</li>\n\
+                 <li><a class=\"reference internal\" href=\"#second\">2.2. Second</a></li>\n\
+                 </ul>\n</li>\n</ul>\n",
+                true,
+            ),
+            // The entries are counted before the cut.
+            (
+                "depth",
+                "<ul>\n<li><a class=\"reference internal\" href=\"#\">3. Depth</a></li>\n</ul>\n",
+                true,
+            ),
+            ("none", "<ul class=\"simple\">\n</ul>\n", false),
+            (
+                "index",
+                "<ul>\n<li><a class=\"reference internal\" href=\"#\">Index</a></li>\n</ul>\n",
+                false,
+            ),
+        ] {
+            check(&numbered, docname, html, display);
+        }
+        let build = project_build("html_compact_lists = False\n", &[], &documents);
+        check(&build, "none", "<ul class=\"simple\">\n</ul>\n", false);
+
+        let mark = format!(
+            "Contact `me <mailto:joe@example.org>`_ ``lit`` *oops and joe@example.org <b> & \"q\"\n\
+             {}\n\nSub ``x<y`` & :sub:`2`\n----------------------\n\ntext\n",
+            "=".repeat(83)
+        );
+        let build = project_build(
+            "",
+            &[],
+            &[
+                ("index", "Index\n=====\n\n.. toctree::\n\n   mark\n   z\n"),
+                ("mark", &mark),
+                ("z", "Zed\n===\n"),
+            ],
+        );
+        let title = "Contact me <code class=\"docutils literal notranslate\">\
+                     <span class=\"pre\">lit</span></code> *oops and joe&#64;example.org \
+                     &lt;b&gt; &amp; “q”";
+        let html = format!(
+            "<ul>\n<li><a class=\"reference internal\" href=\"#\">{title}</a><ul>\n\
+             <li><a class=\"reference internal\" href=\"#sub-x-y-2\">Sub \
+             <code class=\"docutils literal notranslate\"><span class=\"pre\">x&lt;y</span></code> \
+             &amp; <sub>2</sub></a></li>\n</ul>\n</li>\n</ul>\n"
+        );
+        check(&build, "mark", &html, true);
+        let context = document(&build, "mark");
+        assert_eq!(printed(&context, "title"), title);
+        assert_eq!(printed(&context, "toc"), html);
+        assert_eq!(printed(&context, "display_toc"), "True");
+
+        // A `title` directive changes the page's title, not the entry.
+        let build = project_build(
+            "",
+            &[],
+            &[
+                (
+                    "index",
+                    "Index\n=====\n\n.. toctree::\n   :numbered:\n\n   y\n   z\n",
+                ),
+                ("y", "Why\n===\n"),
+                ("z", ".. title:: Long\n\nZed\n===\n"),
+            ],
+        );
+        let html = "<ul>\n<li><a class=\"reference internal\" href=\"#\">2. Zed</a></li>\n</ul>\n";
+        check(&build, "z", html, false);
+    }
+
+    // oracle: `S5b/plan5b2/probes/p08_secnum.out`, B, and
+    // `S5b/plan5b2/probes/p08_k07.out`, 4; the location is this crate's.
+    #[test]
+    fn local_toc_crashes_as_sphinx_does() {
+        let crash = |build: &ProjectBuild, docname: &str| {
+            let mut sink = DiagnosticSink::default();
+            let result = toc_of(build, docname, &mut sink);
+            assert_eq!(sink.into_ordered(), []);
+            match result {
+                Err(HtmlError::Crash(crash)) => crash,
+                other => panic!("{other:?}"),
+            }
+        };
+
+        let documents = [
+            (
+                "index",
+                "Index\n=====\n\n.. toctree::\n   :numbered:\n\n   a\n",
+            ),
+            ("a", "Aye\n===\n\nSub\n---\n\ntext\n"),
+        ];
+        let suffix = |suffix: &str| {
+            let conf_py = format!("html_secnumber_suffix = '{suffix}'\n");
+            project_build(&conf_py, &[], &documents)
+        };
+        for (text, exception, message) in [
+            ("%s ", "TypeError", "not enough arguments for format string"),
+            ("%", "ValueError", "incomplete format"),
+        ] {
+            let crash = crash(&suffix(text), "a");
+            assert_eq!(
+                (crash.exception, crash.message.as_str()),
+                (exception, message)
+            );
+            assert_eq!(crash.category, None, "{text}");
+            assert!(!crash.deliberate, "{text}");
+            let location = crash.rendered_location.as_deref();
+            assert_eq!(location, Some("<SRCDIR>/a.rst"), "{text}");
+        }
+        let (html, _) = toc_of(&suffix("%% "), "a", &mut DiagnosticSink::default()).unwrap();
+        for part in [">1% Aye</a>", ">1.1% Sub</a>"] {
+            assert!(html.contains(part), "{part}\n{html}");
+        }
+
+        let file: [(&str, &[u8]); 1] = [("f.txt", b"f")];
+        let in_section = "Index\n=====\n\nGet :download:`f.txt`\n---------------------\n\ntext\n";
+        for (source, files) in [
+            (
+                "Get :download:`f.txt`\n=====================\n\ntext\n",
+                &file[..],
+            ),
+            (
+                "Get :download:`https://e.org/f.zip`\n===================================\n\ntext\n",
+                &[],
+            ),
+            (in_section, &file[..]),
+        ] {
+            let build = project_build("", files, &[("index", source)]);
+            let crash = crash(&build, "index");
+            assert_eq!(crash.exception, "KeyError", "{source}");
+            assert_eq!(crash.message, "'anchorname'", "{source}");
+            assert_eq!(crash.category, None, "{source}");
+            assert!(!crash.deliberate, "{source}");
+            let source_path = build.write("index").source_path.display().to_string();
+            assert_eq!(crash.rendered_location, Some(source_path), "{source}");
+            let report = crash.report();
+            assert!(
+                report.starts_with("\n\n    KeyError: 'anchorname'\n"),
+                "{report}"
+            );
+        }
+
+        // The cut takes the entry with the role out.
+        let source = format!(":tocdepth: 1\n\n{in_section}");
+        let build = project_build("", &file, &[("index", &source)]);
+        let html = "<ul>\n<li><a class=\"reference internal\" href=\"#\">Index</a></li>\n</ul>\n";
+        let mut sink = DiagnosticSink::default();
+        let toc = toc_of(&build, "index", &mut sink).unwrap();
+        assert_eq!(toc, (html.to_string(), true));
+        assert_eq!(sink.into_ordered(), []);
     }
 
     // oracle: `S5b/plan5b2/probes/p03_page_context.out`, E1 and E2.

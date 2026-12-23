@@ -13016,13 +13016,13 @@ fn the_root_check_names_include_patterns_as_python_prints_them() {
 /// `transforms::post::tests::only_nodes_pass_on_their_ids_and_warn_on_bad_expressions`
 /// (the body's) and
 /// `env::toctree::tests::toc_only_children_follow_the_tags_and_keep_on_a_missing_expr`
-/// (the toc's, `keep_only_children`) prove it. Sphinx 9.1.0's `-b dummy`
-/// prints this stream
-/// (`S/t19b10/item2-toc-only-dummy.out`); its `-b html` prints two more
-/// location-less copies, from the toctrees and tocs its pages render
-/// (the HTML writer's, 5b/5c; `S/t19b10/item2-toc-only.out`).
+/// (the toc's, `keep_only_children`) prove it. The location-less record is
+/// printed for each render of the toc: here for the local toc of `a`'s page
+/// and for the toctree in the root's body. Sphinx 9.1.0 prints this stream
+/// under `basic`; its alabaster prints one more copy, from the sidebar's
+/// toctree (5b-T28; `S5b/plan5b2/probes/p08_localtoc.out`, C).
 #[test]
-fn toc_only_expression_that_does_not_evaluate_warns_twice() {
+fn toc_only_expression_that_does_not_evaluate_warns_per_render() {
     let src = temp_source(
         "t19b10-toc-only",
         &[
@@ -13037,7 +13037,7 @@ fn toc_only_expression_that_does_not_evaluate_warns_twice() {
     );
     let warning = "WARNING: exception while evaluating only directive expression: \
                    unexpected token 'end of template'\n  line 1\n";
-    let expected = format!("<SRCDIR>/a.rst:4: {warning}{warning}");
+    let expected = format!("<SRCDIR>/a.rst:4: {warning}{warning}{warning}");
     let (result, written) = warning_stream(&src, &out_dir("t19b10-toc-only"), &[]);
     assert!(result.status.success(), "{}", stderr_of(&result));
     assert_eq!(written, expected, "sphinx-build mode");
@@ -17084,4 +17084,112 @@ fn a_download_that_is_a_directory_is_a_record() {
     let downloads = files_below(&out.join("_downloads"));
     let downloads: Vec<&str> = downloads.keys().map(String::as_str).collect();
     assert_eq!(downloads, ["ba3c0324042879243fb3be55c24f575c/ok.txt"]);
+}
+
+/// A numbered document that sorts before the page of its toctree ends the
+/// build at its own local toc, after the records of its page: the number of
+/// a link there is part of the same `%` format (C8 row 5).
+//
+// oracle: S5b/plan5b2/probes/p08_e2e_t28.out, 1; the location is this
+// crate's.
+#[test]
+fn a_secnumber_suffix_crash_through_the_local_toc() {
+    for (row, suffix, exception) in [
+        (
+            "s",
+            "'%s '",
+            "TypeError: not enough arguments for format string",
+        ),
+        ("bare", "'%'", "ValueError: incomplete format"),
+    ] {
+        let conf = format!("project = 'Temp'\nhtml_secnumber_suffix = {suffix}\n");
+        let stream = crash_stream(
+            &format!("t27-suffix-{row}"),
+            &[
+                ("conf.py", &conf),
+                (
+                    "index.rst",
+                    "Index\n=====\n\n.. toctree::\n   :numbered:\n\n   a\n",
+                ),
+                ("a.rst", "Aye\n===\n\n:ref:`nope`\n\nSub\n---\n\ntext\n"),
+            ],
+            &[],
+            &[],
+        );
+        let report = crash_report(None, exception, Some("<SRCDIR>/a.rst"));
+        assert_eq!(
+            stream,
+            format!("<SRCDIR>/a.rst:4: WARNING: undefined label: 'nope' [ref.ref]\n{report}"),
+            "{row}"
+        );
+    }
+}
+
+/// A `download` role in a section title ends the build at the local toc of
+/// its document (C8 row 22): the downloads are copied, the pages before it
+/// are written and its page's own records are printed. A title that
+/// `:tocdepth:` cuts from the toc ends nothing.
+//
+// oracle: S5b/plan5b2/probes/p08_k07.out, 4 and 5, and p08_e2e_t28.out, 2;
+// the location is this crate's.
+#[test]
+fn a_download_role_in_a_title_ends_the_build() {
+    const DOWNLOAD: &str = "_downloads/8a7cbf1fec08be06692c97095048ab68/f.txt";
+    const CONF: (&str, &str) = ("conf.py", "project = 'Temp'\n");
+    let report = |document: &str| {
+        let location = format!("<SRCDIR>/{document}");
+        crash_report(None, "KeyError: 'anchorname'", Some(&location))
+    };
+
+    let test = "t27-title-download";
+    let title = "Get :download:`f.txt`\n=====================\n\ntext\n";
+    let src = temp_source(test, &[CONF, ("index.rst", title), ("f.txt", "f")]);
+    let out = out_dir(test);
+    let (result, stream) = warning_stream(&src, &out, &[]);
+    assert_eq!(result.status.code(), Some(2), "{}", stderr_of(&result));
+    assert_eq!(stream, report("index.rst"));
+    assert_eq!(srcdir_spelled(&result.stderr, &src), stream);
+    assert_eq!(html_pages(&out), Vec::<PathBuf>::new());
+    assert_eq!(output_files(&out)[DOWNLOAD], b"f");
+
+    let title =
+        "Get :download:`https://e.org/f.zip`\n===================================\n\ntext\n";
+    let stream = crash_stream(
+        "t27-title-download-url",
+        &[CONF, ("index.rst", title)],
+        &[],
+        &[],
+    );
+    assert_eq!(stream, report("index.rst"));
+
+    let test = "t27-title-download-later-page";
+    let src = temp_source(
+        test,
+        &[
+            ("conf.py", "project = 'Temp'\nhtml_theme = 'basic'\n"),
+            ("index.rst", "Index\n=====\n\n.. toctree::\n\n   b\n"),
+            ("0.rst", ":orphan:\n\nZero\n====\n\n:ref:`nope0`\n"),
+            (
+                "b.rst",
+                "Get :download:`f.txt`\n=====================\n\n:ref:`nope`\n",
+            ),
+            ("f.txt", "f"),
+        ],
+    );
+    let out = out_dir(test);
+    let (result, stream) = warning_stream(&src, &out, &[]);
+    assert_eq!(result.status.code(), Some(2), "{}", stderr_of(&result));
+    let records = "\
+<SRCDIR>/0.rst:6: WARNING: undefined label: 'nope0' [ref.ref]
+<SRCDIR>/b.rst:4: WARNING: undefined label: 'nope' [ref.ref]
+";
+    assert_eq!(stream, format!("{records}{}", report("b.rst")));
+    assert_eq!(html_pages(&out), [PathBuf::from("0.html")]);
+
+    let test = "t27-title-download-cut";
+    let source = ":tocdepth: 1\n\nIndex\n=====\n\n\
+                  Get :download:`f.txt`\n---------------------\n\ntext\n";
+    let src = temp_source(test, &[CONF, ("index.rst", source), ("f.txt", "f")]);
+    let files = silent_build(&src, &out_dir(test));
+    assert!(files.contains_key("index.html"));
 }

@@ -593,10 +593,10 @@ mod tests {
 
     use regex::Regex;
 
-    use super::golden::{translate_source, translate_tree, translated};
+    use super::golden::{partial, translate_source, translate_tree, translated};
     use super::*;
     use crate::builder::BuilderKind;
-    use crate::doctree::Span;
+    use crate::doctree::{AttrValue, Span};
     use crate::html::config::HtmlConfig;
     use crate::html::context::test_config;
 
@@ -1078,5 +1078,81 @@ mod tests {
             })
             .collect();
         assert!(ownerless.is_empty(), "no such task: {ownerless:?}");
+    }
+
+    // oracle: `S5b/plan5b2/probes/p02_partial.out`.
+    #[test]
+    fn partial_renders_follow_sphinx() {
+        let elem = |kind: &'static str, children: Vec<Node>| {
+            let mut node = Node::elem(kind, Span::ZERO);
+            node.children = children;
+            node
+        };
+        let text = |text: &str| Node::text_node(text, Span::ZERO);
+        let item = |words: &str| {
+            let paragraph = elem(node_kinds::PARAGRAPH, vec![text(words)]);
+            elem(node_kinds::LIST_ITEM, vec![paragraph])
+        };
+        let mut mail = elem(node_kinds::REFERENCE, vec![text("a.b@c.org")]);
+        mail.set("refuri", AttrValue::Str("mailto:a.b@c.org".to_string()));
+        let mut section = elem(
+            node_kinds::SECTION,
+            vec![
+                elem(node_kinds::TITLE, vec![text("Sec")]),
+                elem(node_kinds::PARAGRAPH, vec![text("p")]),
+            ],
+        );
+        section.attrs.ids.push("s".to_string());
+        let marked = vec![
+            text("Title with "),
+            elem(node_kinds::EMPHASIS, vec![text("emph")]),
+            text(" and "),
+            elem(node_kinds::LITERAL, vec![text("code")]),
+            text(" & <amp>"),
+        ];
+        const NOT_COMPACT: &str = "html_compact_lists = False\n";
+        for (node, conf, expected) in [
+            (
+                elem(
+                    node_kinds::PARAGRAPH,
+                    vec![text("Write "), mail, text(" x@y & <z>")],
+                ),
+                "",
+                "<p>Write <a class=\"reference external\" href=\"mailto:a.b&#64;c.org\">\
+                 a.b&#64;c.org</a> x&#64;y &amp; &lt;z&gt;</p>\n",
+            ),
+            (
+                elem(node_kinds::BULLET_LIST, vec![item("one"), item("two")]),
+                NOT_COMPACT,
+                "<ul class=\"simple\">\n<li><p>one</p></li>\n<li><p>two</p></li>\n</ul>\n",
+            ),
+            (
+                section,
+                "",
+                "<section id=\"s\">\n<h1>Sec<a class=\"headerlink\" href=\"#s\" \
+                 title=\"Link to this heading\">¶</a></h1>\n<p>p</p>\n</section>\n",
+            ),
+            (
+                elem(node_kinds::TITLE, marked),
+                "",
+                "Title with <em>emph</em> and <code class=\"docutils literal notranslate\">\
+                 <span class=\"pre\">code</span></code> &amp; &lt;amp&gt;",
+            ),
+            (
+                elem(node_kinds::TITLE, vec![text("<no title>")]),
+                "",
+                "&lt;no title&gt;",
+            ),
+            (elem(node_kinds::PARAGRAPH, vec![]), "", "<p></p>\n"),
+            (
+                elem(node_kinds::BULLET_LIST, vec![]),
+                NOT_COMPACT,
+                "<ul class=\"simple\">\n</ul>\n",
+            ),
+        ] {
+            let (html, records) = partial(conf, &node).unwrap();
+            assert_eq!(html, expected);
+            assert_eq!(records, []);
+        }
     }
 }

@@ -479,12 +479,7 @@ text
 
     /// What the tests take from the capture instead of comparing it: the
     /// task that ends it, the entry and its pages.
-    pub(crate) const EXCEPTED: [(&str, Entry, Pages); 3] = [
-        (
-            "5b-T27",
-            Entry::Keys(&["toc", "display_toc"]),
-            Pages::Documents,
-        ),
+    pub(crate) const EXCEPTED: [(&str, Entry, Pages); 2] = [
         (
             "5b-T28",
             Entry::Keys(&["prev", "next", "parents", "rellinks"]),
@@ -1269,7 +1264,7 @@ mod tests {
     #[test]
     fn document_page_contexts_match_captured() {
         let owners = EXCEPTED.map(|(owner, ..)| owner);
-        assert_eq!(owners, ["5b-T27", "5b-T28", "5b-T28"]);
+        assert_eq!(owners, ["5b-T28", "5b-T28"]);
         let mut pages = 0;
         let mut mismatches = Vec::new();
         let mut records = Vec::new();
