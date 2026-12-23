@@ -14,6 +14,7 @@ pub(crate) mod kinds;
 pub(crate) mod lists;
 pub(crate) mod math;
 pub(crate) mod media;
+pub(crate) mod messages;
 pub(crate) mod notes;
 pub(crate) mod tables;
 pub(crate) mod tag;
@@ -209,6 +210,7 @@ pub(crate) struct Translator<'t> {
     pub(crate) desc: desc::State,
     pub(crate) tables: tables::State,
     pub(crate) media: media::State,
+    pub(crate) messages: messages::Queue,
     /// From the root to the node being visited, each node with its index
     /// among its parent's children.
     path: Vec<(&'t Node, usize)>,
@@ -235,6 +237,7 @@ impl<'t> Translator<'t> {
             desc: desc::State::default(),
             tables: tables::State::default(),
             media: media::State::default(),
+            messages: messages::Queue::default(),
             path: Vec::new(),
             sink,
         }
@@ -303,7 +306,6 @@ impl<'t> Translator<'t> {
     }
 
     /// The parent first, the root last.
-    #[allow(dead_code)] // 5b-T25c
     pub(crate) fn ancestors(&self) -> impl Iterator<Item = &'t Node> + '_ {
         self.path.iter().rev().skip(1).map(|(node, _)| *node)
     }
@@ -363,12 +365,17 @@ impl<'t> Translator<'t> {
     }
 
     fn push_warning(&mut self, location: Location, message: String, category: Category) {
-        self.sink.push_next(Diagnostic {
+        self.record(Diagnostic {
             location,
             severity: Severity::Warning,
             message,
             category,
         });
+    }
+
+    /// Adds `record` to the page's stream, as it is.
+    pub(crate) fn record(&mut self, record: Diagnostic) {
+        self.sink.push_next(record);
     }
 
     /// A Python exception raised at the node being visited.
@@ -552,7 +559,7 @@ pub(crate) const KINDS: &[(&str, KindState)] = &[
     ),
     ("subtitle", Ported(blocks::visit_subtitle)),
     ("superscript", Ported(core::visit_superscript)),
-    ("system_message", Pending("5b-T25c")),
+    ("system_message", Ported(messages::visit_system_message)),
     ("table", Ported(tables::visit_table)),
     ("tabular_col_spec", Ported(inline::visit_skipped)),
     ("target", Ported(inline::visit_target)),

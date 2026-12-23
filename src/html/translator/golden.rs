@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
+use super::escape::encode;
 use super::media::{post_process_images, BuilderImages, PageImages};
 use super::{translate, Output, WriteCx, VIEWPORT_META};
 use crate::builder::BuilderKind;
@@ -71,7 +72,8 @@ pub(crate) struct Translated {
 }
 
 /// The translation of the source `<page>.rst` of `case` under the case's
-/// `conf.py`, its records located below `<SRCDIR>`. Panics on a crash.
+/// `conf.py`, the case's directory spelled `<SRCDIR>` in its records and its
+/// body. Panics on a crash.
 ///
 /// The document is read on its own, so what a page takes from the project's
 /// other documents is not there. It is numbered as if it were the project's
@@ -86,12 +88,16 @@ pub(crate) fn translated(case: &str, page: &str) -> Translated {
     let source_path = file.display().to_string();
     let translated = translate_document(&rst, &source_path, page, &config, &dir, None)
         .unwrap_or_else(|crash| panic!("{case}, {page}: {crash}"));
-    records_below_srcdir(translated, &dir)
+    spelled_below_srcdir(translated, &dir)
 }
 
 /// `translated` with the location of each record spelled by
-/// [`below_srcdir`].
-fn records_below_srcdir(mut translated: Translated, dir: &Path) -> Translated {
+/// [`below_srcdir`], and `dir` in the body, which the title of a system
+/// message holds, as the reference pages spell it.
+fn spelled_below_srcdir(mut translated: Translated, dir: &Path) -> Translated {
+    let printed = encode(&dir.join("").display().to_string());
+    let body = &mut translated.output.body;
+    *body = body.replace(&printed, "<SRCDIR>/");
     for record in &mut translated.records {
         let location = std::mem::replace(&mut record.location, Location::None);
         record.location = below_srcdir(location, dir);
@@ -131,8 +137,8 @@ pub(crate) fn translate_source(rst: &str, conf: &str) -> Result<Translated, Sphi
 }
 
 /// [`translate_source`] in a directory with `files`, each at a path written
-/// with `/`, below which the read finds its images. The records are located
-/// below `<SRCDIR>`.
+/// with `/`, below which the read finds its images. The directory is spelled
+/// `<SRCDIR>` in the records and in the body.
 pub(crate) fn translate_project(
     rst: &str,
     conf: &str,
@@ -142,7 +148,7 @@ pub(crate) fn translate_project(
     let dir = dir.path();
     let source_path = dir.join("index.rst").display().to_string();
     let translated = translate_document(rst, &source_path, "index", &config, dir, Some(dir))?;
-    Ok(records_below_srcdir(translated, dir))
+    Ok(spelled_below_srcdir(translated, dir))
 }
 
 /// The translation of a tree built by hand, its `sources` the one file

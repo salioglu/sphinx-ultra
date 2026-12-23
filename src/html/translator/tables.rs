@@ -5,7 +5,7 @@
 
 use super::inline::has_class;
 use super::tag::Atts;
-use super::{attrs, Close, Translator};
+use super::{attrs, messages, Close, Translator};
 use crate::doctree::{kinds, Node};
 use crate::rst::SphinxCrash;
 
@@ -67,7 +67,7 @@ pub(crate) fn visit_table<'t>(
 pub(crate) fn depart_table(tr: &mut Translator<'_>, _node: &Node) -> Result<(), SphinxCrash> {
     tr.tables.levels.pop();
     tr.body.push_str("</table>\n");
-    // 5b-T25c: report_messages
+    messages::report_messages(tr, tr.parent().map(|parent| parent.kind));
     Ok(())
 }
 

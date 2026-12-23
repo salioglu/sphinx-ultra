@@ -38,7 +38,7 @@ pub fn get_source_line(tree: &TxTree, id: TxId, state: &DocumentState) -> DocLoc
 }
 
 /// The kinds docutils never gives a location ([DS §6.1]'s census).
-const UNLOCATED: &[&str] = &[
+pub(crate) const UNLOCATED: &[&str] = &[
     kinds::DOCUMENT,
     kinds::ENTRY,
     kinds::ROW,

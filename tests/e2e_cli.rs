@@ -16625,3 +16625,92 @@ fn a_file_whose_size_is_not_read_is_one_notice_of_the_build() {
          scales only a :width: or :height: the directive gives\n"
     );
 }
+
+/// The messages the writer makes about images come after the read's records,
+/// in the order of the pages and of the images on them, and stand in the page
+/// behind the block that holds the image. The page names the document by its
+/// absolute path, an included file as the reporter does.
+//
+// oracle: S5b/plan5b2/probes/p07_e2e.out, E5, but for the line after `Cannot
+// embed image "_images/bad.png":`, where Sphinx prints the error of a file
+// this port does not look for.
+#[test]
+fn writer_messages_follow_the_records_of_the_page() {
+    let test = "t25c-messages";
+    let src = temp_source(
+        test,
+        &[
+            (
+                "index.rst",
+                "T\n=\n\n.. image:: bad.png\n   :scale: 50\n\nInline |i| end.\n\n- item |i|\n\nNext.\n\n.. image:: movie.mp4\n   :scale: 50\n\n.. image:: bad.png\n   :loading: embed\n\n.. image:: https://example.org/r.png\n   :loading: embed\n\n.. include:: part.inc\n\n.. toctree::\n\n   sub/deep\n\n.. |i| image:: bad.png\n   :scale: 50\n",
+            ),
+            ("part.inc", ".. image:: bad.png\n   :scale: 33\n"),
+            (
+                "sub/deep.rst",
+                "Deep\n====\n\n.. image:: ../bad.png\n   :scale: 50\n\n- only |z|\n\n.. |z| image:: ../bad.png\n   :scale: 50\n",
+            ),
+            ("bad.png", "x"),
+            ("movie.mp4", "x"),
+        ],
+    );
+    let out = out_dir(test);
+    let (result, stream) = warning_stream(&src, &out, &[]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+
+    let ignored = |at: &str| {
+        format!("{at}: WARNING: Could not obtain image size. :scale: option is ignored.\n")
+    };
+    let unscaled = |at: &str, uri: &str, more: &str| {
+        format!("{at}: WARNING: Cannot scale image!\n  Could not get size from \"{uri}\":\n  Requires Python Imaging Library.{more} [docutils]\n")
+    };
+    let both = |at: &str, uri: &str| format!("{}{}", ignored(at), unscaled(at, uri, ""));
+    let index = |line: u32| format!("<SRCDIR>/index.rst:{line}");
+    // Only the separator after `<SRCDIR>` is spelled by the helper.
+    let deep = |line: u32| format!("<SRCDIR>/sub{}deep.rst:{line}", std::path::MAIN_SEPARATOR);
+    let bad = "_images/bad.png";
+    let expected = [
+        both(&index(4), bad),
+        both(&index(28), bad),
+        both(&index(28), bad),
+        ignored(&index(13)),
+        unscaled(
+            &index(13),
+            "_images/movie.mp4",
+            "\n  PIL cannot read video images.",
+        ),
+        format!("{}: ERROR: Cannot embed image \"{bad}\":\n  sphinx-ultra links images and does not embed them. [docutils]\n", index(16)),
+        format!("{}: ERROR: Cannot embed image \"https://example.org/r.png\":\n  Cannot get file path corresponding to https://example.org/r.png. [docutils]\n", index(19)),
+        ignored("<SRCDIR>/part.inc:1"),
+        unscaled("part.inc:1", bad, ""),
+        both(&deep(4), "../_images/bad.png"),
+        both(&deep(9), "../_images/bad.png"),
+    ];
+    assert_eq!(stream, expected.concat());
+
+    let read = |path: PathBuf| std::fs::read_to_string(path).unwrap();
+    let page = read(out.join("index.html"));
+    let deep_page = read(out.join("sub").join("deep.html"));
+    let root = sphinx_ultra::utils::canonicalize_simplified(&src).unwrap();
+    let title = |source: &str, line: u32| {
+        format!("System Message: WARNING/2 (<span class=\"docutils literal\">{source}</span>, line {line})</p>")
+    };
+    for part in [
+        title(&root.join("index.rst").display().to_string(), 4),
+        title("part.inc", 1),
+    ] {
+        assert!(page.contains(&part), "{part}\n{page}");
+    }
+    // Nothing comes after the item that holds the image of line 9.
+    let asides = deep_page
+        .matches("<aside class=\"system-message\">")
+        .count();
+    assert_eq!(asides, 1, "{deep_page}");
+    let text = "Could not get size from &quot;../_images/bad.png&quot;:";
+    assert!(deep_page.contains(text), "{deep_page}");
+    let out = sphinx_ultra::utils::canonicalize_simplified(&out).unwrap();
+    // The source directory is `<out>-src`, so the separator is part of it.
+    let out = out.join("").display().to_string();
+    for page in [&page, &deep_page] {
+        assert!(!page.contains(&out), "{page}");
+    }
+}

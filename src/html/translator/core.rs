@@ -7,7 +7,7 @@
 
 use super::escape::{cloak_email, encode, push_encoded, push_protected};
 use super::tag::Atts;
-use super::{attrs, kinds, Close, Translator};
+use super::{attrs, kinds, messages, Close, Translator};
 use crate::doctree::kinds as node_kinds;
 use crate::doctree::{Node, Span};
 use crate::rst::SphinxCrash;
@@ -177,7 +177,7 @@ pub(crate) fn depart_paragraph(tr: &mut Translator<'_>, _node: &Node) -> Result<
     });
     if !alone {
         tr.body.push('\n');
-        // 5b-T25c: report_messages
+        messages::report_messages(tr, tr.parent().map(|parent| parent.kind));
     }
     Ok(())
 }

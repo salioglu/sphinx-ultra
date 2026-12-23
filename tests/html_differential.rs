@@ -5164,9 +5164,6 @@ fixed (delete these rows): 1
 /// one line and a grep for an owner shows whole rows.
 #[rustfmt::skip]
 const KNOWN_AUX_GAPS: &[(&str, AuxComponent, &str)] = &[
-    ("core/docutils_snippets/docutils-0447", AuxComponent::Warnings, "F8: 5b-T25c"),
-    ("core/docutils_snippets/docutils-0449", AuxComponent::Warnings, "F8: 5b-T25c"),
-    ("core/docutils_snippets/docutils-0450", AuxComponent::Warnings, "F8: 5b-T25c"),
     ("core/environment_projects/numfig_on", AuxComponent::Warnings, "CRASH:numfig-format: 5b-T26"),
     ("core/environment_projects/numfig_on", AuxComponent::ExitClass, "CRASH:numfig-format: 5b-T26"),
     ("core/environment_projects/roles_download", AuxComponent::Warnings, "F17: 5b-T28"),

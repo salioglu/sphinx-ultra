@@ -34,7 +34,6 @@ pub(crate) fn optional_text<'n>(node: &'n Node, key: &'static str) -> Option<&'n
 }
 
 /// Whether the attribute is there and `None`.
-#[allow(dead_code)] // 5b-T25c
 pub(crate) fn is_none(node: &Node, key: &'static str) -> bool {
     text(node, key).is_some_and(is_none_sentinel)
 }

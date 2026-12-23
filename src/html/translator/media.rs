@@ -14,7 +14,7 @@ use std::path::Path;
 
 use super::inline::{has_class, reference_href};
 use super::tag::Atts;
-use super::{attrs, Close, Translator};
+use super::{attrs, messages, Close, Translator};
 use crate::diagnostics::{Category, Diagnostic, DiagnosticSink, Severity};
 use crate::doctree::{is_text_element, kinds as node_kinds, AttrValue, Doctree, Node};
 use crate::env::collectors::images::FilenameUniqDict;
@@ -228,7 +228,6 @@ fn chosen_file(image: &Node, uri: &str) -> Result<Option<String>, String> {
 }
 
 /// A message the image visitor hands to the writer's messages.
-#[allow(dead_code)] // 5b-T25c
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum ImageMessage<'a> {
     /// Sphinx's `Could not obtain image size. :scale: option is ignored.`
@@ -395,14 +394,14 @@ fn size_of(
 }
 
 /// Logs the record of `message` and queues its system message.
-fn image_message(_tr: &mut Translator<'_>, _node: &Node, _message: ImageMessage<'_>) {
-    // 5b-T25c
+fn image_message(tr: &mut Translator<'_>, node: &Node, message: ImageMessage<'_>) {
+    messages::image_message(tr, node, &message);
 }
 
 /// docutils' `report_messages(node)` (`B:620-625`) for a node with this
 /// parent.
-fn report_messages(_tr: &mut Translator<'_>, _parent: Option<&Node>) {
-    // 5b-T25c
+fn report_messages(tr: &mut Translator<'_>, parent: Option<&Node>) {
+    messages::report_messages(tr, parent.map(|parent| parent.kind));
 }
 
 /// `SX:764-768`, `H5:204-215`. docutils closes a `figcaption` after any
@@ -796,9 +795,6 @@ mod tests {
         ("query", "",
          ".. image:: https://example.org/a.mp4?x=1\n",
          "<img alt=\"https://example.org/a.mp4?x=1\" src=\"https://example.org/a.mp4?x=1\" />\n"),
-        ("embed", "",
-         ".. image:: pic.png\n   :loading: embed\n",
-         "<img alt=\"_images/pic.png\" src=\"_images/pic.png\" />\n"),
         ("captions", "",
          ".. code-block:: none\n   :caption: Cap *x*\n   :name: cb\n\n   a\n\n.. figure:: pic.png\n\n   C\n",
          "<div class=\"literal-block-wrapper docutils container\" id=\"cb\">\n<div class=\"code-block-caption\"><span class=\"caption-text\">Cap <em>x</em></span><a class=\"headerlink\" href=\"#cb\" title=\"Link to this code\">¶</a></div>\n<div class=\"highlight-none notranslate\"><div class=\"highlight\"><pre><span></span>a\n</pre></div>\n</div>\n</div>\n<figure class=\"align-default\" id=\"id1\">\n<img alt=\"_images/pic.png\" src=\"_images/pic.png\" />\n<figcaption>\n<p><span class=\"caption-text\">C</span><a class=\"headerlink\" href=\"#id1\" title=\"Link to this image\">¶</a></p>\n</figcaption>\n</figure>\n"),
