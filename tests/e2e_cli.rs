@@ -5,6 +5,7 @@
 //! ROADMAP M1 defect, the assertion documents it with a comment so the fix is
 //! a deliberate test change, not an accident.
 
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -6537,6 +6538,39 @@ fn crash_stream_after(
     notices: bool,
     pages: &[&str],
 ) -> String {
+    let (stderr, written) = exit_two_streams(test, files, env, extra, pages);
+    if notices {
+        // stderr ends with what the `-w` file holds; an empty stderr, or
+        // one that does not end with the stream, fails.
+        let before = stderr
+            .strip_suffix(written.as_str())
+            .filter(|_| !written.is_empty())
+            .unwrap_or_else(|| panic!("{test}: stderr does not end with the -w stream: {stderr}"));
+        assert!(
+            before
+                .lines()
+                .all(|line| line.starts_with("NOTICE: ") && line.contains("conf.py:")),
+            "{test}: only the reader's notices come before the stream: {stderr}"
+        );
+    } else {
+        assert_eq!(
+            stderr, written,
+            "{test}: the -w file holds what stderr does"
+        );
+    }
+    written
+}
+
+/// A sphinx-build of `files` that exits 2 and writes exactly `pages`, as
+/// [`crash_stream_after`] takes them: its stderr and its `-w` file, the
+/// source directory spelled `<SRCDIR>/`.
+fn exit_two_streams(
+    test: &str,
+    files: &[(&str, &str)],
+    env: &[(&str, &str)],
+    extra: &[&str],
+    pages: &[&str],
+) -> (String, String) {
     let src = temp_source(test, files);
     let out = out_dir(test);
     let log = out.with_extension("w");
@@ -6560,29 +6594,10 @@ fn crash_stream_after(
     );
     let written = srcdir_spelled(&std::fs::read(&log).unwrap(), &src);
     let stderr = srcdir_spelled(&result.stderr, &src);
-    if notices {
-        // stderr ends with what the `-w` file holds; an empty stderr, or
-        // one that does not end with the stream, fails.
-        let before = stderr
-            .strip_suffix(written.as_str())
-            .filter(|_| !written.is_empty())
-            .unwrap_or_else(|| panic!("{test}: stderr does not end with the -w stream: {stderr}"));
-        assert!(
-            before
-                .lines()
-                .all(|line| line.starts_with("NOTICE: ") && line.contains("conf.py:")),
-            "{test}: only the reader's notices come before the stream: {stderr}"
-        );
-    } else {
-        assert_eq!(
-            stderr, written,
-            "{test}: the -w file holds what stderr does"
-        );
-    }
     let expected: Vec<PathBuf> = pages.iter().map(|page| page.split('/').collect()).collect();
     let pages = html_pages(&out);
     assert_eq!(pages, expected, "{test}: it wrote {pages:?}");
-    written
+    (stderr, written)
 }
 
 /// The `.html` files under `out`, at any depth, relative to it; none when
@@ -15128,5 +15143,741 @@ fn the_final_writers_run_in_sphinx_order() {
         assert!(written.starts_with(record), "{written}");
         assert!(out.join("searchindex.js").is_file());
         assert!(out.join("objects.inv").is_file());
+    }
+}
+
+/// The documents of the page pins: each has one resolve record, and `a`,
+/// an orphan, is the first page written.
+const PAGE_DOCUMENTS: [(&str, &str); 3] = [
+    (
+        "index.rst",
+        "Index\n=====\n\n.. toctree::\n\n   b\n\n:ref:`nolabel-index`\n",
+    ),
+    ("a.rst", ":orphan:\n\nA\n=\n\n:ref:`nolabel-a`\n"),
+    ("b.rst", "B\n=\n\n:ref:`nolabel-b`\n"),
+];
+
+/// The resolve record of each of [`PAGE_DOCUMENTS`].
+const RECORD_A: &str = "<SRCDIR>/a.rst:6: WARNING: undefined label: 'nolabel-a' [ref.ref]\n";
+const RECORD_B: &str = "<SRCDIR>/b.rst:4: WARNING: undefined label: 'nolabel-b' [ref.ref]\n";
+const RECORD_INDEX: &str =
+    "<SRCDIR>/index.rst:8: WARNING: undefined label: 'nolabel-index' [ref.ref]\n";
+
+/// The five pages of [`PAGE_DOCUMENTS`].
+const ALL_PAGES: [&str; 5] = [
+    "a.html",
+    "b.html",
+    "genindex.html",
+    "index.html",
+    "search.html",
+];
+
+/// [`PAGE_DOCUMENTS`] with `conf` and `files`.
+fn page_project<'a>(conf: &'a str, files: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
+    [&[("conf.py", conf)], &PAGE_DOCUMENTS[..], files].concat()
+}
+
+/// A project's `layout.html`: the theme's with `footer` as the block of
+/// that name, after `head`.
+fn footer_layout(head: &str, footer: &str) -> String {
+    format!("{{% extends \"!layout.html\" %}}{head}{{% block footer %}}{footer}{{% endblock %}}")
+}
+
+/// The report of the `ThemeError` Sphinx 9.1.0 raises for page `a` when a
+/// template function raises `reason`.
+fn page_a_theme_error(reason: &str) -> String {
+    crash_report(
+        Some("Theme error"),
+        &format!(
+            "sphinx.errors.ThemeError: An error happened in rendering the page a.\n    \
+             Reason: {reason}"
+        ),
+        Some("<SRCDIR>/a.rst"),
+    )
+}
+
+/// The `-w` stream of a build that a page ends with exit status 2, after
+/// it wrote `pages`: stderr holds `notices`, then the same stream.
+fn page_failure_stream(
+    test: &str,
+    files: &[(&str, &str)],
+    extra: &[&str],
+    notices: &str,
+    pages: &[&str],
+) -> String {
+    let (stderr, written) = exit_two_streams(test, files, &[], extra, pages);
+    assert_eq!(stderr, format!("{notices}{written}"), "{test}");
+    written
+}
+
+/// The message of the one [`configuration_error`] that `stream` holds after
+/// `before`.
+fn configuration_message<'a>(stream: &'a str, before: &str) -> &'a str {
+    let head = format!("{before}{}", configuration_error(""));
+    stream
+        .strip_prefix(head.trim_end_matches('\n'))
+        .and_then(|message| message.strip_suffix('\n'))
+        .unwrap_or_else(|| panic!("{head}\n{stream}"))
+}
+
+/// The files below `dir` with their bytes, by path relative to it, spelled
+/// with `/`.
+fn files_below(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    fn walk(dir: &Path, prefix: &str, files: &mut BTreeMap<String, Vec<u8>>) {
+        for name in sorted_names(dir) {
+            let path = dir.join(&name);
+            let relative = format!("{prefix}{name}");
+            if path.is_dir() {
+                walk(&path, &format!("{relative}/"), files);
+            } else {
+                files.insert(relative, std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    let mut files = BTreeMap::new();
+    walk(dir, "", &mut files);
+    files
+}
+
+/// The [`files_below`] an output directory that are not the build's cache.
+fn output_files(out: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut files = files_below(out);
+    files.retain(|name, _| !name.starts_with(".sphinx-ultra-cache/"));
+    files
+}
+
+/// A build of `src` into `out`, as it is, that succeeds and prints nothing:
+/// the files it leaves outside its cache.
+fn silent_build(src: &Path, out: &Path) -> BTreeMap<String, Vec<u8>> {
+    let (result, written) = warning_stream(src, out, &[]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert_eq!(written, "", "{}", out.display());
+    assert_eq!(stderr_of(&result), "", "{}", out.display());
+    output_files(out)
+}
+
+/// A page that cannot be rendered ends the build with exit status 2 at that
+/// page: its records are in the stream, those of later pages are not, and
+/// the pages before it are on disk. A file a page links and cannot check is
+/// Sphinx 9.1.0's `ThemeError`; a template this crate's layer cannot render
+/// is an error of this crate's own, which says when Sphinx fails too. Sphinx
+/// builds the projects of `import` and `method` (a divergence, C20).
+//
+// oracle: S5b/t18b/c/probe_c.out, 22.1 to 22.8.
+#[test]
+fn page_failures_end_the_build_where_sphinx_ends_it() {
+    const PROJECT: &str = "project = 'P'\n";
+    const TEMPLATES: &str = "project = 'P'\ntemplates_path = ['_templates']\n";
+    let directory = page_a_theme_error("IsADirectoryError(21, 'Is a directory')");
+
+    let css = |entry: &str| format!("{PROJECT}html_css_files = ['{entry}']\n");
+    let query = page_a_theme_error(
+        "ThemeError(\"Local asset file paths must not contain query strings: \
+         '_static/a?b.css'\")",
+    );
+    for (row, conf, extra, report) in [
+        ("css", css(""), &[][..], &directory),
+        (
+            "style",
+            PROJECT.to_string(),
+            &["-D", "html_style="],
+            &directory,
+        ),
+        ("query", css("a?b.css"), &[], &query),
+    ] {
+        let test = format!("t18b-page-failure-{row}");
+        let files = page_project(&conf, &[]);
+        assert_eq!(
+            page_failure_stream(&test, &files, extra, "", &[]),
+            format!("{RECORD_A}{report}"),
+            "{row}"
+        );
+    }
+
+    let conf = format!("{PROJECT}html_sidebars = {{'b': ['nosuch.html']}}\n");
+    let files = page_project(&conf, &[]);
+    let test = "t18b-page-failure-sidebar";
+    let stream = page_failure_stream(test, &files, &[], "", &["a.html"]);
+    let message = configuration_message(&stream, &format!("{RECORD_A}{RECORD_B}"));
+    assert!(
+        message.starts_with("sphinx-ultra cannot render template "),
+        "{message}"
+    );
+    for part in ["missing template", "nosuch.html", " for the page 'b'"] {
+        assert!(message.contains(part), "{part}: {message}");
+    }
+    assert!(
+        message.ends_with("; Sphinx 9.1.0 fails on this template too"),
+        "{message}"
+    );
+
+    let import = "{% from \"m.html\" import box %}";
+    let macros = "{% macro box() %}[{% block i %}base{% endblock %}]{% endmacro %}\
+                  {% macro plain() %}P{% endmacro %}";
+    let import_notice = "NOTICE: template 'layout.html', line 1: import without context: macros \
+                         of the imported template see the caller's context in sphinx-ultra and \
+                         not in Sphinx\n";
+    for (row, layout, notices, message) in [
+        (
+            "import",
+            footer_layout(import, "{{ box() }}"),
+            import_notice,
+            "import of a block-holding macro: macro box of 'm.html' for the page 'a'",
+        ),
+        (
+            "method",
+            footer_layout("", "[{{ project.startswith('P') }}]"),
+            "",
+            "Python method or operator: string has no method named startswith for the page 'a'",
+        ),
+        (
+            "do",
+            footer_layout("", "{% do 1 %}"),
+            "",
+            "do statement for the page 'a'; Sphinx 9.1.0 fails on this template too",
+        ),
+    ] {
+        let test = format!("t18b-page-failure-{row}");
+        let templates = [
+            ("_templates/layout.html", layout.as_str()),
+            ("_templates/m.html", macros),
+        ];
+        let files = page_project(TEMPLATES, &templates);
+        let error = configuration_error(&format!(
+            "sphinx-ultra cannot render template 'layout.html' (line 1): {message}"
+        ));
+        assert_eq!(
+            page_failure_stream(&test, &files, &[], notices, &[]),
+            format!("{RECORD_A}{error}"),
+            "{row}"
+        );
+    }
+
+    // The recursion ends in this error and not in an overflow of the stack.
+    let layout = footer_layout("", "{{ self.footer() }}");
+    let files = page_project(TEMPLATES, &[("_templates/layout.html", &layout)]);
+    let stream = page_failure_stream("t18b-page-failure-recursion", &files, &[], "", &[]);
+    let message = configuration_message(&stream, RECORD_A);
+    assert!(
+        message.starts_with("sphinx-ultra cannot render template "),
+        "{message}"
+    );
+    assert!(
+        message.ends_with("render failure: recursion limit exceeded for the page 'a'"),
+        "{message}"
+    );
+}
+
+/// A project written for a theme that is not built in renders on alabaster
+/// with its own templates (D1). A sidebar no template directory has is left
+/// out with one NOTICE per build, which `-W` does not count; a project
+/// template that extends one of the theme's ends the build with an error
+/// that names the theme.
+//
+// This crate's own behaviour: Sphinx 9.1.0 has the theme or stops
+// (`S5b/t18b/c/probe_c.out`, 23.1 to 23.3).
+#[test]
+fn a_theme_that_is_not_built_in_meets_the_projects_own_templates() {
+    let theme = fallback_notice("furo", false);
+    let sidebar = "NOTICE: html_sidebars names the template 'sidebar/brand.html', which \
+                   sphinx-ultra does not have: html_theme 'furo' is not built in and the build \
+                   uses alabaster; the sidebar is left out\n";
+    let conf = "project = 'P'\nhtml_theme = 'furo'\n\
+                html_sidebars = {'**': ['sidebar/brand.html', 'searchbox.html']}\n";
+
+    let test = "t18b-furo-sidebar";
+    let src = temp_source(test, &page_project(conf, &[]));
+    let out = out_dir(test);
+    let (result, written) = warning_stream(&src, &out, &[]);
+    let stderr = srcdir_spelled(&result.stderr, &src);
+    assert_eq!(result.status.code(), Some(0), "{stderr}");
+    assert_eq!(written, format!("{RECORD_A}{RECORD_B}{RECORD_INDEX}"));
+    assert!(stderr.starts_with(&theme), "{stderr}");
+    assert_eq!(stderr.matches(sidebar).count(), 1, "{stderr}");
+    assert_eq!(
+        stderr.replacen(&theme, "", 1).replacen(sidebar, "", 1),
+        written
+    );
+    assert_eq!(html_pages(&out), ALL_PAGES.map(PathBuf::from));
+    let index = std::fs::read_to_string(out.join("index.html")).unwrap();
+    assert!(index.contains("id=\"searchbox\""), "{index}");
+
+    let test = "t18b-furo-strict";
+    let files = [
+        ("conf.py", conf),
+        ("index.rst", "Index\n=====\n\n.. toctree::\n\n   b\n"),
+        ("a.rst", ":orphan:\n\nA\n=\n"),
+        ("b.rst", "B\n=\n"),
+    ];
+    let src = temp_source(test, &files);
+    let (result, written) = warning_stream(&src, &out_dir(test), &["-W"]);
+    let stderr = stderr_of(&result);
+    assert_eq!(result.status.code(), Some(0), "{stderr}");
+    assert_eq!(stderr, format!("{theme}{sidebar}"));
+    assert_eq!(written, "");
+
+    let conf = "project = 'P'\nhtml_theme = 'furo'\ntemplates_path = ['_templates']\n";
+    let page = [("_templates/page.html", "{% extends \"furo/page.html\" %}")];
+    let files = page_project(conf, &page);
+    let stream = page_failure_stream("t18b-furo-template", &files, &[], &theme, &[]);
+    let message = configuration_message(&stream, RECORD_A);
+    for part in ["missing template", "furo/page.html", " for the page 'a'"] {
+        assert!(message.contains(part), "{part}: {message}");
+    }
+    assert!(
+        message.ends_with(
+            "; html_theme 'furo' is not built into sphinx-ultra, which renders the project with \
+             alabaster and has no template of that theme"
+        ),
+        "{message}"
+    );
+}
+
+/// A crash of the writer on the second of four pages: every resolve record
+/// of that page stands before the report, no later page has one, and the
+/// first page and its source stay on disk. Nothing of the crashing page, no
+/// final file and no environment is written.
+//
+// oracle: Sphinx 9.1.0 writes the same files and records
+// (S5b/plan5b2/probes/p04_crash_pages.out, 2; S5b/t18b/c/probe_c.out, 24).
+#[test]
+fn a_crash_on_a_page_leaves_the_pages_before_it() {
+    let files = [
+        ("conf.py", "project = 'P'\n"),
+        (
+            "index.rst",
+            "Index\n=====\n\n.. toctree::\n\n   a\n   b\n   c\n\n:ref:`nolabel-index`\n",
+        ),
+        ("a.rst", "A\n=\n\n:ref:`nolabel-a`\n"),
+        (
+            "b.rst",
+            "B\n=\n\n:ref:`nolabel-b1`\n\n.. confval:: answer\n   \
+             :type: https://example.org/int\n\n:ref:`nolabel-b2`\n",
+        ),
+        ("c.rst", "C\n=\n\n:ref:`nolabel-c`\n"),
+    ];
+    let test = "t18b-crash-on-a-page";
+    assert_eq!(
+        resolve_crash_stream(test, &files, &[], &[], &["a.html"]),
+        format!(
+            "\
+<SRCDIR>/a.rst:4: WARNING: undefined label: 'nolabel-a' [ref.ref]
+<SRCDIR>/b.rst:4: WARNING: undefined label: 'nolabel-b1' [ref.ref]
+<SRCDIR>/b.rst:9: WARNING: undefined label: 'nolabel-b2' [ref.ref]
+{}",
+            crash_report(None, "AssertionError", Some("<SRCDIR>/b.rst:6"))
+        )
+    );
+    // `out_dir` would empty it.
+    let out = std::env::temp_dir().join(format!("sphinx-ultra-e2e-{test}"));
+    assert_eq!(sorted_names(&out.join("_sources")), ["a.rst.txt"]);
+    assert!(out.join("_static").is_dir());
+    for name in ["b.html", ".buildinfo", "searchindex.js", "objects.inv"] {
+        assert!(!out.join(name).exists(), "{name}");
+    }
+    assert!(!out.join(".sphinx-ultra-cache").join("env.bin").exists());
+}
+
+/// The records of a page stand together, whatever `-j` is: those of its
+/// resolve, then the sidebar patterns', then its templates'. The pages come
+/// in docname order, then `genindex` and `search`. This is Sphinx 9.1.0's
+/// stream under its default `-j 1`; its `-j 4` prints the same records and
+/// holds back those of the pages its workers render.
+//
+// oracle: S5b/plan5b2/probes/p04_pins.out, 5; S5b/t18b/c/probe_c.out, 25;
+// S5b/t18b/c/probe_c2.out.
+#[test]
+fn every_j_prints_one_stream() {
+    let conf = "project = 'P'\ntemplates_path = ['_templates']\n\
+                html_sidebars = {'**': ['searchbox.html'], '*': ['localtoc.html']}\n";
+    let layout = footer_layout("", "{{ warning(\"tpl \" + pagename) }}{{ super() }}");
+    let files = page_project(conf, &[("_templates/layout.html", &layout)]);
+    let mut expected = String::new();
+    for (page, record) in [
+        ("a", RECORD_A),
+        ("b", RECORD_B),
+        ("index", RECORD_INDEX),
+        ("genindex", ""),
+        ("search", ""),
+    ] {
+        expected += &format!(
+            "{record}WARNING: page {page} matches two patterns in html_sidebars: '**' and '*'\n\
+             WARNING: in rendering {page}.html: tpl {page}\n"
+        );
+    }
+    assert_eq!(expected.lines().count(), 13);
+    for jobs in ["1", "4"] {
+        let test = format!("t18b-one-stream-{jobs}");
+        let src = temp_source(&test, &files);
+        let (result, written) = warning_stream(&src, &out_dir(&test), &["-j", jobs]);
+        assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+        assert_eq!(written, expected, "-j {jobs}");
+    }
+}
+
+/// A page links its style sheets and scripts with their checksums, so a
+/// linked file that cannot be read back ends the build at the first page, as
+/// Sphinx 9.1.0 ends it. A stemmer, which no page links with a checksum, is
+/// only a record. The rest of the copy's record is the platform's text.
+//
+// oracle: S5b/plan5b2/probes/p04_checksum_states.out.
+#[test]
+fn a_page_that_cannot_read_a_checksum_ends_the_build_as_sphinx_does() {
+    const COPY: &str = "WARNING: Failed to copy a file in the theme's 'static' directory: \
+                        sphinx-9.1.0/themes/basic/static/";
+    const STATIC: &str = "WARNING: cannot copy static file ";
+    let files = [
+        ("conf.py", "project = 'P'\n"),
+        ("index.rst", "T\n=\n\n:ref:`nolabel-index`\n"),
+        PAGE_DOCUMENTS[1],
+    ];
+    let src = temp_source("t18b-checksum", &files);
+    // Builds into `out`: its first record starts with `first`, and `rest`
+    // follows that line.
+    let check = |out: &Path, first: &str, code: i32, rest: &str, pages: &[&str]| {
+        let (result, written) = warning_stream(&src, out, &[]);
+        let stderr = srcdir_spelled(&result.stderr, &src);
+        assert_eq!(result.status.code(), Some(code), "{first}: {stderr}");
+        assert_eq!(stderr, written, "{first}");
+        let (line, after) = written.split_once('\n').unwrap();
+        assert!(line.starts_with(first), "{first}: {line}");
+        assert_eq!(after, rest, "{first}");
+        let pages: Vec<PathBuf> = pages.iter().map(PathBuf::from).collect();
+        assert_eq!(html_pages(out), pages, "{first}");
+    };
+
+    let crash = page_a_theme_error("IsADirectoryError(21, 'Is a directory')");
+    let crash = format!("{RECORD_A}{crash}");
+    let records = format!(
+        "{RECORD_A}<SRCDIR>/index.rst:4: WARNING: undefined label: 'nolabel-index' [ref.ref]\n"
+    );
+    let built = ["a.html", "genindex.html", "index.html", "search.html"];
+    for (name, first, code, rest, pages) in [
+        (
+            "basic.css",
+            format!("{COPY}basic.css.jinja: "),
+            2,
+            &crash,
+            &[][..],
+        ),
+        (
+            "doctools.js",
+            format!("{COPY}doctools.js: "),
+            2,
+            &crash,
+            &[],
+        ),
+        ("pygments.css", STATIC.to_string(), 2, &crash, &[]),
+        ("base-stemmer.js", STATIC.to_string(), 0, &records, &built),
+    ] {
+        let out = out_dir(&format!("t18b-checksum-{name}"));
+        std::fs::create_dir_all(out.join("_static").join(name)).unwrap();
+        check(&out, &first, code, rest, pages);
+    }
+
+    // The file a build writes, which can be written and not read.
+    #[cfg(unix)]
+    {
+        let out = out_dir("t18b-checksum-clean");
+        let (result, _) = warning_stream(&src, &out, &[]);
+        assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+        let script = std::fs::read(out.join("_static").join("doctools.js")).unwrap();
+
+        let out = out_dir("t18b-checksum-mode");
+        std::fs::create_dir_all(out.join("_static")).unwrap();
+        let path = out.join("_static").join("doctools.js");
+        std::fs::write(&path, script).unwrap();
+        let _locked = Locked::new(&[(path.clone(), 0o200, 0o644)]);
+        if !reads_anyway(&path) {
+            let crash = page_a_theme_error("PermissionError(13, 'Permission denied')");
+            let first = format!("{COPY}doctools.js: ");
+            check(&out, &first, 2, &format!("{RECORD_A}{crash}"), &[]);
+        }
+    }
+}
+
+/// The pages and the copied sources of the documents win over files of
+/// `html_extra_path` with their names, and the index pages win over the
+/// pages of documents with theirs, as in Sphinx 9.1.0. What Sphinx does not
+/// write stays the project's.
+//
+// oracle: S5b/plan5b2/probes/p04_sources.out, 3, 4 and 7.
+#[test]
+fn sphinx_own_files_win_over_extra_files() {
+    const EXTRA: &str = "EXTRA\n";
+    const DOCTYPE: &[u8] = b"<!DOCTYPE html>";
+    let conf = "project = 'P'\nhtml_extra_path = ['extra']\n";
+    let documents = [
+        (
+            "index.rst",
+            "Index\n=====\n\n.. toctree::\n\n   a\n   sub/b\n",
+        ),
+        ("a.rst", "A\n=\n"),
+        ("sub/b.rst", "B\n=\n"),
+    ];
+    let extra = [
+        ("extra/index.html", EXTRA),
+        ("extra/a.html", EXTRA),
+        ("extra/sub/b.html", EXTRA),
+        ("extra/_sources/index.rst.txt", EXTRA),
+        ("extra/_sources/sub/b.rst.txt", EXTRA),
+        ("extra/other.html", EXTRA),
+        ("extra/_sources/other.txt", EXTRA),
+    ];
+    let build = |test: &str, conf: &str| {
+        let files = [&[("conf.py", conf)], &documents[..], &extra].concat();
+        let tree = silent_build(&temp_source(test, &files), &out_dir(test));
+        for page in ["index.html", "a.html", "sub/b.html"] {
+            assert!(tree[page].starts_with(DOCTYPE), "{test}: {page}");
+        }
+        for name in ["other.html", "_sources/other.txt"] {
+            assert_eq!(tree[name], EXTRA.as_bytes(), "{test}: {name}");
+        }
+        tree
+    };
+
+    let tree = build("t18b-extra", conf);
+    for (name, source) in documents {
+        let copy = format!("_sources/{name}.txt");
+        assert_eq!(tree[&copy], source.as_bytes(), "{copy}");
+    }
+
+    let tree = build(
+        "t18b-extra-no-copy",
+        &format!("{conf}html_copy_source = False\n"),
+    );
+    for name in ["_sources/index.rst.txt", "_sources/sub/b.rst.txt"] {
+        assert_eq!(tree[name], EXTRA.as_bytes(), "{name}");
+    }
+    assert!(!tree.contains_key("_sources/a.rst.txt"));
+
+    let test = "t18b-named-like-an-index-page";
+    let files = [
+        ("conf.py", "project = 'P'\n"),
+        (
+            "index.rst",
+            "Index\n=====\n\n.. toctree::\n\n   genindex\n   search\n",
+        ),
+        (
+            "genindex.rst",
+            "My Genindex Doc\n===============\n\nDOCBODY-G\n",
+        ),
+        ("search.rst", "My Search Doc\n=============\n\nDOCBODY-S\n"),
+    ];
+    let tree = silent_build(&temp_source(test, &files), &out_dir(test));
+    for (name, title, body) in [
+        ("genindex", "Index", "DOCBODY-G"),
+        ("search", "Search", "DOCBODY-S"),
+    ] {
+        let page = String::from_utf8_lossy(&tree[&format!("{name}.html")]);
+        let title = format!("<title>{title} &#8212; P  documentation</title>");
+        assert!(page.contains(&title), "{name}: {title}\n{page}");
+        assert!(!page.contains(body), "{name}: {body}\n{page}");
+        assert!(tree.contains_key(&format!("_sources/{name}.rst.txt")));
+    }
+}
+
+/// A second build into one output directory leaves the page and the source
+/// of a document that is gone, and writes the page of a new document and one
+/// that was deleted from the output, as Sphinx 9.1.0 does.
+//
+// oracle: S5b/plan5b2/probes/p04_sources.out, 5; S5b/t18b/c/probe_c2.out.
+#[test]
+fn a_second_build_keeps_what_the_first_wrote() {
+    let test = "t18b-second-build";
+    let files = [
+        ("conf.py", "project = 'P'\n"),
+        ("index.rst", "Index\n=====\n\n.. toctree::\n\n   a\n   b\n"),
+        ("a.rst", "A\n=\n"),
+        ("b.rst", "B\n=\n"),
+    ];
+    let src = temp_source(test, &files);
+    let out = out_dir(test);
+    let first = silent_build(&src, &out);
+
+    std::fs::remove_file(src.join("b.rst")).unwrap();
+    std::fs::write(src.join("c.rst"), "C\n=\n").unwrap();
+    let index = "Index\n=====\n\n.. toctree::\n\n   a\n   c\n";
+    std::fs::write(src.join("index.rst"), index).unwrap();
+    std::fs::remove_file(out.join("a.html")).unwrap();
+    let second = silent_build(&src, &out);
+    for name in ["b.html", "_sources/b.rst.txt"] {
+        assert!(second[name] == first[name], "{name} changed");
+    }
+    assert!(second["a.html"].starts_with(b"<!DOCTYPE html>"));
+    assert!(second.contains_key("c.html"));
+    assert_eq!(second["_sources/c.rst.txt"], b"C\n=\n");
+}
+
+/// Two builds of one project into two new directories write the same files
+/// with the same bytes.
+#[test]
+fn two_builds_write_one_tree() {
+    let test = "t18b-one-tree";
+    let src = temp_source(test, &page_project("project = 'P'\n", &[]));
+    let build = |name: &str| {
+        let out = out_dir(&format!("{test}-{name}"));
+        let (result, _) = warning_stream(&src, &out, &[]);
+        assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+        output_files(&out)
+    };
+    let (first, second) = (build("first"), build("second"));
+    assert!(first.keys().eq(second.keys()));
+    for name in ALL_PAGES.iter().chain(&["_sources/a.rst.txt"]) {
+        assert!(first.contains_key(*name), "{name}");
+    }
+    for (name, bytes) in &first {
+        assert!(*bytes == second[name], "{name} differs");
+    }
+}
+
+/// `_sources/` holds each document's source under Sphinx 9.1.0's name for
+/// it: the suffix of `html_sourcelink_suffix` is added unless the document's
+/// own equals it. The bytes are the source's, a byte order mark and carriage
+/// returns included.
+//
+// oracle: S5b/plan5b2/probes/p04_sources.out, 1, 2 and 6.
+#[test]
+fn sources_are_copied_under_sphinx_names() {
+    const INDEX: &str = "Index\n=====\n\n.. toctree::\n\n   notes\n   guide/install\n   sp ace\n";
+    const NOTES: &str = "Notes\n=====\n";
+    const INSTALL: &str = "Install\n=======\n";
+    const SPACE: &str = "Space\n=====\n";
+    let base = "project = 'P'\n\
+                source_suffix = {'.rst': 'restructuredtext', '.txt': 'restructuredtext'}\n";
+    let default = [
+        ("guide/install.rst.txt", INSTALL),
+        ("index.rst.txt", INDEX),
+        ("notes.txt", NOTES),
+        ("sp ace.rst.txt", SPACE),
+    ];
+    let without = [
+        ("guide/install.rst", INSTALL),
+        ("index.rst", INDEX),
+        ("notes.txt", NOTES),
+        ("sp ace.rst", SPACE),
+    ];
+    let rst = [
+        ("guide/install.rst", INSTALL),
+        ("index.rst", INDEX),
+        ("notes.txt.rst", NOTES),
+        ("sp ace.rst", SPACE),
+    ];
+    for (row, line, expected) in [
+        ("default", "", &default[..]),
+        ("empty", "html_sourcelink_suffix = ''\n", &without),
+        ("rst", "html_sourcelink_suffix = '.rst'\n", &rst),
+        ("no-link", "html_show_sourcelink = False\n", &default),
+        ("no-copy", "html_copy_source = False\n", &[]),
+    ] {
+        let test = format!("t18b-sources-{row}");
+        let conf = format!("{base}{line}");
+        let files = [
+            ("conf.py", conf.as_str()),
+            ("index.rst", INDEX),
+            ("notes.txt", NOTES),
+            ("guide/install.rst", INSTALL),
+            ("sp ace.rst", SPACE),
+        ];
+        let out = out_dir(&test);
+        silent_build(&temp_source(&test, &files), &out);
+        let sources = files_below(&out.join("_sources"));
+        let expected: BTreeMap<String, Vec<u8>> = expected
+            .iter()
+            .map(|(name, text)| (name.to_string(), text.as_bytes().to_vec()))
+            .collect();
+        assert_eq!(sources, expected, "{row}");
+        if row == "no-copy" {
+            assert!(sorted_names(&out.join("_sources")).is_empty());
+        }
+    }
+
+    let test = "t18b-sources-bytes";
+    let source = "\u{feff}Index\r\n=====\r\n\r\ntext\r\n";
+    assert_eq!(source.len(), 25);
+    let files = [("conf.py", "project = 'P'\n"), ("index.rst", source)];
+    let tree = silent_build(&temp_source(test, &files), &out_dir(test));
+    assert_eq!(tree["_sources/index.rst.txt"], source.as_bytes());
+}
+
+/// A page that cannot be written is a record, which `-W` counts, and the
+/// build goes on: the page's source is copied and the other pages are
+/// written, as in Sphinx 9.1.0. The end of the record is the platform's
+/// text.
+//
+// oracle: S5b/plan5b2/probes/p03_write_failures.out, 1;
+// S5b/t18b/c/probe_c.out, 30.
+#[test]
+fn a_page_that_cannot_be_written_is_a_record() {
+    let test = "t18b-unwritable-page";
+    let src = temp_source(test, &page_project("project = 'P'\n", &[]));
+    for (extra, code) in [(&[][..], 0), (&["-W"], 1)] {
+        let out = out_dir(test);
+        std::fs::create_dir_all(out.join("a.html")).unwrap();
+        let (result, written) = warning_stream(&src, &out, extra);
+        assert_eq!(result.status.code(), Some(code), "{}", stderr_of(&result));
+        let lines: Vec<&str> = written.split_inclusive('\n').collect();
+        let [a, failure, b, index] = lines[..] else {
+            panic!("four records: {written}");
+        };
+        assert_eq!([a, b, index], [RECORD_A, RECORD_B, RECORD_INDEX]);
+        assert!(
+            failure.starts_with("WARNING: error writing file ") && failure.contains("a.html"),
+            "{failure}"
+        );
+        for name in ["b.html", "index.html", "genindex.html", "search.html"] {
+            assert!(out.join(name).is_file(), "{name}");
+        }
+        assert!(out.join("_sources").join("a.rst.txt").is_file());
+    }
+}
+
+/// Values the writer and the page context crash on in Sphinx 9.1.0 end the
+/// build with its report, and the page is not written: a `meta` attribute
+/// named like a parameter of `starttag`, and two values of `html_context`
+/// that are not what the page's handlers take them for.
+//
+// oracle: S5b/t18b/c/probe_c.out, the three `crash` rows; S5b/t15b/probe_meta.out.
+#[test]
+fn the_writer_s_modelled_crashes_end_the_build_as_sphinx_does() {
+    let title = "Index\n=====\n";
+    let meta = ".. meta::\n   :d id=x: c\n\nText.\n";
+    for (row, conf, index, report) in [
+        (
+            "meta",
+            "project = 'P'\n",
+            meta,
+            crash_report(None, "AssertionError", Some("<SRCDIR>/index.rst:1")),
+        ),
+        (
+            "logo-url",
+            "project = 'P'\nhtml_context = {'logo_url': 5}\n",
+            title,
+            crash_report(
+                Some("Extension error (sphinx.builders.html)"),
+                "sphinx.errors.ExtensionError: Handler <function setup_resource_paths at 0x...> \
+                 for event 'html-page-context' threw an exception (exception: argument of type \
+                 'int' is not iterable)",
+                Some("<SRCDIR>/index.rst"),
+            ),
+        ),
+        (
+            "rellinks",
+            "project = 'P'\nhtml_context = {'rellinks': 5}\n",
+            title,
+            crash_report(
+                None,
+                "TypeError: 'int' object is not subscriptable",
+                Some("<SRCDIR>/index.rst"),
+            ),
+        ),
+    ] {
+        let test = format!("t18b-writer-crash-{row}");
+        let files = [("conf.py", conf), ("index.rst", index)];
+        assert_eq!(
+            resolve_crash_stream(&test, &files, &[], &[], &[]),
+            report,
+            "{row}"
+        );
     }
 }

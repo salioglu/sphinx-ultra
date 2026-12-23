@@ -34,7 +34,8 @@ pub(crate) struct WriteCx<'a> {
     /// The source directory (`builder.srcdir`).
     pub(crate) srcdir: &'a Path,
     pub(crate) env: &'a BuildEnvironment,
-    #[allow(dead_code)] // no visitor reads it yet
+    // I-14's field without a reader in this PR: 5b-T29 deletes it if none has come.
+    #[allow(dead_code)] // 5b-T29
     pub(crate) uris: UriPolicy,
     /// The URI of `_images` relative to the page
     /// (`SP/sphinx/builders/html/__init__.py:655`).
