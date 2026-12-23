@@ -6,7 +6,7 @@ use std::sync::Arc;
 use minijinja::Value;
 
 use super::context::{Context, DomainIndexLink};
-use super::jinja::globals::tuple_value;
+use super::jinja::globals::{named_tuple_value, tuple_value, NamedTuple};
 use super::page::{render_page, PageCx};
 use super::{HtmlBuild, HtmlError};
 use crate::diagnostics::DiagnosticSink;
@@ -55,10 +55,24 @@ fn links(targets: &[IndexTarget]) -> Value {
         .collect()
 }
 
+/// The class of a domain index's rows (`SP/sphinx/domains/_index.py:17-54`).
+static INDEX_ENTRY: NamedTuple = NamedTuple {
+    name: "IndexEntry",
+    fields: &[
+        "name",
+        "subtype",
+        "docname",
+        "anchor",
+        "extra",
+        "qualifier",
+        "descr",
+    ],
+};
+
 /// The context of a domain's index (`write_domain_indices`, `:752-760`).
 pub(crate) fn domain_index_context(localname: &str, index: &PyModindex) -> Context {
     let row = |entry: &ModindexEntry| {
-        tuple_value(vec![
+        let fields = vec![
             entry.name.as_str().into(),
             entry.subtype.into(),
             entry.docname.as_str().into(),
@@ -66,7 +80,8 @@ pub(crate) fn domain_index_context(localname: &str, index: &PyModindex) -> Conte
             entry.extra.as_str().into(),
             entry.qualifier.as_str().into(),
             entry.descr.as_str().into(),
-        ])
+        ];
+        named_tuple_value(&INDEX_ENTRY, fields)
     };
     let content = index.groups.iter().map(|group| {
         let rows: Value = group.entries.iter().map(row).collect();
@@ -118,6 +133,7 @@ mod tests {
     use crate::html::jinja::globals::py_str_value;
     use crate::html::page::page_text;
     use crate::html::page::testing::*;
+    use crate::html::pytext::markupsafe_escape;
 
     fn item(value: &Value, index: usize) -> Value {
         value.get_item_by_index(index).unwrap()
@@ -263,6 +279,181 @@ mod tests {
                 let found = text.lines().any(|known| known.trim() == *line);
                 assert!(found, "{pagename}: {line}\n{text}");
             }
+        }
+    }
+
+    /// The project template of a domain index that names the fields.
+    const NAMED_ROWS: &[u8] = b"{% extends \"!domainindex.html\" %}{% block body %}\
+        {% for letter, entries in content %}{% for e in entries %}\n\
+        [{{ e.name }}|{{ e.docname }}|{{ e[0] }}|{{ e }}]{% endfor %}{% endfor %}\n\
+        {% endblock %}";
+
+    // oracle: `S5b/t17/probe_index_entry.out`, page.
+    #[test]
+    fn a_project_template_reads_index_rows_by_name() {
+        let build = project_build(
+            "templates_path = ['t']\n",
+            &[("t/domainindex.html", NAMED_ROWS)],
+            &[("index", INDEXED)],
+        );
+        let (_, modindex) = build.indices(&[]);
+        let addctx = domain_index_context("Python Module Index", &modindex);
+        let mut sink = DiagnosticSink::default();
+        let cx = build.cx("py-modindex");
+        let text = page_text(&cx, "domainindex.html", &addctx, &mut sink).unwrap();
+        assert_eq!(sink.into_ordered(), []);
+        let rows: Vec<&str> = text.lines().filter(|l| l.starts_with("[zeta")).collect();
+        assert_eq!(
+            rows,
+            [
+                "[zeta||zeta|IndexEntry(name='zeta', subtype=1, docname='', anchor='', extra='', \
+                 qualifier='', descr='')]",
+                "[zeta.mod|index|zeta.mod|IndexEntry(name='zeta.mod', subtype=2, \
+                 docname='index', anchor='module-zeta.mod', extra='Unix & <x>', \
+                 qualifier='Deprecated', descr='A <b> & \"c\"')]",
+            ]
+        );
+    }
+
+    /// `d` and `e` are the two rows of `entries`.
+    //
+    // oracle: `S5b/t17/probe_index_entry.out`, rows.
+    #[test]
+    fn index_rows_answer_as_sphinx_index_entries() {
+        let build = project_build("", &[], &[("index", INDEXED)]);
+        let (_, modindex) = build.indices(&[]);
+        let mut context = domain_index_context("Python Module Index", &modindex);
+        let entries = item(&item(context.get("content").unwrap(), 0), 1);
+        context.set("d", item(&entries, 0));
+        context.set("e", item(&entries, 1));
+        context.set("entries", entries);
+        let render = |source: &str| {
+            let templates = &build.step.build().templates;
+            let rendered = templates.render_string(source, context.to_value());
+            let text = rendered.map(|rendered| rendered.text);
+            text.map_err(|error| error.message())
+        };
+
+        let mut wrong = Vec::new();
+        let first = "IndexEntry(name='zeta', subtype=1, docname='', anchor='', extra='', \
+                     qualifier='', descr='')";
+        let second = "IndexEntry(name='zeta.mod', subtype=2, docname='index', \
+                      anchor='module-zeta.mod', extra='Unix & <x>', qualifier='Deprecated', \
+                      descr='A <b> & \"c\"')";
+        let unpacked =
+            "{% for a, b, c, d1, x, q, t in entries %}{{ a }}:{{ b }}:{{ t }};{% endfor %}";
+        let printed = [
+            ("{{ e }}", second.to_string()),
+            ("{{ e|string }}", second.to_string()),
+            ("{{ e ~ '' }}", second.to_string()),
+            ("{{ e|upper }}", second.to_uppercase()),
+            ("{{ e|e }}", markupsafe_escape(second)),
+            ("{{ [e] }}", format!("[{second}]")),
+            ("{{ entries }}", format!("[{first}, {second}]")),
+            ("{{ content[0] }}", format!("('z', [{first}, {second}])")),
+            ("{{ content }}", format!("[('z', [{first}, {second}])]")),
+            (unpacked, "zeta:1:;zeta.mod:2:A <b> & \"c\";".to_string()),
+        ];
+        let answers = [
+            ("{{ e.name }}", "zeta.mod"),
+            ("{{ e.subtype }}", "2"),
+            ("{{ e.docname }}", "index"),
+            ("{{ e.anchor }}", "module-zeta.mod"),
+            ("{{ e.extra }}", "Unix & <x>"),
+            ("{{ e.qualifier }}", "Deprecated"),
+            ("{{ e.descr }}", "A <b> & \"c\""),
+            ("{{ e['name'] }}", "zeta.mod"),
+            ("{{ e['descr'] }}", "A <b> & \"c\""),
+            ("{{ e|attr('docname') }}", "index"),
+            ("{{ e[0] }}", "zeta.mod"),
+            ("{{ e[1] }}", "2"),
+            ("{{ e[6] }}", "A <b> & \"c\""),
+            ("{{ e[-1] }}", "A <b> & \"c\""),
+            ("{{ e[-7] }}", "zeta.mod"),
+            ("{{ e[7] is defined }}", "False"),
+            ("{{ e[-8] is defined }}", "False"),
+            ("{{ e[7] }}", ""),
+            ("{{ e['0'] is defined }}", "False"),
+            ("{{ e.nosuch is defined }}", "False"),
+            ("{{ e.nosuch }}", ""),
+            ("{{ e['nosuch'] is defined }}", "False"),
+            ("{{ e.description is defined }}", "False"),
+            ("{{ e|length }}", "7"),
+            ("{{ e|list }}", "['zeta.mod', 2, 'index', 'module-zeta.mod', 'Unix & <x>', 'Deprecated', 'A <b> & \"c\"']"),
+            ("{{ e|join('/') }}", "zeta.mod/2/index/module-zeta.mod/Unix & <x>/Deprecated/A <b> & \"c\""),
+            ("{{ e|first }}", "zeta.mod"),
+            ("{{ e|last }}", "A <b> & \"c\""),
+            ("{{ 'zeta.mod' in e }}", "True"),
+            ("{{ 'nosuch' in e }}", "False"),
+            ("{{ 'yes' if e else 'no' }}", "yes"),
+            ("{{ 'yes' if d else 'no' }}", "yes"),
+            ("{{ not e }}", "False"),
+            ("{{ e == e }}", "True"),
+            ("{{ e == d }}", "False"),
+            ("{{ e != d }}", "True"),
+            ("{{ e == entries[1] }}", "True"),
+            ("{{ e in entries }}", "True"),
+            ("{{ e == content[0] }}", "False"),
+            ("{{ e == ('zeta.mod', 2, 'index', 'module-zeta.mod', 'Unix & <x>', 'Deprecated', 'A <b> & \"c\"') }}", "True"),
+            ("{{ d < e }}", "True"),
+            ("{{ e is iterable }}", "True"),
+            ("{{ e is sequence }}", "True"),
+            ("{{ e is mapping }}", "False"),
+            ("{{ e is string }}", "False"),
+            ("{{ entries|map(attribute='name')|join(',') }}", "zeta,zeta.mod"),
+            ("{{ entries|map(attribute=0)|join(',') }}", "zeta,zeta.mod"),
+            ("{{ entries|selectattr('docname')|map(attribute='name')|list }}", "['zeta.mod']"),
+            ("{{ (entries|sort(attribute='name', reverse=true)|first).name }}", "zeta.mod"),
+            ("{{ entries|map(attribute='subtype')|sum }}", "3"),
+            ("{{ (entries|groupby('subtype')|first)[0] }}", "1"),
+            ("{{ e[1:3][0] }}", "2"),
+            ("{{ e[:2]|length }}", "2"),
+            ("{{ e * 2 == e + e }}", "True"),
+            ("{{ e._fields }}", ""),
+            ("{{ content[0].letter is defined }}", "False"),
+            ("{% for f in e %}{{ f }};{% endfor %}", "zeta.mod;2;index;module-zeta.mod;Unix & <x>;Deprecated;A <b> & \"c\";"),
+            ("{% set a, b, c, d1, x, q, t = e %}{{ a }}:{{ t }}", "zeta.mod:A <b> & \"c\""),
+        ];
+        let answers = answers.map(|(source, expected)| (source, expected.to_string()));
+        for (source, expected) in printed.into_iter().chain(answers) {
+            match render(source) {
+                Ok(text) if text == expected => {}
+                Ok(text) => wrong.push(format!("{source}: {text}")),
+                Err(error) => wrong.push(format!("{source}: {error}")),
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        for source in [
+            "{{ e.nosuch.x }}",
+            "{{ e._asdict() }}",
+            "{{ e._replace(name='x') }}",
+            "{% for a, b in entries %}{{ a }}{% endfor %}",
+        ] {
+            assert!(render(source).is_err(), "{source}");
+        }
+
+        // Where the engine differs from Jinja2, for these rows as for every
+        // tuple. A slice and a sum are tuples in Jinja2, and equal no list;
+        // `count` is a method there.
+        for (source, expected) in [
+            ("{{ e[:2] }}", "['zeta.mod', 2]"),
+            ("{{ e[-2:] }}", "['Deprecated', 'A <b> & \"c\"']"),
+            ("{{ e[:1] + ('x',) }}", "['zeta.mod', 'x']"),
+            ("{{ e == e|list }}", "True"),
+            ("{{ e.count is defined }}", "False"),
+        ] {
+            assert_eq!(render(source).unwrap(), expected, "{source}");
+        }
+        for (source, construct) in [
+            ("{{ e|tojson }}", "filter tojson"),
+            (
+                "{{ e.index('index') }}",
+                "sequence has no method named index",
+            ),
+            ("{{ e.count('') }}", "sequence has no method named count"),
+        ] {
+            let message = render(source).unwrap_err();
+            assert!(message.contains(construct), "{message}");
         }
     }
 

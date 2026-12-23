@@ -543,6 +543,9 @@ text
     /// `meta` is `None` or `{}` in Sphinx by the toctrees it resolved
     /// before, and has the order of the document's fields: here a page that
     /// is not the root has `{}` for either, and the order does not count.
+    ///
+    /// The capture holds the named tuples of `content` as plain ones: only
+    /// their items are compared.
     pub(crate) fn page_context_mismatches(
         build: &CaseBuild,
         page: &CapturedPage,
@@ -554,13 +557,14 @@ text
             if excepted.contains(&key) || expected["__py__"] == "callable" {
                 return false;
             }
-            let same_meta = match expected {
+            let same = match expected {
+                expected if key == "content" => *actual == decoded(expected),
                 _ if key != "meta" => false,
                 Json::Null if !is_root => py_str_value(actual) == "{}",
                 Json::Null => false,
                 expected => *actual == decoded(expected),
             };
-            !same_meta
+            !same
         })
     }
 

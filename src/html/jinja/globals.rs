@@ -49,7 +49,22 @@ fn big_int(digits: &str) -> Value {
 
 /// A Python tuple.
 pub(crate) fn tuple_value(items: Vec<Value>) -> Value {
-    Value::from_object(Tuple(items))
+    Value::from_object(Tuple { items, class: None })
+}
+
+/// A class made by `typing.NamedTuple`.
+#[derive(Debug)]
+pub(crate) struct NamedTuple {
+    pub(crate) name: &'static str,
+    pub(crate) fields: &'static [&'static str],
+}
+
+/// An instance of `class`, an item per field: a tuple whose items have names
+/// too.
+pub(crate) fn named_tuple_value(class: &'static NamedTuple, items: Vec<Value>) -> Value {
+    debug_assert_eq!(items.len(), class.fields.len(), "{}", class.name);
+    let class = Some(class);
+    Value::from_object(Tuple { items, class })
 }
 
 /// A `markupsafe.Markup`: text no escape changes.
@@ -58,7 +73,10 @@ pub(crate) fn markup(text: String) -> Value {
 }
 
 #[derive(Debug)]
-struct Tuple(Vec<Value>);
+struct Tuple {
+    items: Vec<Value>,
+    class: Option<&'static NamedTuple>,
+}
 
 impl Object for Tuple {
     fn repr(self: &Arc<Self>) -> ObjectRepr {
@@ -66,21 +84,31 @@ impl Object for Tuple {
     }
 
     fn get_value(self: &Arc<Self>, key: &Value) -> Option<Value> {
-        self.0.get(key.as_usize()?).cloned()
+        let index = match key.as_str() {
+            Some(name) => self.class?.fields.iter().position(|field| *field == name),
+            None => key.as_usize(),
+        };
+        self.items.get(index?).cloned()
     }
 
     fn enumerate(self: &Arc<Self>) -> Enumerator {
-        Enumerator::Seq(self.0.len())
+        Enumerator::Seq(self.items.len())
     }
 
     /// For what minijinja makes a string of itself: `~`, `|upper`.
     fn render(self: &Arc<Self>, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&tuple_repr(&self.0))
+        f.write_str(&tuple_repr(self))
     }
 }
 
-fn tuple_repr(items: &[Value]) -> String {
-    match items {
+fn tuple_repr(tuple: &Tuple) -> String {
+    let items = &tuple.items;
+    if let Some(class) = tuple.class {
+        let fields = class.fields.iter().zip(items);
+        let fields = fields.map(|(name, item)| format!("{name}={}", py_repr_value(item)));
+        return format!("{}({})", class.name, joined(fields));
+    }
+    match &items[..] {
         [item] => format!("({},)", py_repr_value(item)),
         _ => format!("({})", joined(items.iter().map(py_repr_value))),
     }
@@ -102,8 +130,8 @@ pub(crate) fn py_str_value(value: &Value) -> String {
 /// Python `repr(value)`. A list the engine computes lazily (`xs[1:]`,
 /// `xs + ys`) is a list; the engine's own objects print as it prints them.
 fn py_repr_value(value: &Value) -> String {
-    if let Some(Tuple(items)) = value.downcast_object_ref() {
-        return tuple_repr(items);
+    if let Some(tuple) = value.downcast_object_ref() {
+        return tuple_repr(tuple);
     }
     match value.kind() {
         ValueKind::Undefined => "Undefined".to_string(),
