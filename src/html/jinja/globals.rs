@@ -101,6 +101,22 @@ impl Object for Tuple {
     }
 }
 
+/// `value` with each named tuple in it as a plain one, the form a captured
+/// context has them in. A list stays a list.
+#[cfg(test)]
+pub(crate) fn without_names(value: &Value) -> Value {
+    if let Some(tuple) = value.downcast_object_ref::<Tuple>() {
+        return tuple_value(tuple.items.iter().map(without_names).collect());
+    }
+    match value.kind() {
+        ValueKind::Seq => {
+            let items = value.try_iter().into_iter().flatten();
+            items.map(|item| without_names(&item)).collect()
+        }
+        _ => value.clone(),
+    }
+}
+
 fn tuple_repr(tuple: &Tuple) -> String {
     let items = &tuple.items;
     if let Some(class) = tuple.class {

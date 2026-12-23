@@ -19,7 +19,7 @@ use super::config::{Copyright, HtmlConfig};
 #[cfg(test)]
 use super::jinja::capture::{self, CapturedCase};
 #[cfg(test)]
-use super::jinja::globals::py_str_value;
+use super::jinja::globals::{py_str_value, without_names};
 use super::jinja::globals::{to_value, tuple_value};
 use super::jinja::{failure, unsupported, warnings_so_far, TemplateFailure, RENDER_FAILURE};
 use super::page::{is_utf8_spelling, sidebars, PageCx};
@@ -816,7 +816,8 @@ pub(crate) fn context_mismatches(actual: &Context, expected: &serde_json::Value)
 }
 
 /// [`context_mismatches`] with the values left out for which `compared`,
-/// given the key, the value and the captured one, is false.
+/// given the key, the value and the captured one, is false. The capture has
+/// the rows of `content`, which are named tuples, as plain ones.
 #[cfg(test)]
 pub(crate) fn mismatches_where(
     actual: &Context,
@@ -855,7 +856,8 @@ pub(crate) fn mismatches_where(
             continue;
         }
         if !["css_files", "script_files"].contains(&key) {
-            check(key, actual, &decode(&item[1]));
+            let plain = (key == "content").then(|| without_names(actual));
+            check(key, plain.as_ref().unwrap_or(actual), &decode(&item[1]));
             continue;
         }
         let actual: Vec<Value> = actual.try_iter().unwrap().collect();
@@ -898,6 +900,7 @@ mod tests {
     use super::*;
     use crate::builder::BuilderKind;
     use crate::html::assets::crc32_hex;
+    use crate::html::jinja::globals::{named_tuple_value, NamedTuple};
     use crate::html::jinja::loader::SphinxLoader;
     use crate::html::jinja::CompatEnv;
     use crate::html::page::page_text;
@@ -1400,6 +1403,32 @@ mod tests {
             ["the keys: sequence ['a', 'b', 'script_files', 'c'], \
               Sphinx: sequence ['a', 'b', 'script_files']"]
         );
+
+        // The rows of a domain index: the class is not compared, the type of
+        // a row and of its fields is.
+        static ROW: NamedTuple = NamedTuple {
+            name: "IndexEntry",
+            fields: &["name", "subtype"],
+        };
+        let row = |subtype: Value| named_tuple_value(&ROW, vec!["m".into(), subtype]);
+        let captured = r#"{"items": [["content", [{"__py__": "tuple", "items": ["m", [
+            {"__py__": "tuple", "items": ["m", 0]}]]}]]]}"#;
+        let captured = serde_json::from_str(captured).unwrap();
+        let sphinx = "Sphinx: sequence [('m', [('m', 0)])]";
+        for (row, printed) in [
+            (row(0.into()), None),
+            (row(false.into()), Some("('m', False)")),
+            (row(0.0.into()), Some("('m', 0.0)")),
+            (vec![Value::from("m"), 0.into()].into(), Some("['m', 0]")),
+        ] {
+            let group = tuple_value(vec!["m".into(), vec![row].into()]);
+            let mut context = Context::new();
+            context.set("content", vec![group].into());
+            let expected =
+                printed.map(|row| format!("content: sequence [('m', [{row}])], {sphinx}"));
+            let expected: Vec<String> = expected.into_iter().collect();
+            assert_eq!(context_mismatches(&context, &captured), expected);
+        }
     }
 
     /// The context of a document as [`document_context`] makes it, without a
