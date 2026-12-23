@@ -123,7 +123,10 @@ pub(crate) fn visit_colspec<'t>(
 fn column_group(tr: &mut Translator<'_>) -> Result<(), SphinxCrash> {
     let mut total = 0;
     for &colwidth in &tr.tables.colspecs {
-        // `validate_colwidth`, `SP/docutils/nodes.py:3211-3212`.
+        // `validate_colwidth`, `SP/docutils/nodes.py:3211-3212`. A source
+        // reaches this: a grid may have a column of no characters, and
+        // `100 // columns` is 0 for a `list-table` or a `csv-table` of more
+        // than 100 columns without `:widths:`.
         if colwidth <= 0 {
             let message = format!("\"{colwidth}\" is no proportional measure.");
             return Err(tr.crash("ValueError", message));
@@ -140,7 +143,11 @@ fn column_group(tr: &mut Translator<'_>) -> Result<(), SphinxCrash> {
     Ok(())
 }
 
-/// Python's `f'{colwidth / total:.1%}'` (`B:832-834`).
+/// Python's `f'{colwidth / total:.1%}'` (`B:832-834`), for a total up to
+/// 2^53. Above it Python still rounds the quotient of the two integers once,
+/// while the operands are rounded here first, which can decide a tie the
+/// other way: for the widths 3941127265385527 and 5067163626924250 Sphinx
+/// writes `43.7%` and `56.2%`, this function `43.8%` and `56.3%`.
 pub(crate) fn width_text(colwidth: i64, total: i128) -> String {
     let ratio = colwidth as f64 / total as f64;
     format!("{:.1}%", ratio * 100.0)
@@ -388,7 +395,13 @@ mod tests {
          "<ul>\n<li><p>item</p>\n<table class=\"docutils align-default\">\n<tbody>\n<tr class=\"row-odd\"><td><p>a</p></td>\n<td><p>b</p></td>\n</tr>\n</tbody>\n</table>\n</li>\n</ul>\n<p>text</p>\n<blockquote>\n<div><table class=\"docutils align-default\">\n<tbody>\n<tr class=\"row-odd\"><td><p>c</p></td>\n<td><p>d</p></td>\n</tr>\n</tbody>\n</table>\n</div></blockquote>\n"),
     ];
 
-    // oracle: `S5b/plan5b2/probes/p06_widths.out`, "named vectors".
+    /// The text is Python's for every sum up to 2^53. The last four rows are
+    /// above it and agree too, but not every pair there does: Sphinx gives
+    /// `43.7%`, `56.2%` for 3941127265385527 and 5067163626924250, a known
+    /// divergence.
+    //
+    // oracle: `S5b/plan5b2/probes/p06_widths.out`, "named vectors";
+    // `S5b/t22/review/big.out`.
     #[test]
     fn width_text_rows() {
         const MAX: i64 = i64::MAX;
@@ -522,22 +535,34 @@ mod tests {
         translate_table(marked(elem("table", vec![group]), &[], classes))
     }
 
-    // oracle: `S5b/t22/probe_shapes.out`, the rows named "colwidth".
-    #[test]
-    fn unreachable_shapes() {
-        const GIVEN: &[&str] = &["colwidths-given"];
-        for (widths, message) in [
-            ([Some(0), Some(1)], "\"0\" is no proportional measure."),
-            ([Some(1), Some(-3)], "\"-3\" is no proportional measure."),
-        ] {
-            let crash = with_widths(&widths, GIVEN).unwrap_err();
-            assert_eq!(crash.exception, "ValueError");
-            assert_eq!(crash.message, message);
-        }
+    const GIVEN: &[&str] = &["colwidths-given"];
 
+    fn assert_width_crash(widths: &[Option<i64>], message: &str) {
+        let crash = with_widths(widths, GIVEN).unwrap_err();
+        assert_eq!(crash.exception, "ValueError");
+        assert_eq!(crash.message, message);
+    }
+
+    /// A source can build this column; `a_table_column_of_width_zero_ends_the_build_as_sphinx_does`
+    /// (`tests/e2e_cli.rs`) pins the build.
+    //
+    // oracle: `S5b/t22/probe_shapes.out`, the rows "colwidth 0 and 1".
+    #[test]
+    fn a_column_of_width_zero_crashes_only_in_a_column_group() {
+        assert_width_crash(&[Some(0), Some(1)], "\"0\" is no proportional measure.");
         let body = with_widths(&[Some(0), Some(1)], &[]).unwrap();
         assert!(!body.contains("<colgroup>"), "{body}");
+    }
 
+    /// No source builds these: every producer gives each `colspec` a width,
+    /// and none gives a negative one (a count of characters, an option that
+    /// must be positive, or `100 // columns`).
+    //
+    // oracle: `S5b/t22/probe_shapes.out`, "colwidth -3, given" and "no
+    // colwidth beside 3".
+    #[test]
+    fn a_negative_or_missing_width_no_source_builds() {
+        assert_width_crash(&[Some(1), Some(-3)], "\"-3\" is no proportional measure.");
         let body = with_widths(&[None, Some(3)], GIVEN).unwrap();
         let colgroup = "<colgroup>\n<col style=\"width: 25.0%\" />\n<col style=\"width: 75.0%\" />\n</colgroup>\n";
         assert!(body.contains(colgroup), "{body}");

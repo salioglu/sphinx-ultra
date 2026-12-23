@@ -15480,6 +15480,78 @@ fn a_crash_on_a_page_leaves_the_pages_before_it() {
     assert!(!out.join(".sphinx-ultra-cache").join("env.bin").exists());
 }
 
+/// A table that writes its column widths and has a column of width zero
+/// crashes the writer of its page: under `:widths: grid` or the class
+/// `colwidths-given` for a grid with a column of no characters, and under
+/// that class for a `list-table` of more than 100 columns, whose default
+/// width is `100 // columns`. The report follows the read records of every
+/// page and the resolve records up to and with the crashing page's own; the
+/// page before it stays on disk, and nothing of the page or after it does.
+//
+// oracle: Sphinx 9.1.0 writes the same files and records, and ends with the
+// same exception (S5b/t22/probe_zero.out).
+#[test]
+fn a_table_column_of_width_zero_ends_the_build_as_sphinx_does() {
+    let columns = format!(
+        ".. list-table::\n   :class: colwidths-given\n\n   * - x\n{}",
+        "     - x\n".repeat(100)
+    );
+    // The table, its line in the report and the line of the label after it.
+    for (name, table, line, label_line) in [
+        (
+            "grid",
+            ".. table::\n   :widths: grid\n\n   +-++-+\n   |a||b|\n   +-++-+\n",
+            9,
+            13,
+        ),
+        (
+            "class",
+            ".. rst-class:: colwidths-given\n\n+-++-+\n|a||b|\n+-++-+\n",
+            8,
+            12,
+        ),
+        ("columns", columns.as_str(), 6, 111),
+    ] {
+        let page = format!("B\n=\n\n:ref:`nolabel-b1`\n\n{table}\n:ref:`nolabel-b2`\n");
+        let files = [
+            ("conf.py", "project = 'P'\n"),
+            (
+                "index.rst",
+                "Index\n=====\n\n.. toctree::\n\n   a\n   b\n   c\n\n:ref:`nolabel-index`\n",
+            ),
+            ("a.rst", "A\n=\n\n:ref:`nolabel-a`\n"),
+            ("b.rst", page.as_str()),
+            ("c.rst", "C\n=\n\n*open\n\n:ref:`nolabel-c`\n"),
+        ];
+        let test = format!("t22-width-zero-{name}");
+        let report = crash_report(
+            None,
+            "ValueError: \"0\" is no proportional measure.",
+            Some(&format!("<SRCDIR>/b.rst:{line}")),
+        );
+        assert_eq!(
+            resolve_crash_stream(&test, &files, &[], &[], &["a.html"]),
+            format!(
+                "\
+<SRCDIR>/c.rst:4: WARNING: Inline emphasis start-string without end-string. [docutils]
+<SRCDIR>/a.rst:4: WARNING: undefined label: 'nolabel-a' [ref.ref]
+<SRCDIR>/b.rst:4: WARNING: undefined label: 'nolabel-b1' [ref.ref]
+<SRCDIR>/b.rst:{label_line}: WARNING: undefined label: 'nolabel-b2' [ref.ref]
+{report}"
+            ),
+            "{name}"
+        );
+        // `out_dir` would empty it.
+        let out = std::env::temp_dir().join(format!("sphinx-ultra-e2e-{test}"));
+        assert_eq!(sorted_names(&out.join("_sources")), ["a.rst.txt"], "{name}");
+        for file in [".buildinfo", "searchindex.js", "objects.inv"] {
+            assert!(!out.join(file).exists(), "{name}: {file}");
+        }
+        let cache = out.join(".sphinx-ultra-cache");
+        assert!(!cache.join("env.bin").exists(), "{name}");
+    }
+}
+
 /// The records of a page stand together, whatever `-j` is: those of its
 /// resolve, then the sidebar patterns', then its templates'. The pages come
 /// in docname order, then `genindex` and `search`. This is Sphinx 9.1.0's
