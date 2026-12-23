@@ -9,7 +9,7 @@ use crate::confval_registry::{
 };
 use crate::html::config as html_config;
 use crate::html::pytext::{py_repr, py_str, PyLiteral};
-use crate::python_config::PythonConfigParser;
+use crate::python_config::{PythonConfigParser, Unloadable};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -1452,6 +1452,13 @@ impl BuildConfig {
         let conf_py_path = conf_py_path.as_ref();
         let mut parser = PythonConfigParser::new()?;
         let parsed = parser.parse_conf_py(conf_py_path);
+        if let Some(Unloadable { line, reason }) = parser.unloadable() {
+            crate::html::notice(&format!(
+                "{}:{line}: Sphinx cannot load this conf.py ({reason}) and stops with a \
+                 configuration error; sphinx-ultra builds with the values it can read",
+                conf_py_path.display()
+            ));
+        }
         // Silent dropping is banned: surface every construct the parser
         // could not handle, before the configuration error a value it must
         // evaluate and cannot makes. A value the HTML writer follows, which

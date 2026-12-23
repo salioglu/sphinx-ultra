@@ -63,6 +63,9 @@ pub struct PythonConfigParser {
     /// The names in the code of a `def`, a `class` or a `lambda` so far,
     /// which may run at any later point.
     deferred: HashSet<String>,
+    /// What [`unloadable`] says of the file last read, kept here because
+    /// the caller prints it when the parse fails too.
+    unloadable: Option<Unloadable>,
 }
 
 /// The names a statement that reaches the module's namespace otherwise
@@ -552,6 +555,7 @@ impl PythonConfigParser {
             uncertain: HashMap::new(),
             tainted: HashSet::new(),
             deferred: HashSet::new(),
+            unloadable: None,
         })
     }
 
@@ -683,6 +687,12 @@ impl PythonConfigParser {
         &self.warnings
     }
 
+    /// Why Sphinx cannot load the file the last parse read, when its text
+    /// shows it.
+    pub(crate) fn unloadable(&self) -> Option<&Unloadable> {
+        self.unloadable.as_ref()
+    }
+
     /// The Python type (`type(value).__name__`: `str`, `bytes`, `int`,
     /// `float`, `bool`, `NoneType`, `list`, `tuple`, `dict`) of the literal
     /// the namespace holds for `key`, or `None` when it holds nothing for
@@ -742,15 +752,17 @@ impl PythonConfigParser {
             .parent()
             .ok_or_else(|| anyhow!("Invalid conf.py path"))?;
 
-        // Read the conf.py file. Python's tokenizer drops one UTF-8 byte
-        // order mark at the start of the file, and reads `\r\n` and `\r` as
-        // `\n`, inside string literals too.
-        let conf_py_content = std::fs::read_to_string(conf_py_path)?;
-        let conf_py_content = conf_py_content
-            .strip_prefix('\u{feff}')
-            .unwrap_or(&conf_py_content)
-            .replace("\r\n", "\n")
-            .replace('\r', "\n");
+        let conf_py_content =
+            std::fs::read_to_string(conf_py_path).map_err(|error| match error.kind() {
+                std::io::ErrorKind::InvalidData => anyhow!(
+                    "cannot read {}: sphinx-ultra reads conf.py as UTF-8, and this file is not \
+                     (Sphinx reads it by its coding line)",
+                    conf_py_path.display()
+                ),
+                _ => error.into(),
+            })?;
+        let conf_py_content = normalised(&conf_py_content);
+        self.unloadable = unloadable(&conf_py_content);
 
         self.parse_statements(&conf_py_content)?;
 
@@ -1723,6 +1735,285 @@ fn snippet(s: &str) -> String {
         Some((idx, _)) => format!("{}…", &s[..idx]),
         None => s.to_string(),
     }
+}
+
+/// The text of a `conf.py` as Python's tokenizer reads it: without one
+/// UTF-8 byte order mark at the start of the file, and with `\r\n` and `\r`
+/// as `\n`, inside string literals too.
+fn normalised(text: &str) -> String {
+    text.strip_prefix('\u{feff}')
+        .unwrap_or(text)
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+}
+
+/// Why Sphinx 9.1.0 on CPython 3.12 cannot load a `conf.py`, when its text
+/// alone shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Unloadable {
+    pub(crate) line: usize,
+    pub(crate) reason: &'static str,
+}
+
+/// Whether the text of a `conf.py` shows that Sphinx cannot load it:
+/// CPython 3.12 does not compile it, or a `raise` at its top level ends it.
+/// `content` is the file's text as [`PythonConfigParser::parse_conf_py`]
+/// reads it (the byte order mark dropped, `\r\n` and `\r` made `\n`).
+///
+/// It is `Some` for no file Sphinx loads, and `None` for many it does not:
+/// what needs a parser (`x = = 1`) or a run (a `NameError`, a failing
+/// import, `sys.exit()`) is not looked for. One shape is told: a NUL, then
+/// the first string or bracket that is wrong, then the first indentation
+/// that is, then the first `raise`.
+pub(crate) fn unloadable(content: &str) -> Option<Unloadable> {
+    if let Some(nul) = content.find('\0') {
+        let line = content[..nul].matches('\n').count() + 1;
+        let reason = "a NUL byte";
+        return Some(Unloadable { line, reason });
+    }
+    if declares_other_encoding(content) {
+        return None;
+    }
+    match logical_lines(content) {
+        Ok(lines) => wrong_indentation(&lines).or_else(|| top_level_raise(content)),
+        Err(found) => Some(found),
+    }
+}
+
+/// Whether a coding line, a comment in one of the first two lines, names an
+/// encoding other than the ones listed here, which read ASCII bytes as the
+/// characters they are in UTF-8. Another may not (`utf-7`, `gbk`,
+/// `unicode_escape`): the text Python compiles is then not this one.
+fn declares_other_encoding(content: &str) -> bool {
+    const ASCII_AS_IS: [&str; 8] = [
+        "utf-8",
+        "utf8",
+        "ascii",
+        "us-ascii",
+        "latin-1",
+        "latin1",
+        "iso-8859-1",
+        "iso-latin-1",
+    ];
+    for line in content.split('\n').take(2) {
+        let text = line.trim_start_matches(BLANKS);
+        let Some(comment) = text.strip_prefix('#') else {
+            if text.is_empty() {
+                continue;
+            }
+            return false;
+        };
+        if let Some(name) = coding_name(comment) {
+            let name = name.to_ascii_lowercase().replace('_', "-");
+            // Python ignores what follows a `-` here (`utf-8-unix`).
+            return !ASCII_AS_IS.iter().any(|known| {
+                name.strip_prefix(known)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+            });
+        }
+    }
+    false
+}
+
+/// The encoding `comment` names, as CPython's `get_coding_spec` finds it:
+/// the word after the first `coding:` or `coding=` that one follows.
+fn coding_name(comment: &str) -> Option<&str> {
+    comment.split("coding").skip(1).find_map(|rest| {
+        let rest = rest.strip_prefix([':', '='])?;
+        let rest = rest.trim_start_matches([' ', '\t']);
+        let end = rest
+            .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
+            .unwrap_or(rest.len());
+        (end > 0).then(|| &rest[..end])
+    })
+}
+
+/// The blanks CPython's tokenizer skips between tokens.
+const BLANKS: [char; 3] = [' ', '\t', '\x0c'];
+
+/// A logical line, as CPython's tokenizer ends it.
+struct LogicalLine {
+    /// The physical lines it starts and ends on.
+    first: usize,
+    last: usize,
+    /// Its indentation, when that is spaces only: a tab, a form feed and a
+    /// backslash that continues the line in its indentation each have rules
+    /// of their own, which are not followed here.
+    column: Option<usize>,
+    /// Whether its last character outside comments and blanks is a colon
+    /// outside brackets and strings: a block must follow.
+    opens_block: bool,
+}
+
+/// The logical lines of `content` that hold more than blanks and a comment,
+/// or the first string or bracket CPython cannot read them past.
+fn logical_lines(content: &str) -> std::result::Result<Vec<LogicalLine>, Unloadable> {
+    let bytes = content.as_bytes();
+    let wrong = |line, reason| Err(Unloadable { line, reason });
+    let mut lines = Vec::new();
+    let mut current: Option<LogicalLine> = None;
+    let mut brackets: Vec<(u8, usize)> = Vec::new();
+    let mut line_starts = true;
+    let (mut i, mut line) = (0, 1);
+    while i < bytes.len() {
+        if std::mem::take(&mut line_starts) {
+            let text = content[i..].trim_start_matches(BLANKS);
+            let indent = &content[i..content.len() - text.len()];
+            if !text.is_empty() && !text.starts_with(['\n', '#']) {
+                let spaces = indent.bytes().all(|byte| byte == b' ') && !text.starts_with("\\\n");
+                current = Some(LogicalLine {
+                    first: line,
+                    last: line,
+                    column: spaces.then_some(indent.len()),
+                    opens_block: false,
+                });
+            }
+            i += indent.len();
+            continue;
+        }
+        let start = i;
+        i += 1;
+        match bytes[start] {
+            b' ' | b'\t' | b'\x0c' => continue,
+            b'#' => {
+                let rest = &bytes[start..];
+                i = start + rest.iter().position(|&b| b == b'\n').unwrap_or(rest.len());
+                continue;
+            }
+            b'\\' if bytes.get(i) == Some(&b'\n') => {
+                line += 1;
+                i += 1;
+                continue;
+            }
+            b'\n' => {
+                if brackets.is_empty() {
+                    if let Some(ended) = current.take() {
+                        lines.push(LogicalLine {
+                            last: line,
+                            ..ended
+                        });
+                    }
+                    line_starts = true;
+                }
+                line += 1;
+                continue;
+            }
+            quote @ (b'\'' | b'"') => {
+                let Some(end) = closed_literal(bytes, start, quote) else {
+                    return wrong(line, "a string literal that is not closed");
+                };
+                line += content[start..end].matches('\n').count();
+                i = end;
+            }
+            open @ (b'(' | b'[' | b'{') => brackets.push((open, line)),
+            close @ (b')' | b']' | b'}') => match (brackets.pop(), close) {
+                (Some((b'(', _)), b')') | (Some((b'[', _)), b']') | (Some((b'{', _)), b'}') => {}
+                (None, _) => return wrong(line, "a closing bracket without an opening one"),
+                _ => {
+                    return wrong(
+                        line,
+                        "a closing bracket that does not match its opening one",
+                    )
+                }
+            },
+            _ => {}
+        }
+        if let Some(current) = &mut current {
+            current.opens_block = bytes[start] == b':';
+        }
+    }
+    if let Some((_, line)) = brackets.pop() {
+        return wrong(line, "a bracket that is never closed");
+    }
+    lines.extend(current.map(|ended| LogicalLine {
+        last: line,
+        ..ended
+    }));
+    Ok(lines)
+}
+
+/// The index just past the string literal whose opening quote, `quote`, is
+/// at `start`, or `None` where Python finds no end to it: an f-string as
+/// [`skip_literal`] reads it, any other at a line end in a single-quoted
+/// one that no backslash is before, and at the end of the text.
+fn closed_literal(bytes: &[u8], start: usize, quote: u8) -> Option<usize> {
+    if is_fstring(bytes, start) {
+        return skip_literal(bytes, start, quote);
+    }
+    let triple = bytes[start..].starts_with(&[quote; 3]);
+    let width = if triple { 3 } else { 1 };
+    let mut i = start + width;
+    loop {
+        match *bytes.get(i)? {
+            b'\\' => i += 2,
+            b'\n' if !triple => return None,
+            byte if byte == quote && (!triple || bytes[i..].starts_with(&[quote; 3])) => {
+                return Some(i + width);
+            }
+            _ => i += 1,
+        }
+    }
+}
+
+/// The first line whose indentation Python rejects. Nothing is judged when
+/// the column of one is not known ([`LogicalLine::column`]).
+fn wrong_indentation(lines: &[LogicalLine]) -> Option<Unloadable> {
+    if lines.iter().any(|line| line.column.is_none()) {
+        return None;
+    }
+    let no_body = |line| {
+        let reason = "a block without an indented body";
+        Some(Unloadable { line, reason })
+    };
+    // The columns of the blocks around the line, outermost first.
+    let mut blocks = vec![0];
+    let mut body_due = false;
+    for line in lines {
+        let column = line.column?;
+        let deeper = blocks.last().is_none_or(|&block| column > block);
+        if deeper && !body_due {
+            let (line, reason) = (line.first, "an unexpected indent");
+            return Some(Unloadable { line, reason });
+        }
+        if body_due && !deeper {
+            return no_body(line.first);
+        }
+        if deeper {
+            blocks.push(column);
+        }
+        blocks.retain(|&block| block <= column);
+        if blocks.last() != Some(&column) {
+            let (line, reason) = (line.first, "an unindent that matches no outer level");
+            return Some(Unloadable { line, reason });
+        }
+        body_due = line.opens_block;
+    }
+    match lines.last() {
+        Some(last) if body_due => no_body(last.last + 1),
+        _ => None,
+    }
+}
+
+/// The first `raise` that is a statement of a line at column 0, not the
+/// body of a compound statement on one line: whatever runs before it, the
+/// file does not load.
+fn top_level_raise(content: &str) -> Option<Unloadable> {
+    let raises = |stmt: &&str| {
+        // A character past ASCII may continue a name (`raise` and U+0301).
+        keyword_rest(stmt, "raise").is_some_and(|rest| !rest.starts_with(|c: char| !c.is_ascii()))
+    };
+    logical_statements(content)
+        .into_iter()
+        .find(|(_, raw)| {
+            // A form feed starts the column again, but not past a
+            // backslash in the indentation, which leaves a space here.
+            !raw.trim_start_matches('\x0c').starts_with(BLANKS)
+                && simple_statements(raw.trim()).iter().any(raises)
+        })
+        .map(|(line, _)| Unloadable {
+            line,
+            reason: "a raise statement at the top level",
+        })
 }
 
 /// Split Python source into logical statements where CPython 3.12's
@@ -9883,5 +10174,243 @@ e = 'esc\n'
         let config = build("html_context = {'b': 1}\nhtml_context = f()\n");
         assert_eq!(config.conf_literals["html_context"], d([("b", i(1))]));
         assert_in_step(&config);
+    }
+
+    const NUL: &str = "a NUL byte";
+    const OPEN_STRING: &str = "a string literal that is not closed";
+    const NEVER_CLOSED: &str = "a bracket that is never closed";
+    const UNOPENED: &str = "a closing bracket without an opening one";
+    const MISMATCHED: &str = "a closing bracket that does not match its opening one";
+    const INDENT: &str = "an unexpected indent";
+    const NO_BODY: &str = "a block without an indented body";
+    const UNINDENT: &str = "an unindent that matches no outer level";
+    const RAISE: &str = "a raise statement at the top level";
+
+    /// Asserts what [`unloadable`] says of each text: a line and a reason,
+    /// or nothing.
+    fn assert_unloadable(rows: &[(&str, Option<(usize, &'static str)>)]) {
+        for (text, expected) in rows {
+            let expected = expected.map(|(line, reason)| Unloadable { line, reason });
+            assert_eq!(unloadable(text), expected, "{text:?}");
+        }
+    }
+
+    /// The files of scratch `plan5b2/probes/p01_conf_load.py` that are
+    /// UTF-8, under their numbers there, as [`PythonConfigParser::parse_conf_py`]
+    /// normalises them. Sphinx 9.1.0 ends the build with exit status 2 on
+    /// each that is flagged, and on some that are not (`p01_conf_load.out`).
+    #[test]
+    fn unloadable_follows_cpython() {
+        assert_unloadable(&[
+            // 01 bracket never closed
+            (
+                "project = 'p'\nextensions = [\n    'a',\n",
+                Some((2, NEVER_CLOSED)),
+            ),
+            // 02 closing bracket with none open
+            ("project = 'p'\nx = 1)\n", Some((2, UNOPENED))),
+            // 03 closing bracket of another kind
+            ("x = (1, 2]\n", Some((1, MISMATCHED))),
+            // 04 unterminated string
+            ("project = 'p\nrelease = '1'\n", Some((1, OPEN_STRING))),
+            // 05 unterminated triple-quoted string
+            (
+                "project = 'p'\ndoc = '''abc\nrelease = '1'\n",
+                Some((2, OPEN_STRING)),
+            ),
+            // 06 unterminated f-string field
+            ("x = 1\ny = f'{x'\n", Some((2, OPEN_STRING))),
+            // 07 unexpected indent on the first statement
+            ("  project = 'p'\n", Some((1, INDENT))),
+            // 08 unexpected indent after a simple statement
+            ("project = 'p'\n    release = '1'\n", Some((2, INDENT))),
+            // 09 expected an indented block
+            ("if True:\nproject = 'p'\n", Some((2, NO_BODY))),
+            // 10 unindent matches no outer level
+            (
+                "if True:\n    project = 'p'\n  release = '1'\n",
+                Some((3, UNINDENT)),
+            ),
+            // 11 top-level raise
+            (
+                "project = 'p'\nraise ValueError('boom')\n",
+                Some((2, RAISE)),
+            ),
+            // 12 top-level bare raise
+            ("raise\n", Some((1, RAISE))),
+            // 13 top-level raise SystemExit
+            ("raise SystemExit(3)\n", Some((1, RAISE))),
+            // 14 top-level raise of a ConfigError
+            (
+                "from sphinx.errors import ConfigError\nraise ConfigError('my own')\n",
+                Some((2, RAISE)),
+            ),
+            // 15 NameError
+            ("project = undefined_name\n", None),
+            // 16 failing import
+            ("import nosuchmodule_p01\n", None),
+            // 17 sys.exit()
+            ("import sys\nsys.exit()\n", None),
+            // 18 sys.exit(0) after values
+            ("import sys\nproject = 'p'\nsys.exit(0)\n", None),
+            // 19 invalid syntax (x = = 1)
+            ("x = = 1\n", None),
+            // 20 Python 2 print
+            ("print 'x'\n", None),
+            // 21 ZeroDivisionError
+            ("x = 1/0\n", None),
+            // 22 assert False
+            ("assert False, 'no'\n", None),
+            // 26 NUL byte
+            ("project = 'p'\n\0\n", Some((2, NUL))),
+            // 27 NUL byte in a string
+            ("project = 'p\0q'\n", Some((1, NUL))),
+            // 28 raise in a branch not taken (loads)
+            (
+                "if False:\n    raise ValueError('no')\nproject = 'p'\n",
+                None,
+            ),
+            // 29 raise caught (loads)
+            (
+                "try:\n    raise ValueError('no')\nexcept ValueError:\n    project = 'p'\n",
+                None,
+            ),
+            // 30 backslash at the end of the file
+            ("x = 1 + \\", None),
+            // 31 stray character after a continuation
+            ("x = 1 + \\ 2\n", None),
+            // 32 tabs and spaces mixed inconsistently
+            ("if True:\n        x = 1\n\ty = 2\n", None),
+            // 33 a bracket in a comment and in a string (loads)
+            ("x = '('  # [\nproject = 'p'\n", None),
+            // 34 a def body that raises, never called (loads)
+            ("def f():\n    raise ValueError\nproject = 'p'\n", None),
+            // 35 setup that is no callable
+            ("setup = 5\n", None),
+            // 36 empty file (loads)
+            ("", None),
+            // 37 form feed before a statement (loads)
+            ("\x0cproject = 'p'\n", None),
+            // 38 indented comment and blank lines only at the top (loads)
+            ("    # comment\n\n   \nproject = 'p'\n", None),
+            // 39 continuation lines inside brackets at any indent (loads)
+            ("x = [\n1,\n        2,\n]\nif True:\n    y = (\n1)\n", None),
+            // 40 line joined by a backslash, next line at another indent (loads)
+            ("x = 1 + \\\n        2\nproject = 'p'\n", None),
+            // 41 UTF-8 BOM (loads)
+            ("project = 'p'\n", None),
+            // 42 UTF-8 BOM and a latin-1 cookie
+            ("# coding: latin-1\nproject = 'p'\n", None),
+            // 43 cookie of an unknown encoding
+            ("# coding: nosuchcodec\nproject = 'p'\n", None),
+            // 44 raise at the top level after a block
+            (
+                "if True:\n    x = 1\nraise RuntimeError('late')\n",
+                Some((3, RAISE)),
+            ),
+            // 45 one-line compound with raise (if False: raise) (loads)
+            ("if False: raise ValueError('x')\nproject = 'p'\n", None),
+            // 46 a string prefix Python 3.12 lacks (t-string)
+            ("x = t'a'\n", None),
+            // 47 CR-only line ends (loads)
+            ("project = 'p'\nrelease = '1'\n", None),
+            // 48 single-quoted string continued by a backslash (loads)
+            ("x = 'a\\\nb'\nproject = 'p'\n", None),
+        ]);
+    }
+
+    /// One shape is told, by the order of the rules, not of the lines.
+    #[test]
+    fn unloadable_reports_one_shape_in_its_order() {
+        assert_unloadable(&[
+            ("x = (\n\x00", Some((2, NUL))),
+            ("  x = 1\nraise E\n", Some((1, INDENT))),
+            ("if a:\n    x = [\n", Some((2, NEVER_CLOSED))),
+            ("x = 1; raise E\n", Some((1, RAISE))),
+            (
+                "def f():\n    return 1\n\n\nraise E # c\n",
+                Some((5, RAISE)),
+            ),
+            ("x = '''a\nraise\n'''\n", None),
+            ("if a:\n\tx = 1\n  y = 2\n", None),
+            ("class A:\n    pass\n", None),
+            ("x = {\n'a': 1}\n", None),
+            ("@d\ndef f(): pass\n", None),
+            ("x = f'{d[\"(\"]}'\n", None),
+        ]);
+    }
+
+    /// Texts CPython 3.12.2 loads that a plainer reading of the rules
+    /// would flag, and their neighbours it does not (scratch
+    /// `t45/edge_cpython.out`).
+    #[test]
+    fn unloadable_flags_no_text_cpython_loads() {
+        assert_unloadable(&[
+            // A backslash in a line's indentation: the column is that of
+            // the first one, or of the text where that is 0.
+            ("if 1:\n\\\n    x = 1\n", None),
+            ("if 1:\n    \\\nx = 1\n", None),
+            ("x = 1\n    \\\n# c\ny = 2\n", None),
+            ("x = 1\n    \\\n\ny = 2\n", None),
+            ("if 0:\n    \\\n\x0craise E\n", None),
+            ("if 0:\n    x = 1\n\\\n    raise E\n", None),
+            // Blanks, a comment or a joined empty line after the colon.
+            ("if 1:\x0c\n    x = 1\n", None),
+            ("if 1: \\\n\n    x = 1\n", None),
+            ("if 1:  # c:\n    x = 1\n", None),
+            // Names that go on past `raise`, and bodies on one line.
+            ("raise\u{301} = 1\n", None),
+            ("raise\u{b7}x = 1\n", None),
+            ("raise_x = 1\n", None),
+            ("if 0: x = 1; raise E\n", None),
+            ("def f(): x = 1; raise E\n", None),
+            ("f = lambda: 0; raise E\n", Some((1, RAISE))),
+            ("if 0:\n    pass\n\x0craise E\n", Some((3, RAISE))),
+            // A coding line that makes other characters of ASCII bytes.
+            ("# coding: utf-7\nx = (1 +ACk-\n", None),
+            (
+                "#!/x\n# vim: set fileencoding=utf-7 :\nx = (1 +ACk-\n",
+                None,
+            ),
+            ("# coding: gbk\nx = '\u{3042}\\'\n", None),
+            ("# coding: unicode_escape\nx = (1\\x29\n", None),
+            ("# coding: utf-7\nx = '\0'\n", Some((2, NUL))),
+            (
+                "x = 1\n# coding: utf-7\ny = (1 +ACk-\n",
+                Some((3, NEVER_CLOSED)),
+            ),
+            ("# coding: latin-1\nx = (\n", Some((2, NEVER_CLOSED))),
+            (
+                "# -*- coding: UTF_8-unix -*-\nx = (\n",
+                Some((2, NEVER_CLOSED)),
+            ),
+            // The end of the file is the line past the last statement's.
+            ("if 1:", Some((2, NO_BODY))),
+            ("if (1 and\n 2):\n\n\n", Some((3, NO_BODY))),
+        ]);
+    }
+
+    /// No `conf.py` of the fixtures is flagged: CPython 3.12.2 compiles
+    /// each, and Sphinx loads the oracle's.
+    #[test]
+    fn no_fixture_conf_py_is_unloadable() {
+        let mut directories = vec![Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")];
+        let mut read = 0;
+        while let Some(directory) = directories.pop() {
+            for entry in std::fs::read_dir(directory).unwrap() {
+                let entry = entry.unwrap();
+                if entry.file_type().unwrap().is_dir() {
+                    directories.push(entry.path());
+                } else if entry.file_name() == "conf.py" {
+                    let content = std::fs::read_to_string(entry.path()).unwrap();
+                    let content = normalised(&content);
+                    assert_eq!(unloadable(&content), None, "{}", entry.path().display());
+                    read += 1;
+                }
+            }
+        }
+        assert!(read > 1000, "{read} files read");
     }
 }

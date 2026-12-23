@@ -14512,3 +14512,76 @@ fn a_native_configuration_file_names_a_theme_that_is_not_built_in() {
     assert_eq!(written, report);
     assert!(stderr.ends_with(report), "{stderr}");
 }
+
+/// A `conf.py` whose text shows that Sphinx cannot load it gets one NOTICE,
+/// before those of what the reader drops from it; the build goes on, and
+/// neither `-w` nor `-W` sees it. One that is not UTF-8 ends the build.
+/// Sphinx 9.1.0 ends each of them with exit status 2 but the one whose
+/// `raise` does not run (scratch `plan5b2/probes/p01_conf_load.out`).
+#[test]
+fn a_conf_py_sphinx_cannot_load_gets_one_notice() {
+    let project = |test: &str, conf: &[u8]| {
+        let src = temp_source(test, &[("index.rst", "Title\n=====\n")]);
+        std::fs::write(src.join("conf.py"), conf).unwrap();
+        src
+    };
+    let bracket = "project = 'p'\nextensions = [\n    'a',\n";
+    let raise = "project = 'p'\nraise ValueError('boom')\n";
+    let raised = "a raise statement at the top level";
+    let dropped = "unsupported statement dropped: raise ValueError('boom')";
+    for (test, conf, extra, reason, second) in [
+        (
+            "t45-bracket",
+            bracket,
+            &[][..],
+            "a bracket that is never closed",
+            "unsupported value for 'extensions' dropped",
+        ),
+        ("t45-raise", raise, &[], raised, dropped),
+        ("t45-raise-w", raise, &["-W"], raised, dropped),
+    ] {
+        let src = project(test, conf.as_bytes());
+        let (result, written) = warning_stream(&src, &out_dir(test), extra);
+        let stderr = stderr_of(&result);
+        assert_eq!(result.status.code(), Some(0), "{test}: {stderr}");
+        assert_eq!(written, "", "{test}");
+        let place = format!("NOTICE: {}:2: ", src.join("conf.py").display());
+        let mut lines = stderr.lines();
+        let notice = format!(
+            "{place}Sphinx cannot load this conf.py ({reason}) and stops with a configuration \
+             error; sphinx-ultra builds with the values it can read"
+        );
+        assert_eq!(lines.next(), Some(notice.as_str()), "{test}: {stderr}");
+        let line = lines.next().unwrap_or_default();
+        assert!(
+            line.starts_with(&format!("{place}{second}")),
+            "{test}: {stderr}"
+        );
+        assert_eq!(stderr.matches("cannot load").count(), 1, "{test}: {stderr}");
+    }
+
+    let test = "t45-raise-in-a-block";
+    let conf = b"if False:\n    raise ValueError('no')\nproject = 'p'\n";
+    let src = project(test, conf);
+    let (result, written) = warning_stream(&src, &out_dir(test), &[]);
+    let stderr = stderr_of(&result);
+    assert_eq!(result.status.code(), Some(0), "{stderr}");
+    assert_eq!(written, "");
+    assert!(!stderr.contains("cannot load"), "{stderr}");
+
+    let test = "t45-latin-1";
+    let src = project(test, b"project = 'caf\xe9'\n");
+    let out = out_dir(test);
+    let log = out.with_extension("w");
+    let _ = std::fs::remove_file(&log);
+    let args = [&src, &out].map(|path| path.to_str().unwrap());
+    let result = sphinx_build(&[args[0], args[1], "-q", "-w", log.to_str().unwrap()]);
+    assert_eq!(result.status.code(), Some(2), "{}", stderr_of(&result));
+    let report = configuration_error(&format!(
+        "cannot read {}: sphinx-ultra reads conf.py as UTF-8, and this file is not (Sphinx reads \
+         it by its coding line)",
+        src.join("conf.py").display()
+    ));
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), report);
+    assert_eq!(stderr_of(&result), report);
+}
