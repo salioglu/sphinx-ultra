@@ -559,7 +559,8 @@ impl PythonConfigParser {
         })
     }
 
-    /// What `conf.py` tells of `key`, a value Sphinx registers.
+    /// What `conf.py` tells of `key`, a value Sphinx registers, or
+    /// `extensions`.
     pub(crate) fn setting(&self, key: &str) -> Setting {
         if self.uncertain.contains_key(key) {
             Setting::Unknown
@@ -571,7 +572,7 @@ impl PythonConfigParser {
     }
 
     /// Notes what `stmt`, at `indent` in `scopes`, tells of the values
-    /// Sphinx registers. One it may bind is uncertain until a literal is
+    /// Sphinx registers and of `extensions` ([`watched_name`]). One it may bind is uncertain until a literal is
     /// assigned to it at the top level, unconditionally: an assignment
     /// binds its targets, when all are names ([`name_targets`]), any other
     /// statement may bind every name in it (an import too, whose names the
@@ -586,13 +587,15 @@ impl PythonConfigParser {
         let target = name_targets(stmt)
             .filter(|(_, value)| !value.contains('=') || parse_python_literal_typed(value).is_ok());
         let bound: Vec<&'static str> = match &target {
-            _ if reached => REGISTRY.iter().map(|row| row.name).collect(),
+            _ if reached => (REGISTRY.iter().map(|row| row.name))
+                .chain(["extensions"])
+                .collect(),
             Some((names, _)) => (names.iter())
                 .filter(|name| binds_module_name(scopes, name))
-                .filter_map(|name| registered_name(name))
+                .filter_map(|name| watched_name(name))
                 .collect(),
             None => (words_of(stmt).into_iter())
-                .filter_map(registered_name)
+                .filter_map(watched_name)
                 .collect(),
         };
         for name in bound {
@@ -881,6 +884,10 @@ impl PythonConfigParser {
                         }
                     }
                 }
+                continue;
+            }
+            // A docstring, or any string on its own, does nothing in Python.
+            if matches!(parse_python_literal_typed(stmt), Ok((_, "str" | "bytes"))) {
                 continue;
             }
             // Any other statement: a chained assignment with a target that is
@@ -1728,12 +1735,26 @@ pub(crate) fn python_type_name(value: &serde_json::Value) -> &'static str {
     }
 }
 
-/// First ~60 chars of a construct, for warning messages.
+/// `name` when it is a value Sphinx registers, or `extensions`, which it
+/// reads from the namespace without registering it.
+fn watched_name(name: &str) -> Option<&'static str> {
+    match name {
+        "extensions" => Some("extensions"),
+        name => registered_name(name),
+    }
+}
+
+/// First ~60 chars of a construct's first line, for warning messages, which
+/// are one line each: ` …` stands for the lines after it.
 fn snippet(s: &str) -> String {
     let s = s.trim();
-    match s.char_indices().nth(60) {
-        Some((idx, _)) => format!("{}…", &s[..idx]),
-        None => s.to_string(),
+    let (first, more) = match s.split_once('\n') {
+        Some((first, _)) => (first.trim_end(), " …"),
+        None => (s, ""),
+    };
+    match first.char_indices().nth(60) {
+        Some((idx, _)) => format!("{}…", &first[..idx]),
+        None => format!("{first}{more}"),
     }
 }
 
@@ -5190,6 +5211,49 @@ mod tests {
         );
     }
 
+    /// The notices of a table that spells each dropped construct whole: as
+    /// printed, one of several lines is its first line and ` …`.
+    fn one_line_each(notices: &[(usize, &str)]) -> Vec<(usize, String)> {
+        let one_line = |text: &str| match text.split_once('\n') {
+            Some((first, _)) => format!("{} …", first.trim_end()),
+            None => text.to_string(),
+        };
+        (notices.iter())
+            .map(|(line, text)| (*line, one_line(text)))
+            .collect()
+    }
+
+    /// A dropped construct is named by its first line, and a string on its
+    /// own, which does nothing, not at all.
+    #[test]
+    fn a_dropped_construct_is_named_on_one_line() {
+        let long = "x".repeat(70);
+        let content = format!(
+            "\"\"\"The docstring.\n\nMore of it.\n\"\"\"\n\
+             r'raw' 'joined'\n\
+             b'bytes'\n\
+             latex_documents = [\n    (root_doc, 'a.tex'),\n]\n\
+             app.connect(\n    'x',\n)\n\
+             f({long}\n)\n\
+             def f():\n    '''Its\n    docstring.'''\n\
+             f'{{x}}'\n"
+        );
+        let p = parse(&content);
+        let got: Vec<&str> = (p.warnings().iter())
+            .map(|warning| warning.message.as_str())
+            .collect();
+        assert_eq!(
+            got,
+            [
+                "unsupported value for 'latex_documents' dropped (unsupported expression): [ …",
+                "unsupported statement dropped: app.connect( …",
+                &format!("unsupported statement dropped: f({}…", &long[..58]),
+                "unsupported statement dropped: def f():",
+                "unsupported statement dropped: f'{x}'",
+            ]
+        );
+    }
+
     #[test]
     fn unsupported_value_warns_and_drops() {
         let p = parse("project = os.environ['P']\n");
@@ -8032,14 +8096,11 @@ e = 'esc\n'
                 "x = f\"{\"'\"}\"; rst_prolog = '.. |a| replace:: A\\n'\n'.. |b| replace:: B\\n'\n",
                 &[("x", None), ("rst_prolog", PROLOG)],
                 None,
-                &[
-                    (
-                        1,
-                        "unsupported value for 'x' dropped (unsupported expression): \
+                &[(
+                    1,
+                    "unsupported value for 'x' dropped (unsupported expression): \
                          f\"{\"'\"}\"",
-                    ),
-                    (2, "unsupported statement dropped: '.. |b| replace:: B\\n'"),
-                ],
+                )],
             ),
         ];
         for (label, content, names, unevaluable, notices) in rows {
@@ -8052,12 +8113,12 @@ e = 'esc\n'
                 .unevaluable()
                 .map(|binding| (binding.key, binding.line, binding.reason.as_str()));
             assert_eq!(binding, unevaluable, "{label}");
-            let got: Vec<(usize, &str)> = p
+            let got: Vec<(usize, String)> = p
                 .warnings()
                 .iter()
-                .map(|warning| (warning.line, warning.message.as_str()))
+                .map(|warning| (warning.line, warning.message.clone()))
                 .collect();
-            assert_eq!(got, notices, "{label}");
+            assert_eq!(got, one_line_each(notices), "{label}");
         }
     }
 
@@ -8315,10 +8376,7 @@ e = 'esc\n'
                  '.. |b| replace:: B\\n'\n",
                 &[("x", None), ("rst_prolog", PROLOG)],
                 None,
-                &[
-                    X_NESTED_QUOTE,
-                    (3, "unsupported statement dropped: '.. |b| replace:: B\\n'"),
-                ],
+                &[X_NESTED_QUOTE],
             ),
             (
                 "fstring_misjoined_generic",
@@ -8664,12 +8722,12 @@ e = 'esc\n'
                 .unevaluable()
                 .map(|binding| (binding.key, binding.line, binding.reason.as_str()));
             assert_eq!(binding, unevaluable, "{label}");
-            let got: Vec<(usize, &str)> = p
+            let got: Vec<(usize, String)> = p
                 .warnings()
                 .iter()
-                .map(|warning| (warning.line, warning.message.as_str()))
+                .map(|warning| (warning.line, warning.message.clone()))
                 .collect();
-            assert_eq!(got, notices, "{label}");
+            assert_eq!(got, one_line_each(notices), "{label}");
         }
     }
 
@@ -9052,12 +9110,12 @@ e = 'esc\n'
                 .unevaluable()
                 .map(|binding| (binding.key, binding.line, binding.reason.as_str()));
             assert_eq!(binding, unevaluable, "{label}");
-            let got: Vec<(usize, &str)> = p
+            let got: Vec<(usize, String)> = p
                 .warnings()
                 .iter()
-                .map(|warning| (warning.line, warning.message.as_str()))
+                .map(|warning| (warning.line, warning.message.clone()))
                 .collect();
-            assert_eq!(got, notices, "{label}");
+            assert_eq!(got, one_line_each(notices), "{label}");
         }
 
         // Nesting past the bound, before and after the key, and for

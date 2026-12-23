@@ -17757,3 +17757,232 @@ fn relations_and_the_sidebar_link_from_a_subdirectory() {
     }
     assert!(!page("guide/deep/more.html").contains("rel=\"next\""));
 }
+
+/// A whole `-D` goes by what Sphinx registers, not by the fields of this
+/// crate: a name it does not register, a field of this crate's own or a value
+/// of an extension that is not loaded, gets its record and changes nothing,
+/// and a registered one its conversion. Each stream, exit status and effect
+/// is Sphinx 9.1.0's (`final2/fix-cli/p2/check_rows.out`).
+#[test]
+fn an_override_follows_the_registry_before_the_typed_field() {
+    let unknown = |name: &str| {
+        format!(
+            "WARNING: unknown config value '{name}' in override, ignoring\n<SRCDIR>/index.rst:8: \
+             WARNING: py:func reference target not found: other [ref.func]\n"
+        )
+    };
+    let number =
+        |name: &str| format!("WARNING: invalid number 'x' for config value '{name}', ignoring\n");
+    let ignored = "<SRCDIR>/index.rst:8: WARNING: py:func reference target not found: other \
+                   [ref.func]\n";
+    let not_ignored = "<SRCDIR>/index.rst:8: WARNING: py:func reference target not found: nosuch \
+                       [ref.func]\n";
+    let not_a_bool = |name: &str| {
+        format!(
+            "\nConfiguration error!\n\n    sphinx.errors.ConfigError: '{name}' must be '0' or \
+             '1', got 'true'\n"
+        )
+    };
+    let string = |name: &str, types: &str| {
+        format!("WARNING: The config value `{name}' has type `str'; expected {types}.\n")
+    };
+    let intersphinx = "extensions = ['sphinx.ext.intersphinx']\n";
+    // conf.py's extra lines, the override, the exit status and the stream.
+    let mut rows: Vec<(&str, String, i32, String)> = Vec::new();
+    for (name, value) in [
+        ("tags", "secret"),
+        ("fail_on_warning", "1"),
+        ("fail_on_warning", "x"),
+        ("doctree_dir", "elsewhere"),
+        ("parallel_jobs", "2"),
+        ("parallel_jobs", "x"),
+        ("intersphinx_timeout", "3"),
+        ("intersphinx_cache_limit", "3"),
+        ("validate_directives", "1"),
+        ("template_dirs", "x"),
+    ] {
+        rows.push(("", format!("{name}={value}"), 0, unknown(name)));
+    }
+    rows.extend([
+        (
+            "",
+            "numfig_secnum_depth=x".to_string(),
+            0,
+            number("numfig_secnum_depth") + ignored,
+        ),
+        (
+            "",
+            "numfig_secnum_depth=-1".to_string(),
+            0,
+            ignored.to_string(),
+        ),
+        (
+            "",
+            "numfig_secnum_depth=99999999999".to_string(),
+            0,
+            ignored.to_string(),
+        ),
+        (
+            "",
+            "nitpick_ignore=a,b".to_string(),
+            0,
+            not_ignored.to_string() + ignored,
+        ),
+        (
+            "nitpicky = False\n",
+            "nitpick_ignore_regex=a,b".to_string(),
+            0,
+            String::new(),
+        ),
+        ("", "nitpicky=true".to_string(), 2, not_a_bool("nitpicky")),
+        (
+            "",
+            "tls_verify=true".to_string(),
+            2,
+            not_a_bool("tls_verify"),
+        ),
+        (
+            "",
+            "show_warning_types=true".to_string(),
+            2,
+            not_a_bool("show_warning_types"),
+        ),
+        (
+            "",
+            "show_warning_types=0".to_string(),
+            0,
+            ignored.replace(" [ref.func]", ""),
+        ),
+        (
+            "",
+            "maximum_signature_line_length=5".to_string(),
+            0,
+            string("maximum_signature_line_length", "`NoneType' or `int'") + ignored,
+        ),
+        (
+            "",
+            "python_maximum_signature_line_length=x".to_string(),
+            0,
+            string(
+                "python_maximum_signature_line_length",
+                "`NoneType' or `int'",
+            ) + ignored,
+        ),
+        (
+            intersphinx,
+            "intersphinx_cache_limit=x".to_string(),
+            0,
+            number("intersphinx_cache_limit") + ignored,
+        ),
+        (
+            intersphinx,
+            "intersphinx_timeout=abc".to_string(),
+            0,
+            string("intersphinx_timeout", "`NoneType', `float', or `int'") + ignored,
+        ),
+    ]);
+    for (index, (conf, define, status, stream)) in rows.into_iter().enumerate() {
+        let test = format!("override-registry-{index}");
+        let src = temp_source(
+            &test,
+            &[
+                (
+                    "conf.py",
+                    &format!("nitpicky = True\nnitpick_ignore = [('py:func', 'nosuch')]\n{conf}"),
+                ),
+                (
+                    "index.rst",
+                    "Title\n=====\n\n.. only:: secret\n\n   Hidden.\n\n\
+                     :py:func:`nosuch` :py:func:`other`\n",
+                ),
+            ],
+        );
+        let out = out_dir(&test);
+        // The directory `-D doctree_dir` would name is relative to this one.
+        let log = src.with_extension("w");
+        let result = bin()
+            .current_dir(&src)
+            .arg(&src)
+            .arg(&out)
+            .args(["-q", "-D", define.as_str(), "-w"])
+            .arg(&log)
+            .output()
+            .expect("binary should run");
+        let written = srcdir_spelled(&std::fs::read(&log).unwrap(), &src);
+        assert_eq!(written, stream, "{define}");
+        assert_eq!(result.status.code(), Some(status), "{define}");
+        assert!(!src.join("elsewhere").exists(), "{define}");
+        if status == 0 {
+            let page = std::fs::read_to_string(out.join("index.html")).unwrap();
+            assert!(!page.contains("Hidden."), "{define}");
+            // sphinx-ultra's own directory, where no `-d` names another.
+            assert!(out.join(".sphinx-ultra-cache").is_dir(), "{define}");
+        }
+    }
+}
+
+/// `conf.py`'s `extensions` that this crate cannot evaluate may hold the
+/// extension that registers a `-D` name, which Sphinx then takes without a
+/// record (`final2/fix-cli/p2/green.out`): the override is ignored with a
+/// NOTICE. A list the command line gives is known.
+#[test]
+fn an_override_under_unevaluated_extensions_is_a_notice() {
+    let notice = "NOTICE: -D todo_include_todos: sphinx-ultra cannot evaluate conf.py's \
+                  extensions, one of which may register this configuration value; the override \
+                  is ignored\n";
+    let conf = "extensions = []\nextensions.append('sphinx.ext.todo')\n";
+    let src = temp_source(
+        "override-extensions",
+        &[("conf.py", conf), ("index.rst", "Title\n=====\n")],
+    );
+    let out = out_dir("override-extensions");
+    let (result, written) = warning_stream(&src, &out, &["-W", "-D", "todo_include_todos=1"]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert_eq!(written, "");
+    assert_eq!(stderr_of(&result).matches(notice).count(), 1);
+
+    let known = [
+        "-D",
+        "todo_include_todos=1",
+        "-D",
+        "extensions=sphinx.ext.intersphinx",
+    ];
+    let (result, written) = warning_stream(&src, &out, &known);
+    assert_eq!(
+        written,
+        "WARNING: unknown config value 'todo_include_todos' in override, ignoring\n"
+    );
+    assert!(!stderr_of(&result).contains("-D todo_include_todos"));
+}
+
+/// A `conf.py` as old `sphinx-quickstart` files have it: its docstring is no
+/// dropped statement, and a list of several lines is named on one, so that
+/// every line a NOTICE prints has the prefix.
+#[test]
+fn a_notice_of_a_statement_of_several_lines_is_one_line() {
+    let conf = "#!/usr/bin/env python3\n\"\"\"Configuration file.\n\n\
+                See https://www.sphinx-doc.org\n\"\"\"\n\
+                project = 'Demo'\nmaster_doc = 'index'\n\
+                latex_documents = [\n    (master_doc, 'Demo.tex', 'Demo Documentation',\n     \
+                'Me', 'manual'),\n]\n\
+                texinfo_documents = [(\n    master_doc,\n)]\n";
+    let src = temp_source(
+        "notice-lines",
+        &[("conf.py", conf), ("index.rst", "Title\n=====\n")],
+    );
+    let (result, written) = warning_stream(&src, &out_dir("notice-lines"), &[]);
+    assert_eq!(result.status.code(), Some(0));
+    assert_eq!(written, "");
+    let place = src.join("conf.py");
+    let expected = |line: usize, name: &str, text: &str| {
+        format!(
+            "NOTICE: {}:{line}: unsupported value for '{name}' dropped (unsupported expression): \
+             {text}\n",
+            place.display()
+        )
+    };
+    assert_eq!(
+        stderr_of(&result),
+        expected(8, "latex_documents", "[ …") + &expected(12, "texinfo_documents", "[( …")
+    );
+}

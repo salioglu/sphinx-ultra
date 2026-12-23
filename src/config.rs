@@ -222,7 +222,7 @@ pub struct BuildConfig {
     /// `'env'`): whether `FilterSystemMessages` keeps the reporter's
     /// `system_message`s of level WARNING and up in the post-read doctree
     /// ([`crate::read::ReadSettings::keep_warnings`]). A `-D` override takes
-    /// Sphinx's bool grammar, `0` or `1` only ([`STRICT_BOOL_KEYS`]).
+    /// Sphinx's bool grammar, `0` or `1` only ([`convert_override`]).
     pub keep_warnings: bool,
 
     /// `smartquotes`, default `True` (`config.py:289`, rebuild class
@@ -233,7 +233,7 @@ pub struct BuildConfig {
     /// (`SP/sphinx/transforms/__init__.py:389`), so only a `conf.py` that
     /// sets it to `False` turns it off; `0`, `None` and `''` leave it on.
     /// A `-D` override takes Sphinx's bool grammar, `0` or `1` only
-    /// ([`STRICT_BOOL_KEYS`]).
+    /// ([`convert_override`]).
     pub smartquotes: bool,
 
     /// `smartquotes_action`, default `'qDe'` (`config.py:290`, rebuild
@@ -257,7 +257,7 @@ pub struct BuildConfig {
     /// priority 401, strips `# doctest: +FLAG` comments and `<BLANKLINE>`
     /// markers from doctest blocks and Python console literal blocks
     /// ([`crate::transforms::post`]). A `-D` override takes Sphinx's bool
-    /// grammar, `0` or `1` only ([`STRICT_BOOL_KEYS`]).
+    /// grammar, `0` or `1` only ([`convert_override`]).
     pub trim_doctest_flags: bool,
 
     /// `primary_domain`, default `'py'` (`config.py:268`, rebuild class
@@ -299,7 +299,7 @@ pub struct BuildConfig {
     /// `math_number_all`, default `False` (`config.py:282`, rebuild class
     /// `'env'`): the `math` directive numbers an equation with no label
     /// too ([`crate::rst::ReadConfig::math_number_all`]). A `-D` override
-    /// takes Sphinx's bool grammar ([`STRICT_BOOL_KEYS`]).
+    /// takes Sphinx's bool grammar ([`convert_override`]).
     pub math_number_all: bool,
 
     /// `math_eqref_format`, default `None` (`config.py:283`, rebuild class
@@ -311,7 +311,7 @@ pub struct BuildConfig {
     /// `math_numfig`, default `True` (`config.py:284`, rebuild class
     /// `'env'`): with `numfig`, an equation's number is the one the
     /// toctree's figure numbering gave it. A `-D` override takes Sphinx's
-    /// bool grammar ([`STRICT_BOOL_KEYS`]).
+    /// bool grammar ([`convert_override`]).
     pub math_numfig: bool,
 
     /// `math_numsep`, default `'.'` (`config.py:285`, rebuild class
@@ -481,11 +481,18 @@ pub struct BuildConfig {
 
     /// The NOTICE texts, without their prefix, of the `-D` overrides whose
     /// name neither Sphinx's values nor those of the extensions this crate
-    /// knows hold, while [`Self::extensions`] names others, which may
-    /// register it ([`Self::apply_override`]): [`Self::html_notices`]
-    /// returns them after its own.
+    /// knows hold, while [`Self::extensions`] names others, or is not all of
+    /// `conf.py`'s, which may register it ([`Self::apply_override`]):
+    /// [`Self::html_notices`] returns them after its own.
     #[serde(skip)]
     pub override_notices: Vec<String>,
+
+    /// Whether `conf.py` sets `extensions`, or may, to a list this crate
+    /// could not evaluate, so that [`Self::extensions`] is not known to be
+    /// the whole of it; a `-D extensions` is.
+    #[serde(skip)]
+    #[doc(hidden)]
+    pub extensions_uncertain: bool,
 
     // --- Object-signature / py-domain family (research spec §1-5, §7) ---
     //
@@ -595,34 +602,6 @@ const NATIVE_TABLES: [&str; 3] = ["output", "theme", "optimization"];
 
 /// Sphinx's default `source_encoding` (`config.py:244`).
 pub const DEFAULT_SOURCE_ENCODING: &str = crate::rst::DEFAULT_SOURCE_ENCODING;
-
-/// The config keys whose only valid type is `bool` and that this crate
-/// types, whose `-D` value takes Sphinx's bool grammar: `convert_overrides`
-/// turns `'0'` and `'1'` into `False` and `True` and raises `ConfigError`
-/// for anything else (`config.py:366-374`). Every such key of
-/// [`html_config::CLASSIFICATION`] is here or, with no typed field of
-/// Sphinx's shape, converted by [`BuildConfig::override_html_value`]. The
-/// crate's other bool keys still also take `true`/`false`.
-const STRICT_BOOL_KEYS: [&str; 18] = [
-    "keep_warnings",
-    "trim_doctest_flags",
-    "smartquotes",
-    "math_number_all",
-    "math_numfig",
-    "html_use_index",
-    "html_copy_source",
-    "html_show_sourcelink",
-    "html_show_copyright",
-    "html_show_sphinx",
-    "numfig",
-    "strip_signature_backslash",
-    "add_function_parentheses",
-    "toc_object_entries",
-    "python_use_unqualified_type_names",
-    "python_trailing_comma_in_multi_line_signatures",
-    "python_display_short_literal_types",
-    "add_module_names",
-];
 
 /// What [`BuildConfig::check_confval_types`] finds.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1272,6 +1251,7 @@ impl Default for BuildConfig {
             epub_copyright_set: false,
             epub_css_files_setting: Setting::Unset,
             override_notices: Vec::new(),
+            extensions_uncertain: false,
 
             // Object-signature / py-domain family, probe-verified against
             // sphinx 9.1.0 (task-2 brief, "Probe outcomes").
@@ -1497,6 +1477,7 @@ impl BuildConfig {
         config.unevaluated_html_keys = unevaluated;
         config.epub_copyright_set = parser.setting("epub_copyright") != Setting::Unset;
         config.epub_css_files_setting = parser.setting("epub_css_files");
+        config.extensions_uncertain = parser.setting("extensions") == Setting::Unknown;
         Ok(config)
     }
 
@@ -2139,8 +2120,10 @@ impl BuildConfig {
     }
 
     /// Apply a `-D key=value` override (sphinx-build semantics): the value is
-    /// coerced to the type the field already has, and an unknown key warns
-    /// and is ignored rather than failing the build.
+    /// converted as Sphinx converts it, by what it registers the key with,
+    /// and a key it does not register warns and is ignored rather than
+    /// failing the build. So does a field of this crate's own (`tags`,
+    /// `parallel_jobs`), which only its own file or option sets.
     ///
     /// A dotted `name.entry` is Sphinx's `Config.__init__`
     /// (`SP/sphinx/config.py:309-312`) for every name:
@@ -2150,15 +2133,14 @@ impl BuildConfig {
     /// `theme.*`) is out of `-D`'s reach, as in Sphinx, which files
     /// `-D output.minify_html=true` under a raw `output` and reads nothing
     /// from it. A dict setting Sphinx refuses to take whole warns and is
-    /// ignored ([`Self::whole_dict_override_rank`]). A value Sphinx
-    /// registers and this crate has no field for is converted as Sphinx
-    /// converts it ([`Self::override_registered_value`]).
+    /// ignored ([`Self::whole_dict_override_rank`]).
     ///
     /// Returns the sphinx-style warning message when the override was ignored
     /// — the caller decides how to report it (it must count toward `-W`).
     /// An unknown key while [`Self::extensions`] holds a module whose values
-    /// this crate does not know is ignored too, but returns `Ok(None)` and
-    /// leaves its text in [`Self::override_notices`].
+    /// this crate does not know, or is not all of `conf.py`'s, is ignored
+    /// too, but returns `Ok(None)` and leaves its text in
+    /// [`Self::override_notices`].
     /// A dotted override over a `conf.py` value that is no dict is the
     /// `TypeError` Sphinx crashes on: an error here, which the CLI asks for
     /// first, as a crash ([`Self::override_crash`]).
@@ -2175,160 +2157,144 @@ impl BuildConfig {
             self.override_entry(name, entry, value);
             return Ok(None);
         }
-        let record = self.apply_whole_override(key, value)?;
-        // Sphinx's type check reads the value `convert_overrides` gives,
-        // which the field that holds it here may have as another type.
-        if let (None, Some((_, row))) = (&record, registered(key, &self.extensions)) {
-            if let Ok(Ok(converted)) = convert_override(row, value) {
-                self.conf_types
-                    .insert(key.to_string(), converted.type_name());
-            }
-        }
-        Ok(record)
+        self.apply_whole_override(key, value)
     }
 
-    /// [`Self::apply_override`] of a key with no dot.
+    /// [`Self::apply_override`] of a key with no dot. The registry decides
+    /// first: a name Sphinx does not register is no setting, whatever field
+    /// of this crate has it. A registered one is converted as Sphinx converts
+    /// it ([`convert_override`]), and the typed field follows.
     fn apply_whole_override(&mut self, key: &str, value: &str) -> Result<Option<String>> {
-        // Whether a field of this crate types it or not.
-        if let Some((_, row)) = registered(key, &self.extensions) {
-            if row.default == ConfDefault::Value(PyType::Dict) && row.valid != ValidTypes::Any {
-                return Ok(Some(dict_override(key)));
-            }
-        }
-        // `html_theme` is the Sphinx name; it lives in two places here.
-        // Fan aliases out first so both copies stay in sync.
+        let converted = match registered(key, &self.extensions) {
+            Some((_, row)) => match convert_override(row, value)? {
+                Ok(converted) => converted,
+                Err(record) => return Ok(Some(record)),
+            },
+            // No registered value: `Config.__init__` takes it out of the
+            // overrides and splits it (`SP/sphinx/config.py:316-319`).
+            None if key == "extensions" => PyLiteral::List(
+                (value.split(','))
+                    .map(|name| PyLiteral::Str(name.to_string()))
+                    .collect(),
+            ),
+            None => return Ok(self.unregistered_override(key)),
+        };
+        self.set_typed_override(key, value, &converted)?;
+        // The `.buildinfo` hash and the type check see the override as
+        // conf.py would have it.
+        self.set_override_literal(key, converted);
+        Ok(None)
+    }
+
+    /// The typed half of a whole `-D key=value` of a registered name, which
+    /// Sphinx converts to `converted`: the field that holds the setting, if
+    /// one does. A field that cannot hold the value takes what comes nearest
+    /// to Sphinx's use of it.
+    fn set_typed_override(&mut self, key: &str, value: &str, converted: &PyLiteral) -> Result<()> {
+        let paths = || value.split(',').map(PathBuf::from).collect();
         match key {
+            // It lives in two places here.
             "html_theme" => {
                 self.output.html_theme = value.to_string();
                 self.theme.name = value.to_string();
-                self.set_override_conf_value(key, serde_json::Value::String(value.to_string()));
-                return Ok(None);
+                return Ok(());
             }
-            "templates_path" => {
-                self.apply_override("template_dirs", value)?;
-                // fall through to set templates_path itself below
-            }
-            "html_static_path" => {
-                self.apply_override("static_dirs", value)?;
-                // fall through to set html_static_path itself below
-            }
-            _ => {}
-        }
-
-        // `convert_overrides` (`config.py:354-399`) has no `int` branch for
-        // a key whose default is `None`: control reaches `isinstance(default,
-        // str) or default is None: return value`, so the value stays the
-        // raw STRING, and `check_confval_types` then warns that it has type
-        // `str'. Sphinx keeps that string — and the first py signature
-        // raises `TypeError: '>' not supported between instances of 'int'
-        // and 'str'` at `_object.py:304` (probe-pinned, panel fix round B)
-        // — so "unset" is the only value this crate can sanely carry. The
-        // warning itself is reported by [`Self::validate`], at
-        // `config-inited` like sphinx's.
-        match key {
+            // Each has a second field, set below with its own.
+            "templates_path" => self.template_dirs = paths(),
+            "html_static_path" => self.static_dirs = paths(),
+            // `convert_overrides` (`config.py:354-399`) has no `int` branch for
+            // a key whose default is `None`: control reaches `isinstance(default,
+            // str) or default is None: return value`, so the value stays the
+            // raw STRING, and `check_confval_types` then warns that it has type
+            // `str'. Sphinx keeps that string — and the first py signature
+            // raises `TypeError: '>' not supported between instances of 'int'
+            // and 'str'` at `_object.py:304` (probe-pinned, panel fix round B)
+            // — so "unset" is the only value this crate can sanely carry. The
+            // warning itself is reported by [`Self::validate`], at
+            // `config-inited` like sphinx's.
             "maximum_signature_line_length" => {
                 self.maximum_signature_line_length = None;
-                return Ok(None);
+                return Ok(());
             }
             "python_maximum_signature_line_length" => {
                 self.python_maximum_signature_line_length = None;
-                return Ok(None);
+                return Ok(());
             }
+            // The same string, which no request takes as its timeout: a text
+            // that is a number is that timeout here, any other is none.
+            "intersphinx_timeout" => {
+                self.intersphinx_timeout = value.parse().ok();
+                return Ok(());
+            }
+            // Sphinx's value is a list of `str`, in which no pair of a type
+            // and a target is ever found: nothing is ignored.
+            "nitpick_ignore" => {
+                self.nitpick_ignore = Vec::new();
+                return Ok(());
+            }
+            "nitpick_ignore_regex" => {
+                self.nitpick_ignore_regex = Vec::new();
+                return Ok(());
+            }
+            // A negative depth is 0, as conf.py's is.
+            "numfig_secnum_depth" => {
+                let depth = saturated(converted, 0, i64::from(u32::MAX));
+                self.numfig_secnum_depth = u32::try_from(depth)?;
+                return Ok(());
+            }
+            // In days: its seconds stay an `i64` beside a time's.
+            "intersphinx_cache_limit" => {
+                const LONGEST: i64 = i64::MAX / 100_000;
+                self.intersphinx_cache_limit = saturated(converted, -1, LONGEST);
+                return Ok(());
+            }
+            // `master_doc` and `root_doc` are one setting (`Config.__setattr__`
+            // copies either into the other, `config.py:434-439`), which
+            // `check_confval_types` reads as `master_doc` first (`:239-240`),
+            // an override before conf.py's value (`Config.__getattr__`): the
+            // root is the first of an override of `master_doc`, conf.py's
+            // `master_doc`, an override of `root_doc` and conf.py's `root_doc`,
+            // whatever order the overrides come in. An override of `root_doc`
+            // yields to a `master_doc` conf.py or an override set, without a
+            // word, as in Sphinx.
+            "master_doc" | "root_doc" => {
+                if key == "master_doc" || !self.conf_values.contains_key("master_doc") {
+                    self.root_doc = Some(value.to_string());
+                }
+                return Ok(());
+            }
+            // `source_suffix` is typed `Any`: the override is the text as given,
+            // which `convert_source_suffix` makes the one suffix it names
+            // ([`SourceSuffix::from_override`]), whatever `conf.py` said.
+            // Sphinx reads the override, never what `conf.py` bound the
+            // module's name to, which this crate may not have evaluated; a
+            // binding of an attribute or an item of that name it reads over the
+            // override (`Unevaluable::overridable`), which stays.
+            "source_suffix" => {
+                self.source_suffix = SourceSuffix::from_override(value);
+                self.source_suffix_error = None;
+                self.unevaluable
+                    .retain(|binding| binding.key != key || !binding.overridable);
+                return Ok(());
+            }
+            // Fields of another shape than Sphinx's value, which the HTML
+            // builder reads from [`Self::conf_literals`].
+            "html_style" | "html_use_opensearch" => return Ok(()),
             _ => {}
         }
 
-        // Sphinx's bool grammar: anything but `0` and `1` is a `ConfigError`,
-        // which aborts configuration (`config.py:366-374`).
-        if STRICT_BOOL_KEYS.contains(&key) && !matches!(value, "0" | "1") {
-            anyhow::bail!("'{key}' must be '0' or '1', got '{value}'");
-        }
-
-        // `master_doc` and `root_doc` are one setting (`Config.__setattr__`
-        // copies either into the other, `config.py:434-439`), which
-        // `check_confval_types` reads as `master_doc` first (`:239-240`),
-        // an override before conf.py's value (`Config.__getattr__`): the
-        // root is the first of an override of `master_doc`, conf.py's
-        // `master_doc`, an override of `root_doc` and conf.py's `root_doc`,
-        // whatever order the overrides come in. An override of `root_doc`
-        // yields to a `master_doc` conf.py or an override set, without a
-        // word, as in Sphinx.
-        if matches!(key, "master_doc" | "root_doc") {
-            if key == "master_doc" || !self.conf_values.contains_key("master_doc") {
-                self.root_doc = Some(value.to_string());
-            }
-            self.set_override_conf_value(key, serde_json::Value::String(value.to_string()));
-            return Ok(None);
-        }
-        // `source_suffix` is typed `Any`: the override is the text as given,
-        // which `convert_source_suffix` makes the one suffix it names
-        // ([`SourceSuffix::from_override`]), whatever `conf.py` said.
-        // Sphinx reads the override, never what `conf.py` bound the
-        // module's name to, which this crate may not have evaluated; a
-        // binding of an attribute or an item of that name it reads over the
-        // override (`Unevaluable::overridable`), which stays.
-        if key == "source_suffix" {
-            self.source_suffix = SourceSuffix::from_override(value);
-            self.source_suffix_error = None;
-            self.unevaluable
-                .retain(|binding| binding.key != "source_suffix" || !binding.overridable);
-            self.set_override_conf_value(key, serde_json::Value::String(value.to_string()));
-            return Ok(None);
-        }
+        // Every other field has the shape of the converted value.
         let mut tree = serde_json::to_value(&*self)?;
-
-        // A key no field holds may still be a value the HTML builder has
-        // ([`Self::override_html_value`]), as may one whose field has another
-        // shape than Sphinx's value. Neither this crate's own sections
-        // (`output`, `theme`) nor any other key is a setting: Sphinx warns
-        // that it does not know it, as it does here.
-        // (`tls_cacerts`, a path or a dict of them, takes the string.)
-        let slot = match tree.get_mut(key) {
-            Some(slot)
-                if (!slot.is_object() || key == "tls_cacerts")
-                    && !matches!(key, "html_style" | "html_use_opensearch") =>
-            {
-                slot
-            }
-            _ => return self.override_html_value(key, value),
+        let Some(slot) = tree.get_mut(key) else {
+            return Ok(());
         };
-
-        let coerced = Self::coerce_override_value(slot, key, value)?;
-        let retry_as_string = matches!(coerced, serde_json::Value::Number(_))
-            && matches!(slot, serde_json::Value::Null);
-        *slot = coerced;
-
-        let mut applied: Self = match serde_json::from_value(tree.clone()) {
-            Ok(config) => config,
-            // A Null slot gave no type information and the numeric guess was
-            // wrong (e.g. -D html_title=2024 targets an Option<String>):
-            // retry with the raw string before giving up.
-            Err(first_err) => {
-                if retry_as_string {
-                    let mut retry_tree = tree;
-                    retry_tree[key] = serde_json::Value::String(value.to_string());
-                    serde_json::from_value(retry_tree).map_err(|e| {
-                        anyhow::anyhow!("invalid value for -D {}={}: {}", key, value, e)
-                    })?
-                } else {
-                    return Err(anyhow::anyhow!(
-                        "invalid value for -D {}={}: {}",
-                        key,
-                        value,
-                        first_err
-                    ));
-                }
-            }
-        };
-
-        // Did the key survive the round-trip? Structs drop unknown fields
-        // silently; a vanished key means the setting doesn't exist.
-        let check = serde_json::to_value(&applied)?;
-        if check.get(key).is_none() {
-            return self.override_registered_value(key, value);
-        }
-
+        *slot = converted.to_json();
+        let mut applied: Self = serde_json::from_value(tree)
+            .map_err(|error| anyhow::anyhow!("invalid value for -D {key}={value}: {error}"))?;
         // Serde-skipped state does not survive the round trip; carry it.
         applied.carry_transient_fields(self);
+        // The override's own list replaces the one conf.py left unknown.
+        applied.extensions_uncertain &= key != "extensions";
         // An override of a discovery key is a list (`convert_overrides`
         // splits it at its commas), which replaces the literal's type.
         if crate::python_config::DISCOVERY_KEYS.contains(&key) {
@@ -2348,75 +2314,42 @@ impl BuildConfig {
                 .decoration_crashes
                 .retain(|(crashing, _)| crashing != key);
         }
-        // The `.buildinfo` hash sees the override as conf.py would have.
-        if let Some(value) = check.get(key) {
-            applied.set_override_conf_value(key, value.clone());
-        }
         *self = applied;
-        Ok(None)
+        Ok(())
     }
 
-    /// A whole `-D` of a value only [`Self::conf_values`] holds: one of
-    /// [`html_config::CLASSIFICATION`], converted as `convert_overrides`
-    /// converts it (`SP/sphinx/config.py:354-399`), by the type of its
-    /// default. A bool is `0` or `1`, and anything else a `ConfigError`,
-    /// except for `html_domain_indices`, whose other values stay text (it
-    /// has other types than `bool`); a list splits at the commas; a `str`,
-    /// `None` or a default Sphinx computes keeps the text. Any other key,
-    /// `pygments_dark_style` too, a theme's setting, is
-    /// [`Self::override_registered_value`]'s.
-    fn override_html_value(&mut self, key: &str, value: &str) -> Result<Option<String>> {
-        if html_config::classified(key).is_none() || key == "pygments_dark_style" {
-            return self.override_registered_value(key, value);
-        }
-        let converted = match (html_config::default_of(key), value) {
-            (Some(PyLiteral::Bool(_)), "0") => false.into(),
-            (Some(PyLiteral::Bool(_)), "1") => true.into(),
-            (Some(PyLiteral::Bool(_)), _) if key != "html_domain_indices" => {
-                anyhow::bail!("'{key}' must be '0' or '1', got '{value}'")
-            }
-            (Some(PyLiteral::List(_)), _) => value.split(',').collect(),
-            _ => value.into(),
-        };
-        self.set_override_conf_value(key, converted);
-        Ok(None)
-    }
-
-    /// A whole `-D` of a name no field and no rule of this crate takes: a
-    /// value Sphinx registers with these extensions goes to
-    /// [`Self::conf_values`] as [`convert_override`] converts it, or gets
-    /// its record. Any other name gets Sphinx's record of an unknown one,
-    /// unless [`Self::extensions`] holds a module whose values this crate
-    /// does not know: that module may register the name, so the override is
-    /// ignored with a NOTICE ([`Self::override_notices`]), once per name.
-    fn override_registered_value(&mut self, key: &str, value: &str) -> Result<Option<String>> {
-        if let Some((_, row)) = registered(key, &self.extensions) {
-            return Ok(match convert_override(row, value)? {
-                Ok(converted) => {
-                    self.set_override_literal(key, converted);
-                    None
-                }
-                Err(record) => Some(record),
-            });
-        }
+    /// A whole `-D` of a name Sphinx does not register with
+    /// [`Self::extensions`], which changes nothing: Sphinx's record of an
+    /// unknown one. Where an extension this crate does not know may register
+    /// it, one of the list it could not evaluate
+    /// ([`Self::extensions_uncertain`]) or a module whose values it does not
+    /// know, a NOTICE ([`Self::override_notices`]) says that it is ignored,
+    /// once per name.
+    fn unregistered_override(&mut self, key: &str) -> Option<String> {
         let unknown: Vec<&str> = self
             .extensions
             .iter()
             .map(String::as_str)
             .filter(|extension| !KNOWN_EXTENSIONS.contains(extension))
             .collect();
-        if unknown.is_empty() {
-            return Ok(Some(unknown_override(key)));
-        }
-        let notice = format!(
-            "-D {key}: sphinx-ultra does not know the configuration values of {}; the override is \
-             ignored",
-            unknown.join(", ")
-        );
+        let notice = if self.extensions_uncertain {
+            format!(
+                "-D {key}: sphinx-ultra cannot evaluate conf.py's extensions, one of which may \
+                 register this configuration value; the override is ignored"
+            )
+        } else if unknown.is_empty() {
+            return Some(unknown_override(key));
+        } else {
+            format!(
+                "-D {key}: sphinx-ultra does not know the configuration values of {}; the \
+                 override is ignored",
+                unknown.join(", ")
+            )
+        };
         if !self.override_notices.contains(&notice) {
             self.override_notices.push(notice);
         }
-        Ok(None)
+        None
     }
 
     /// A dotted `-D name.entry=value`, as Sphinx's `Config.__init__`
@@ -2613,48 +2546,6 @@ impl BuildConfig {
         registered(key, &self.extensions).map(|(rank, _)| rank)
     }
 
-    /// Coerce a CLI string to the JSON type currently occupying the slot.
-    fn coerce_override_value(
-        current: &serde_json::Value,
-        key: &str,
-        value: &str,
-    ) -> Result<serde_json::Value> {
-        use serde_json::Value;
-        Ok(match current {
-            Value::Bool(_) => match value {
-                "1" | "true" | "True" => Value::Bool(true),
-                "0" | "false" | "False" => Value::Bool(false),
-                other => anyhow::bail!("invalid boolean for -D {}={}", key, other),
-            },
-            Value::Number(_) => value
-                .parse::<i64>()
-                .map(Value::from)
-                .or_else(|_| value.parse::<f64>().map(Value::from))
-                .map_err(|_| anyhow::anyhow!("invalid number for -D {}={}", key, value))?,
-            // `convert_overrides` gives a list setting `value.split(',')`
-            // (`config.py:383-384`): no item trimmed, none dropped, so `-D
-            // include_patterns=` is `['']` and `_build, drafts` excludes
-            // `' drafts'` (probes `S/t19b8b/out/list_*.out`).
-            Value::Array(_) => Value::Array(
-                value
-                    .split(',')
-                    .map(|item| Value::String(item.to_string()))
-                    .collect(),
-            ),
-            // Null slots are Option<...> fields: prefer a number if the value
-            // parses as one (parallel_jobs, intersphinx_timeout), otherwise
-            // store the string. A wrong numeric guess is retried as a string
-            // by the caller, so trying the fractional form costs nothing and
-            // is the only way to reach an `Option<f64>` setting.
-            Value::Null => value
-                .parse::<i64>()
-                .map(Value::from)
-                .or_else(|_| value.parse::<f64>().map(Value::from))
-                .unwrap_or_else(|_| Value::String(value.to_string())),
-            _ => Value::String(value.to_string()),
-        })
-    }
-
     /// Move every field serde skips ([`TRANSIENT_FIELDS`]) from `from`
     /// into `self`: what a `-D` override's round trip through JSON
     /// ([`Self::apply_override`]) would drop, so that a library caller that
@@ -2672,6 +2563,7 @@ impl BuildConfig {
         self.epub_copyright_set = from.epub_copyright_set;
         self.epub_css_files_setting = from.epub_css_files_setting;
         self.override_notices = std::mem::take(&mut from.override_notices);
+        self.extensions_uncertain = from.extensions_uncertain;
     }
 
     /// A whole `-D` override's value, put in [`Self::conf_values`] for the
@@ -2679,11 +2571,6 @@ impl BuildConfig {
     /// `Config.__getattr__` does; the raw value it replaces there, kept
     /// the first time, goes to [`Self::raw_under_overrides`].
     /// [`Self::conf_literals`] follows.
-    fn set_override_conf_value(&mut self, key: &str, value: serde_json::Value) {
-        self.set_override_literal(key, literal_of_json(&value));
-    }
-
-    /// [`Self::set_override_conf_value`] of a value of any Python type.
     fn set_override_literal(&mut self, key: &str, value: PyLiteral) {
         let raw = self.set_conf_literal(key, value);
         self.raw_under_overrides
@@ -2929,6 +2816,16 @@ fn html_define_literal(value: &str) -> PyLiteral {
     canonical
         .parse()
         .map_or(PyLiteral::BigInt(canonical), PyLiteral::Int)
+}
+
+/// The int `convert_override` gives, held between `min` and `max`; `min`
+/// for a literal that is no int.
+fn saturated(literal: &PyLiteral, min: i64, max: i64) -> i64 {
+    match literal {
+        PyLiteral::Int(value) => (*value).clamp(min, max),
+        PyLiteral::BigInt(digits) if !digits.starts_with('-') => max,
+        _ => min,
+    }
 }
 
 /// A JSON value as a Python literal: an array is a list, an object a dict in
@@ -3263,26 +3160,6 @@ output:
     /// `convert_overrides`.
     #[test]
     fn overrides_convert_as_in_sphinx() {
-        // The names a typed branch converts by its own rule, in the
-        // registry's order.
-        const OWN_RULE: [&str; 8] = [
-            // Two bools that still take `true` and `false`, and word their
-            // refusal themselves (`coerce_override_value`).
-            "show_warning_types",
-            "nitpicky",
-            // Lists of pairs, which refuse the list of `str` a `-D` gives.
-            "nitpick_ignore",
-            "nitpick_ignore_regex",
-            // A text that is no number is an error, not a record.
-            "numfig_secnum_depth",
-            // Unset whatever the text, with no entry in `conf_values`
-            // (`apply_whole_override`).
-            "maximum_signature_line_length",
-            // As the two bools above.
-            "tls_verify",
-            // As `maximum_signature_line_length`.
-            "python_maximum_signature_line_length",
-        ];
         let fixture: serde_json::Value =
             serde_json::from_str(include_str!("../tests/fixtures/confval_units.json")).unwrap();
         let rows = fixture["overrides"].as_array().unwrap();
@@ -3304,14 +3181,10 @@ output:
                 }
             };
             if !same {
-                mismatches.push(name);
-                if !OWN_RULE.contains(&name) {
-                    eprintln!("{row}: {:?}", config.conf_values.get(name));
-                }
+                mismatches.push(format!("{row}: {:?}", config.conf_values.get(name)));
             }
         }
-        mismatches.dedup();
-        assert_eq!(mismatches, OWN_RULE);
+        assert_eq!(mismatches, [""; 0]);
     }
 
     /// A `-D` of a name the registry does not hold is Sphinx's record while
@@ -3829,7 +3702,7 @@ output:
     /// The fields of [`BuildConfig`] serde skips, in declaration order:
     /// what [`BuildConfig::carry_transient_fields`] carries across a `-D`
     /// override's round trip.
-    const TRANSIENT_FIELDS: [&str; 12] = [
+    const TRANSIENT_FIELDS: [&str; 13] = [
         "source_suffix_error",
         "conf_types",
         "unevaluable",
@@ -3842,6 +3715,7 @@ output:
         "epub_copyright_set",
         "epub_css_files_setting",
         "override_notices",
+        "extensions_uncertain",
     ];
 
     /// An override's round trip through JSON keeps every field serde
@@ -3870,13 +3744,14 @@ output:
             "rst_prolog = f'{x}'\nrst_epilog = 1\nsource_suffix = 1\n\
              exclude_patterns = ('_build',)\nhtml_logo = f'{x}'\n\
              epub_copyright = 'E'\nepub_css_files = []\n\
+             extensions = ['sphinx_needs']\nextensions.append(x)\n\
              def setup(app):\n    del app.config.rst_prolog\n",
         )
         .unwrap();
         let mut config = BuildConfig::from_conf_py(&conf).unwrap();
         // Only a YAML or JSON file sets it.
         config.native_table_keys = vec!["theme.name".to_string()];
-        config.extensions = vec!["sphinx_needs".to_string()];
+        assert_eq!(config.extensions, ["sphinx_needs"]);
         assert_eq!(config.apply_override("needs_x", "1").unwrap(), None);
         assert_eq!(config.apply_override("html_title", "T").unwrap(), None);
         let transient = |config: &BuildConfig| {
@@ -3893,6 +3768,7 @@ output:
                 format!("{:?}", config.epub_copyright_set),
                 format!("{:?}", config.epub_css_files_setting),
                 format!("{:?}", config.override_notices),
+                format!("{:?}", config.extensions_uncertain),
             ]
         };
         let before = transient(&config);
@@ -4126,13 +4002,13 @@ output:
         config.apply_override("project", "Custom").unwrap();
         assert_eq!(config.project, "Custom");
 
-        config.apply_override("fail_on_warning", "1").unwrap();
-        assert!(config.fail_on_warning);
-        config.apply_override("fail_on_warning", "False").unwrap();
-        assert!(!config.fail_on_warning);
+        config.apply_override("nitpicky", "1").unwrap();
+        assert!(config.nitpicky);
+        config.apply_override("nitpicky", "0").unwrap();
+        assert!(!config.nitpicky);
 
-        config.apply_override("max_cache_size_mb", "64").unwrap();
-        assert_eq!(config.max_cache_size_mb, 64);
+        config.apply_override("numfig_secnum_depth", "64").unwrap();
+        assert_eq!(config.numfig_secnum_depth, 64);
 
         config
             .apply_override("exclude_patterns", "drafts/**,_scratch")
@@ -4449,14 +4325,94 @@ output:
         );
     }
 
+    /// A field of this crate's own is no setting of Sphinx's: a `-D` of its
+    /// name changes nothing, whatever the text.
     #[test]
-    fn override_option_number_field() {
-        let mut config = BuildConfig::default();
-        assert!(config
-            .apply_override("parallel_jobs", "3")
+    fn an_override_of_a_native_field_is_an_unknown_name() {
+        let fields = serde_json::to_value(BuildConfig::default()).unwrap();
+        let native: Vec<&str> = fields
+            .as_object()
             .unwrap()
-            .is_none());
-        assert_eq!(config.parallel_jobs, Some(3));
+            .keys()
+            .map(String::as_str)
+            .filter(|name| registered_name(name).is_none() && *name != "extensions")
+            .collect();
+        for name in ["tags", "fail_on_warning", "doctree_dir", "parallel_jobs"] {
+            assert!(native.contains(&name), "{name}: {native:?}");
+        }
+        for name in native {
+            for value in ["1", "x", ""] {
+                let mut config = BuildConfig::default();
+                assert_eq!(
+                    config.apply_override(name, value).unwrap(),
+                    Some(unknown_override(name))
+                );
+                assert_eq!(config, BuildConfig::default(), "{name}={value}");
+            }
+        }
+        // As is an extension's value without the extension.
+        let mut config = BuildConfig {
+            extensions: Vec::new(),
+            ..BuildConfig::default()
+        };
+        assert_eq!(
+            config.apply_override("intersphinx_timeout", "x").unwrap(),
+            Some(unknown_override("intersphinx_timeout"))
+        );
+    }
+
+    /// The typed fields that cannot hold what Sphinx converts the text to
+    /// (`final2/fix-cli/p2/probe.py`).
+    #[test]
+    fn an_override_its_field_cannot_hold_is_no_error() {
+        for (value, depth) in [
+            ("-1", 0),
+            ("99999999999", u32::MAX),
+            ("99999999999999999999999", u32::MAX),
+            (" 2 ", 2),
+            ("1_0", 10),
+        ] {
+            let mut config = BuildConfig::default();
+            let given = config.apply_override("numfig_secnum_depth", value);
+            assert_eq!(given.unwrap(), None, "{value}");
+            assert_eq!(config.numfig_secnum_depth, depth, "{value}");
+            assert_in_step(&config);
+        }
+        for value in ["x", "1.5", ""] {
+            let mut config = BuildConfig::default();
+            assert_eq!(
+                config.apply_override("numfig_secnum_depth", value).unwrap(),
+                Some(format!(
+                    "invalid number '{value}' for config value 'numfig_secnum_depth', ignoring"
+                ))
+            );
+            assert_eq!(config, BuildConfig::default());
+        }
+        let pair = || vec![("py:func".to_string(), "f".to_string())];
+        let mut config = BuildConfig {
+            extensions: vec!["sphinx.ext.intersphinx".to_string()],
+            nitpick_ignore: pair(),
+            nitpick_ignore_regex: pair(),
+            intersphinx_timeout: Some(3.0),
+            ..BuildConfig::default()
+        };
+        for (key, value) in [
+            ("nitpick_ignore", "py:func,f"),
+            ("nitpick_ignore_regex", "ab"),
+            ("intersphinx_timeout", "abc"),
+            ("intersphinx_cache_limit", "9223372036854775807"),
+        ] {
+            assert_eq!(config.apply_override(key, value).unwrap(), None, "{key}");
+        }
+        assert!(config.nitpick_ignore.is_empty() && config.nitpick_ignore_regex.is_empty());
+        assert_eq!(
+            config.conf_values["nitpick_ignore"],
+            serde_json::json!(["py:func", "f"])
+        );
+        assert_eq!(config.intersphinx_timeout, None);
+        // The build multiplies the days by a day's seconds.
+        assert!(config.intersphinx_cache_limit.checked_mul(86400).is_some());
+        assert_in_step(&config);
     }
 
     #[test]
@@ -5018,7 +4974,10 @@ output:
 
     #[test]
     fn intersphinx_scalars_are_overridable_from_the_command_line() {
-        let mut config = BuildConfig::default();
+        let mut config = BuildConfig {
+            extensions: vec!["sphinx.ext.intersphinx".to_string()],
+            ..BuildConfig::default()
+        };
         assert!(config
             .apply_override("intersphinx_cache_limit", "-1")
             .unwrap()
@@ -5037,8 +4996,7 @@ output:
         assert!(config.apply_override("tls_verify", "0").unwrap().is_none());
         assert!(!config.tls_verify);
 
-        // An unset `Option<f64>`: the slot carries no type information, so
-        // the fractional form has to be guessed at.
+        // Sphinx's value is the text, whose type its check reports.
         assert!(config
             .apply_override("intersphinx_timeout", "2.5")
             .unwrap()
@@ -5049,6 +5007,7 @@ output:
             .unwrap()
             .is_none());
         assert_eq!(config.intersphinx_timeout, Some(5.0));
+        assert_eq!(config.conf_values["intersphinx_timeout"], "5");
     }
 
     /// `suppress_warnings` (default `[]`) and `show_warning_types` (default
@@ -6573,7 +6532,7 @@ output:
         // `-D project_copyright` is not a setting `apply_override` knows
         // yet; its value replaces both names' where it is stored.
         let mut config = configured("copyright = 'A'\nproject_copyright = ('p',)\n");
-        config.set_override_conf_value("project_copyright", serde_json::json!("Z"));
+        config.set_override_literal("project_copyright", test_literals::s("Z"));
         assert_eq!(config.conf_literals["copyright"], s("Z"));
         assert_in_step(&config);
     }
