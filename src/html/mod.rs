@@ -7,6 +7,7 @@ pub(crate) mod builder;
 pub(crate) mod config;
 pub(crate) mod context;
 pub(crate) mod entities;
+pub(crate) mod imagesize;
 pub(crate) mod indices;
 pub(crate) mod jinja;
 pub(crate) mod page;
