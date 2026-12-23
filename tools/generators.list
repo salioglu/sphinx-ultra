@@ -34,5 +34,6 @@ pattern	$LP tools/gen_pattern_fixture.py	tests/fixtures/pattern_differential.jso
 pyformat	$LP tools/gen_pyformat_fixture.py	tests/fixtures/pyformat_units.json
 read-state	$LP tools/gen_read_state_fixture.py	tests/fixtures/read_state_differential.json
 confval-registry	$LP tools/gen_confval_registry.py --check	src/confval_registry.rs tests/fixtures/confval_units.json
+toctree-adapters	$LP tools/gen_toctree_adapter_fixture.py --check	tests/fixtures/toctree_adapters.json
 # Left out: tools/gen_search_english_fixture.py, whose sample is drawn from README.md, CHANGELOG.md, docs/ and tests/fixtures, so it does not reproduce tests/fixtures/search_english.tsv.
 # Left out: gen_html_oracle.py --verify --profile local_needs, whose ledger records another lock hash than the profile's uv.lock has.
