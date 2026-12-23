@@ -112,8 +112,15 @@ impl HtmlBuild {
 /// Prints a NOTICE to stderr, which is outside the warning stream: `-w`
 /// does not hold it and `-W` does not count it. A closed stderr loses it.
 pub(crate) fn notice(text: &str) {
-    use std::io::Write as _;
-    let _ = std::io::stderr().write_all(format!("NOTICE: {text}\n").as_bytes());
+    let line = format!("NOTICE: {text}\n");
+    // The test harness captures what the macro prints, and only that.
+    #[cfg(test)]
+    eprint!("{line}");
+    #[cfg(not(test))]
+    {
+        use std::io::Write as _;
+        let _ = std::io::stderr().write_all(line.as_bytes());
+    }
 }
 
 #[cfg(test)]

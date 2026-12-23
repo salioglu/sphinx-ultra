@@ -1473,7 +1473,7 @@ impl BuildConfig {
                     unevaluated.retain(|(noted, _)| noted != key);
                     unevaluated.push((key.clone(), place));
                 }
-                _ => log::warn!("{place}: {}", warning.message),
+                _ => crate::html::notice(&format!("{place}: {}", warning.message)),
             }
         }
         let mut config = parsed?.to_build_config()?;

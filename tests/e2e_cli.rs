@@ -6570,7 +6570,7 @@ fn crash_stream_after(
         assert!(
             before
                 .lines()
-                .all(|line| line.contains(" sphinx_ultra::config] ") && line.contains("conf.py:")),
+                .all(|line| line.starts_with("NOTICE: ") && line.contains("conf.py:")),
             "{test}: only the reader's notices come before the stream: {stderr}"
         );
     } else {
@@ -9431,11 +9431,92 @@ fn unevaluable_html_keys_use_sphinx_defaults_with_one_notice_each() {
     let stderr = stderr_of(&result);
     assert!(result.status.success(), "{stderr}");
     assert_eq!(written, "");
-    assert!(
-        stderr.contains("conf.py:2: unsupported value for 'release' dropped"),
-        "{stderr}"
+    let conf_py = src.join("conf.py");
+    assert_eq!(
+        stderr,
+        format!(
+            "NOTICE: {}:2: unsupported value for 'release' dropped (unsupported expression): \
+             f'{{release}}.dev'\n",
+            conf_py.display()
+        )
     );
-    assert!(!stderr.contains("NOTICE"), "{stderr}");
+}
+
+/// What the `conf.py` reader drops is named by NOTICE lines, in the file's
+/// order: not counted by `-W`, not in the `-w` file and, as they are no
+/// logger lines, printed whatever `RUST_LOG` says. The native subcommand
+/// prints the same lines.
+#[test]
+fn dropped_conf_py_values_are_notices_in_both_modes() {
+    let src = temp_source(
+        "t43-dropped",
+        &[
+            (
+                "conf.py",
+                "import os\nfoo = os.sep\nfoo()\nbar = f'{foo}'\n",
+            ),
+            ("index.rst", "Title\n=====\n"),
+        ],
+    );
+    let conf_py = src.join("conf.py");
+    let conf_py = conf_py.display();
+    let expected = format!(
+        "NOTICE: {conf_py}:2: unsupported value for 'foo' dropped (unsupported expression): os.sep\n\
+         NOTICE: {conf_py}:3: unsupported statement dropped: foo()\n\
+         NOTICE: {conf_py}:4: unsupported value for 'bar' dropped (unsupported expression): f'{{foo}}'\n"
+    );
+
+    let out = out_dir("t43-dropped");
+    let log = out.with_extension("w");
+    let result = bin()
+        .env("RUST_LOG", "off")
+        .arg(&src)
+        .arg(&out)
+        .args(["-q", "-W", "-w"])
+        .arg(&log)
+        .output()
+        .unwrap();
+    assert_eq!(stderr_of(&result), expected);
+    assert_eq!(result.status.code(), Some(0));
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "");
+
+    let result = bin()
+        .env("RUST_LOG", "off")
+        .args(["build", "--source"])
+        .arg(&src)
+        .arg("--output")
+        .arg(out_dir("t43-dropped-native"))
+        .output()
+        .unwrap();
+    assert_eq!(stderr_of(&result), expected);
+    assert_eq!(result.status.code(), Some(0));
+}
+
+/// An asset list given as a `str` or a dict links and hashes as the list
+/// Sphinx makes of it, without a record: the hashes are Sphinx 9.1.0's
+/// (`S5b/plan5b2/probes/p01_view_values.out`, "assets").
+#[test]
+fn asset_lists_given_as_text_or_dict_link_as_sphinx_links() {
+    for (test, setting, hash) in [
+        (
+            "t43-css-text",
+            "html_css_files = 'ab'\n",
+            "a78579d5f12dc1a1a09e2eff6b516ae8",
+        ),
+        (
+            "t43-css-dict",
+            "html_css_files = {'a.css': 1, 'b.css': 2}\n",
+            "18e55d72a5f19ec815c932f701cdc20b",
+        ),
+        (
+            "t43-js-dict",
+            "html_js_files = {'a.js': 1}\n",
+            "038b448a62b2604f317c97955bc45194",
+        ),
+    ] {
+        let out = quiet_build(test, &format!("html_theme = 'basic'\n{setting}"), &[]);
+        assert_eq!(buildinfo_config_hash(&out), hash, "{test}");
+    }
 }
 
 /// The report of the `ExtensionError` Sphinx 9.1.0 crashes with when

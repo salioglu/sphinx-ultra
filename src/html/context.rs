@@ -127,13 +127,13 @@ pub(crate) fn global_context(inputs: &GlobalInputs<'_>) -> Context {
     set("master_doc", text(&config.root_doc));
     set("root_doc", text(&config.root_doc));
     set("use_opensearch", text(""));
-    set("docstitle", text(&config.html_title));
-    set("shorttitle", text(&config.html_short_title));
+    set("docstitle", to_value(&config.docstitle));
+    set("shorttitle", to_value(&config.shorttitle));
     set("show_copyright", config.html_show_copyright.into());
     let show_search_summary = config.html_show_search_summary;
     set("show_search_summary", show_search_summary.into());
     set("show_sphinx", config.html_show_sphinx.into());
-    set("has_source", config.html_copy_source.into());
+    set("has_source", to_value(&config.has_source));
     set("show_source", config.html_show_sourcelink.into());
     set("sourcelink_suffix", text(&config.html_sourcelink_suffix));
     set("file_suffix", text(".html"));
@@ -805,6 +805,50 @@ mod tests {
         let without = options("html_show_search_summary = False\n");
         assert_eq!(crc32_hex(without.as_bytes()), "748769dd");
         assert!(options("language = 'de'\n").contains("    LANGUAGE: 'de',"));
+    }
+
+    // oracle: `S5b/plan5b2/probes/p01_view_values.out`.
+    #[test]
+    fn the_global_context_holds_values_of_another_type() {
+        let context = global("html_title = 5\nhtml_copy_source = 1\n");
+        for (key, text) in [("docstitle", "5"), ("shorttitle", "5"), ("has_source", "1")] {
+            assert_eq!(printed(&context, key), text, "{key}");
+            assert_eq!(context.get(key).unwrap().kind(), ValueKind::Number, "{key}");
+        }
+
+        let env = templates(&theme("alabaster"));
+        let title = "{% if docstitle %}{{ docstitle|e }}{% endif %}|{{ shorttitle|e }}";
+        for (value, text) in [
+            ("5", "5|5"),
+            ("None", "|None"),
+            ("()", "|()"),
+            ("[1, 'a']", "[1, &#39;a&#39;]|[1, &#39;a&#39;]"),
+        ] {
+            let context = global(&format!("html_title = {value}\n")).to_value();
+            let titles = env.render_string(title, context).unwrap().text;
+            assert_eq!(titles, text, "{value}");
+        }
+
+        let path = "sphinx-9.1.0/themes/basic/static/documentation_options.js.jinja";
+        let source = vendored::text(path).unwrap();
+        for (value, text) in [
+            ("1", "1"),
+            ("5", "5"),
+            ("0", "0"),
+            ("None", "none"),
+            ("'x'", "x"),
+            ("''", ""),
+            ("[]", "[]"),
+            ("[1]", "[1]"),
+            ("1.5", "1.5"),
+        ] {
+            let context = global(&format!("html_copy_source = {value}\n")).to_value();
+            let options = env.render_string(source, context).unwrap().text;
+            assert!(
+                options.contains(&format!("    HAS_SOURCE: {text},\n")),
+                "{options}"
+            );
+        }
     }
 
     #[test]

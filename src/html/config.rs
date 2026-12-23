@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::pytext::{py_repr, PyLiteral};
+use super::pytext::{py_repr, py_str, PyLiteral};
 use super::static_files::pygments_css;
 use super::theme::Theme;
 use crate::config::{literal_of_json, BuildConfig, ConfigInited, Setting};
@@ -319,8 +319,9 @@ pub(crate) enum DomainIndices {
 
 /// The configuration values the HTML writer follows, each field named as
 /// its value and holding Sphinx's default when the value is not set or has
-/// a type the writer cannot use. The typed fields of [`BuildConfig`] are
-/// not read: they have defaults of their own.
+/// a type the writer cannot use (the titles, `has_source` and a false
+/// `html_last_updated_fmt` are read as Sphinx reads them). The typed fields
+/// of [`BuildConfig`] are not read: they have defaults of their own.
 #[allow(dead_code)] // 5b-T16b: the fields a page is rendered with
 #[derive(Debug, Clone)]
 pub(crate) struct HtmlConfig {
@@ -348,6 +349,11 @@ pub(crate) struct HtmlConfig {
     pub(crate) html_context: Vec<(String, PyLiteral)>,
     pub(crate) html_title: String,
     pub(crate) html_short_title: String,
+    /// `html_title` as a template sees it: a value of another type is that
+    /// value, and `html_title` its text.
+    pub(crate) docstitle: PyLiteral,
+    /// `html_short_title`, likewise.
+    pub(crate) shorttitle: PyLiteral,
     /// A `str` is one entry.
     pub(crate) html_style: Option<Vec<String>>,
     pub(crate) html_logo: Option<String>,
@@ -367,6 +373,8 @@ pub(crate) struct HtmlConfig {
     pub(crate) html_permalinks_icon: String,
     pub(crate) html_use_index: bool,
     pub(crate) html_copy_source: bool,
+    /// `html_copy_source` as a template sees it: the value given.
+    pub(crate) has_source: PyLiteral,
     pub(crate) html_show_sourcelink: bool,
     pub(crate) html_sourcelink_suffix: String,
     pub(crate) html_show_copyright: bool,
@@ -390,9 +398,12 @@ pub(crate) struct HtmlConfig {
 impl HtmlConfig {
     pub(crate) fn new(config: &BuildConfig, confdir: &Path) -> HtmlConfig {
         let values = Values(config);
-        let html_title = values
-            .optional_text("html_title")
-            .unwrap_or_else(|| default_title(config));
+        let docstitle = values
+            .literal("html_title")
+            .unwrap_or_else(|| PyLiteral::Str(default_title(config)));
+        let shorttitle = values
+            .literal("html_short_title")
+            .unwrap_or_else(|| docstitle.clone());
         HtmlConfig {
             confdir: confdir.to_path_buf(),
             project: project(config),
@@ -431,10 +442,10 @@ impl HtmlConfig {
             html_theme: values.text("html_theme"),
             html_theme_options: values.dict("html_theme_options"),
             html_context: values.dict("html_context"),
-            html_short_title: values
-                .optional_text("html_short_title")
-                .unwrap_or_else(|| html_title.clone()),
-            html_title,
+            html_title: py_str(&docstitle),
+            html_short_title: py_str(&shorttitle),
+            docstitle,
+            shorttitle,
             html_style: match values.literal("html_style") {
                 Some(PyLiteral::Str(file)) => Some(vec![file]),
                 files => files.as_ref().and_then(texts),
@@ -445,7 +456,12 @@ impl HtmlConfig {
             html_js_files: values.entries("html_js_files"),
             html_static_path: values.texts("html_static_path"),
             html_extra_path: values.texts("html_extra_path"),
-            html_last_updated_fmt: values.optional_text("html_last_updated_fmt"),
+            html_last_updated_fmt: match values.optional_literal("html_last_updated_fmt") {
+                Some(PyLiteral::Str(format)) => Some(format),
+                // `format_date(fmt or _('%b %d, %Y'))`
+                Some(value) if !value.is_truthy() => Some(String::new()),
+                _ => None,
+            },
             html_last_updated_use_utc: values.flag("html_last_updated_use_utc"),
             html_sidebars: values
                 .dict("html_sidebars")
@@ -460,6 +476,9 @@ impl HtmlConfig {
             html_permalinks_icon: values.text("html_permalinks_icon"),
             html_use_index: values.flag("html_use_index"),
             html_copy_source: values.flag("html_copy_source"),
+            has_source: values
+                .literal("html_copy_source")
+                .unwrap_or(PyLiteral::Bool(true)),
             html_show_sourcelink: values.flag("html_show_sourcelink"),
             html_sourcelink_suffix: values.text("html_sourcelink_suffix"),
             html_show_copyright: values.flag("html_show_copyright"),
@@ -1555,8 +1574,7 @@ mod tests {
 
     #[test]
     fn a_value_of_the_wrong_type_reads_as_the_default() {
-        let title = "Project name not set  documentation";
-        assert_eq!(view("html_title = 5\n").html_title, title);
+        assert_eq!(view("html_title = 5\n").html_title, "5");
         assert!(view("html_static_path = 'x'\n").html_static_path.is_empty());
         assert!(view("html_static_path = ['x', 5]\n")
             .html_static_path
@@ -1573,6 +1591,7 @@ mod tests {
             view("html_css_files = [('print.css', {'media': 'print'})]\n").html_css_files,
             [t([s("print.css"), d([("media", s("print"))])])]
         );
+        // `config_inited`, which has not run, makes a list of it.
         assert!(view("html_css_files = 'a.css'\n").html_css_files.is_empty());
         assert!(view("html_context = [1]\n").html_context.is_empty());
         assert_eq!(
@@ -1603,6 +1622,116 @@ mod tests {
             view("mathjax3_config = {'b': [1], 'a': 2}\n").mathjax3_config,
             Some(d([("b", l([i(1)])), ("a", i(2))]))
         );
+    }
+
+    /// The links of an asset list of another type are those of the list
+    /// Sphinx makes of it (`S5b/plan5b2/probes/p01_view_values.out`).
+    #[test]
+    fn asset_lists_of_another_type_convert_as_in_sphinx() {
+        for (setting, kind, times) in [
+            ("html_css_files", "css_file", 2),
+            ("html_js_files", "js_file", 1),
+        ] {
+            let read = |value: &str| {
+                let mut config = from_conf(&format!("{setting} = {value}\n"));
+                let records = inited(&mut config).records;
+                let view = HtmlConfig::new(&config, Path::new("conf"));
+                let entries = match setting {
+                    "html_css_files" => view.html_css_files,
+                    _ => view.html_js_files,
+                };
+                (entries, records)
+            };
+            for (value, list) in [
+                ("'ab'", "['a', 'b']"),
+                ("'a.css'", "['a', '.', 'c', 's', 's']"),
+                ("{'a.css': 1, 'b.css': 2}", "['a.css', 'b.css']"),
+                ("('a.css',)", "['a.css']"),
+            ] {
+                let (entries, records) = read(value);
+                assert!(!entries.is_empty(), "{setting} = {value}");
+                assert_eq!(entries, read(list).0, "{setting} = {value}");
+                assert_eq!(records, [""; 0], "{setting} = {value}");
+            }
+            let (entries, records) = read("b'ab'");
+            assert_eq!(
+                entries,
+                [PyLiteral::Int(97), PyLiteral::Int(98)],
+                "{setting}"
+            );
+            let dropped = [97, 98].map(|byte| format!("invalid {kind}: {byte}, ignored"));
+            assert_eq!(records, vec![dropped; times].concat(), "{setting}");
+        }
+    }
+
+    // oracle: `S5b/plan5b2/probes/p01_view_values.out`.
+    #[test]
+    fn the_view_holds_a_title_of_another_type() {
+        let default = "Project name not set  documentation";
+        for (conf_py, docstitle, shorttitle) in [
+            ("", s(default), s(default)),
+            ("html_title = 'T'\n", s("T"), s("T")),
+            ("html_title = 5\n", i(5), i(5)),
+            ("html_title = None\n", PyLiteral::None, PyLiteral::None),
+            ("html_title = ()\n", t([]), t([])),
+            (
+                "html_title = [1, 'a']\n",
+                l([i(1), s("a")]),
+                l([i(1), s("a")]),
+            ),
+            ("html_short_title = 5\n", s(default), i(5)),
+            ("html_short_title = None\n", s(default), PyLiteral::None),
+            ("html_title = 5\nhtml_short_title = 'S'\n", i(5), s("S")),
+            // The reader's limit: Sphinx holds the `bytes`.
+            ("html_title = b'x'\n", s("x"), s("x")),
+        ] {
+            let view = view(conf_py);
+            assert_eq!(view.html_title, py_str(&docstitle), "{conf_py}");
+            assert_eq!(view.html_short_title, py_str(&shorttitle), "{conf_py}");
+            assert_eq!(view.docstitle, docstitle, "{conf_py}");
+            assert_eq!(view.shorttitle, shorttitle, "{conf_py}");
+        }
+        assert_eq!(view("html_title = 5\n").html_title, "5");
+        let title = view("html_title = [1, 'a']\n").html_title;
+        assert_eq!(title, "[1, 'a']");
+    }
+
+    /// A false value that is not `None` takes `format_date`'s default
+    /// (`S5b/plan5b2/probes/p01_view_values.out`). A true one of another
+    /// type, on which Sphinx fails, reads as no value.
+    #[test]
+    fn a_false_last_updated_format_is_the_default_format() {
+        for value in ["0", "False", "[]", "()", "{}", "0.0", "''"] {
+            let view = view(&format!("html_last_updated_fmt = {value}\n"));
+            assert_eq!(view.html_last_updated_fmt.as_deref(), Some(""), "{value}");
+        }
+        for conf_py in [
+            "",
+            "html_last_updated_fmt = None\n",
+            "html_last_updated_fmt = 5\n",
+        ] {
+            assert_eq!(view(conf_py).html_last_updated_fmt, None, "{conf_py}");
+        }
+        let view = view("html_last_updated_fmt = '%Y'\n");
+        assert_eq!(view.html_last_updated_fmt.as_deref(), Some("%Y"));
+    }
+
+    // oracle: `S5b/plan5b2/probes/p01_view_values.out`.
+    #[test]
+    fn has_source_is_the_value_given() {
+        for (conf_py, given, truth) in [
+            ("", PyLiteral::Bool(true), true),
+            ("html_copy_source = False\n", PyLiteral::Bool(false), false),
+            ("html_copy_source = 1\n", i(1), true),
+            ("html_copy_source = 0\n", i(0), false),
+            ("html_copy_source = None\n", PyLiteral::None, false),
+            ("html_copy_source = 'x'\n", s("x"), true),
+            ("html_copy_source = []\n", l([]), false),
+        ] {
+            let view = view(conf_py);
+            assert_eq!(view.has_source, given, "{conf_py}");
+            assert_eq!(view.html_copy_source, truth, "{conf_py}");
+        }
     }
 
     /// The indices Sphinx 9.1.0 builds for a project with one Python module
