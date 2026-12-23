@@ -12,6 +12,7 @@ pub(crate) mod golden;
 pub(crate) mod inline;
 pub(crate) mod kinds;
 pub(crate) mod lists;
+pub(crate) mod notes;
 pub(crate) mod tables;
 pub(crate) mod tag;
 
@@ -167,6 +168,10 @@ pub(crate) enum Close {
     Table,
     /// [`tables::depart_caption`].
     TableCaption,
+    /// [`notes::depart_note`], of a footnote or a citation.
+    Note,
+    /// [`notes::depart_label`].
+    Label,
     /// The body is cut back to `start`: what the children wrote is dropped,
     /// what they changed elsewhere stays.
     Discard { start: usize },
@@ -274,6 +279,8 @@ impl<'t> Translator<'t> {
             Close::DescOptional => desc::depart_desc_optional(self, node)?,
             Close::Table => tables::depart_table(self, node)?,
             Close::TableCaption => tables::depart_caption(self, node)?,
+            Close::Note => notes::depart_note(self, node)?,
+            Close::Label => notes::depart_label(self, node)?,
             Close::Discard { start } => self.body.truncate(start),
             Close::DocumentTitle { start } => self.title = self.body.split_off(start),
         }
@@ -303,7 +310,6 @@ impl<'t> Translator<'t> {
     }
 
     /// The child of the parent before the node being visited, of any kind.
-    #[allow(dead_code)] // 5b-T23
     pub(crate) fn previous_sibling(&self) -> Option<&'t Node> {
         self.parent()?.children.get(self.index().checked_sub(1)?)
     }
@@ -401,7 +407,7 @@ pub(crate) const KINDS: &[(&str, KindState)] = &[
     ("caption", Pending("5b-T25a")),
     ("caution", Ported(blocks::visit_admonition)),
     ("centered", Ported(blocks::visit_centered)),
-    ("citation", Pending("5b-T23")),
+    ("citation", Ported(notes::visit_citation)),
     (
         "citation_reference",
         Never("the citation domain turns it into a pending_xref at read time"),
@@ -466,8 +472,11 @@ pub(crate) const KINDS: &[(&str, KindState)] = &[
     ("field_name", Ported(lists::visit_field_name)),
     ("figure", Pending("5b-T25a")),
     ("footer", Ported(inline::visit_discarded)),
-    ("footnote", Pending("5b-T23")),
-    ("footnote_reference", Pending("5b-T23")),
+    ("footnote", Ported(notes::visit_footnote)),
+    (
+        "footnote_reference",
+        Ported(notes::visit_footnote_reference),
+    ),
     ("generated", Ported(inline::visit_generated)),
     ("glossary", Ported(lists::visit_transparent)),
     ("header", Ported(inline::visit_discarded)),
@@ -482,7 +491,7 @@ pub(crate) const KINDS: &[(&str, KindState)] = &[
     ("important", Ported(blocks::visit_admonition)),
     ("index", Ported(inline::visit_skipped)),
     ("inline", Ported(core::visit_inline)),
-    ("label", Pending("5b-T23")),
+    ("label", Ported(notes::visit_label)),
     ("legend", Pending("5b-T25a")),
     ("line", Ported(lists::visit_line)),
     ("line_block", Ported(lists::visit_line_block)),
@@ -784,19 +793,11 @@ mod tests {
         });
     }
 
-    /// Visit halves for the arms and the path of the walk that no ported
-    /// kind shows, under kinds of their own.
+    /// Visit halves for the arms of the walk that no ported kind shows,
+    /// under kinds of their own.
     pub(super) fn probe(kind: &str) -> Option<VisitFn> {
         Some(match kind {
             "probe_text" => |_, _| Ok(Close::Text("</computed>".to_string())),
-            "probe_index" => |tr, _| {
-                let kind = |node: Option<&Node>| node.map_or("none", |node| node.kind);
-                let index = tr.index();
-                let (previous, next) = (kind(tr.previous_sibling()), kind(tr.next_sibling()));
-                let line = format!("[{index} {previous} {next}]");
-                tr.body.push_str(&line);
-                Ok(Close::None)
-            },
             _ => return None,
         })
     }
@@ -820,15 +821,6 @@ mod tests {
             let body = translate_tree(root).unwrap().output.body;
             assert_eq!(body, format!("{expected}|"), "{kind}");
         }
-
-        let index = || at_line("probe_index", 1, vec![]);
-        let inner = at_line("only", 1, vec![text("a"), text("b"), index()]);
-        let skipped = at_line("comment", 1, vec![index()]);
-        let root = at_line("document", 0, vec![index(), inner, skipped, index()]);
-        assert_eq!(
-            translate_tree(root).unwrap().output.body,
-            "[0 none only]ab[2 #text none][3 comment none]"
-        );
     }
 
     /// A `title` gives the translator's `title`, any other node the body.
