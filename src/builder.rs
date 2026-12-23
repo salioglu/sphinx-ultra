@@ -313,8 +313,8 @@ pub struct SphinxBuilder {
     /// docname -> the pseudo-XML of that document's *resolved* doctree, as
     /// the resolve phase left it (Sphinx's `get_and_resolve_doctree`
     /// output). Kept for [`Self::snapshot_env`], which is what the
-    /// environment-oracle differential diffs; the write phase does not
-    /// consume doctrees yet.
+    /// environment-oracle differential diffs; the write of a page reads the
+    /// doctree itself.
     resolved: Mutex<BTreeMap<String, String>>,
     /// Sphinx's `IndexBuilder`, fed one resolved document at a time by the
     /// resolve phase (where Sphinx's `write_doc_serialized` feeds it) and
@@ -1144,8 +1144,9 @@ impl SphinxBuilder {
     ///   Sphinx's `merge_info_from` plus the collectors it dispatches — and
     ///   persist that document's doctree once those have mutated it.
     /// - **resolve** ([`Self::resolve_phase`]): whole-project state that
-    ///   needs every document read first, then persist the environment.
-    /// - **write** ([`Self::write_phase`]): emit the output files.
+    ///   needs every document read first, each document resolved and, by the
+    ///   HTML builder, written, then persist the environment.
+    /// - **write**: the final files.
     ///
     /// `&mut self` only so the environment can be moved out and back; the
     /// phase methods themselves take `&self` and the environment by
@@ -1279,16 +1280,14 @@ impl SphinxBuilder {
             .count();
 
         // Keep documents in discovery order (the merge phase iterates a
-        // docname-sorted view of its own): the write and validation phases
-        // below produce warnings in this order, which is user-visible. The
-        // doctrees ride along for their source tables, which the
-        // validation pass needs to spell an included file's path.
+        // docname-sorted view of its own): the validation pass below
+        // produces warnings in this order, which is user-visible. The
+        // doctrees ride along for their source tables, which it needs to
+        // spell an included file's path.
         let (processed_docs, doctrees): (Vec<Document>, Vec<Doctree>) = read_results
             .into_iter()
             .map(|result| (result.document, result.outcome.output.doctree))
             .unzip();
-
-        self.write_phase(&processed_docs);
 
         // M1's directive/role validation, which Sphinx has no counterpart
         // for: sphinx-build mode turns it off (the CLI forces
@@ -2103,7 +2102,7 @@ impl SphinxBuilder {
     /// `outdated` decides *how*: an outdated document is parsed (its cache
     /// entry, however valid, describes a document the environment has
     /// already been told to forget), an up-to-date one is recovered whole
-    /// from the cache — rendered page and persisted doctree — and is not
+    /// from the cache — its entry and its persisted doctree — and is not
     /// merged into the environment again. A recovery that fails is not
     /// fatal: the document is parsed instead, which is honest work rather
     /// than a hit, and the cache counts it as the miss it is.
@@ -2118,12 +2117,13 @@ impl SphinxBuilder {
         let relative_path = file_path.strip_prefix(&self.source_dir)?;
         debug!("Processing file: {}", relative_path.display());
 
-        // The write phase still writes an unread document's page — skipping
-        // the write is how cached pages went missing from the output tree.
+        // An unread document is still resolved, and its page written, from
+        // the doctree recovered here: skipping the write is how cached pages
+        // went missing from the output tree.
         if !outdated && self.incremental {
             if let Ok(file_mtime) = utils::get_file_mtime(file_path) {
                 let hit = self.cache.get_document_with(file_path, |cached| {
-                    if cached.source_mtime < file_mtime || cached.html.is_empty() {
+                    if cached.source_mtime < file_mtime {
                         return None;
                     }
                     // A cached document whose doctree file is gone, or was
@@ -2168,17 +2168,6 @@ impl SphinxBuilder {
             Some(Arc::clone(found_docs)),
             Arc::clone(roles),
         )?;
-        let mut document = parsed.document;
-
-        // Simple document rendering (placeholder). Done here, in the read
-        // phase, because the rendered HTML is part of what the incremental
-        // cache stores; the write phase only puts it on disk.
-        let rendered_html = format!(
-            "<html><body>{}</body></html>",
-            html_escape::encode_text(&document.content.to_string())
-        );
-        document.html = rendered_html;
-
         // The doctree is *not* persisted here: the merge phase's stage M
         // still changes it (the index domain removes a node whose entries
         // do not validate, `FilterSystemMessages` the reporter's messages),
@@ -2187,7 +2176,7 @@ impl SphinxBuilder {
 
         Ok(ReadResult {
             docname,
-            document,
+            document: parsed.document,
             outcome: parsed.outcome,
             read_time_us: Some(now_micros()),
         })
@@ -2365,11 +2354,11 @@ impl SphinxBuilder {
     /// the citation domain's — then saves the environment — Sphinx's own
     /// end-of-read-phase step (`builders/__init__.py:420`).
     ///
-    /// Every document is resolved, not only the ones this build read: the
-    /// write phase emits every page (see [`Self::write_phase`]), and a page
-    /// is written from a doctree resolved against the environment as it
-    /// stands *now* — a document that was not re-read can still have gained
-    /// a section number, or lost the target of one of its references.
+    /// Every document is resolved, not only the ones this build read: every
+    /// page is written (see [`Self::xref_phase`]), from a doctree resolved
+    /// against the environment as it stands *now* — a document that was not
+    /// re-read can still have gained a section number, or lost the target of
+    /// one of its references.
     ///
     /// Failing to save the environment is **not** a build failure: the
     /// cache directory is optional infrastructure, the output this build
@@ -2378,12 +2367,13 @@ impl SphinxBuilder {
     ///
     /// The HTML write step ([`Self::html`]) runs here too, where Sphinx's
     /// `Builder.write` and `finish` do: its preparation before the first
-    /// document is resolved, its end after the indices.
+    /// document is resolved, each page after its document is, its end after
+    /// the indices.
     ///
     /// A reference that crashes Sphinx as it is resolved (decision 13)
     /// ends the phase with that crash ([`Self::xref_phase`]), and an error of
     /// the write step ends it with that error. The environment is not saved
-    /// after any of them, and [`Self::write_phase`] does not run. What there
+    /// after any of them, and none of the final files is written. What there
     /// is by then depends on the step:
     ///
     /// - `prepare`: no document is resolved, no index is assembled, and no
@@ -2391,11 +2381,11 @@ impl SphinxBuilder {
     /// - `copy_assets`: the same, but for the directory `prepare` makes and
     ///   the files copied before the error;
     /// - `write_doc`: all assets are copied, and the documents before the
-    ///   failing one, in docname order, are resolved and passed to
-    ///   `write_doc`; no index is assembled;
-    /// - `finish`: every document is resolved and passed to `write_doc`, the
-    ///   general index and the Python module index are assembled, and what
-    ///   `finish` wrote before the error is there.
+    ///   failing one, in docname order, are resolved and written; no index
+    ///   is assembled;
+    /// - `finish`: every document is resolved and written, the general index
+    ///   and the Python module index are assembled, and what `finish` wrote
+    ///   before the error is there.
     fn resolve_phase(
         &self,
         env: &mut BuildEnvironment,
@@ -2541,6 +2531,17 @@ impl SphinxBuilder {
     /// pseudo-XML for [`Self::snapshot_env`]. Documents are visited in
     /// docname order, which is the order Sphinx's write loop uses and
     /// therefore the order its warnings come out in.
+    ///
+    /// The HTML builder writes each document's page right after it is
+    /// resolved, as Sphinx does. **Every document is written, not just the
+    /// ones this build read.** Sphinx writes the read set plus the toctree
+    /// containers of what changed plus the documents whose numbering moved
+    /// (`builders/__init__.py:717-736`), because its HTML builder also
+    /// compares each output file against its sources and can tell that the
+    /// rest are already on disk and current. This builder cannot do that
+    /// yet, so it writes the superset — which is also what makes a cache hit
+    /// still produce a page, rather than leaving a hole in the output tree
+    /// where an unchanged document should be.
     fn xref_phase(
         &self,
         env: &BuildEnvironment,
@@ -2610,6 +2611,15 @@ impl SphinxBuilder {
         self.resolved.lock().unwrap().clear();
         *self.search_index.lock().unwrap() =
             crate::search::SphinxIndexBuilder::for_extensions(&self.config.extensions);
+        if let Some(html) = &self.html {
+            html.note_sources(results.iter().map(|result| {
+                (
+                    result.docname.as_str(),
+                    result.document.source_path.as_path(),
+                    result.outcome.doctree().sources.as_slice(),
+                )
+            }));
+        }
         let mut unresolvable_domain_refs = 0usize;
         for result in ordered {
             let mut doctree = result.outcome.doctree().clone();
@@ -2645,21 +2655,16 @@ impl SphinxBuilder {
                 &locations,
                 &mut sink,
             );
-            let written = self.html.as_ref().map_or(Ok(()), |html| {
-                let page = PageInput {
-                    docname: &result.docname,
-                    source_path: &result.document.source_path,
-                    doctree: &doctree,
-                    env,
-                };
-                html.write_doc(&page, &mut sink)
-            });
-            self.flush(sink);
-            written?;
+            self.resolved
+                .lock()
+                .unwrap()
+                .insert(result.docname.clone(), doctree.root.pformat());
 
             // Sphinx feeds the search index from exactly this resolved
             // doctree (`write_doc_serialized` → `index_page`), with the
-            // longtitle as plain text and the source-relative filename.
+            // longtitle as plain text and the source-relative filename: in
+            // the HTML builder's write of the page, or here for a builder
+            // that writes none.
             let title = env
                 .longtitles
                 .get(&result.docname)
@@ -2672,18 +2677,32 @@ impl SphinxBuilder {
                 .unwrap_or(&result.document.source_path)
                 .to_string_lossy()
                 .into_owned();
-            self.search_index.lock().unwrap().feed(
-                &result.docname,
-                &filename,
-                &title,
-                &doctree,
-                env,
-            );
-
-            self.resolved
-                .lock()
-                .unwrap()
-                .insert(result.docname.clone(), doctree.root.pformat());
+            let written = match &self.html {
+                Some(html) => {
+                    let page = PageInput {
+                        docname: &result.docname,
+                        source_path: &result.document.source_path,
+                        doctree: &doctree,
+                        env,
+                        title: &title,
+                        filename: &filename,
+                        search_index: &self.search_index,
+                    };
+                    html.write_doc(&page, &mut sink)
+                }
+                None => {
+                    self.search_index.lock().unwrap().feed(
+                        &result.docname,
+                        &filename,
+                        &title,
+                        &doctree,
+                        env,
+                    );
+                    Ok(())
+                }
+            };
+            self.flush(sink);
+            written?;
         }
 
         if unresolvable_domain_refs > 0 {
@@ -2710,7 +2729,7 @@ impl SphinxBuilder {
     /// The returned docnames (Sphinx's `rewrite_needed`) are the documents
     /// whose numbering moved, which Sphinx adds to its write set. They are
     /// logged rather than consumed here because this builder's write set is
-    /// already every found document (see [`Self::write_phase`]) — a
+    /// already every found document (see [`Self::xref_phase`]) — a
     /// superset — so there is nothing left for them to widen.
     fn number_phase(&self, env: &mut BuildEnvironment, results: &[ReadResult]) {
         let in_memory: HashMap<&str, &Doctree> = results
@@ -2787,45 +2806,6 @@ impl SphinxBuilder {
         );
     }
 
-    /// Write phase: emit every document's rendered output, in parallel and
-    /// after resolution, so that a page can be written with whole-project
-    /// knowledge (numbering, relations) once those exist.
-    ///
-    /// **Every found document is written, not just the ones this build
-    /// read.** Sphinx writes the read set plus the toctree containers of
-    /// what changed plus the documents whose numbering moved
-    /// (`builders/__init__.py:717-736`), because its HTML builder also
-    /// compares each output file against its sources and can tell that the
-    /// rest are already on disk and current. This builder cannot do that
-    /// yet, so it writes the superset — which is also what makes a cache
-    /// hit still produce a page, rather than leaving a hole in the output
-    /// tree where an unchanged document should be.
-    ///
-    /// One page failing to write must not abort the build (the same rule the
-    /// read phase follows): it becomes a `BuildErrorReport`, and a non-zero
-    /// exit, while the remaining pages are still written.
-    fn write_phase(&self, documents: &[Document]) {
-        documents.par_iter().for_each(|document| {
-            if let Err(e) = self.write_one(document) {
-                self.errors.lock().unwrap().push(BuildErrorReport::new(
-                    document.source_path.clone(),
-                    None,
-                    format!("{e:#}"),
-                    ErrorType::Other,
-                ));
-            }
-        });
-    }
-
-    fn write_one(&self, document: &Document) -> Result<()> {
-        let output_path = self.get_output_path(&document.source_path)?;
-        if let Some(parent) = output_path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(&output_path, &document.html)?;
-        Ok(())
-    }
-
     /// `<cache_dir>/doctrees/<blake3(docname)>.doctree`.
     fn doctree_path(&self, docname: &str) -> PathBuf {
         let hash = blake3::hash(docname.as_bytes());
@@ -2878,24 +2858,6 @@ impl SphinxBuilder {
                 None
             }
         }
-    }
-
-    /// The page of the document read from `source_path`:
-    /// `<outdir>/<docname>.html`. Swapping the file's extension for `.html`
-    /// would misname it for a `source_suffix` with a second dot or a comma
-    /// in it (`page.rst.txt`, `index.rst,.txt`).
-    fn get_output_path(&self, source_path: &Path) -> Result<PathBuf> {
-        // A file outside the source directory has no page in the output
-        // directory: its docname would be its absolute path.
-        source_path.strip_prefix(&self.source_dir)?;
-        let docname = self.docname_of_path(source_path);
-        // Not `utils::join_posix`: an empty component stays, so the
-        // docname `sub/` (the file `sub/.rst`) writes `sub/.html`, as
-        // `os_path(pagename) + '.html'` does, not `sub.html`.
-        let mut output_path = self.output_dir.clone();
-        output_path.extend(docname.split('/'));
-        output_path.as_mut_os_string().push(".html");
-        Ok(output_path)
     }
 
     async fn generate_indices(&self, _documents: &[Document]) -> Result<()> {
@@ -5049,9 +5011,135 @@ mod tests {
             builder.set_builder_kind(BuilderKind::Dummy);
         });
         assert!(builder.html.is_none());
-        for name in ["_static", "_sources"] {
+        for name in ["_static", "_sources", "index.html"] {
             assert!(!out.join(name).exists(), "{name}");
         }
+        let index = std::fs::read_to_string(out.join("searchindex.js")).unwrap();
+        assert!(index.contains("\"docnames\":[\"index\"]"), "{index}");
+    }
+
+    fn assert_lines(page: &str, lines: &[&str]) {
+        for line in lines {
+            assert!(page.lines().any(|found| found == *line), "{line}\n{page}");
+        }
+    }
+
+    // oracle: `S5b/plan5b2/probes/p04_flip_pages.out`.
+    #[test]
+    fn document_pages_are_rendered_from_resolved_doctrees() {
+        use sha2::{Digest, Sha256};
+
+        const INDEX: &str = "Index\n=====\n\nSee :doc:`sub/page`.\n";
+        const PAGE: &str = ":orphan:\n\nPage\n====\n\nWord.\n";
+        let files = [
+            ("index.rst", INDEX.as_bytes()),
+            ("sub/page.rst", PAGE.as_bytes()),
+        ];
+        let (dir, config) = test_config("project = 'P'\n", &files);
+        let out = dir.path().join("_out");
+        let builder = built(config, dir.path(), &out);
+        let read = |path: PathBuf| std::fs::read_to_string(path).unwrap();
+
+        let index = read(out.join("index.html"));
+        assert_lines(
+            &index,
+            &[
+                "<h1>Index<a class=\"headerlink\" href=\"#index\" \
+                 title=\"Link to this heading\">¶</a></h1>",
+                "<p>See <a class=\"reference internal\" href=\"sub/page.html\">\
+                 <span class=\"doc\">Page</span></a>.</p>",
+                "      <a href=\"_sources/index.rst.txt\"",
+            ],
+        );
+        let page = read(out.join("sub").join("page.html"));
+        assert_lines(
+            &page,
+            &[
+                "<html lang=\"en\" data-content_root=\"../\">",
+                "    <link rel=\"stylesheet\" type=\"text/css\" \
+                 href=\"../_static/pygments.css?v=5ecbeea2\" />",
+                "<p>Word.</p>",
+                "      <a href=\"../_sources/sub/page.rst.txt\"",
+            ],
+        );
+        for (page, size, digest) in [
+            (
+                index,
+                2606,
+                "dc945efe32e30ffaca838bd09063a52818fa8fea008847fd25a7e4172f920f59",
+            ),
+            (
+                page,
+                2579,
+                "46118c8652e0c5d121cd26b629ed644ebfdaa08b5f005905c519c92533b8c88f",
+            ),
+        ] {
+            assert_eq!(page.len(), size, "{page}");
+            let found: String = Sha256::digest(page.as_bytes())
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            assert_eq!(found, digest, "{page}");
+        }
+
+        let sources = out.join("_sources");
+        assert_eq!(read(sources.join("index.rst.txt")), INDEX);
+        assert_eq!(read(sources.join("sub").join("page.rst.txt")), PAGE);
+        let search = read(out.join("searchindex.js"));
+        for entry in [
+            "\"docnames\":[\"index\",\"sub/page\"]",
+            "\"filenames\":[\"index.rst\",\"sub/page.rst\"]",
+        ] {
+            assert!(search.contains(entry), "{entry}: {search}");
+        }
+        let snapshot = builder.snapshot_env();
+        let resolved = snapshot["resolved_pformat"].as_object().unwrap();
+        assert_eq!(resolved.keys().collect::<Vec<_>>(), ["index", "sub/page"]);
+    }
+
+    /// A table without the file would answer `notes.rst`.
+    #[test]
+    fn the_write_step_is_told_every_documents_file() {
+        let conf_py = "source_suffix = {'.rst': 'restructuredtext', '.txt': 'restructuredtext'}\n";
+        let files: [(&str, &[u8]); 2] = [
+            ("index.rst", b"Index\n=====\n"),
+            ("notes.txt", b":orphan:\n\nNotes\n=====\n"),
+        ];
+        let (dir, config) = test_config(conf_py, &files);
+        let out = dir.path().join("_out");
+        let builder = built(config, dir.path(), &out);
+        let path = builder.html.as_ref().unwrap().paths().doc2path("notes");
+        assert!(path.ends_with("notes.txt"), "{}", path.display());
+        assert!(out.join("_sources").join("notes.txt").is_file());
+    }
+
+    /// The entries of 0.8.0 hold the page they were written with.
+    #[test]
+    fn an_entry_written_with_a_page_is_still_a_hit() {
+        let tmp = TempDir::new().unwrap();
+        let (source_dir, output_dir) = (tmp.path().join("src"), tmp.path().join("out"));
+        write_project(&source_dir);
+        let (_, builder) = build_incrementally(&source_dir, &output_dir);
+        let mut entries = 0;
+        for entry in std::fs::read_dir(builder.cache.cache_dir()).unwrap() {
+            let path = entry.unwrap().path();
+            if path
+                .extension()
+                .is_some_and(|extension| extension == "json")
+            {
+                let text = std::fs::read_to_string(&path).unwrap();
+                let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
+                value["document"]["html"] = "<html><body>old</body></html>".into();
+                std::fs::write(&path, value.to_string()).unwrap();
+                entries += 1;
+            }
+        }
+        assert_eq!(entries, 2);
+
+        let (stats, _) = build_incrementally(&source_dir, &output_dir);
+        assert_eq!((stats.cache_hits, stats.errors), (2, 0));
+        let page = std::fs::read_to_string(output_dir.join("index.html")).unwrap();
+        assert!(page.starts_with("<!DOCTYPE html>"), "{page}");
     }
 
     /// `BuildInfo` is computed once the validators have run

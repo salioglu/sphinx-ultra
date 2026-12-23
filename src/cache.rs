@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
-use crate::document::Document;
+use crate::document::{Document, DocumentContent};
 use crate::error::BuildError;
 
 /// What a configuration change ([`BuildCache::commit_configuration`]) and a fresh
@@ -440,7 +440,7 @@ impl BuildCache {
 
     fn estimate_document_size(&self, document: &Document) -> usize {
         // Rough estimate of document size in memory
-        document.html.len()
+        source_len(&document.content)
             + document.title.len()
             + document.source_path.to_string_lossy().len()
             + document.output_path.to_string_lossy().len()
@@ -559,6 +559,15 @@ impl BuildCache {
     }
 }
 
+/// The length of a document's source text.
+fn source_len(content: &DocumentContent) -> usize {
+    match content {
+        DocumentContent::RestructuredText(rst) => rst.raw.len(),
+        DocumentContent::Markdown(md) => md.raw.len(),
+        DocumentContent::PlainText(text) => text.len(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -566,13 +575,13 @@ mod tests {
 
     fn make_document(source: &Path) -> Document {
         let mut doc = Document::new(source.to_path_buf(), source.with_extension("html"));
-        doc.html = "<html><body>cached</body></html>".to_string();
+        doc.title = "cached".to_string();
         doc.source_mtime = Utc::now();
         doc
     }
 
     #[test]
-    fn roundtrip_preserves_rendered_html() {
+    fn roundtrip_preserves_the_document() {
         let tmp = TempDir::new().unwrap();
         let source = tmp.path().join("page.rst");
         std::fs::write(&source, "Page\n----\n").unwrap();
@@ -583,8 +592,52 @@ mod tests {
             .unwrap();
 
         let restored = cache.get_document(&source).unwrap();
-        assert_eq!(restored.html, "<html><body>cached</body></html>");
+        assert_eq!(restored.title, "cached");
+        assert_eq!(restored.source_path, source);
         assert_eq!(cache.hit_count(), 1);
+    }
+
+    /// An entry of 0.8.0 holds the page it was written with, which
+    /// decoding ignores: neither [`CachedDocument`] nor [`Document`] may
+    /// deny unknown fields.
+    #[test]
+    fn an_entry_with_an_html_key_still_decodes() {
+        let tmp = TempDir::new().unwrap();
+        let source = tmp.path().join("page.rst");
+        std::fs::write(&source, "Page\n----\n").unwrap();
+        let cache_dir = tmp.path().join("cache");
+
+        let mut cache = BuildCache::new(cache_dir.clone(), 500, 24, "fp-1").unwrap();
+        cache.commit_configuration().unwrap();
+        cache
+            .store_document(&source, &make_document(&source))
+            .unwrap();
+        let entry = cache.get_cache_file_path(&source);
+        let text = std::fs::read_to_string(&entry).unwrap();
+        let mut value: serde_json::Value = serde_json::from_str(&text).unwrap();
+        value["document"]["html"] = "<html><body>old</body></html>".into();
+        std::fs::write(&entry, value.to_string()).unwrap();
+
+        let cache = BuildCache::new(cache_dir, 500, 24, "fp-1").unwrap();
+        assert_eq!(cache.get_document(&source).unwrap().title, "cached");
+        assert_eq!(cache.hit_count(), 1);
+    }
+
+    #[test]
+    fn the_size_estimate_counts_the_source() {
+        let tmp = TempDir::new().unwrap();
+        let source = tmp.path().join("page.rst");
+        std::fs::write(&source, "Page\n----\n").unwrap();
+
+        let size_with = |name: &str, bytes: usize| {
+            let cache = BuildCache::new(tmp.path().join(name), 500, 24, "fp-1").unwrap();
+            let mut document = make_document(&source);
+            document.content = DocumentContent::PlainText("x".repeat(bytes));
+            cache.store_document(&source, &document).unwrap();
+            cache.size_mb()
+        };
+        let difference = size_with("full", 1000) - size_with("empty", 0);
+        assert!((difference - 1000.0 / 1024.0 / 1024.0).abs() < 1e-12);
     }
 
     #[test]
@@ -622,11 +675,8 @@ mod tests {
         assert_eq!(cache.miss_count(), 1);
 
         // The entry survives rejection, so a later accepting lookup hits.
-        let accepted = cache.get_document_with(&source, |doc| Some(doc.html.clone()));
-        assert_eq!(
-            accepted.map(|(_, html)| html).as_deref(),
-            Some("<html><body>cached</body></html>")
-        );
+        let accepted = cache.get_document_with(&source, |doc| Some(doc.title.clone()));
+        assert_eq!(accepted.map(|(_, title)| title).as_deref(), Some("cached"));
         assert_eq!(cache.hit_count(), 1);
     }
 

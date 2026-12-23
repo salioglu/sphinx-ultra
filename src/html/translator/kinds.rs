@@ -34,6 +34,7 @@ pub(crate) fn is_admonition(kind: &str) -> bool {
 }
 
 /// `nodes.Invisible`.
+#[allow(dead_code)] // 5b-T19
 pub(crate) fn is_invisible(kind: &str) -> bool {
     matches!(
         kind,

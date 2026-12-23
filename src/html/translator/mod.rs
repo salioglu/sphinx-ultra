@@ -1,7 +1,6 @@
 //! The body writer: the port of docutils' `html5_polyglot` translator and of
 //! Sphinx's `HTML5Translator` over it, pinned against Sphinx 9.1.0 and
 //! docutils 0.22.4.
-#![allow(dead_code)] // 5b-T18b: HtmlWriteStep::write_doc is the first caller of translate
 
 pub(crate) mod attrs;
 pub(crate) mod core;
@@ -35,11 +34,14 @@ pub(crate) struct WriteCx<'a> {
     /// The source directory (`builder.srcdir`).
     pub(crate) srcdir: &'a Path,
     pub(crate) env: &'a BuildEnvironment,
+    #[allow(dead_code)] // no visitor reads it yet
     pub(crate) uris: UriPolicy,
     /// The URI of `_images` relative to the page
     /// (`SP/sphinx/builders/html/__init__.py:655`).
+    #[allow(dead_code)] // 5b-T25a
     pub(crate) imgpath: &'a str,
     /// The URI of `_downloads` relative to the page (`:656`).
+    #[allow(dead_code)] // 5b-T26
     pub(crate) dlpath: &'a str,
 }
 
@@ -133,6 +135,7 @@ pub(crate) enum Close {
     /// The children are walked, then this text is appended.
     Tag(&'static str),
     /// The same, for a text the visit half computed.
+    #[allow(dead_code)] // 5b-T25a
     Text(String),
     /// [`core::depart_section`].
     Section,
@@ -214,15 +217,6 @@ impl<'t> Translator<'t> {
         Ok(())
     }
 
-    /// Walks the children of the node being visited: for a visit half that
-    /// writes after its children itself and returns [`Close::Skip`].
-    pub(crate) fn walk_children(&mut self, node: &'t Node) -> Result<(), SphinxCrash> {
-        for (index, child) in node.children.iter().enumerate() {
-            self.walk(child, index)?;
-        }
-        Ok(())
-    }
-
     /// A kind that is not ported, or has no row, renders its children and
     /// prints nothing else.
     fn visit(&mut self, node: &'t Node) -> Result<Close, SphinxCrash> {
@@ -264,6 +258,7 @@ impl<'t> Translator<'t> {
     }
 
     /// The parent first, the root last.
+    #[allow(dead_code)] // 5b-T19
     pub(crate) fn ancestors(&self) -> impl Iterator<Item = &'t Node> + '_ {
         self.path.iter().rev().skip(1).map(|(node, _)| *node)
     }
@@ -274,11 +269,13 @@ impl<'t> Translator<'t> {
     }
 
     /// The child of the parent before the node being visited, of any kind.
+    #[allow(dead_code)] // 5b-T19
     pub(crate) fn previous_sibling(&self) -> Option<&'t Node> {
         self.parent()?.children.get(self.index().checked_sub(1)?)
     }
 
     /// The child of the parent after the node being visited, of any kind.
+    #[allow(dead_code)] // 5b-T19
     pub(crate) fn next_sibling(&self) -> Option<&'t Node> {
         self.parent()?.children.get(self.index() + 1)
     }
@@ -311,12 +308,14 @@ impl<'t> Translator<'t> {
     }
 
     /// `logger.warning(message, location=node)` for the node being visited.
+    #[allow(dead_code)] // 5b-T20
     pub(crate) fn warn_at_node(&mut self, message: String, category: Category) {
         let location = self.node_location();
         self.push_warning(location, message, category);
     }
 
     /// `logger.warning(message)`.
+    #[allow(dead_code)] // 5b-T26
     pub(crate) fn warn(&mut self, message: String, category: Category) {
         self.push_warning(Location::None, message, category);
     }
@@ -342,8 +341,10 @@ pub(crate) enum KindState {
     /// Ported: its visit half.
     Ported(VisitFn),
     /// Waits for the task named.
+    #[allow(dead_code)] // read by the test every_kind_has_a_row
     Pending(&'static str),
     /// Never reaches the writer: why.
+    #[allow(dead_code)] // for the reader of the table
     Never(&'static str),
 }
 

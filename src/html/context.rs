@@ -561,7 +561,6 @@ fn sidebar_toctree(_page: &PageShared, _kwargs: &[(String, Value)]) -> Result<St
 /// The context of a document's page: `get_doc_context` and the
 /// `has_maths_elements` of `write_doc`
 /// (`SP/sphinx/builders/html/__init__.py:564-642`, `:664`).
-#[allow(dead_code)] // 5b-T18b
 pub(crate) fn document_context(
     cx: &PageCx<'_>,
     write: &WriteCx<'_>,

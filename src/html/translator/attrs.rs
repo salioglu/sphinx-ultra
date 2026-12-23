@@ -28,17 +28,20 @@ pub(crate) fn text<'n>(node: &'n Node, key: &'static str) -> Option<&'n str> {
 }
 
 /// A `str` that may be `None`.
+#[allow(dead_code)] // read by the test decoder_rows
 pub(crate) fn optional_text<'n>(node: &'n Node, key: &'static str) -> Option<&'n str> {
     text(node, key).filter(|value| !is_none_sentinel(value))
 }
 
 /// Whether the attribute is there and `None`.
+#[allow(dead_code)] // 5b-T25c
 pub(crate) fn is_none(node: &Node, key: &'static str) -> bool {
     text(node, key).is_some_and(is_none_sentinel)
 }
 
 /// An `int`, which the doctree may hold as its digits. One that does not
 /// fit an `i64` is `None`.
+#[allow(dead_code)] // 5b-T19
 pub(crate) fn int(node: &Node, key: &'static str) -> Option<i64> {
     match node.get(key)? {
         AttrValue::Int(value) => Some(*value),
@@ -50,6 +53,7 @@ pub(crate) fn int(node: &Node, key: &'static str) -> Option<i64> {
 }
 
 /// A list or a tuple; `None` for a value that is `None`.
+#[allow(dead_code)] // 5b-T26
 pub(crate) fn list<'n>(node: &'n Node, key: &'static str) -> Option<&'n [String]> {
     match node.get(key) {
         Some(AttrValue::List(items)) => Some(items),
@@ -69,6 +73,7 @@ pub(crate) fn py_str(value: &AttrValue) -> Cow<'_, str> {
 
 /// `image['candidates']`, in the dict's order: the URI of each MIME type,
 /// `*` or `?`. `None` when there is none, or when the text is no such dict.
+#[allow(dead_code)] // 5b-T25a
 pub(crate) fn candidates(node: &Node) -> Option<Vec<(String, String)>> {
     let mut rest = text(node, "candidates")?.strip_prefix('{')?;
     let mut items = Vec::new();

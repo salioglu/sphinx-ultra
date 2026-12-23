@@ -6495,24 +6495,22 @@ fn crash_stream(
     env: &[(&str, &str)],
     extra: &[&str],
 ) -> String {
-    crash_stream_after(test, files, env, extra, false)
+    crash_stream_after(test, files, env, extra, false, &[])
 }
 
 /// [`crash_stream`] for a crash at resolve time. Sphinx 9.1.0 resolves
-/// each document as it writes it, so it has written the pages of the
-/// documents before the crashing one (`a.html` for
-/// `a_crash_at_resolve_time_prints_the_read_records_first`, probed:
-/// `S/t19b10/item8-resolve-crash-pages.out`); sphinx-ultra resolves every
-/// document before it writes any and writes none, which this asserts as
-/// the page set it writes today, so a change to it is seen. Which pages a
-/// build writes is the HTML builder's (5b/5c).
+/// each document as it writes it, and so does sphinx-ultra: the pages of
+/// the documents before the crashing one, `pages`, are written (`a.html`
+/// for `a_crash_at_resolve_time_prints_the_read_records_first`, probed:
+/// `S5b/plan5b2/probes/p04_crash_pages.out`, 1).
 fn resolve_crash_stream(
     test: &str,
     files: &[(&str, &str)],
     env: &[(&str, &str)],
     extra: &[&str],
+    pages: &[&str],
 ) -> String {
-    crash_stream_after(test, files, env, extra, false)
+    crash_stream_after(test, files, env, extra, false, pages)
 }
 
 /// [`crash_stream`] for a project whose conf.py holds statements the
@@ -6525,17 +6523,19 @@ fn conf_crash_stream(
     env: &[(&str, &str)],
     extra: &[&str],
 ) -> String {
-    crash_stream_after(test, files, env, extra, true)
+    crash_stream_after(test, files, env, extra, true, &[])
 }
 
-/// [`crash_stream`], with `notices` [`conf_crash_stream`]: every crash
-/// helper asserts that sphinx-ultra writes no page.
+/// [`crash_stream`], with `notices` [`conf_crash_stream`]. The build writes
+/// exactly `pages`: paths below the output directory, sorted, their
+/// components separated by `/`.
 fn crash_stream_after(
     test: &str,
     files: &[(&str, &str)],
     env: &[(&str, &str)],
     extra: &[&str],
     notices: bool,
+    pages: &[&str],
 ) -> String {
     let src = temp_source(test, files);
     let out = out_dir(test);
@@ -6579,11 +6579,9 @@ fn crash_stream_after(
             "{test}: the -w file holds what stderr does"
         );
     }
+    let expected: Vec<PathBuf> = pages.iter().map(|page| page.split('/').collect()).collect();
     let pages = html_pages(&out);
-    assert!(
-        pages.is_empty(),
-        "{test}: sphinx-ultra writes no page on a crash, it wrote {pages:?}"
-    );
+    assert_eq!(pages, expected, "{test}: it wrote {pages:?}");
     written
 }
 
@@ -6990,7 +6988,7 @@ fn a_crash_at_resolve_time_prints_the_read_records_first() {
         ("orphan.rst", "Orphan\n======\n\nText.\n"),
     ];
     assert_eq!(
-        resolve_crash_stream("t17a2-stream-resolve", &files, &[], &[]),
+        resolve_crash_stream("t17a2-stream-resolve", &files, &[], &[], &["a.html"]),
         format!(
             "\
 WARNING: logo file 'missing.png' does not exist
@@ -7008,6 +7006,12 @@ WARNING: logo file 'missing.png' does not exist
             )
         )
     );
+    // `out_dir` would empty it.
+    let out = std::env::temp_dir().join("sphinx-ultra-e2e-t17a2-stream-resolve");
+    assert!(out.join("_sources").join("a.rst.txt").is_file());
+    for name in [".buildinfo", "searchindex.js", "objects.inv"] {
+        assert!(!out.join(name).exists(), "{name}");
+    }
 }
 
 /// Decision 13, crash input 1: `HandleCodeBlocks` (210) replaces an empty
@@ -13683,7 +13687,8 @@ fn theme_static_files_follow_the_style_and_the_theme() {
         assert_eq!(sorted_names(&statics), names, "{test}");
         let style = std::fs::metadata(statics.join("pygments.css")).unwrap();
         assert_eq!(style.len(), style_len, "{test}");
-        assert!(sorted_names(&out.join("_sources")).is_empty(), "{test}");
+        let sources = sorted_names(&out.join("_sources"));
+        assert_eq!(sources, ["index.rst.txt"], "{test}");
     };
     for (test, conf, names, style_len) in [
         ("t12b2-default", "", &alabaster[..], 5_263),

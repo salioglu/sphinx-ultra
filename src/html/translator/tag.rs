@@ -27,6 +27,7 @@ impl<'a> Atts<'a> {
 
     /// `classes=[…]`: the first of the class list, as given: a repeated class
     /// and one that starts with `language-` stay.
+    #[allow(dead_code)] // 5b-T20
     pub(crate) fn classes(mut self, classes: &[&'a str]) -> Atts<'a> {
         self.classes = classes.to_vec();
         self

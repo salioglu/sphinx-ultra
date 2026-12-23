@@ -97,7 +97,6 @@ pub(crate) fn render_error(pagename: &str, reason: &str) -> SphinxCrash {
 /// [`builder::HtmlWriteStep::prepare`].
 pub(crate) struct HtmlBuild {
     pub(crate) config: HtmlConfig,
-    #[allow(dead_code)] // 5b-T18b
     pub(crate) writer: WriterConfig,
     pub(crate) theme: Theme,
     /// The configured `html_theme` when it is not built in and the build
@@ -108,7 +107,6 @@ pub(crate) struct HtmlBuild {
     pub(crate) assets: AssetLists,
     pub(crate) global: Context,
     pub(crate) checksums: Checksums,
-    #[allow(dead_code)] // 5b-T18b
     pub(crate) srcdir: PathBuf,
     pub(crate) confdir: PathBuf,
     pub(crate) outdir: PathBuf,

@@ -10,15 +10,18 @@ use super::assets::{asset_lists, Checksums};
 use super::config::{
     math_renderer, pygments_style, DomainIndices, HtmlConfig, StyleChoice, WriterConfig,
 };
-use super::context::{global_context, last_updated, DateCrash, DomainIndexLink, GlobalInputs};
+use super::context::{
+    document_context, global_context, last_updated, DateCrash, DomainIndexLink, GlobalInputs,
+};
 use super::indices::write_index_pages;
 use super::jinja::loader::SphinxLoader;
 use super::jinja::CompatEnv;
-use super::page::encoding_notice;
+use super::page::{encoding_notice, render_page, PageCx};
 use super::pytext::PyLiteral;
 use super::static_files::{copy_extra_files, copy_project_static, copy_theme_static};
 use super::theme::{load_theme, theme_notices, Theme, EMPTY_NAME_MESSAGE, FALLBACK_THEME};
-use super::uri::UriPolicy;
+use super::translator::{translate, WriteCx};
+use super::uri::{relative_uri, UriPolicy};
 use super::{notice, on_render_stack, theme_error, HtmlBuild, HtmlError};
 use crate::builder::BuilderKind;
 use crate::config::{literal_of_json, BuildConfig};
@@ -32,6 +35,7 @@ use crate::error::ConfigError;
 use crate::pydate::Clock;
 use crate::read::ReadSettings;
 use crate::rst::SphinxCrash;
+use crate::search::SphinxIndexBuilder;
 use crate::transforms::tags::Tags;
 use crate::utils::py_repr_str;
 
@@ -43,13 +47,21 @@ pub(crate) struct BuildDirs {
 }
 
 /// A document to write.
-#[allow(dead_code)] // 5b-T18b
 pub(crate) struct PageInput<'a> {
     pub(crate) docname: &'a str,
+    /// The absolute path of the document's source.
     pub(crate) source_path: &'a Path,
-    /// Resolved for this builder.
+    /// Resolved for this builder: what `get_and_resolve_doctree` returns.
     pub(crate) doctree: &'a Doctree,
     pub(crate) env: &'a BuildEnvironment,
+    /// The document's long title as plain text, `""` without one
+    /// (`:670-672`).
+    pub(crate) title: &'a str,
+    /// The source file below the source directory, as the search index
+    /// names it (`env.doc2path(docname, base=False)`, `:1015`).
+    pub(crate) filename: &'a str,
+    /// The build's search index, which the write of a document feeds.
+    pub(crate) search_index: &'a Mutex<SphinxIndexBuilder>,
 }
 
 /// What the pages after the documents are made of.
@@ -279,7 +291,9 @@ impl HtmlWriteStep {
         copy_extra_files(build, sink, &notice)
     }
 
-    /// `write_doc` (`:650-665`).
+    /// `write_doc_serialized` (`:667-673`), then `write_doc` (`:650-665`),
+    /// the order of `_write_docname`
+    /// (`SP/sphinx/builders/__init__.py:877-890`).
     pub(crate) fn write_doc(
         &self,
         page: &PageInput<'_>,
@@ -290,11 +304,48 @@ impl HtmlWriteStep {
 
     fn write_doc_here(
         &self,
-        _page: &PageInput<'_>,
-        _sink: &mut DiagnosticSink,
+        page: &PageInput<'_>,
+        sink: &mut DiagnosticSink,
     ) -> Result<(), HtmlError> {
-        // 5b-T18b
-        Ok(())
+        let (build, paths) = (self.shared(), self.paths());
+        let page_uri = build.uris.target_uri(page.docname);
+        let imgpath = relative_uri(&page_uri, "_images");
+        let dlpath = relative_uri(&page_uri, "_downloads");
+
+        self.image_pass(page, &imgpath, sink);
+        page.search_index.lock().unwrap().feed(
+            page.docname,
+            page.filename,
+            page.title,
+            page.doctree,
+            page.env,
+        );
+
+        let write = WriteCx {
+            config: &build.writer,
+            docname: page.docname,
+            doctree: page.doctree,
+            source_path: page.source_path,
+            srcdir: &build.srcdir,
+            env: page.env,
+            uris: build.uris,
+            imgpath: &imgpath,
+            dlpath: &dlpath,
+        };
+        let output = translate(&write, sink)?;
+        let cx = PageCx {
+            build,
+            paths,
+            pagename: page.docname,
+            source: Some(page.source_path),
+        };
+        let addctx = document_context(&cx, &write, &output, sink)?;
+        render_page(&cx, "page.html", &addctx, sink)
+    }
+
+    /// `post_process_images` (`:667-669`).
+    fn image_pass(&self, _page: &PageInput<'_>, _imgpath: &str, _sink: &mut DiagnosticSink) {
+        // 5b-T25a: post_process_images
     }
 
     /// `finish` (`:675-683`).
@@ -345,7 +396,6 @@ impl HtmlWriteStep {
     /// Notes every document of the build, once and before the first page:
     /// its docname, the absolute path of its source and the source table of
     /// its doctree.
-    #[allow(dead_code)] // 5b-T18b
     pub(crate) fn note_sources<'d>(
         &self,
         documents: impl Iterator<Item = (&'d str, &'d Path, &'d [String])>,
@@ -365,7 +415,9 @@ impl HtmlWriteStep {
 /// never returns from `root`: whether a depth-first walk of
 /// `toctree_includes`, which skips an entry that names its own document,
 /// meets a document that is on the walk's current path. The path is a stack
-/// of its own: a chain of documents may be of any length.
+/// of its own: a chain of documents may be of any length. Sphinx itself ends
+/// on a long chain without a cycle, at Python's recursion limit (a whole
+/// build first fails at 479 documents), which is not modelled here.
 fn toctree_cycle(toctree_includes: &BTreeMap<String, Vec<String>>, root: &str) -> bool {
     let entries_of = |docname: &str| toctree_includes.get(docname).into_iter().flatten();
     // The documents seen so far: whether each is on the current path.
