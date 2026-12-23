@@ -11,7 +11,7 @@
 #![allow(clippy::result_large_err)]
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -63,6 +63,9 @@ pub(crate) struct CompatEnv {
 struct Names {
     /// The macros that became blocks.
     block_macros: BTreeSet<String>,
+    /// The macros that became blocks, of each template: its own, then those of
+    /// the templates it extends, as far as their names are literals.
+    exported: BTreeMap<String, Vec<String>>,
     /// What a tag binds ([`bound_names`]): a name that can be undefined here
     /// and have a value in Jinja2.
     bound: BTreeSet<String>,
@@ -232,7 +235,7 @@ impl CompatEnv {
             Ok(out.write_str(&text)?)
         });
         filters::register(&mut env);
-        globals::register(&mut env);
+        globals::register(&mut env, &names);
         let (loader, loaded) = (Arc::clone(&source), Arc::clone(&names));
         env.set_loader(move |name| match loader.load(name) {
             Ok(Some(template)) => {
@@ -495,7 +498,11 @@ fn prepare(
         })?;
     {
         let mut names = lock(names);
-        names.block_macros.extend(block_macro_names(source));
+        let mut exported = block_macro_names(source);
+        names.block_macros.extend(exported.iter().cloned());
+        // A name the template defines too was refused above.
+        exported.extend_from_slice(block_macros);
+        names.exported.insert(name.to_string(), exported);
         names.bound.extend(bound_names(source));
     }
     let notices = preprocessed
@@ -519,7 +526,6 @@ fn notice(template: &str, finding: &Finding) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use serde_json::Value as Json;
@@ -550,6 +556,7 @@ mod tests {
         ("d27_block_in_toplevel_with", "27", "<v>"),
         ("d27_block_in_toplevel_filter", "27", "<v>"),
         ("d28_import_truth", "28", "<n>"),
+        ("d28_import_inherited", "28", "<n>"),
         ("d29_tilde_list", "29", "x[\"a\", 1e20]"),
         ("d29_upper_list", "29", "[\"A\"]"),
         ("d30_tuple_plus", "30", "['2019, First', '2020, Second', 'only']"),
@@ -758,7 +765,7 @@ mod tests {
             ["3.1.6", "3.0.3", "9.1.0"]
         );
         assert_eq!(fixture.cases.len(), header.cases);
-        assert_eq!(header.cases, 473);
+        assert_eq!(header.cases, 481);
 
         let mut mismatches = Vec::new();
         let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
@@ -1380,9 +1387,13 @@ mod tests {
 
         const M: &str = "{% macro box() %}[{% block i %}base{% endblock %}]{% endmacro %}\
                          {% macro plain() %}P{% endmacro %}";
-        let env = CompatEnv::new(templates(&[("m.html", M)]));
+        let included = "\n{% from \"m.html\"\n import box %}";
+        let env = CompatEnv::new(templates(&[("m.html", M), ("i.html", included)]));
         let render = |source: &str| env.render_string(source, ().into());
 
+        let error = render("{% include \"i.html\" %}").unwrap_err();
+        assert_eq!(error.construct, IMPORTED_BLOCK_MACRO);
+        assert_eq!((error.template.as_str(), error.line), ("i.html", Some(2)));
         for (source, line) in [
             // <[base]>
             ("{% from \"m.html\" import box %}<{{ box() }}>", 1),
@@ -1459,6 +1470,119 @@ mod tests {
         assert_eq!(error.kind, LayerOnly);
         assert_eq!(error.construct, PYTHON_METHOD_OR_OPERATOR);
         assert_eq!(error.detail, "map has no method named box");
+    }
+
+    /// The guard wraps the expression of the tag: it runs once, at its line.
+    //
+    // oracle: `S5b/t16c/probe_guard_once.out`.
+    #[test]
+    fn an_import_evaluates_its_template_once() {
+        let env = CompatEnv::new(templates(&[
+            ("p.html", "{% macro f() %}<f>{% endmacro %}"),
+            ("q.html", "{% macro f() %}<q>{% endmacro %}"),
+        ]));
+        let render = |source: &str| env.render_string(source, ().into());
+        for (source, expected, warnings) in [
+            (
+                "{% from (\"p.html\" if accesskey(\"a\") else \"q.html\") import f with context %}\
+                 {{ f() }}",
+                "<f>",
+                &[][..],
+            ),
+            (
+                "{% import (\"p.html\" if accesskey(\"a\") else \"q.html\") as m with context %}\
+                 {{ m.f() }}",
+                "<f>",
+                &[],
+            ),
+            (
+                "{% for i in [1,1,2] %}{% from (\"p.html\" if loop.changed(i) else \"q.html\") \
+                 import f with context %}{{ f() }}{% endfor %}",
+                "<f><q><f>",
+                &[],
+            ),
+            (
+                "{% from warning(\"x\") or \"p.html\" import f with context %}{{ f() }}",
+                "<f>",
+                &["x"],
+            ),
+        ] {
+            let rendered = render(source).unwrap();
+            assert_eq!(rendered.text, expected, "{source}");
+            assert_eq!(rendered.warnings, warnings, "{source}");
+        }
+        let error = render("a\n{% from\n\n \"x\"|nope import f %}").unwrap_err();
+        assert_eq!(error.construct, UNDEFINED_NAME);
+        assert_eq!(error.line, Some(4));
+
+        // What is no expression alone is none in the call of the guard.
+        for tag in [
+            "from \"absent\" ignore missing import f",
+            "from \"p.html\", \"q.html\" import f",
+            "from *[\"p.html\"] import f",
+            "from ) or (\"p.html\" import f",
+            "from \"p.html\") or (\"q.html\" import f",
+            "from x=\"p.html\" import f",
+        ] {
+            let error = render(&format!("\n{{% {tag} %}}")).unwrap_err();
+            assert_eq!(error.kind, TemplateFailure::Shared, "{tag}");
+            assert_eq!(error.construct, TEMPLATE_SYNTAX, "{tag}");
+            assert_eq!(error.line, Some(2), "{tag}");
+        }
+    }
+
+    /// Jinja2 exports the macros of the templates an imported one extends:
+    /// `y`, `[base]` and `P` here.
+    //
+    // oracle: `S5b/t16c/probe_guard_once.out`.
+    #[test]
+    fn an_import_sees_the_macros_of_the_extends_chain() {
+        const M: &str = "{% macro box() %}[{% block i %}base{% endblock %}]{% endmacro %}\
+                         {% macro plain() %}P{% endmacro %}";
+        let env = CompatEnv::new(templates(&[
+            ("m.html", M),
+            ("kid.html", "{% extends \"m.html\" %}"),
+            ("kid2.html", "{% extends \"kid.html\" %}"),
+            (
+                "over.html",
+                "{% extends \"m.html\" %}{% macro box() %}plain box{% endmacro %}",
+            ),
+        ]));
+        let render = |source: &str| env.render_string(source, ().into());
+        for kid in ["kid.html", "kid2.html"] {
+            for rest in [
+                "{% if box %}y{% else %}n{% endif %}",
+                "{{ box() }}",
+                "{{ plain() }}",
+            ] {
+                let source = format!("{{% from \"{kid}\" import plain, box %}}{rest}");
+                let error = render(&source).unwrap_err();
+                assert_eq!(error.kind, TemplateFailure::LayerOnly, "{source}");
+                assert_eq!(error.construct, IMPORTED_BLOCK_MACRO, "{source}");
+                assert_eq!(error.detail, format!("macro box of '{kid}'"), "{source}");
+            }
+            let plain = format!("{{% from \"{kid}\" import plain %}}{{{{ plain() }}}}");
+            assert_eq!(render(&plain).unwrap().text, "P", "{plain}");
+
+            let source = format!(
+                "{{% import \"{kid}\" as k %}}{{% if k.box %}}y{{% else %}}n{{% endif %}}\
+                 {{{{ k.plain() }}}}"
+            );
+            let rendered = render(&source).unwrap();
+            assert_eq!(rendered.text, "nP", "{source}");
+            let notice = format!(
+                "template '<string>', line 1: import of a template with block-holding macros: \
+                 '{kid}' defines box, which the imported name does not have in sphinx-ultra"
+            );
+            assert!(rendered.notices.contains(&notice), "{:?}", rendered.notices);
+        }
+        // The parent's macro wins in Jinja2, `[base]`. The child is refused.
+        for tag in ["from \"over.html\" import box", "import \"over.html\" as k"] {
+            let error = render(&format!("{{% {tag} %}}")).unwrap_err();
+            assert_eq!(error.kind, TemplateFailure::Rejected, "{tag}");
+            assert_eq!(error.construct, BLOCK_MACRO_REDEFINED, "{tag}");
+            assert_eq!(error.template, "over.html", "{tag}");
+        }
     }
 
     /// Jinja2 renders the first group, `X` or `[base]`: a tag binds the name

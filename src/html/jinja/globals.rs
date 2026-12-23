@@ -8,10 +8,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use minijinja::value::{from_args, Enumerator, Kwargs, Object, ObjectRepr, Rest, ValueKind};
 use minijinja::{AutoEscape, Environment, Error, ErrorKind, State, Value};
 
-use super::preprocess::parked_macros;
 use super::{
-    failure, jinja2_only, stack_address, TemplateFailure, COLLECTED, IMPORTED_BLOCK_MACRO,
-    JINJA2_ONLY, RENDER_FAILURE,
+    failure, jinja2_only, lock, stack_address, LayerFailure, Names, TemplateFailure, COLLECTED,
+    IMPORTED_BLOCK_MACRO, JINJA2_ONLY, RENDER_FAILURE,
 };
 use crate::html::pytext::{markupsafe_escape, PyLiteral};
 use crate::html::RENDER_STACK;
@@ -190,7 +189,7 @@ fn unknown_keyword(name: &str) -> Error {
 /// The functions of Jinja2 3.1.6 that minijinja does not have.
 const JINJA2_ONLY_FUNCTIONS: [&str; 3] = ["cycler", "joiner", "lipsum"];
 
-pub(super) fn register(env: &mut Environment<'static>) {
+pub(super) fn register(env: &mut Environment<'static>, names: &Arc<Mutex<Names>>) {
     for name in JINJA2_ONLY_FUNCTIONS {
         env.add_function(name, jinja2_only("function", name));
     }
@@ -212,7 +211,13 @@ pub(super) fn register(env: &mut Environment<'static>) {
     env.add_function("_sphinx_trans", trans);
     env.add_function("_sphinx_ntrans", ntrans);
     env.add_function("_sphinx_include_without_context", include_without_context);
-    env.add_function("_sphinx_import_guard", import_guard);
+    let names = Arc::clone(names);
+    env.add_function(
+        "_sphinx_import_guard",
+        move |state: &State, template: Value, line: usize, imported: Rest<String>| {
+            check_import(state, &template, line, &imported, &names).map(|()| template)
+        },
+    );
     env.add_function("accesskey", accesskey);
     env.add_function("idgen", || Value::from_object(IdGen::default()));
     env.add_function("warning", warning);
@@ -357,34 +362,43 @@ fn include_without_context(state: &State, names: Value, options: Kwargs) -> Resu
     Err(Error::new(ErrorKind::TemplateNotFound, detail))
 }
 
-/// The guard in front of an import tag, at `line`. `names` are what a
-/// `{% from %}` imports: one that is a macro sphinx-ultra made a block of ends
-/// the render. Without names the whole template is imported, and its lack of
-/// those macros is a notice. What the tag itself fails on is left to it.
-fn import_guard(
+/// The guard around the template of an import tag, at `line`. `imported` are
+/// the names of a `{% from %}`: one that is a macro sphinx-ultra made a block
+/// of ends the render. Without names the whole template is imported, and its
+/// lack of those macros is a notice. What the tag itself fails on is left to
+/// it.
+fn check_import(
     state: &State,
-    template: Value,
+    template: &Value,
     line: usize,
-    names: Rest<String>,
-) -> Result<bool, Error> {
+    imported: &[String],
+    names: &Mutex<Names>,
+) -> Result<(), Error> {
+    // Jinja2 fails on a list, of which minijinja imports the first it finds.
     let Some(name) = template.as_str() else {
-        return Ok(false);
+        return Ok(());
     };
-    let Ok(imported) = state.get_template(name) else {
-        return Ok(false);
-    };
-    let mut macros = parked_macros(imported.source());
-    if !names.is_empty() {
-        macros.retain(|name| names.contains(name));
+    // This loads the template, and notes its macros.
+    if state.get_template(name).is_err() {
+        return Ok(());
+    }
+    let mut macros = lock(names).exported.get(name).cloned().unwrap_or_default();
+    if !imported.is_empty() {
+        macros.retain(|name| imported.contains(name));
     }
     if macros.is_empty() {
-        return Ok(false);
+        return Ok(());
     }
     let (macros, template) = (macros.join(", "), py_repr_str(name));
-    if !names.is_empty() {
-        let detail = format!("macro {macros} of {template}");
-        let kind = TemplateFailure::LayerOnly;
-        return Err(failure(kind, IMPORTED_BLOCK_MACRO, detail));
+    if !imported.is_empty() {
+        return Err(LayerFailure {
+            kind: TemplateFailure::LayerOnly,
+            construct: IMPORTED_BLOCK_MACRO,
+            detail: format!("macro {macros} of {template}"),
+            // The engine has the last line of the call.
+            at: Some((state.name().to_string(), Some(line))),
+        }
+        .into());
     }
     let notice = format!(
         "template {}, line {line}: import of a template with block-holding macros: {template} \
@@ -396,7 +410,7 @@ fn import_guard(
             collected.notices.push(notice);
         }
     });
-    Ok(false)
+    Ok(())
 }
 
 #[derive(Debug, Default)]

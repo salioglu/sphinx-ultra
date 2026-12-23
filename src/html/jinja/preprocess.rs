@@ -7,9 +7,9 @@
 //! from Jinja2 3.1.6 without saying so. [`preprocess`] rewrites the first
 //! three into forms both engines render alike; what cannot be rewritten ends
 //! in a [`Finding`] that names the construct and its line. An import of a
-//! macro that became a block is known only when the template runs: a guard in
-//! front of the tag reports it. No rewrite moves a line: an error minijinja
-//! reports later has the line of the file on disk.
+//! macro that became a block is known only when the template runs: a guard
+//! around the template of the tag reports it. No rewrite moves a line: an
+//! error minijinja reports later has the line of the file on disk.
 
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
@@ -81,11 +81,10 @@ pub(crate) const IMPORT_WITHOUT_CONTEXT: &str = "import without context";
 /// rejects as well.
 pub(crate) const SHARED_CONSTRUCTS: [&str; 3] = [MALFORMED_TRANS, DO_STATEMENT, LOOP_CONTROL];
 
-/// The five rewrites and the static check, which reads the template before
-/// the last of them repeats an expression of it. `Err` is the first construct
-/// that cannot render as Jinja2 renders it. `block_macros` are the
-/// block-holding macros of the templates this one extends, `reserved` the
-/// names of [`DEFAULT_BLOCK_MACROS`] unless the template cannot see them.
+/// The five rewrites and the static check, which reads the import tags as they
+/// were written, before the last. `Err` is the first construct that cannot
+/// render as Jinja2 renders it. `block_macros` are the block-holding macros
+/// of the templates this one extends, `reserved` the names of [`DEFAULT_BLOCK_MACROS`] unless the template cannot see them.
 ///
 /// The text has as many line feeds as `source` has line ends, and what
 /// follows a rewritten tag is on the line it was on.
@@ -968,12 +967,11 @@ pub(crate) fn rewrite_include_without_context(source: &str) -> String {
         .collect()
 }
 
-/// A guard in front of each `{% from EXPR import NAMES %}` and
-/// `{% import EXPR as NAME %}`, which reports the macros [`macro_to_block`]
-/// took from the imported template: `_sphinx_import_guard(EXPR, LINE, "NAME",
-/// …)`, a false condition, without names for the second form. The left
-/// whitespace mark moves to the guard. A tag without a template or a name
-/// stays as it is, for minijinja to report.
+/// The template of each `{% from EXPR import NAMES %}` and `{% import EXPR as
+/// NAME %}` as `_sphinx_import_guard((EXPR), LINE, "NAME", …)`, without names
+/// for the second form: a call that returns `EXPR` and reports the macros
+/// [`macro_to_block`] took from that template. A tag without a template or a
+/// name stays as it is, for minijinja to report.
 pub(crate) fn rewrite_import_guard(source: &str) -> String {
     let guarded = |token: &Token| -> Option<String> {
         let (keyword, args) = token.statement();
@@ -986,15 +984,16 @@ pub(crate) fn rewrite_import_guard(source: &str) -> String {
             "import" => (find_keyword(&masked, "as")?, Vec::new()),
             _ => return None,
         };
-        let expression = on_one_line(args[..end].trim());
-        if expression.is_empty() {
+        // `a, b` is no expression, but would be one in the brackets.
+        if args[..end].trim().is_empty() || find_top_level(&masked[..end], b",") < end {
             return None;
         }
+        let expression = args[..end].trim_matches([' ', '\t']);
         let names: String = names.iter().map(|name| format!(", \"{name}\"")).collect();
-        let (left, inner, right) = token.parts();
+        let before = &token.text[..token.text.find(keyword)? + keyword.len()];
+        let after = &token.text[before.len() + end..];
         Some(format!(
-            "{{%{left} if _sphinx_import_guard({expression}, {}{names}) %}}{{% endif %}}\
-             {{%{inner}{right}%}}",
+            "{before} _sphinx_import_guard(({expression}), {}{names}) {after}",
             token.line
         ))
     };
@@ -1005,16 +1004,22 @@ pub(crate) fn rewrite_import_guard(source: &str) -> String {
 }
 
 /// The offset in `masked` of the word `keyword` that ends an expression: one
-/// outside every bracket that names no attribute.
+/// outside every bracket that names no attribute. `None` after a bracket
+/// that closes none.
 fn find_keyword(masked: &str, keyword: &str) -> Option<usize> {
     static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\w+").unwrap());
 
-    let words = WORD.find_iter(masked).filter(|word| {
+    let depth = |code: &str| {
+        code.bytes().try_fold(0usize, |depth, byte| match byte {
+            b'(' | b'[' | b'{' => Some(depth + 1),
+            b')' | b']' | b'}' => depth.checked_sub(1),
+            _ => Some(depth),
+        })
+    };
+    let mut words = WORD.find_iter(masked).filter(|word| {
         let before = &masked[..word.start()];
-        let count = |brackets: [char; 3]| before.matches(brackets).count();
-        count(['(', '[', '{']) == count([')', ']', '}']) && !before.trim_end().ends_with('.')
+        word.as_str() == keyword && depth(before) == Some(0) && !before.trim_end().ends_with('.')
     });
-    let mut words = words.filter(|word| word.as_str() == keyword);
     words.next().map(|word| word.start())
 }
 
@@ -1030,19 +1035,6 @@ fn imported_names(list: &str) -> Option<Vec<&str>> {
     let list = list[..end].trim();
     let names = list.strip_suffix(',').unwrap_or(list).split(',');
     names.map(|name| leading_name(name.trim_start())).collect()
-}
-
-/// The macros that [`macro_to_block`] made blocks of in the text `preprocess`
-/// returned, in source order.
-pub(crate) fn parked_macros(text: &str) -> Vec<String> {
-    let tokens = tokenize(text);
-    let blocks = tokens.iter().filter(|token| token.statement().0 == "block");
-    blocks
-        .filter_map(|token| {
-            let name = leading_name(token.statement().1.trim_start())?;
-            Some(name.strip_prefix("__m_")?.to_string())
-        })
-        .collect()
 }
 
 /// The first call `self.NAME(` of a block in a tag: its line, and the name
@@ -1424,29 +1416,29 @@ mod tests {
     #[test]
     fn import_guards_keep_the_line_count() {
         let text = |source: &str| preprocess(source, &[], &DEFAULT_BLOCK_MACROS).unwrap().text;
-
-        let tag = text("a\n{%- from \"m.html\"\n import box as b, c -%}\nz");
-        let expected = "{%- if _sphinx_import_guard(\"m.html\", 2, \"box\", \"c\") %}{% endif %}\
-                        {% from \"m.html\"\n import box as b, c -%}";
-        assert!(tag.contains(expected), "{tag}");
-        assert_eq!(line_feeds(&tag), 3);
-
-        let tag = text("{% import x ~ \".html\" as m with context %}");
-        let expected = "_sphinx_import_guard(x ~ \".html\", 1)";
-        assert!(tag.contains(expected), "{tag}");
-
-        for (source, guard) in [
+        for (source, expected) in [
+            (
+                "a\n{%- from \"m.html\"\n import box as b, c -%}\nz",
+                "a\n{%- from _sphinx_import_guard((\"m.html\"\n), 2, \"box\", \"c\") import box as \
+                 b, c -%}\nz",
+            ),
+            (
+                "{% import x ~ \".html\" as m with context %}",
+                "{% import _sphinx_import_guard((x ~ \".html\"), 1) as m with context %}",
+            ),
             // The words in a literal, in brackets and of an attribute.
             (
                 "{% from {\"a\": \"x import y\"}[\"a\"] import b, without context %}",
-                "({\"a\": \"x import y\"}[\"a\"], 1, \"b\")",
+                "{% from _sphinx_import_guard(({\"a\": \"x import y\"}[\"a\"]), 1, \"b\") import b, \
+                 without context %}",
             ),
-            ("{% import x.as\n[\"\n\"] as m %}", "(x.as [\"\\n\"], 1)"),
+            (
+                "{%import x.as\n[\"\n\"] as m%}",
+                "{%import _sphinx_import_guard((x.as\n[\"\n\"]), 1) as m%}",
+            ),
         ] {
-            let tag = text(source);
-            assert!(tag.contains(guard), "{tag}");
-            assert!(tag.ends_with(&source[2..]), "{tag}");
-            assert_eq!(line_feeds(&tag), line_feeds(source), "{tag}");
+            assert_eq!(text(source), expected);
+            assert_eq!(line_feeds(expected), line_feeds(source), "{source}");
         }
 
         for source in [
@@ -1456,6 +1448,8 @@ mod tests {
             "{% from \"m\" import %}",
             "{% from \"m\" import \"a\" %}",
             "{% from import a %}",
+            "{% from \"m\", \"n\" import a %}",
+            "{% from \"m\") or (\"n\" import a %}",
         ] {
             assert_eq!(rewrite_import_guard(source), source);
         }
