@@ -49,6 +49,7 @@ use crate::env::numbers::clean_astext;
 use crate::env::resolve::{take_basic_atts, update_basic_atts};
 use crate::env::BuildEnvironment;
 use crate::matching;
+use crate::pyformat;
 use crate::rst::LogLocation;
 use crate::transforms::tags::Tags;
 use crate::utils::py_repr_str;
@@ -1468,6 +1469,23 @@ fn set_relative_uris(node: &mut Node, docname: &str, relative_uri: &dyn Fn(&str,
     }
 }
 
+/// `env.metadata[docname].get('tocdepth', 0)`: the `:tocdepth:` field as
+/// `MetadataCollector.process_doc` coerces it
+/// (`SP/sphinx/environment/collectors/metadata.py:60-66`), Python's `int()`
+/// of its text, or 0 where that raises `ValueError`. A value beyond `i64` is
+/// held as the nearest `i64`: it cuts nothing, but its sign still counts.
+fn tocdepth(env: &BuildEnvironment, docname: &str) -> i64 {
+    let field = env
+        .metadata
+        .get(docname)
+        .and_then(|metadata| metadata.get("tocdepth"));
+    match field.map(|text| pyformat::int(text)) {
+        Some(Ok((false, digits))) => digits.parse().unwrap_or(i64::MAX),
+        Some(Ok((true, digits))) => format!("-{digits}").parse().unwrap_or(i64::MIN),
+        Some(Err(_)) | None => 0,
+    }
+}
+
 /// The local table of contents of `docname`: `document_toc`
 /// (`SP/sphinx/environment/adapters/toctree.py:50-67`). A copy of
 /// `env.tocs[docname]` cut at the document's `:tocdepth:`, its `only` nodes
@@ -1500,15 +1518,8 @@ pub(crate) fn document_toc(
     let Some(toc) = env.tocs.get(docname) else {
         return Node::elem(kinds::PARAGRAPH, Span::ZERO);
     };
-    // As `ToctreeWalk::toctree_entry` reads it.
-    let tocdepth = env
-        .metadata
-        .get(docname)
-        .and_then(|metadata| metadata.get("tocdepth"))
-        .and_then(|depth| depth.trim().parse::<i64>().ok())
-        .unwrap_or(0);
     let copier = Copier {
-        maxdepth: tocdepth,
+        maxdepth: tocdepth(env, docname),
         collapse: false,
         tags,
     };
@@ -1713,13 +1724,7 @@ impl ToctreeWalk<'_, '_> {
             let Some(toc) = self.env.tocs.get(reference) else {
                 return self.missing_entry(reference, toctreenode, sink);
             };
-            let tocdepth = self
-                .env
-                .metadata
-                .get(reference)
-                .and_then(|metadata| metadata.get("tocdepth"))
-                .and_then(|depth| depth.trim().parse::<i64>().ok())
-                .unwrap_or(0);
+            let tocdepth = tocdepth(self.env, reference);
             (
                 self.standard_entry(title, reference, tocdepth, toc, sink),
                 reference.to_string(),
@@ -3834,5 +3839,103 @@ mod tests {
                 "  line 1",
             ]
         );
+    }
+
+    /// A project `index` -> `doc` -> `child`, `doc` with `field` as its
+    /// `:tocdepth:` and a section that holds its toctree.
+    fn project_with_tocdepth(field: &str) -> Project {
+        let doc =
+            format!(":tocdepth: {field}\n\nDoc\n===\n\nSec\n---\n\n.. toctree::\n\n   child\n");
+        project(&[
+            ("index", "Root\n====\n\n.. toctree::\n\n   doc\n"),
+            ("doc", &doc),
+            ("child", "Child\n=====\n"),
+        ])
+    }
+
+    /// The `:tocdepth:` field is Python's `int()` of its text, 0 where that
+    /// raises (more than 4,300 digits included). Every row probed on Sphinx
+    /// 9.1.0; a value beyond `i64` is held as the nearest `i64`.
+    #[test]
+    fn tocdepth_is_read_as_python_int_reads_it() {
+        let (longest, too_long) = ("1".repeat(4300), "1".repeat(4301));
+        for (field, depth) in [
+            ("0_1", 1),
+            (" 2 ", 2),
+            ("+2", 2),
+            ("-1", -1),
+            ("\u{662}", 2),
+            ("2.0", 0),
+            ("1_", 0),
+            ("_1", 0),
+            ("0x2", 0),
+            ("", 0),
+            ("two levels", 0),
+            ("99999999999999999999", i64::MAX),
+            ("-99999999999999999999", i64::MIN),
+            (&longest, i64::MAX),
+            (&too_long, 0),
+        ] {
+            let project = project_with_tocdepth(field);
+            assert_eq!(tocdepth(&project.env, "doc"), depth, "{field:?}");
+        }
+        assert_eq!(tocdepth(&project_with_tocdepth("1").env, "child"), 0);
+    }
+
+    /// The document's own toc and its entry in another document's toctree
+    /// are cut at the same depth. A depth beyond `i64` is not the 0 of an
+    /// invalid field: the toc of an ancestor of the page is then collapsed
+    /// like any other and not copied whole. Probed on Sphinx 9.1.0.
+    #[test]
+    fn a_document_and_its_toctree_entry_read_one_tocdepth() {
+        let resolved = |project: &Project, docname: &str, collapse: bool| {
+            let opts = ToctreeResolveOptions {
+                collapse,
+                ..ToctreeResolveOptions::BODY
+            };
+            let toctree = toctree_copies(&project.env.tocs["index"])[0];
+            let (node, warnings) =
+                with_html_builder(project, |relative_uri, tags, locations, sink| {
+                    resolve_toctree(
+                        &project.env,
+                        docname,
+                        toctree,
+                        &opts,
+                        relative_uri,
+                        tags,
+                        locations,
+                        sink,
+                    )
+                });
+            assert_eq!(warnings, Vec::<String>::new());
+            node.expect("a resolved toctree").pformat()
+        };
+        let only_doc = concat!(
+            "<compact_paragraph toctree=\"1\">\n",
+            "    <bullet_list>\n",
+            "        <list_item classes=\"toctree-l1\">\n",
+            "            <compact_paragraph classes=\"toctree-l1\">\n",
+            "                <reference anchorname=\"\" internal=\"1\" refuri=\"doc.html\">\n",
+            "                    Doc\n",
+        );
+
+        let project = project_with_tocdepth("0_1");
+        let (toc, _) = with_html_builder(&project, |_, tags, _, sink| {
+            document_toc(&project.env, "doc", tags, sink)
+        });
+        assert_eq!(
+            toc.pformat(),
+            concat!(
+                "<bullet_list>\n",
+                "    <list_item>\n",
+                "        <compact_paragraph>\n",
+                "            <reference anchorname=\"\" internal=\"1\" refuri=\"#\">\n",
+                "                Doc\n",
+            )
+        );
+        assert_eq!(resolved(&project, "index", false), only_doc);
+
+        let project = project_with_tocdepth("99999999999999999999");
+        assert_eq!(resolved(&project, "child", true), only_doc);
     }
 }
