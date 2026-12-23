@@ -19,7 +19,9 @@ use super::jinja::loader::SphinxLoader;
 use super::jinja::CompatEnv;
 use super::page::{encoding_notice, render_page, PageCx};
 use super::pytext::PyLiteral;
-use super::static_files::{copy_extra_files, copy_output, copy_project_static, copy_theme_static};
+use super::static_files::{
+    copy_extra_files, copy_output, copy_project_static, copy_theme_static, output_path, read,
+};
 use super::theme::{load_theme, theme_notices, Theme, EMPTY_NAME_MESSAGE, FALLBACK_THEME};
 use super::translator::media::{post_process_images, BuilderImages, ImagePlans, PageImages};
 use super::translator::{translate, WriteCx};
@@ -39,7 +41,7 @@ use crate::read::ReadSettings;
 use crate::rst::SphinxCrash;
 use crate::search::SphinxIndexBuilder;
 use crate::transforms::tags::Tags;
-use crate::utils::py_repr_str;
+use crate::utils::{canonicalize_simplified, py_repr_str};
 
 pub(crate) struct BuildDirs {
     pub(crate) srcdir: PathBuf,
@@ -321,7 +323,7 @@ impl HtmlWriteStep {
         let (build, paths) = (self.shared(), self.paths());
         let page_uri = build.uris.target_uri(page.docname);
         let imgpath = relative_uri(&page_uri, "_images");
-        let dlpath = relative_uri(&page_uri, "_downloads");
+        let dlpath = dlpath(build.uris, page.docname);
 
         // Held to the end: the pages are written one after another.
         let mut copied = self.images();
@@ -502,14 +504,61 @@ fn toctree_side(env: &BuildEnvironment) -> BuildEnvironment {
     }
 }
 
-/// `copy_download_files` (`:786-810`).
+/// The URI of `_downloads` relative to the page of `docname` (`:656`).
+pub(crate) fn dlpath(uris: UriPolicy, docname: &str) -> String {
+    relative_uri(&uris.target_uri(docname), "_downloads")
+}
+
+/// `copy_download_files` (`:786-810`), in the order of the files' paths. A
+/// file that cannot be copied is recorded with the text of this platform's
+/// error, not Python's.
 fn copy_download_files(
-    _build: &HtmlBuild,
-    _env: &BuildEnvironment,
-    _sink: &mut DiagnosticSink,
+    build: &HtmlBuild,
+    env: &BuildEnvironment,
+    sink: &mut DiagnosticSink,
 ) -> Result<(), HtmlError> {
-    // 5b-T26
+    if env.dlfiles.is_empty() {
+        return Ok(());
+    }
+    let dir = build.outdir.join("_downloads");
+    std::fs::create_dir_all(&dir).map_err(|error| {
+        HtmlError::Config(ConfigError(format!(
+            "sphinx-ultra cannot create {}: {error}",
+            dir.display()
+        )))
+    })?;
+    for (path, (_, destination)) in env.dlfiles.iter() {
+        let relpath = format!("_downloads/{destination}");
+        // The directory of the digest is there also when the copy fails.
+        let digest = output_path(build, &relpath);
+        let copied = std::fs::create_dir_all(digest.parent().unwrap_or(&dir))
+            .and_then(|()| read(&build.srcdir.join(path)))
+            .and_then(|bytes| copy_output(build, &relpath, &bytes));
+        if let Err(error) = copied {
+            let source = py_repr_str(&resolved_source(&build.srcdir, path));
+            sink.push_next(Diagnostic {
+                location: Location::None,
+                severity: Severity::Warning,
+                message: format!("cannot copy downloadable file _StrPath({source}): {error}"),
+                category: Category::None,
+            });
+        }
+    }
     Ok(())
+}
+
+/// The text of `builder.srcdir / path` in a Python repr. Sphinx resolves
+/// `srcdir` at its start; a `Path` prints with `/` on every platform.
+fn resolved_source(srcdir: &Path, path: &str) -> String {
+    let srcdir = canonicalize_simplified(srcdir).unwrap_or_else(|_| srcdir.to_path_buf());
+    // As `pathlib` joins them.
+    let source: PathBuf = srcdir.join(path).components().collect();
+    let source = source.display().to_string();
+    if cfg!(windows) {
+        source.replace('\\', "/")
+    } else {
+        source
+    }
 }
 
 /// `copy_image_files` (`:762-784`). A file that cannot be copied is recorded
@@ -590,7 +639,6 @@ mod tests {
     use crate::html::jinja::globals::py_str_value;
     use crate::html::page::testing::{project_build, ProjectBuild, INDEXED};
     use crate::transforms::test_support::merge_project;
-    use crate::utils::canonicalize_simplified;
 
     /// What the entry points lend to the thread they render on.
     #[test]
@@ -892,6 +940,100 @@ mod tests {
             let start = format!("cannot copy image file '{}': ", path.display());
             assert!(record.message.starts_with(&start), "{}", record.message);
         }
+    }
+
+    // oracle: `S5b/plan5b2/probes/p08_downloads.out`, A.
+    #[test]
+    fn dlpath_counts_the_directories() {
+        let uris = UriPolicy::new(BuilderKind::Html);
+        for (docname, expected) in [
+            ("index", "_downloads"),
+            ("sp ace", "_downloads"),
+            ("sub/deep", "../_downloads"),
+            ("a/b/c", "../../_downloads"),
+        ] {
+            assert_eq!(dlpath(uris, docname), expected, "{docname}");
+        }
+    }
+
+    // oracle: `S5b/plan5b2/probes/p08_downloads.out`, B and D. Sphinx copies
+    // in the order the documents name the files; the text after the last
+    // colon is this platform's.
+    #[test]
+    fn downloads_are_copied_by_their_digest() {
+        const F: &str = "_downloads/8a7cbf1fec08be06692c97095048ab68/f.txt";
+        const G: &str = "_downloads/feae585b0a17a20e9e41978e85bfc62f/g.txt";
+        let (dir, config, dirs) = project("");
+        let (srcdir, outdir) = (dir.path().to_path_buf(), dirs.outdir.clone());
+        write_files(&srcdir, &[("f.txt", b"f\n"), ("sub/g.txt", b"g\n")]);
+        for name in ["adir", "zdir"] {
+            std::fs::create_dir(srcdir.join(name)).unwrap();
+        }
+        let mut env = BuildEnvironment::default();
+        for file in ["zdir", "f.txt", "sub/g.txt", "adir"] {
+            env.dlfiles.add_file("index", file);
+        }
+        let assert_copied = |records: &[Diagnostic]| {
+            let source = canonicalize_simplified(&srcdir).unwrap();
+            let source = source.display().to_string().replace('\\', "/");
+            assert_eq!(records.len(), 2, "{records:?}");
+            for (record, name) in records.iter().zip(["adir", "zdir"]) {
+                let start = format!("cannot copy downloadable file _StrPath('{source}/{name}'): ");
+                assert!(record.message.starts_with(&start), "{}", record.message);
+                assert_eq!(record.severity, Severity::Warning);
+                assert_eq!(record.location, Location::None);
+                assert_eq!(record.category, Category::None);
+            }
+            let mut files = Vec::new();
+            list_files(&outdir.join("_downloads"), "_downloads/", &mut files);
+            assert_eq!(entries(&outdir.join("_downloads")).len(), 4);
+            files.sort();
+            let expected = [(F, b"f\n"), (G, b"g\n")];
+            assert_eq!(
+                files,
+                expected.map(|(name, bytes)| (name.to_string(), bytes.to_vec()))
+            );
+        };
+        let (step, result, records) = prepared_with(&config, dirs, &env, &clock());
+        result.unwrap();
+        assert_copied(&records);
+
+        let copy = |env: &BuildEnvironment| {
+            let mut sink = DiagnosticSink::default();
+            let result = step.copy_assets(env, &mut sink);
+            (result, sink.into_ordered())
+        };
+        let (result, records) = copy(&env);
+        result.unwrap();
+        assert_copied(&records);
+
+        // A file where a directory of the copy goes is a record, one at
+        // `_downloads` ends the build.
+        let downloads = outdir.join("_downloads");
+        std::fs::remove_dir_all(&downloads).unwrap();
+        std::fs::create_dir(&downloads).unwrap();
+        std::fs::write(at(&outdir, F).parent().unwrap(), "in the way").unwrap();
+        let mut only_f = BuildEnvironment::default();
+        only_f.dlfiles.add_file("index", "f.txt");
+        let (result, records) = copy(&only_f);
+        result.unwrap();
+        assert_eq!(records.len(), 1, "{records:?}");
+        let message = &records[0].message;
+        assert!(message.contains("/f.txt'): "), "{message}");
+
+        std::fs::remove_dir_all(&downloads).unwrap();
+        std::fs::write(&downloads, "in the way").unwrap();
+        let (result, records) = copy(&env);
+        let Err(HtmlError::Config(ConfigError(message))) = result else {
+            panic!("no error: {result:?}");
+        };
+        let start = format!("sphinx-ultra cannot create {}: ", downloads.display());
+        assert!(message.starts_with(&start), "{message}");
+        assert_eq!(records, []);
+
+        std::fs::remove_file(&downloads).unwrap();
+        copy(&BuildEnvironment::default()).0.unwrap();
+        assert!(!downloads.exists());
     }
 
     /// The functions of a page's context read the documents and the toctrees

@@ -516,7 +516,6 @@ impl HtmlConfig {
 pub(crate) struct WriterConfig {
     pub(crate) html_permalinks: bool,
     pub(crate) html_permalinks_icon: String,
-    #[allow(dead_code)] // 5b-T26
     pub(crate) html_secnumber_suffix: String,
     /// docutils' setting `compact_lists` of a page.
     pub(crate) html_compact_lists: bool,
@@ -528,7 +527,6 @@ pub(crate) struct WriterConfig {
     pub(crate) highlight_options: Vec<(String, PyLiteral)>,
     pub(crate) numfig: bool,
     /// The configured entries over the default ones. An entry may be `None`.
-    #[allow(dead_code)] // 5b-T26
     pub(crate) numfig_format: Vec<(String, PyLiteral)>,
     pub(crate) math_numfig: bool,
     pub(crate) math_numsep: String,

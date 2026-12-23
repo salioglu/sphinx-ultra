@@ -16,6 +16,7 @@ pub(crate) mod math;
 pub(crate) mod media;
 pub(crate) mod messages;
 pub(crate) mod notes;
+pub(crate) mod numbering;
 pub(crate) mod tables;
 pub(crate) mod tag;
 
@@ -51,7 +52,6 @@ pub(crate) struct WriteCx<'a> {
     /// The images of the page and the files the build has met.
     pub(crate) images: &'a media::PageImages<'a>,
     /// The URI of `_downloads` relative to the page (`:656`).
-    #[allow(dead_code)] // 5b-T26
     pub(crate) dlpath: &'a str,
 }
 
@@ -359,7 +359,6 @@ impl<'t> Translator<'t> {
     }
 
     /// `logger.warning(message)`.
-    #[allow(dead_code)] // 5b-T26
     pub(crate) fn warn(&mut self, message: String, category: Category) {
         self.push_warning(Location::None, message, category);
     }
@@ -472,7 +471,10 @@ pub(crate) const KINDS: &[(&str, KindState)] = &[
     ("docinfo", Never(DOCINFO)),
     ("doctest_block", Ported(blocks::visit_literal_block)),
     ("document", Ported(core::visit_document)),
-    ("download_reference", Pending("5b-T26")),
+    (
+        "download_reference",
+        Ported(numbering::visit_download_reference),
+    ),
     ("emphasis", Ported(core::visit_emphasis)),
     ("entry", Ported(tables::visit_entry)),
     ("enumerated_list", Ported(lists::visit_enumerated_list)),
@@ -516,7 +518,7 @@ pub(crate) const KINDS: &[(&str, KindState)] = &[
     ("math_block", Ported(math::visit_math_block)),
     ("meta", Ported(inline::visit_meta)),
     ("note", Ported(blocks::visit_admonition)),
-    ("number_reference", Pending("5b-T26")),
+    ("number_reference", Ported(inline::visit_reference)),
     (
         "only",
         Never("OnlyNodeTransform removes it (src/transforms/post.rs)"),

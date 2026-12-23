@@ -768,7 +768,13 @@ pub(crate) fn document_context(
     let link = |(link, title): (String, String)| -> Value {
         [("link", link), ("title", title)].into_iter().collect()
     };
-    let title = match write.env.longtitles.get(docname) {
+    // The numbering stamps `titles` only. The two are one node in Sphinx
+    // unless the document has a `title` directive.
+    let titles = match write.doctree.root.get("title") {
+        None => &write.env.titles,
+        Some(_) => &write.env.longtitles,
+    };
+    let title = match titles.get(docname) {
         Some(title) => render_partial(write, title, sink)?,
         None => String::new(),
     };
@@ -1697,6 +1703,26 @@ mod tests {
             "<h1 class=\"logo\"><a href=\"#\">P <i>&</i> \"Q\"</a></h1>",
         ] {
             assert!(last_page.contains(text), "{text}\n{last_page}");
+        }
+    }
+
+    // oracle: `S5b/plan5b2/probes/p08_localtoc.out`, D.
+    #[test]
+    fn a_title_directive_keeps_the_page_title_unnumbered() {
+        let index = "Index\n=====\n\n.. toctree::\n   :numbered:\n\n   y\n   z\n";
+        let documents = [
+            ("index", index),
+            ("y", "Why\n===\n"),
+            ("z", ".. title:: Long\n\nZed\n===\n"),
+        ];
+        let build = project_build("", &[], &documents);
+        for (docname, title) in [
+            ("index", "Index"),
+            ("y", "<span class=\"section-number\">1. </span>Why"),
+            ("z", "Long"),
+        ] {
+            let context = document(&build, docname);
+            assert_eq!(printed(&context, "title"), title, "{docname}");
         }
     }
 

@@ -7,7 +7,7 @@
 
 use super::escape::{cloak_email, encode, push_encoded, push_protected};
 use super::tag::Atts;
-use super::{attrs, kinds, messages, Close, Translator};
+use super::{attrs, kinds, messages, numbering, Close, Translator};
 use crate::doctree::kinds as node_kinds;
 use crate::doctree::{Node, Span};
 use crate::rst::SphinxCrash;
@@ -74,7 +74,7 @@ fn section_title<'t>(tr: &mut Translator<'t>, node: &'t Node) -> Result<Close, S
             .attr("href", format!("#{refid}"));
         tr.starttag(&link, "a", "", atts);
     }
-    // 5b-T26: add_secnumber, add_fignumber
+    numbering::add_secnumber(tr, node);
     Ok(Close::Heading {
         tag: tag as u8,
         backref: refid.is_some(),
@@ -84,9 +84,9 @@ fn section_title<'t>(tr: &mut Translator<'t>, node: &'t Node) -> Result<Close, S
 /// The title of a partial render (`SP/docutils/writers/_html_base.py:1774-1786`,
 /// `SX:516-538`). docutils writes a heading around it, which `visitor.title`
 /// does not hold: [`Close::DocumentTitle`].
-fn document_title<'t>(tr: &mut Translator<'t>, _node: &'t Node) -> Result<Close, SphinxCrash> {
+fn document_title<'t>(tr: &mut Translator<'t>, node: &'t Node) -> Result<Close, SphinxCrash> {
     let start = tr.body.len();
-    // 5b-T26: numbering::add_secnumber
+    numbering::add_secnumber(tr, node);
     Ok(Close::DocumentTitle { start })
 }
 
@@ -130,7 +130,7 @@ fn block_title<'t>(tr: &mut Translator<'t>, node: &'t Node) -> Result<Close, Sph
 /// The caption of a table (`B:1768-1770`, `SX:516-538`).
 fn table_caption<'t>(tr: &mut Translator<'t>, node: &'t Node) -> Result<Close, SphinxCrash> {
     tr.starttag(node, "caption", "", Atts::new());
-    // 5b-T26: numbering::add_fignumber
+    numbering::add_fignumber(tr)?;
     tr.body.push_str("<span class=\"caption-text\">");
     Ok(Close::TableCaption)
 }

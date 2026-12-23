@@ -16714,3 +16714,374 @@ fn writer_messages_follow_the_records_of_the_page() {
         assert!(!page.contains(&out), "{page}");
     }
 }
+
+/// A caption's `numfig_format` entry that Python cannot apply to the number
+/// ends the build as its exception, at the caption (C8 row 3).
+//
+// oracle: S5b/plan5b2/probes/p08_e2e_t26.out, 1. Sphinx names no location;
+// the one here is this crate's.
+#[test]
+fn a_numfig_format_that_is_no_format_crashes_on_the_caption() {
+    const UNREADABLE: &str =
+        "<SRCDIR>/index.rst:4: WARNING: image file not readable: pic.png [image.not_readable]\n";
+    const UNCONVERTED: &str = "TypeError: not all arguments converted during string formatting";
+    let figure = ".. figure:: pic.png\n\n   Cap\n";
+    let table = ".. table:: Cap\n\n   == ==\n   a  b\n   == ==\n";
+    let code = ".. code-block:: text\n   :caption: Cap\n\n   x\n";
+    for (row, figtype, construct, format, exception) in [
+        ("no-conversion", "figure", figure, "'Figure'", UNCONVERTED),
+        (
+            "number",
+            "figure",
+            figure,
+            "'Fig %d'",
+            "TypeError: %d format: a real number is required, not str",
+        ),
+        (
+            "two",
+            "figure",
+            figure,
+            "'Fig %s %s'",
+            "TypeError: not enough arguments for format string",
+        ),
+        (
+            "key",
+            "figure",
+            figure,
+            "'Fig %(n)s'",
+            "TypeError: format requires a mapping",
+        ),
+        (
+            "incomplete",
+            "figure",
+            figure,
+            "'Fig %'",
+            "ValueError: incomplete format",
+        ),
+        (
+            "unsupported",
+            "figure",
+            figure,
+            "'Fig %z'",
+            "ValueError: unsupported format character 'z' (0x7a) at index 5",
+        ),
+        (
+            "int",
+            "figure",
+            figure,
+            "5",
+            "TypeError: unsupported operand type(s) for %: 'int' and 'str'",
+        ),
+        ("table", "table", table, "'Table {number}'", UNCONVERTED),
+        ("code", "code-block", code, "'L'", UNCONVERTED),
+    ] {
+        let conf =
+            format!("project = 'Temp'\nnumfig = True\nnumfig_format = {{'{figtype}': {format}}}\n");
+        let index = format!("Index\n=====\n\n{construct}");
+        // The line of a figure's caption, or that of the directive.
+        let (records, line) = match figtype {
+            "figure" => (UNREADABLE, 6),
+            _ => ("", 4),
+        };
+        let location = format!("<SRCDIR>/index.rst:{line}");
+        assert_eq!(
+            crash_stream(
+                &format!("t26-numfig-format-{row}"),
+                &[("conf.py", &conf), ("index.rst", &index)],
+                &[],
+                &[],
+            ),
+            format!(
+                "{records}{}",
+                crash_report(None, exception, Some(&location))
+            ),
+            "{row}"
+        );
+    }
+}
+
+/// The crash of a caption follows the records of its page. The page before
+/// it stays, and nothing that follows the pages is written.
+//
+// oracle: S5b/plan5b2/probes/p08_e2e_t26.out, 2.
+#[test]
+fn a_caption_crash_follows_the_records_and_keeps_the_earlier_page() {
+    let test = "t26-caption-crash";
+    let src = temp_source(
+        test,
+        &[
+            (
+                "conf.py",
+                "project = 'Temp'\nnumfig = True\nnumfig_format = {'table': 'Table'}\n",
+            ),
+            (
+                "index.rst",
+                "Index\n=====\n\n:ref:`nope`\n\n.. table:: Cap\n\n   == ==\n   a  b\n   == ==\n",
+            ),
+            ("a.rst", ":orphan:\n\nA\n=\n\n:ref:`nope-a`\n"),
+        ],
+    );
+    let out = out_dir(test);
+    let (result, stream) = warning_stream(&src, &out, &[]);
+    assert_eq!(result.status.code(), Some(2), "{}", stderr_of(&result));
+    let records = "\
+<SRCDIR>/a.rst:6: WARNING: undefined label: 'nope-a' [ref.ref]
+<SRCDIR>/index.rst:4: WARNING: undefined label: 'nope' [ref.ref]
+";
+    let crash = crash_report(
+        None,
+        "TypeError: not all arguments converted during string formatting",
+        Some("<SRCDIR>/index.rst:6"),
+    );
+    assert_eq!(stream, format!("{records}{crash}"));
+    assert_eq!(html_pages(&out), [PathBuf::from("a.html")]);
+    for name in ["searchindex.js", "objects.inv"] {
+        assert!(!out.join(name).exists(), "{name}");
+    }
+    assert!(out.join("_static").exists());
+}
+
+/// A `numfig_format` entry that is `None` is a record without a location,
+/// after the page's own, and the number's element stays open.
+//
+// oracle: S5b/plan5b2/probes/p08_e2e_t26.out, 3.
+#[test]
+fn a_numfig_format_entry_that_is_none_is_a_record() {
+    let test = "t26-format-none";
+    let src = temp_source(
+        test,
+        &[
+            (
+                "conf.py",
+                "project = 'Temp'\nnumfig = True\n\
+                 numfig_format = {'figure': None, 'table': None}\n",
+            ),
+            (
+                "index.rst",
+                "Index\n=====\n\n.. figure:: pic.png\n\n   Cap\n\n.. table:: Tab\n\n   \
+                 == ==\n   a  b\n   == ==\n\n:ref:`nope`\n",
+            ),
+        ],
+    );
+    let out = out_dir(test);
+    let (result, stream) = warning_stream(&src, &out, &[]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert_eq!(
+        stream,
+        "\
+<SRCDIR>/index.rst:4: WARNING: image file not readable: pic.png [image.not_readable]
+<SRCDIR>/index.rst:14: WARNING: undefined label: 'nope' [ref.ref]
+WARNING: numfig_format is not defined for figure
+WARNING: numfig_format is not defined for table
+"
+    );
+    let page = std::fs::read_to_string(out.join("index.html")).unwrap();
+    for caption in [
+        "<p><span class=\"caption-number\"><span class=\"caption-text\">Cap</span>",
+        "<caption><span class=\"caption-number\"><span class=\"caption-text\">Tab</span>",
+    ] {
+        assert!(page.contains(caption), "{caption}\n{page}");
+    }
+}
+
+/// `html_secnumber_suffix` is part of a `%` format in the link of a numbered
+/// toctree, where a conversion ends the build (C8 row 5), and plain text in
+/// a heading and in the page's title.
+//
+// oracle: S5b/plan5b2/probes/p08_e2e_t26.out, 4; the location is this
+// crate's.
+#[test]
+fn a_secnumber_suffix_with_a_conversion_crashes_on_the_first_numbered_link() {
+    const NUMBERED: &str = "Index\n=====\n\n.. toctree::\n   :numbered:\n\n   z\n";
+    const Z: (&str, &str) = ("z.rst", "Zed\n===\n\ntext\n");
+    let conf = |suffix: &str| format!("project = 'Temp'\nhtml_secnumber_suffix = {suffix}\n");
+    for (row, suffix, exception) in [
+        (
+            "s",
+            "'%s '",
+            "TypeError: not enough arguments for format string",
+        ),
+        (
+            "d",
+            "'%d '",
+            "TypeError: not enough arguments for format string",
+        ),
+        ("bare", "'%'", "ValueError: incomplete format"),
+        ("space", "'% '", "ValueError: incomplete format"),
+    ] {
+        let conf = conf(suffix);
+        assert_eq!(
+            crash_stream(
+                &format!("t26-suffix-{row}"),
+                &[("conf.py", &conf), ("index.rst", NUMBERED), Z],
+                &[],
+                &[],
+            ),
+            crash_report(None, exception, Some("<SRCDIR>/index.rst:4")),
+            "{row}"
+        );
+    }
+
+    let test = "t26-suffix-escaped";
+    let src = temp_source(
+        test,
+        &[("conf.py", &conf("'%% '")), ("index.rst", NUMBERED), Z],
+    );
+    let files = silent_build(&src, &out_dir(test));
+    let page = |name: &str| String::from_utf8(files[name].clone()).unwrap();
+    for (name, part) in [
+        (
+            "index.html",
+            "<li class=\"toctree-l1\"><a class=\"reference internal\" href=\"z.html\">1% Zed</a></li>",
+        ),
+        (
+            "z.html",
+            "<h1><span class=\"section-number\">1%% </span>Zed<a class=\"headerlink\" href=\"#zed\" title=\"Link to this heading\">¶</a></h1>",
+        ),
+        (
+            "z.html",
+            "    <title>1%% Zed &#8212; Temp  documentation</title>",
+        ),
+    ] {
+        assert!(page(name).contains(part), "{part}\n{}", page(name));
+    }
+
+    let test = "t26-suffix-unnumbered";
+    let unnumbered = NUMBERED.replace("   :numbered:\n", "");
+    let src = temp_source(
+        test,
+        &[("conf.py", &conf("'%s '")), ("index.rst", &unnumbered), Z],
+    );
+    silent_build(&src, &out_dir(test));
+}
+
+/// Each file a document offers is copied once, below the digest of its path,
+/// and linked from a page at any depth. A second build into the same
+/// directory, with other jobs, leaves the same files.
+//
+// oracle: S5b/plan5b2/probes/p08_e2e_t26.out, 5, "downloads".
+#[test]
+fn downloads_are_copied_and_linked_from_any_depth() {
+    let test = "t26-downloads";
+    let src = temp_source(
+        test,
+        &[
+            (
+                "index.rst",
+                "Index\n=====\n\n.. toctree::\n\n   sub/deep\n   a/b/c\n\n\
+                 :download:`f.txt` :download:`sp ace.txt` :download:`missing.txt` \
+                 :download:`https://e.org/x.zip`\n",
+            ),
+            (
+                "sub/deep.rst",
+                "Deep\n====\n\n:download:`g.txt` :download:`../f.txt`\n",
+            ),
+            ("a/b/c.rst", "C\n=\n\n:download:`/sub/g.txt`\n"),
+            ("f.txt", "f\n"),
+            ("sp ace.txt", "s\n"),
+            ("sub/g.txt", "g\n"),
+        ],
+    );
+    let out = out_dir(test);
+    let build = |jobs: &str| {
+        let (result, stream) = warning_stream(&src, &out, &["-E", "-j", jobs]);
+        assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+        assert_eq!(
+            stream,
+            "<SRCDIR>/index.rst:9: WARNING: download file not readable: <SRCDIR>/missing.txt \
+             [download.not_readable]\n"
+        );
+        output_files(&out)
+    };
+    let files = build("1");
+    let downloads: Vec<(&str, &[u8])> = files
+        .iter()
+        .filter_map(|(name, bytes)| Some((name.strip_prefix("_downloads/")?, bytes.as_slice())))
+        .collect();
+    let expected: [(&str, &[u8]); 3] = [
+        ("22c9e09cf3795d024579387b59906c3b/sp ace.txt", b"s\n"),
+        ("8a7cbf1fec08be06692c97095048ab68/f.txt", b"f\n"),
+        ("feae585b0a17a20e9e41978e85bfc62f/g.txt", b"g\n"),
+    ];
+    assert_eq!(downloads, expected);
+    for (name, part) in [
+        (
+            "index.html",
+            "href=\"_downloads/8a7cbf1fec08be06692c97095048ab68/f.txt\"",
+        ),
+        (
+            "index.html",
+            "href=\"_downloads/22c9e09cf3795d024579387b59906c3b/sp%20ace.txt\"",
+        ),
+        (
+            "index.html",
+            "<code class=\"xref download docutils literal notranslate\"><span class=\"pre\">missing.txt</span></code> <a class=\"reference download external\" download=\"\" href=\"https://e.org/x.zip\">",
+        ),
+        (
+            "sub/deep.html",
+            "href=\"../_downloads/feae585b0a17a20e9e41978e85bfc62f/g.txt\"",
+        ),
+        (
+            "sub/deep.html",
+            "href=\"../_downloads/8a7cbf1fec08be06692c97095048ab68/f.txt\"",
+        ),
+        (
+            "a/b/c.html",
+            "href=\"../../_downloads/feae585b0a17a20e9e41978e85bfc62f/g.txt\"",
+        ),
+    ] {
+        let page = String::from_utf8_lossy(&files[name]);
+        assert!(page.contains(part), "{name}: {part}\n{page}");
+    }
+
+    let again = build("4");
+    assert!(files.keys().eq(again.keys()));
+    for (name, bytes) in &files {
+        assert!(*bytes == again[name], "{name} differs");
+    }
+}
+
+/// A download that is a directory passes the read and cannot be copied: a
+/// record before those of the pages, and the build goes on.
+//
+// oracle: S5b/plan5b2/probes/p08_e2e_t26.out, 5, "directories", where Sphinx
+// prints `zdir` first, the order of the document; the text after the last
+// colon is this platform's (C25).
+#[test]
+fn a_download_that_is_a_directory_is_a_record() {
+    let test = "t26-download-directory";
+    let src = temp_source(
+        test,
+        &[
+            (
+                "index.rst",
+                "Index\n=====\n\n:download:`zdir` :download:`ok.txt` :download:`adir`\n\n\
+                 :ref:`nope`\n",
+            ),
+            ("zdir/x.txt", "x"),
+            ("adir/x.txt", "x"),
+            ("ok.txt", "ok\n"),
+        ],
+    );
+    let out = out_dir(test);
+    let (result, stream) = warning_stream(&src, &out, &[]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    // The repr of a `Path` has `/` on every platform, which the helper does
+    // not spell where a path prints with `\`.
+    let root = sphinx_ultra::utils::canonicalize_simplified(&src).unwrap();
+    let root = format!("{}/", root.display()).replace('\\', "/");
+    let stream = stream.replace(&root, "<SRCDIR>/");
+    let lines: Vec<&str> = stream.lines().collect();
+    assert_eq!(lines.len(), 3, "{stream}");
+    for (line, name) in lines.iter().zip(["adir", "zdir"]) {
+        let start = format!("WARNING: cannot copy downloadable file _StrPath('<SRCDIR>/{name}'): ");
+        assert!(line.starts_with(&start), "{line}");
+    }
+    assert_eq!(
+        lines[2],
+        "<SRCDIR>/index.rst:6: WARNING: undefined label: 'nope' [ref.ref]"
+    );
+    let downloads = files_below(&out.join("_downloads"));
+    let downloads: Vec<&str> = downloads.keys().map(String::as_str).collect();
+    assert_eq!(downloads, ["ba3c0324042879243fb3be55c24f575c/ok.txt"]);
+}

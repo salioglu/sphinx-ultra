@@ -576,7 +576,7 @@ fn utf8_name(path: &Path) -> std::io::Result<&str> {
 
 /// The bytes of a file. A named pipe is an error, as `shutil.copyfile`'s is:
 /// the read would wait for a writer.
-fn read(path: &Path) -> std::io::Result<Vec<u8>> {
+pub(crate) fn read(path: &Path) -> std::io::Result<Vec<u8>> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::FileTypeExt;

@@ -82,14 +82,11 @@ core/environment_projects/role_directive_leak	Chrome	5b-T28	page,relations,sideb
 core/environment_projects/role_directive_leak	IndexPages	5b-T28	index-pages,sidebar-toctree
 core/environment_projects/roles_dispatch_warnings	Chrome	5b-T28	page,relations,sidebar-toctree
 core/environment_projects/roles_dispatch_warnings	IndexPages	5b-T28	index-pages,sidebar-toctree
-core/environment_projects/roles_download	Body	5b-T26	containers,numbering,page
 core/environment_projects/roles_download	Chrome	5b-T28	page,relations
-core/environment_projects/roles_download	Media	5b-T26	downloads
 core/environment_projects/rst_prolog_epilog	Chrome	5b-T28	page,relations,sidebar-toctree
 core/environment_projects/rst_prolog_epilog	IndexPages	5b-T28	index-pages,sidebar-toctree
 core/environment_projects/rst_prolog_first_read_fields	Chrome	5b-T28	mathjax,page,relations,sidebar-toctree
 core/environment_projects/rst_prolog_first_read_fields	IndexPages	5b-T28	index-pages,sidebar-toctree
-core/environment_projects/sectnum_numbered_toctree	Body	5b-T26	containers,lists,numbering,page
 core/environment_projects/sectnum_numbered_toctree	Chrome	5b-T28	page,relations,sidebar-toctree
 core/environment_projects/sectnum_numbered_toctree	IndexPages	5b-T28	index-pages,sidebar-toctree
 core/environment_projects/smartquotes_resolved	Chrome	5b-T28	page,relations,sidebar-toctree
@@ -108,10 +105,8 @@ core/environment_projects/toctree_multi_parent	Chrome	5b-T28	page,relations,side
 core/environment_projects/toctree_multi_parent	IndexPages	5b-T28	index-pages,sidebar-toctree
 core/environment_projects/toctree_nested	Chrome	5b-T28	page,relations,sidebar-toctree
 core/environment_projects/toctree_nested	IndexPages	5b-T28	index-pages,sidebar-toctree
-core/environment_projects/toctree_numbered	Body	5b-T26	containers,lists,numbering,page
 core/environment_projects/toctree_numbered	Chrome	5b-T28	page,relations,sidebar-toctree
 core/environment_projects/toctree_numbered	IndexPages	5b-T28	index-pages,sidebar-toctree
-core/environment_projects/toctree_numbered_depth2	Body	5b-T26	containers,images,lists,numbering,page
 core/environment_projects/toctree_numbered_depth2	Chrome	5b-T28	page,relations,sidebar-toctree
 core/environment_projects/toctree_numbered_depth2	IndexPages	5b-T28	index-pages,sidebar-toctree
 core/environment_projects/toctree_self_ref	Chrome	5b-T28	page,relations,sidebar-toctree
@@ -120,7 +115,6 @@ core/html_projects/basic	Chrome	5b-T28	page,relations,sidebar-toctree
 core/html_projects/basic	IndexPages	5b-T28	index-pages,sidebar-toctree
 core/html_projects/deps_image	Chrome	5b-T28	page,relations,sidebar-toctree
 core/html_projects/deps_image	IndexPages	5b-T28	index-pages,sidebar-toctree
-core/html_projects/html_chrome_config	Body	5b-T26	containers,lists,numbering,page,signatures
 core/html_projects/html_chrome_config	Chrome	5b-T28	page,relations,sidebar-toctree
 core/html_projects/html_chrome_config	IndexPages	5b-T28	index-pages,sidebar-toctree
 core/html_projects/html_static_files	Chrome	5b-T28	local-toc,page,relations
@@ -174,7 +168,6 @@ core/sphinx_read_snippets/sphinx_read-0576	Body	5b-T38	code-inline,page
 core/sphinx_read_snippets/sphinx_read-0580	Body	5b-T38	code,page
 core/sphinx_read_snippets/sphinx_read-0586	Body	5b-T38	code,page
 core/sphinx_read_snippets/sphinx_read-0587	Body	5b-T38	code,page
-core/sphinx_read_snippets/sphinx_read-0592	Body	5b-T26	numbering,page
 core/sphinx_read_snippets/sphinx_read-0695	Body	5b-T38	code,page
 core/sphinx_read_snippets/sphinx_read-0698	Body	5b-T38	code,lists,page
 core/sphinx_read_snippets/sphinx_read-0699	Body	5b-T38	code,containers,page

@@ -51,7 +51,6 @@ pub(crate) fn int(node: &Node, key: &'static str) -> Option<i64> {
 }
 
 /// A list or a tuple; `None` for a value that is `None`.
-#[allow(dead_code)] // 5b-T26
 pub(crate) fn list<'n>(node: &'n Node, key: &'static str) -> Option<&'n [String]> {
     match node.get(key) {
         Some(AttrValue::List(items)) => Some(items),

@@ -7,7 +7,7 @@
 
 use super::escape::{cloak_mailto, encode, escape_code};
 use super::tag::{self, Atts};
-use super::{attrs, Close, Translator};
+use super::{attrs, numbering, Close, Translator};
 use crate::doctree::{is_text_element, kinds as node_kinds, AttrValue, Node};
 use crate::rst::SphinxCrash;
 use crate::utils::{py_isspace, py_split};
@@ -113,7 +113,7 @@ pub(crate) fn visit_reference<'t>(
         }
     }
     tr.starttag(node, "a", "", atts);
-    // 5b-T26: the section number of a toctree link
+    numbering::add_link_secnumber(tr, node)?;
     Ok(Close::Reference)
 }
 

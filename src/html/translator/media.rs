@@ -14,7 +14,7 @@ use std::path::Path;
 
 use super::inline::{has_class, reference_href};
 use super::tag::Atts;
-use super::{attrs, messages, Close, Translator};
+use super::{attrs, messages, numbering, Close, Translator};
 use crate::diagnostics::{Category, Diagnostic, DiagnosticSink, Severity};
 use crate::doctree::{is_text_element, kinds as node_kinds, AttrValue, Doctree, Node};
 use crate::env::collectors::images::FilenameUniqDict;
@@ -446,7 +446,7 @@ pub(crate) fn visit_caption<'t>(
         ("<p>", None, "</p>\n")
     };
     tr.body.push_str(open);
-    // 5b-T26: numbering::add_fignumber
+    numbering::add_fignumber(tr)?;
     tr.starttag(node, "span", "", Atts::new().class("caption-text"));
 
     let permalink = parent.zip(title);

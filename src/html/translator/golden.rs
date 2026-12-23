@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use super::escape::encode;
 use super::media::{post_process_images, BuilderImages, PageImages};
-use super::{translate, Output, WriteCx, VIEWPORT_META};
+use super::{render_partial, translate, Output, WriteCx, VIEWPORT_META};
 use crate::builder::BuilderKind;
 use crate::config::BuildConfig;
 use crate::diagnostics::{Diagnostic, DiagnosticSink, Location};
@@ -144,11 +144,48 @@ pub(crate) fn translate_project(
     conf: &str,
     files: &[(&str, &[u8])],
 ) -> Result<Translated, SphinxCrash> {
+    translate_with(rst, conf, files, &|_| {})
+}
+
+/// [`translate_project`] with `edit` applied to the resolved environment,
+/// for what the read of one document cannot give it: the numbers of a
+/// section a toctree numbers.
+pub(crate) fn translate_with(
+    rst: &str,
+    conf: &str,
+    files: &[(&str, &[u8])],
+    edit: &dyn Fn(&mut BuildEnvironment),
+) -> Result<Translated, SphinxCrash> {
     let (dir, config) = test_config(&format!("{ORACLE_CONF}{conf}"), files);
     let dir = dir.path();
     let source_path = dir.join("index.rst").display().to_string();
-    let translated = translate_document(rst, &source_path, "index", &config, dir, Some(dir))?;
+    let (read, mut resolved) = resolved_document(rst, &source_path, "index", &config, Some(dir))?;
+    edit(&mut resolved.env);
+    let translated = translate_doctree(
+        &WriterConfig::new(&HtmlConfig::new(&config, dir), &config),
+        "index",
+        &resolved.doctree,
+        &read.source_path,
+        &read.source_dir,
+        &resolved.env,
+    )?;
     Ok(spelled_below_srcdir(translated, dir))
+}
+
+/// [`render_partial`] of `node` on the page of an empty `index.rst` under
+/// [`ORACLE_CONF`] followed by `conf`, with the records it leaves.
+pub(crate) fn partial(conf: &str, node: &Node) -> Result<(String, Vec<Diagnostic>), SphinxCrash> {
+    let (dir, config) = test_config(&format!("{ORACLE_CONF}{conf}"), &[]);
+    let (read, resolved) = resolved_document("", "<SRCDIR>/index.rst", "index", &config, None)?;
+    on_page(
+        &WriterConfig::new(&HtmlConfig::new(&config, dir.path()), &config),
+        "index",
+        &resolved.doctree,
+        &read.source_path,
+        &read.source_dir,
+        &resolved.env,
+        |cx, sink| render_partial(cx, node, sink),
+    )
 }
 
 /// The translation of a tree built by hand, its `sources` the one file
@@ -232,6 +269,34 @@ pub(crate) fn translate_doctree(
     srcdir: &Path,
     env: &BuildEnvironment,
 ) -> Result<Translated, SphinxCrash> {
+    let page = on_page(
+        config,
+        docname,
+        doctree,
+        source_path,
+        srcdir,
+        env,
+        translate,
+    );
+    let (mut output, records) = page?;
+    Ok(Translated {
+        notices: std::mem::take(&mut output.notices),
+        output,
+        records,
+    })
+}
+
+/// What `render` returns for the page of `doctree`, after its image pass,
+/// with the records of both.
+fn on_page<T>(
+    config: &WriterConfig,
+    docname: &str,
+    doctree: &Doctree,
+    source_path: &Path,
+    srcdir: &Path,
+    env: &BuildEnvironment,
+    render: impl FnOnce(&WriteCx<'_>, &mut DiagnosticSink) -> Result<T, SphinxCrash>,
+) -> Result<(T, Vec<Diagnostic>), SphinxCrash> {
     let uris = UriPolicy::new(BuilderKind::Html);
     let page = uris.target_uri(docname);
     let imgpath = relative_uri(&page, "_images");
@@ -258,12 +323,8 @@ pub(crate) fn translate_doctree(
         images: &PageImages::new(&copied, plans),
         dlpath: &relative_uri(&page, "_downloads"),
     };
-    let mut output = translate(&cx, &mut sink)?;
-    Ok(Translated {
-        notices: std::mem::take(&mut output.notices),
-        output,
-        records: sink.into_ordered(),
-    })
+    let rendered = render(&cx, &mut sink)?;
+    Ok((rendered, sink.into_ordered()))
 }
 
 /// One line per case of `cases` whose page `index` is not the reference's

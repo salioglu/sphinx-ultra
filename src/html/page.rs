@@ -247,6 +247,7 @@ pub(crate) fn encoding_notice(value: &str) -> Option<String> {
 /// they are compared with.
 #[cfg(test)]
 pub(crate) mod testing {
+    use std::borrow::Cow;
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -261,6 +262,7 @@ pub(crate) mod testing {
     use crate::config::BuildConfig;
     use crate::diagnostics::DiagnosticSink;
     use crate::env::genindex::{create_index, IndexGroup};
+    use crate::env::numbers::{assign_figure_numbers, assign_section_numbers};
     use crate::env::py_domain::{generate_modindex, PyModindex};
     use crate::env::DocPaths;
     use crate::html::builder::{prepared_with, BuildDirs, HtmlWriteStep};
@@ -365,6 +367,7 @@ text
         sorted.sort();
         let mut project = merge_project(&sorted);
         project.env.root_doc = "index".to_string();
+        number(&mut project, config);
 
         let outdir = dir.path().join("_out");
         std::fs::create_dir(&outdir).unwrap();
@@ -398,6 +401,18 @@ text
             dir,
             documents: noted,
         }
+    }
+
+    /// The numbers the build gives sections and figures after the read.
+    fn number(project: &mut Project, config: &BuildConfig) {
+        let doctrees = &project.doctrees;
+        let load = |docname: &str| {
+            let (_, doctree) = doctrees.iter().find(|(name, _)| name == docname)?;
+            Some(Cow::Borrowed(doctree))
+        };
+        assign_section_numbers(&mut project.env, &load);
+        let depth = config.numfig_secnum_depth;
+        assign_figure_numbers(&mut project.env, config.numfig, depth, &load);
     }
 
     impl ProjectBuild {
@@ -458,22 +473,13 @@ text
     /// The pages an [`Entry`] is of.
     #[derive(Clone, Copy)]
     pub(crate) enum Pages {
-        Of(&'static str, &'static [&'static str]),
         Documents,
         All,
     }
 
     /// What the tests take from the capture instead of comparing it: the
     /// task that ends it, the entry and its pages.
-    pub(crate) const EXCEPTED: &[(&str, Entry, Pages)] = &[
-        (
-            "5b-T26",
-            Entry::Keys(&["title"]),
-            Pages::Of(
-                "core/html_projects/html_chrome_config",
-                &["guide/index", "guide/install", "guide/usage", "intro"],
-            ),
-        ),
+    pub(crate) const EXCEPTED: [(&str, Entry, Pages); 3] = [
         (
             "5b-T27",
             Entry::Keys(&["toc", "display_toc"]),
@@ -502,9 +508,6 @@ text
     /// The entries of [`EXCEPTED`] for a page of a case.
     fn excepted(case: &CapturedCase, page: &CapturedPage) -> Vec<Entry> {
         let of_page = |pages: &Pages| match pages {
-            Pages::Of(name, pagenames) => {
-                case.case == *name && pagenames.contains(&page.pagename.as_str())
-            }
             Pages::Documents => is_document(case, page),
             Pages::All => true,
         };
@@ -1265,7 +1268,8 @@ mod tests {
 
     #[test]
     fn document_page_contexts_match_captured() {
-        assert_eq!(EXCEPTED.len(), 4);
+        let owners = EXCEPTED.map(|(owner, ..)| owner);
+        assert_eq!(owners, ["5b-T27", "5b-T28", "5b-T28"]);
         let mut pages = 0;
         let mut mismatches = Vec::new();
         let mut records = Vec::new();
