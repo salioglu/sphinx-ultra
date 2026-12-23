@@ -442,6 +442,8 @@ pub(crate) fn visit_caption<'t>(
         tr.starttag(node, "figcaption", "\n", Atts::new());
         ("<p>", Some("Link to this image"), "</p>\n")
     } else {
+        // `Link to this toctree` (`SX:654-655`) is left out: no core directive
+        // reaches it, the caption of a `toctree` being a `title`.
         ("<p>", None, "</p>\n")
     };
     tr.body.push_str(open);
@@ -732,15 +734,12 @@ mod tests {
     /// pixels among them.
     fn with_files(rst: &str, conf: &str) -> Translated {
         let pic = png(40, 20);
-        let mut bmp = b"BM".to_vec();
-        bmp.extend([0; 56]);
-        let files: [(&str, &[u8]); 6] = [
+        let files: [(&str, &[u8]); 5] = [
             ("pic.png", &pic),
             ("pïc.png", &pic),
             ("movie.mp4", b"x"),
             ("clip.webm", b"x"),
             ("flash.swf", b"x"),
-            ("pic.bmp", &bmp),
         ];
         translate_project(rst, conf, &files).unwrap()
     }

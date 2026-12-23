@@ -5,7 +5,7 @@
 //! `tools/gen_imagesize_fixture.py`.
 
 use std::fs::File;
-use std::io::{self, BufReader, Cursor, Read, Seek, SeekFrom};
+use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use crate::rst::digits::decimal_digit_value;
@@ -101,9 +101,9 @@ pub(crate) enum Measured {
 }
 
 /// The answer for a file with this content.
-#[allow(dead_code)] // read by the test fixture_files_measure_as_sphinx
+#[cfg(test)]
 pub(crate) fn measure(bytes: &[u8]) -> Measured {
-    measure_from(&mut Cursor::new(bytes)).unwrap_or(Measured::NoSize)
+    measure_from(&mut io::Cursor::new(bytes)).unwrap_or(Measured::NoSize)
 }
 
 /// The answer for the file at `path`; `NoSize` for one that cannot be opened
@@ -1090,10 +1090,11 @@ mod tests {
         // An infinite measure times 0 is no number.
         let infinite = format!("{}.0", "9".repeat(400));
         let by_zero = |width: &str| {
+            let zero = int_of(0);
             let input = SizeInput {
                 width: Some(width),
                 height: None,
-                scale: Some(&int_of(0)),
+                scale: Some(&zero),
                 measured: None,
             };
             image_size(&input, &mut || ()).map_err(|crash| crash_text(&crash))
