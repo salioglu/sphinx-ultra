@@ -1637,6 +1637,7 @@ mod tests {
             body: String::new(),
             metatags: String::new(),
             has_maths: false,
+            notices: Vec::new(),
         };
         let mut sink = DiagnosticSink::default();
         let context = document_context(&build.cx(write.docname), write, &output, &mut sink);

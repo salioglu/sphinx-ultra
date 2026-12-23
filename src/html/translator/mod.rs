@@ -13,6 +13,7 @@ pub(crate) mod inline;
 pub(crate) mod kinds;
 pub(crate) mod lists;
 pub(crate) mod math;
+pub(crate) mod media;
 pub(crate) mod notes;
 pub(crate) mod tables;
 pub(crate) mod tag;
@@ -45,8 +46,9 @@ pub(crate) struct WriteCx<'a> {
     pub(crate) uris: UriPolicy,
     /// The URI of `_images` relative to the page
     /// (`SP/sphinx/builders/html/__init__.py:655`).
-    #[allow(dead_code)] // 5b-T25a
     pub(crate) imgpath: &'a str,
+    /// The images of the page and the files the build has met.
+    pub(crate) images: &'a media::PageImages<'a>,
     /// The URI of `_downloads` relative to the page (`:656`).
     #[allow(dead_code)] // 5b-T26
     pub(crate) dlpath: &'a str,
@@ -86,6 +88,8 @@ pub(crate) struct Output {
     pub(crate) metatags: String,
     /// `visitor._has_maths_elements`.
     pub(crate) has_maths: bool,
+    /// The NOTICE texts of the page, repeated ones too.
+    pub(crate) notices: Vec<String>,
 }
 
 /// The line docutils appends to `self.meta` after the charset and generator
@@ -105,6 +109,7 @@ pub(crate) fn translate(
         body: tr.body,
         metatags: format!("{VIEWPORT_META}{}", tr.meta),
         has_maths: tr.has_maths,
+        notices: tr.media.notices,
     })
 }
 
@@ -203,6 +208,7 @@ pub(crate) struct Translator<'t> {
     pub(crate) lists: lists::State,
     pub(crate) desc: desc::State,
     pub(crate) tables: tables::State,
+    pub(crate) media: media::State,
     /// From the root to the node being visited, each node with its index
     /// among its parent's children.
     path: Vec<(&'t Node, usize)>,
@@ -228,6 +234,7 @@ impl<'t> Translator<'t> {
             lists: lists::State::default(),
             desc: desc::State::default(),
             tables: tables::State::default(),
+            media: media::State::default(),
             path: Vec::new(),
             sink,
         }
@@ -252,10 +259,6 @@ impl<'t> Translator<'t> {
     /// A kind that is not ported, or has no row, renders its children and
     /// prints nothing else.
     fn visit(&mut self, node: &'t Node) -> Result<Close, SphinxCrash> {
-        #[cfg(test)]
-        if let Some(visit) = tests::probe(node.kind) {
-            return visit(self, node);
-        }
         match kind_state(node.kind) {
             Some(Ported(visit)) => visit(self, node),
             Some(Pending(_) | Never(_)) | None => Ok(Close::None),
@@ -405,7 +408,7 @@ pub(crate) const KINDS: &[(&str, KindState)] = &[
     ("authors", Never(DOCINFO)),
     ("block_quote", Ported(lists::visit_block_quote)),
     ("bullet_list", Ported(lists::visit_bullet_list)),
-    ("caption", Pending("5b-T25a")),
+    ("caption", Ported(media::visit_caption)),
     ("caution", Ported(blocks::visit_admonition)),
     ("centered", Ported(blocks::visit_centered)),
     ("citation", Ported(notes::visit_citation)),
@@ -471,7 +474,7 @@ pub(crate) const KINDS: &[(&str, KindState)] = &[
     ("field_body", Ported(lists::visit_field_body)),
     ("field_list", Ported(lists::visit_field_list)),
     ("field_name", Ported(lists::visit_field_name)),
-    ("figure", Pending("5b-T25a")),
+    ("figure", Ported(media::visit_figure)),
     ("footer", Ported(inline::visit_discarded)),
     ("footnote", Ported(notes::visit_footnote)),
     (
@@ -488,12 +491,12 @@ pub(crate) const KINDS: &[(&str, KindState)] = &[
     ("hint", Ported(blocks::visit_admonition)),
     ("hlist", Ported(blocks::visit_hlist)),
     ("hlistcol", Ported(blocks::visit_hlistcol)),
-    ("image", Pending("5b-T25a")),
+    ("image", Ported(media::visit_image)),
     ("important", Ported(blocks::visit_admonition)),
     ("index", Ported(inline::visit_skipped)),
     ("inline", Ported(core::visit_inline)),
     ("label", Ported(notes::visit_label)),
-    ("legend", Pending("5b-T25a")),
+    ("legend", Ported(media::visit_legend)),
     ("line", Ported(lists::visit_line)),
     ("line_block", Ported(lists::visit_line_block)),
     ("list_item", Ported(lists::visit_list_item)),
@@ -609,6 +612,7 @@ mod tests {
             env: &BuildEnvironment::default(),
             uris: UriPolicy::new(BuilderKind::Html),
             imgpath: "_images",
+            images: &media::NO_IMAGES,
             dlpath: "_downloads",
         };
         let mut sink = DiagnosticSink::default();
@@ -794,15 +798,6 @@ mod tests {
         });
     }
 
-    /// Visit halves for the arms of the walk that no ported kind shows,
-    /// under kinds of their own.
-    pub(super) fn probe(kind: &str) -> Option<VisitFn> {
-        Some(match kind {
-            "probe_text" => |_, _| Ok(Close::Text("</computed>".to_string())),
-            _ => return None,
-        })
-    }
-
     fn text(text: &str) -> Node {
         Node::text_node(text, Span::ZERO)
     }
@@ -811,7 +806,10 @@ mod tests {
     fn the_walk_visits_each_child_and_closes_as_the_visit_half_says() {
         let rows = [
             (at_line("comment", 1, vec![text("x")]), ""),
-            (at_line("probe_text", 1, vec![text("x")]), "x</computed>"),
+            (
+                at_line("caption", 1, vec![text("x")]),
+                "<p><span class=\"caption-text\">x</span></p>\n",
+            ),
             (at_line("emphasis", 1, vec![text("x")]), "<em>x</em>"),
             (at_line("only", 1, vec![text("x")]), "x"),
         ];

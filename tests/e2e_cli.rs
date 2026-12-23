@@ -16393,3 +16393,235 @@ fn equation_numbers_follow_the_figure_numbering() {
         }
     }
 }
+
+/// The lines of [`PATTERN_INDEX`] in the stream of its build.
+const PATTERN_RECORDS: &str = "\
+<SRCDIR>/index.rst:4: WARNING: a suitable image for html builder not found: ['application/pdf'] (only.*)
+<SRCDIR>/index.rst:6: WARNING: a suitable image for html builder not found: nothing.*
+<SRCDIR>/index.rst:8: WARNING: a suitable image for html builder not found: ['application/pdf', 'image/x-xyz'] (multi.*)
+<SRCDIR>/index.rst:16: WARNING: a suitable image for html builder not found: ['application/pdf'] (only.*)
+<SRCDIR>/index.rst:16: WARNING: a suitable image for html builder not found: ['application/pdf'] (only.*)
+";
+const PATTERN_INDEX: &str = "T\n=\n\n.. image:: only.*\n\n.. image:: nothing.*\n\n\
+     .. figure:: multi.*\n\n   Caption.\n\n.. image:: both.*\n\nB |sub| C\n\n\
+     .. |sub| image:: only.*\n\n.. toctree::\n\n   sub/doc\n";
+
+/// A pattern none of whose files a page can show is recorded as its page is
+/// written, for each image of the page's tree, the one of a substitution
+/// definition included; the page names the pattern.
+//
+// oracle: S5b/plan5b2/probes/p07_e2e.out, E1.
+#[test]
+fn a_pattern_image_without_a_usable_file_warns_as_its_page_is_written() {
+    let test = "t25a-pattern";
+    let src = temp_source(
+        test,
+        &[
+            ("index.rst", PATTERN_INDEX),
+            ("sub/doc.rst", "Sub\n===\n\n.. image:: deep.*\n"),
+            ("only.pdf", "x"),
+            ("multi.pdf", "x"),
+            ("multi.xyz", "x"),
+            ("both.pdf", "x"),
+            ("both.png", "x"),
+            ("sub/deep.eps", "x"),
+        ],
+    );
+    let out = out_dir(test);
+    let (result, stream) = warning_stream(&src, &out, &[]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    // The URI is written with `/` on every platform.
+    let deep = "<SRCDIR>/sub/doc.rst:4: WARNING: a suitable image for html builder not found: \
+                ['image/x-eps'] (sub/deep.*)\n";
+    let deep = deep.replacen(
+        "sub/doc.rst",
+        &format!("sub{}doc.rst", std::path::MAIN_SEPARATOR),
+        1,
+    );
+    assert_eq!(stream, format!("{PATTERN_RECORDS}{deep}"));
+    assert_eq!(sorted_names(&out.join("_images")), ["both.png"]);
+    let page = std::fs::read_to_string(out.join("sub").join("doc.html")).unwrap();
+    let image = "<img alt=\"sub/deep.*\" src=\"sub/deep.*\" />";
+    assert!(page.contains(image), "{page}");
+}
+
+/// Size options Python cannot compute with end the build as its exception,
+/// at the image (C8 row 4).
+//
+// oracle: S5b/plan5b2/probes/p07_e2e.out, E2a to E2e.
+#[test]
+fn an_image_measure_python_cannot_scale_ends_the_build() {
+    let image = |options: &str| format!("T\n=\n\n.. image:: x.png\n{options}");
+    let zeros = |count: usize| "0".repeat(count);
+    for (row, options, exception) in [
+        (
+            "measure",
+            "   :width: 0.00001em\n".to_string(),
+            "ValueError: \"1e-05em\" is no valid measure.",
+        ),
+        (
+            "int",
+            format!("   :width: 1{}\n", zeros(309)),
+            "OverflowError: int too large to convert to float",
+        ),
+        (
+            "division",
+            format!(
+                "   :scale: 1{}\n   :width: 10\n   :height: 10\n",
+                zeros(400)
+            ),
+            "OverflowError: integer division result too large for a float",
+        ),
+        (
+            "infinity",
+            format!(
+                "   :scale: 1{}\n   :width: 100000\n   :height: 1\n",
+                zeros(306)
+            ),
+            "OverflowError: cannot convert float infinity to integer",
+        ),
+    ] {
+        let index = image(&options);
+        let files = [("index.rst", index.as_str()), ("x.png", "")];
+        assert_eq!(
+            crash_stream(&format!("t25a-measure-{row}"), &files, &[], &[]),
+            crash_report(None, exception, Some("<SRCDIR>/index.rst:4")),
+            "{row}"
+        );
+    }
+
+    // With units Python prints the infinity.
+    let index = image(&format!(
+        "   :scale: 1{}\n   :width: 100000px\n   :height: 1px\n",
+        zeros(306)
+    ));
+    let test = "t25a-measure-unit";
+    let src = temp_source(test, &[("index.rst", &index), ("x.png", "")]);
+    let out = out_dir(test);
+    let (result, stream) = warning_stream(&src, &out, &[]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert_eq!(stream, "");
+    let page = std::fs::read_to_string(out.join("index.html")).unwrap();
+    let style = "style=\"width: infpx; height: 1e+304px;\"";
+    assert!(page.contains(style), "{page}");
+}
+
+/// The crash of a page follows its records, those of the image pass over the
+/// whole page included. The pages before it stay; nothing that follows the
+/// pages is written.
+//
+// oracle: S5b/plan5b2/probes/p07_e2e.out, E3.
+#[test]
+fn a_crash_while_a_page_is_written_keeps_the_pages_before_it() {
+    let test = "t25a-crash-pages";
+    let files = [
+        (
+            "index.rst",
+            "T\n=\n\nA :ref:`nolabel`.\n\n.. toctree::\n\n   a\n   z\n",
+        ),
+        ("a.rst", "A\n=\n\n.. image:: x.png\n"),
+        (
+            "z.rst",
+            "Z\n=\n\n:ref:`nolabel2`\n\n.. image:: nothing.*\n\n.. figure:: x.png\n   \
+             :height: 0.00001em\n\n   Cap.\n\n.. image:: later.*\n",
+        ),
+        ("x.png", ""),
+    ];
+    let records = "\
+<SRCDIR>/index.rst:4: WARNING: undefined label: 'nolabel' [ref.ref]
+<SRCDIR>/z.rst:4: WARNING: undefined label: 'nolabel2' [ref.ref]
+<SRCDIR>/z.rst:6: WARNING: a suitable image for html builder not found: nothing.*
+<SRCDIR>/z.rst:13: WARNING: a suitable image for html builder not found: later.*
+";
+    let crash = crash_report(
+        None,
+        "ValueError: \"1e-05em\" is no valid measure.",
+        Some("<SRCDIR>/z.rst:8"),
+    );
+    assert_eq!(
+        resolve_crash_stream(test, &files, &[], &[], &["a.html", "index.html"]),
+        format!("{records}{crash}")
+    );
+    let out = std::env::temp_dir().join(format!("sphinx-ultra-e2e-{test}"));
+    assert!(out.join("index.html").exists());
+    assert!(!out.join("_images").exists());
+}
+
+/// `_images/` is made after the last page, in the order the pages met the
+/// files. A file that cannot be copied is recorded and the copy goes on.
+//
+// oracle: S5b/plan5b2/probes/p07_e2e.out, E4; the text after the last colon
+// is this platform's (C25).
+#[test]
+fn an_image_that_cannot_be_copied_is_reported_after_the_pages() {
+    let test = "t25a-copy";
+    let src = temp_source(
+        test,
+        &[
+            (
+                "index.rst",
+                "T\n=\n\n.. image:: alpha.png\n\n.. image:: ok.png\n\n.. toctree::\n\n   a/page\n",
+            ),
+            (
+                "a/page.rst",
+                "A\n=\n\n.. image:: ../zeta.png\n\n.. image:: ok.png\n",
+            ),
+            ("alpha.png", "alpha"),
+            ("zeta.png", "zeta"),
+            ("ok.png", "one"),
+            ("a/ok.png", "two"),
+        ],
+    );
+    let out = out_dir(test);
+    let images = out.join("_images");
+    for blocked in ["zeta.png", "alpha.png"] {
+        std::fs::create_dir_all(images.join(blocked)).unwrap();
+    }
+    let (result, stream) = warning_stream(&src, &out, &[]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    let lines: Vec<&str> = stream.lines().collect();
+    assert_eq!(lines.len(), 2, "{stream}");
+    // `a/page` is written before `index`.
+    for (line, file) in lines.iter().zip(["zeta.png", "alpha.png"]) {
+        let start = format!("WARNING: cannot copy image file '<SRCDIR>/{file}': ");
+        assert!(line.starts_with(&start), "{line}");
+    }
+    let read = |path: PathBuf| std::fs::read_to_string(path).unwrap();
+    assert_eq!(read(images.join("ok.png")), "two");
+    assert_eq!(read(images.join("ok1.png")), "one");
+    let page = read(out.join("a").join("page.html"));
+    for source in ["src=\"../_images/zeta.png\"", "src=\"../_images/ok.png\""] {
+        assert!(page.contains(source), "{source}\n{page}");
+    }
+    let index = read(out.join("index.html"));
+    assert!(index.contains("src=\"_images/ok1.png\""), "{index}");
+}
+
+/// The NOTICE for a file whose size this port does not read comes once for
+/// each file of a build, outside the warning stream. Sphinx measures the
+/// file and prints nothing.
+#[test]
+fn a_file_whose_size_is_not_read_is_one_notice_of_the_build() {
+    let test = "t25a-notice";
+    let scaled = ".. image:: /pic.bmp\n   :scale: 50\n";
+    let bmp = format!("BM{}", "\0".repeat(56));
+    let src = temp_source(
+        test,
+        &[
+            (
+                "index.rst",
+                &format!("T\n=\n\n{scaled}\n{scaled}\n.. toctree::\n\n   a\n"),
+            ),
+            ("a.rst", &format!("A\n=\n\n{scaled}")),
+            ("pic.bmp", &bmp),
+        ],
+    );
+    let (result, stream) = warning_stream(&src, &out_dir(test), &["-W"]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert_eq!(stream, "");
+    assert_eq!(
+        stderr_of(&result),
+        "NOTICE: image 'pic.bmp': sphinx-ultra does not read the size of a BMP file, so :scale: \
+         scales only a :width: or :height: the directive gives\n"
+    );
+}

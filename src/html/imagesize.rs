@@ -1,5 +1,3 @@
-#![allow(dead_code)] // 5b-T25a: the image visitor is the only caller
-
 //! The size of an image: the readers of imagesize 2.0.1 that
 //! `sphinx.util.images.get_image_size` reaches, for PNG, GIF, JPEG and SVG
 //! files, and docutils' `image_size`, which makes the size attributes of an
@@ -103,6 +101,7 @@ pub(crate) enum Measured {
 }
 
 /// The answer for a file with this content.
+#[allow(dead_code)] // read by the test fixture_files_measure_as_sphinx
 pub(crate) fn measure(bytes: &[u8]) -> Measured {
     measure_from(&mut Cursor::new(bytes)).unwrap_or(Measured::NoSize)
 }
@@ -258,9 +257,12 @@ fn exif_orientation(exif: &[u8]) -> Option<u16> {
     None
 }
 
-/// Whether the first box of an ISO base media file names a HEIF brand.
-/// imagesize answers "no size" from the brands alone where none does, and
-/// where the box does not read (an MP4 video has the same box).
+/// Whether the first box of an ISO base media file names a HEIF brand. Where
+/// none does, or where the box does not read, the answer is "no size" (an
+/// MP4 video has the same box). That is imagesize's too, with one known
+/// difference: a file whose second `ftyp` box names a HEIF brand and that has
+/// a `meta` box, as `ftyp(mp42)` in front of an AVIF file, has a size there
+/// and none here.
 fn names_heif_brand(head: &[u8], source: &mut (impl Read + Seek)) -> io::Result<bool> {
     let file_size = source.seek(SeekFrom::End(0))?;
     let (box_size, header) = match be32(head, 0) {
@@ -860,6 +862,7 @@ mod tests {
             Measured::Size(int_of(200), int_of(100))
         );
     }
+
     /// The rows of one list of `image_attrs.json`.
     fn attr_rows(list: &str) -> Vec<Value> {
         let fixture: Value = serde_json::from_str(ATTRS).expect("the fixture reads");

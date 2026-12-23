@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use super::assets::{asset_lists, Checksums};
 use super::config::{
@@ -19,8 +19,9 @@ use super::jinja::loader::SphinxLoader;
 use super::jinja::CompatEnv;
 use super::page::{encoding_notice, render_page, PageCx};
 use super::pytext::PyLiteral;
-use super::static_files::{copy_extra_files, copy_project_static, copy_theme_static};
+use super::static_files::{copy_extra_files, copy_output, copy_project_static, copy_theme_static};
 use super::theme::{load_theme, theme_notices, Theme, EMPTY_NAME_MESSAGE, FALLBACK_THEME};
+use super::translator::media::{post_process_images, BuilderImages, ImagePlans, PageImages};
 use super::translator::{translate, WriteCx};
 use super::uri::{relative_uri, UriPolicy};
 use super::{notice, on_render_stack, theme_error, HtmlBuild, HtmlError};
@@ -88,6 +89,8 @@ pub(crate) struct HtmlWriteStep {
     first_suffix: String,
     build: OnceLock<Arc<HtmlBuild>>,
     paths: OnceLock<Arc<DocPaths>>,
+    /// `builder.images`, which the image pass of each page fills.
+    images: Mutex<BuilderImages>,
 }
 
 impl HtmlWriteStep {
@@ -157,6 +160,7 @@ impl HtmlWriteStep {
             first_suffix: config.source_suffix.first().to_string(),
             build: OnceLock::new(),
             paths: OnceLock::new(),
+            images: Mutex::default(),
         })
     }
 
@@ -319,7 +323,9 @@ impl HtmlWriteStep {
         let imgpath = relative_uri(&page_uri, "_images");
         let dlpath = relative_uri(&page_uri, "_downloads");
 
-        self.image_pass(page, &imgpath, sink);
+        // Held to the end: the pages are written one after another.
+        let mut copied = self.images();
+        let plans = self.image_pass(page, &imgpath, &mut copied, sink);
         page.search_index.lock().unwrap().feed(
             page.docname,
             page.filename,
@@ -337,9 +343,13 @@ impl HtmlWriteStep {
             env: page.env,
             uris: build.uris,
             imgpath: &imgpath,
+            images: &PageImages::new(&copied, plans),
             dlpath: &dlpath,
         };
-        let output = translate(&write, sink)?;
+        let mut output = translate(&write, sink)?;
+        for text in std::mem::take(&mut output.notices) {
+            build.notice_once(text, &notice);
+        }
         let cx = PageCx {
             build,
             paths,
@@ -351,8 +361,27 @@ impl HtmlWriteStep {
     }
 
     /// `post_process_images` (`:667-669`).
-    fn image_pass(&self, _page: &PageInput<'_>, _imgpath: &str, _sink: &mut DiagnosticSink) {
-        // 5b-T25a: post_process_images
+    fn image_pass(
+        &self,
+        page: &PageInput<'_>,
+        imgpath: &str,
+        copied: &mut BuilderImages,
+        sink: &mut DiagnosticSink,
+    ) -> ImagePlans {
+        let build = self.build();
+        post_process_images(
+            page.doctree,
+            &build.srcdir,
+            &page.env.images,
+            copied,
+            imgpath,
+            build.writer.html_scaled_image_link,
+            sink,
+        )
+    }
+
+    fn images(&self) -> MutexGuard<'_, BuilderImages> {
+        self.images.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// `finish` (`:675-683`).
@@ -373,7 +402,7 @@ impl HtmlWriteStep {
         let domain_indices: Vec<_> = links.map(|link| (link, input.py_modindex)).collect();
         let (build, paths) = (self.shared(), self.paths());
         write_index_pages(build, paths, input.genindex, &domain_indices, sink)?;
-        copy_image_files(build, input.env, sink)
+        copy_image_files(build, &self.images(), sink)
     }
 
     /// What [`Self::prepare`] made.
@@ -483,13 +512,37 @@ fn copy_download_files(
     Ok(())
 }
 
-/// `copy_image_files` (`:762-784`).
+/// `copy_image_files` (`:762-784`). A file that cannot be copied is recorded
+/// with the text of this platform's error, not Python's.
 fn copy_image_files(
-    _build: &HtmlBuild,
-    _env: &BuildEnvironment,
-    _sink: &mut DiagnosticSink,
+    build: &HtmlBuild,
+    images: &BuilderImages,
+    sink: &mut DiagnosticSink,
 ) -> Result<(), HtmlError> {
-    // 5b-T25a
+    if images.is_empty() {
+        return Ok(());
+    }
+    let dir = build.outdir.join("_images");
+    std::fs::create_dir_all(&dir).map_err(|error| {
+        HtmlError::Config(ConfigError(format!(
+            "sphinx-ultra cannot create {}: {error}",
+            dir.display()
+        )))
+    })?;
+    for (path, name) in images.iter() {
+        // As `pathlib` joins them.
+        let source: PathBuf = build.srcdir.join(path).components().collect();
+        let copied = std::fs::read(&source)
+            .and_then(|bytes| copy_output(build, &format!("_images/{name}"), &bytes));
+        if let Err(error) = copied {
+            sink.push_next(Diagnostic {
+                location: Location::None,
+                severity: Severity::Warning,
+                message: format!("cannot copy image file '{}': {error}", source.display()),
+                category: Category::None,
+            });
+        }
+    }
     Ok(())
 }
 
@@ -779,6 +832,66 @@ mod tests {
         ]);
         assert_eq!(*relations, expected);
         assert_eq!(*relations, collect_relations(&env));
+    }
+
+    // oracle: `S5b/plan5b2/probes/p07_e2e.out`, E4; the text after the last
+    // colon is this platform's.
+    #[test]
+    fn image_files_are_copied_in_the_order_the_pages_met_them() {
+        let (dir, config, dirs) = project("");
+        let (srcdir, outdir) = (dir.path().to_path_buf(), dirs.outdir.clone());
+        std::fs::write(srcdir.join("zeta.png"), "zeta").unwrap();
+        std::fs::create_dir(srcdir.join("a")).unwrap();
+        std::fs::write(srcdir.join("a").join("pic.png"), "pic").unwrap();
+        let (step, copied, _) = prepared(&config, dirs);
+        copied.unwrap();
+        let copy = |images: &BuilderImages| {
+            let mut sink = DiagnosticSink::default();
+            copy_image_files(step.build(), images, &mut sink).unwrap();
+            sink.into_ordered()
+        };
+
+        assert_eq!(copy(&BuilderImages::default()), []);
+        assert!(!outdir.join("_images").exists());
+
+        std::fs::create_dir_all(outdir.join("_images").join("zeta.png")).unwrap();
+        let mut images = BuilderImages::default();
+        images.insert("zeta.png", "zeta.png");
+        images.insert("a/pic.png", "pic.png");
+        images.insert("gone.png", "gone.png");
+        let records = copy(&images);
+        assert_eq!(records.len(), 2, "{records:?}");
+        for (record, file) in records.iter().zip(["zeta.png", "gone.png"]) {
+            let start = format!("cannot copy image file '{}': ", srcdir.join(file).display());
+            assert!(record.message.starts_with(&start), "{}", record.message);
+            assert_eq!(record.severity, Severity::Warning);
+            assert_eq!(record.location, Location::None);
+            assert_eq!(record.category, Category::None);
+        }
+        let pic = std::fs::read_to_string(outdir.join("_images").join("pic.png"));
+        assert_eq!(pic.unwrap(), "pic");
+    }
+
+    // oracle: `S5b/t25a/cx.out`, "directory": `pathlib` drops a `.` and writes the
+    // platform's separator.
+    #[test]
+    fn an_image_that_cannot_be_copied_is_named_as_a_path() {
+        let (dir, config, dirs) = project("");
+        let srcdir = dir.path().to_path_buf();
+        let (step, copied, _) = prepared(&config, dirs);
+        copied.unwrap();
+        let mut images = BuilderImages::default();
+        images.insert(".", "");
+        images.insert("sub/gone.png", "gone.png");
+        let mut sink = DiagnosticSink::default();
+        copy_image_files(step.build(), &images, &mut sink).unwrap();
+        let records = sink.into_ordered();
+        assert_eq!(records.len(), 2, "{records:?}");
+        let gone = srcdir.join("sub").join("gone.png");
+        for (record, path) in records.iter().zip([srcdir, gone]) {
+            let start = format!("cannot copy image file '{}': ", path.display());
+            assert!(record.message.starts_with(&start), "{}", record.message);
+        }
     }
 
     /// The functions of a page's context read the documents and the toctrees

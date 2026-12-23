@@ -10,6 +10,7 @@ pub(crate) mod entities;
 pub(crate) mod imagesize;
 pub(crate) mod indices;
 pub(crate) mod jinja;
+pub(crate) mod mime;
 pub(crate) mod page;
 pub(crate) mod pytext;
 pub(crate) mod static_files;

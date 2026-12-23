@@ -72,7 +72,6 @@ pub(crate) fn py_str(value: &AttrValue) -> Cow<'_, str> {
 
 /// `image['candidates']`, in the dict's order: the URI of each MIME type,
 /// `*` or `?`. `None` when there is none, or when the text is no such dict.
-#[allow(dead_code)] // 5b-T25a
 pub(crate) fn candidates(node: &Node) -> Option<Vec<(String, String)>> {
     let mut rest = text(node, "candidates")?.strip_prefix('{')?;
     let mut items = Vec::new();

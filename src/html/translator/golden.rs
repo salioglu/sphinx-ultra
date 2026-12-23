@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
+use super::media::{post_process_images, BuilderImages, PageImages};
 use super::{translate, Output, WriteCx, VIEWPORT_META};
 use crate::builder::BuilderKind;
 use crate::config::BuildConfig;
@@ -62,9 +63,11 @@ pub(crate) fn reference_metatags(case: &str, page: &str) -> String {
 #[derive(Debug)]
 pub(crate) struct Translated {
     pub(crate) output: Output,
-    /// What the translation logged; the read's and the resolve's records are
-    /// not among them.
+    /// What the image pass logged, then the translation; the read's and the
+    /// resolve's records are not among them.
     pub(crate) records: Vec<Diagnostic>,
+    /// `output.notices`, moved here.
+    pub(crate) notices: Vec<String>,
 }
 
 /// The translation of the source `<page>.rst` of `case` under the case's
@@ -80,11 +83,18 @@ pub(crate) fn translated(case: &str, page: &str) -> Translated {
     let (config, dir) = captured_case_config(case);
     let file = dir.join(format!("{page}.rst").split('/').collect::<PathBuf>());
     let rst = std::fs::read_to_string(&file).unwrap();
-    let mut translated = translate_document(&rst, &file.display().to_string(), page, &config, &dir)
+    let source_path = file.display().to_string();
+    let translated = translate_document(&rst, &source_path, page, &config, &dir, None)
         .unwrap_or_else(|crash| panic!("{case}, {page}: {crash}"));
+    records_below_srcdir(translated, &dir)
+}
+
+/// `translated` with the location of each record spelled by
+/// [`below_srcdir`].
+fn records_below_srcdir(mut translated: Translated, dir: &Path) -> Translated {
     for record in &mut translated.records {
         let location = std::mem::replace(&mut record.location, Location::None);
-        record.location = below_srcdir(location, &dir);
+        record.location = below_srcdir(location, dir);
     }
     translated
 }
@@ -116,7 +126,23 @@ fn below_srcdir(location: Location, dir: &Path) -> Location {
 /// `conf`.
 pub(crate) fn translate_source(rst: &str, conf: &str) -> Result<Translated, SphinxCrash> {
     let (dir, config) = test_config(&format!("{ORACLE_CONF}{conf}"), &[]);
-    translate_document(rst, "<SRCDIR>/index.rst", "index", &config, dir.path())
+    let source_path = "<SRCDIR>/index.rst";
+    translate_document(rst, source_path, "index", &config, dir.path(), None)
+}
+
+/// [`translate_source`] in a directory with `files`, each at a path written
+/// with `/`, below which the read finds its images. The records are located
+/// below `<SRCDIR>`.
+pub(crate) fn translate_project(
+    rst: &str,
+    conf: &str,
+    files: &[(&str, &[u8])],
+) -> Result<Translated, SphinxCrash> {
+    let (dir, config) = test_config(&format!("{ORACLE_CONF}{conf}"), files);
+    let dir = dir.path();
+    let source_path = dir.join("index.rst").display().to_string();
+    let translated = translate_document(rst, &source_path, "index", &config, dir, Some(dir))?;
+    Ok(records_below_srcdir(translated, dir))
 }
 
 /// The translation of a tree built by hand, its `sources` the one file
@@ -139,15 +165,17 @@ pub(crate) fn translate_tree(root: Node) -> Result<Translated, SphinxCrash> {
 }
 
 /// Reads `rst` as the document `docname` at `source_path`, resolves it and
-/// translates it. `confdir` is the directory of the `conf.py`.
+/// translates it. `confdir` is the directory of the `conf.py`, `srcdir` that
+/// of the project, for a read that looks its files up.
 fn translate_document(
     rst: &str,
     source_path: &str,
     docname: &str,
     config: &BuildConfig,
     confdir: &Path,
+    srcdir: Option<&Path>,
 ) -> Result<Translated, SphinxCrash> {
-    let (read, resolved) = resolved_document(rst, source_path, docname, config)?;
+    let (read, resolved) = resolved_document(rst, source_path, docname, config, srcdir)?;
     translate_doctree(
         &WriterConfig::new(&HtmlConfig::new(config, confdir), config),
         docname,
@@ -165,6 +193,7 @@ pub(crate) fn resolved_document(
     source_path: &str,
     docname: &str,
     config: &BuildConfig,
+    srcdir: Option<&Path>,
 ) -> Result<(StandaloneRead, StandaloneResolve), SphinxCrash> {
     let settings = ReadSettings::from_config(config, BuilderKind::Html);
     let parse = ParseOptions {
@@ -173,6 +202,7 @@ pub(crate) fn resolved_document(
         docname: docname.to_string(),
         exclude_patterns: config.exclude_patterns.clone(),
         py: PySigConfig::from(config),
+        srcdir: srcdir.map(Path::to_path_buf),
         source_encoding: config.source_encoding.clone(),
         read: ReadConfig::from(config),
         ..ParseOptions::default()
@@ -186,7 +216,8 @@ pub(crate) fn resolved_document(
     Ok((read, resolved))
 }
 
-/// The translation of `doctree` as the document `docname`.
+/// The image pass over `doctree`, the only document of its build, and its
+/// translation as the document `docname`.
 pub(crate) fn translate_doctree(
     config: &WriterConfig,
     docname: &str,
@@ -197,6 +228,18 @@ pub(crate) fn translate_doctree(
 ) -> Result<Translated, SphinxCrash> {
     let uris = UriPolicy::new(BuilderKind::Html);
     let page = uris.target_uri(docname);
+    let imgpath = relative_uri(&page, "_images");
+    let mut sink = DiagnosticSink::default();
+    let mut copied = BuilderImages::default();
+    let plans = post_process_images(
+        doctree,
+        srcdir,
+        &env.images,
+        &mut copied,
+        &imgpath,
+        config.html_scaled_image_link,
+        &mut sink,
+    );
     let cx = WriteCx {
         config,
         docname,
@@ -205,12 +248,13 @@ pub(crate) fn translate_doctree(
         srcdir,
         env,
         uris,
-        imgpath: &relative_uri(&page, "_images"),
+        imgpath: &imgpath,
+        images: &PageImages::new(&copied, plans),
         dlpath: &relative_uri(&page, "_downloads"),
     };
-    let mut sink = DiagnosticSink::default();
-    let output = translate(&cx, &mut sink)?;
+    let mut output = translate(&cx, &mut sink)?;
     Ok(Translated {
+        notices: std::mem::take(&mut output.notices),
         output,
         records: sink.into_ordered(),
     })
@@ -287,6 +331,7 @@ mod tests {
             body: body.to_string(),
             metatags: metatags.to_string(),
             has_maths: false,
+            notices: Vec::new(),
         };
         let differs = |output: Output| difference("c", &output, "a\nb\n", "m");
         assert_eq!(differs(output("a\nb\n", "m")), None);

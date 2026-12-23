@@ -270,6 +270,7 @@ pub(crate) mod testing {
     use crate::html::jinja::capture::{self, CapturedCase, CapturedPage};
     use crate::html::jinja::globals::py_str_value;
     use crate::html::notice;
+    use crate::html::translator::media::NO_IMAGES;
     use crate::html::translator::WriteCx;
     use crate::html::uri::{relative_uri, UriPolicy};
     use crate::pydate::FixedClock;
@@ -425,6 +426,7 @@ text
                 env: &self.project.env,
                 uris: UriPolicy::new(BuilderKind::Html),
                 imgpath: &document.imgpath,
+                images: &NO_IMAGES,
                 dlpath: &document.dlpath,
             }
         }
@@ -645,6 +647,7 @@ mod tests {
         capture, difference, expected_page, reference_file, CapturedPage,
     };
     use crate::html::translator::golden::resolved_document;
+    use crate::html::translator::media::NO_IMAGES;
     use crate::html::translator::{translate, Output, WriteCx};
     use crate::html::uri::UriPolicy;
     use crate::html::HtmlError;
@@ -784,6 +787,7 @@ mod tests {
             body: String::new(),
             metatags: String::new(),
             has_maths: false,
+            notices: Vec::new(),
         }
     }
 
@@ -1309,6 +1313,7 @@ mod tests {
             body: text("body"),
             metatags: text("metatags"),
             has_maths: captured(page, "has_maths_elements").as_bool().unwrap(),
+            notices: Vec::new(),
         };
         let cx = build.cx(&page.pagename);
         document_context(&cx, &build.write(&page.pagename), &output, sink).unwrap()
@@ -1356,7 +1361,8 @@ mod tests {
             let file = srcdir.join("index.rst");
             let rst = std::fs::read_to_string(&file).unwrap();
             let (read, resolved) =
-                resolved_document(&rst, &file.display().to_string(), "index", &config).unwrap();
+                resolved_document(&rst, &file.display().to_string(), "index", &config, None)
+                    .unwrap();
 
             let out = tempfile::tempdir().unwrap();
             let dirs = BuildDirs {
@@ -1378,6 +1384,7 @@ mod tests {
                 env: &resolved.env,
                 uris: UriPolicy::new(BuilderKind::Html),
                 imgpath: "_images",
+                images: &NO_IMAGES,
                 dlpath: "_downloads",
             };
             let cx = PageCx {

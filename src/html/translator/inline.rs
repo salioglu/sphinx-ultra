@@ -65,6 +65,20 @@ pub(crate) fn depart_literal(tr: &mut Translator<'_>, _node: &Node) -> Result<()
     Ok(())
 }
 
+/// The `href` of a reference to `refuri` (`SX:330-337`). From one that is
+/// cloaked on, the translator is in a mailto link.
+pub(crate) fn reference_href(tr: &mut Translator<'_>, refuri: &str) -> String {
+    if tr.settings.cloak_email_addresses && refuri.starts_with("mailto:") {
+        // Set before the tag is built: its attributes are cloaked too.
+        tr.in_mailto = true;
+        cloak_mailto(refuri)
+    } else if refuri.is_empty() {
+        "#".to_string()
+    } else {
+        refuri.to_string()
+    }
+}
+
 /// `SX:324-360`.
 pub(crate) fn visit_reference<'t>(
     tr: &mut Translator<'t>,
@@ -73,15 +87,7 @@ pub(crate) fn visit_reference<'t>(
     let refuri = attrs::text(node, "refuri");
     let internal = attrs::flag(node, "internal") || refuri.is_none();
     let href = if let Some(refuri) = refuri {
-        if tr.settings.cloak_email_addresses && refuri.starts_with("mailto:") {
-            // Set before the tag is built: its attributes are cloaked too.
-            tr.in_mailto = true;
-            cloak_mailto(refuri)
-        } else if refuri.is_empty() {
-            "#".to_string()
-        } else {
-            refuri.to_string()
-        }
+        reference_href(tr, refuri)
     } else if let Some(refid) = attrs::text(node, "refid") {
         format!("#{refid}")
     } else {
@@ -279,6 +285,7 @@ mod tests {
     use crate::html::config::{HtmlConfig, WriterConfig};
     use crate::html::context::test_config;
     use crate::html::translator::golden::{mismatches, translate_source, translate_tree};
+    use crate::html::translator::media::NO_IMAGES;
     use crate::html::translator::{render_partial, translate, WriteCx, VIEWPORT_META};
     use crate::html::uri::UriPolicy;
 
@@ -632,6 +639,7 @@ mod tests {
             env: &BuildEnvironment::default(),
             uris: UriPolicy::new(BuilderKind::Html),
             imgpath: "_images",
+            images: &NO_IMAGES,
             dlpath: "_downloads",
         };
         let mut sink = DiagnosticSink::default();
