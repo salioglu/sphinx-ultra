@@ -18,7 +18,9 @@ use super::config::{config_inited, correct_copyright_year};
 use super::config::{Copyright, HtmlConfig};
 #[cfg(test)]
 use super::jinja::capture::{self, CapturedCase};
-use super::jinja::globals::{py_str_value, to_value, tuple_value};
+#[cfg(test)]
+use super::jinja::globals::py_str_value;
+use super::jinja::globals::{to_value, tuple_value};
 use super::jinja::{failure, unsupported, warnings_so_far, TemplateFailure, RENDER_FAILURE};
 use super::page::{is_utf8_spelling, sidebars, PageCx};
 use super::pytext::PyLiteral;
@@ -32,7 +34,6 @@ use crate::config::BuildConfig;
 use crate::diagnostics::{Category, Diagnostic, DiagnosticSink, Location, Severity};
 use crate::env::toctree::tocdepth;
 use crate::env::DocPaths;
-use crate::error::ConfigError;
 #[cfg(test)]
 use crate::pydate::FixedClock;
 use crate::pydate::{format_date, BabelRejects, Clock};
@@ -255,7 +256,6 @@ impl PageShared {
     }
 
     /// What [`Self::raise`] kept.
-    #[allow(dead_code)] // 5b-T16c
     pub(crate) fn take_raised(&self) -> Option<String> {
         let mut raised = self.raised.lock().unwrap_or_else(PoisonError::into_inner);
         raised.take()
@@ -277,11 +277,15 @@ impl PageShared {
 /// `SP/sphinx/builders/html/__init__.py:1079-1206`): the global one, the
 /// names every page has, those of `addctx`, then what the listeners of
 /// `html-page-context` change.
-pub(crate) fn page_context(
+///
+/// Under the fallback theme a sidebar no template directory has can be one of
+/// the project's own theme: it is left out, and `notice` is told.
+pub(super) fn page_context_with(
     cx: &PageCx<'_>,
     shared: &Arc<PageShared>,
     addctx: &Context,
     sink: &mut DiagnosticSink,
+    notice: &dyn Fn(&str),
 ) -> Result<Context, HtmlError> {
     let build = cx.build;
     let config = &build.config;
@@ -296,9 +300,25 @@ pub(crate) fn page_context(
     context.set("hasdoc", page_function(shared, "hasdoc", call_hasdoc));
     context.set("toctree", page_function(shared, "toctree", call_toctree));
     let default = &build.theme.sidebar_templates;
-    let (sidebars, messages) = sidebars(default, &config.html_sidebars, cx.pagename);
+    let (mut sidebars, messages) = sidebars(default, &config.html_sidebars, cx.pagename);
     for message in messages {
         sink.push_next(warning(message));
+    }
+    if let Some(theme) = &build.unbuilt_theme {
+        sidebars.retain(|name| {
+            let known = build.templates.has_template(name);
+            if !known {
+                let text = format!(
+                    "html_sidebars names the template {}, which sphinx-ultra does not have: \
+                     html_theme {} is not built in and the build uses alabaster; the sidebar is \
+                     left out",
+                    py_repr_str(name),
+                    py_repr_str(theme)
+                );
+                build.notice_once(text, notice);
+            }
+            known
+        });
     }
     context.set("sidebars", sidebars.into());
     context.update(addctx);
@@ -307,7 +327,7 @@ pub(crate) fn page_context(
     context.set("css_tag", page_function(shared, "css_tag", call_css_tag));
     context.set("js_tag", page_function(shared, "js_tag", call_js_tag));
 
-    set_resource_paths(&mut context, shared)?;
+    set_resource_paths(&mut context, shared).map_err(|crash| cx.crash(crash))?;
     let mut script_files = build.assets.script_files.clone();
     let has_maths = context.get("has_maths_elements");
     let has_maths = has_maths.is_some_and(Value::is_true);
@@ -322,6 +342,17 @@ pub(crate) fn page_context(
     let css_files = css_files.into_iter().map(Value::from_object);
     context.set("css_files", css_files.collect());
     Ok(context)
+}
+
+/// [`page_context_with`], its NOTICEs on stderr.
+#[cfg(test)]
+pub(crate) fn page_context(
+    cx: &PageCx<'_>,
+    shared: &Arc<PageShared>,
+    addctx: &Context,
+    sink: &mut DiagnosticSink,
+) -> Result<Context, HtmlError> {
+    page_context_with(cx, shared, addctx, sink, &super::notice)
 }
 
 /// `pageurl` (`:1087-1092`): `posixpath.join(html_baseurl, target_uri)`,
@@ -408,7 +439,7 @@ fn call_css_tag(
     };
     let pathto = |uri: &str, resource: bool| page.pathto(uri, resource);
     let tag = css_tag(css.downcast_object_ref()?, &pathto, &page.build.checksums);
-    Some(tag.map(Value::from).map_err(|e| page.raise(e)))
+    Some(tag.map(Value::from).map_err(|e| page.raise(tag_reason(e))))
 }
 
 /// `js_tag(js)` (`:1149-1178`): of a script, or of the path of one.
@@ -426,28 +457,70 @@ fn call_js_tag(
         return Some(Ok(tag.into()));
     }
     let tag = js_tag(js.downcast_object_ref()?, &pathto, &page.build.checksums);
-    Some(tag.map(Value::from).map_err(|e| page.raise(e)))
+    Some(tag.map(Value::from).map_err(|e| page.raise(tag_reason(e))))
 }
 
-/// `setup_resource_paths` (`:1329-1347`). Sphinx fails too on a true value
-/// that is no `str`, which only `html_context` can give.
-fn set_resource_paths(context: &mut Context, page: &PageShared) -> Result<(), HtmlError> {
+/// The `repr` of the exception behind an error of `Checksums::of`, which
+/// gives that of an `OSError` and the message of its `ThemeError`.
+fn tag_reason(text: String) -> String {
+    if text.starts_with("Local asset file paths must not contain query strings: ") {
+        return format!("ThemeError({})", py_repr_str(&text));
+    }
+    text
+}
+
+/// The value `html_context` sets for `key`.
+fn html_context_value<'c>(config: &'c HtmlConfig, key: &str) -> Option<&'c PyLiteral> {
+    let mut entries = config.html_context.iter();
+    let (_, value) = entries.find(|(name, _)| name == key)?;
+    Some(value)
+}
+
+/// `setup_resource_paths` (`:1329-1347`). It fails on a true value that is
+/// no `str`, which only `html_context` can give.
+fn set_resource_paths(context: &mut Context, page: &PageShared) -> Result<(), SphinxCrash> {
     for key in ["favicon_url", "logo_url"] {
-        let Some(value) = context.get(key).filter(|value| value.is_true()) else {
-            continue;
-        };
-        let Some(file) = value.as_str() else {
-            return Err(HtmlError::Config(ConfigError(format!(
-                "html_context sets {key} to {}: sphinx-ultra can only make a path of a str",
-                py_str_value(value)
-            ))));
-        };
-        if !file.contains("://") {
+        let value = html_context_value(&page.build.config, key);
+        if let Some(value) = value.filter(|value| value.is_truthy()) {
+            check_path(value).map_err(|cause| {
+                let (category, handler) = (
+                    "Extension error (sphinx.builders.html)",
+                    "setup_resource_paths",
+                );
+                SphinxCrash::extension_error(category, handler, "html-page-context", &cause)
+            })?;
+        }
+        let file = context.get(key).and_then(Value::as_str);
+        if let Some(file) = file.filter(|file| !file.is_empty() && !file.contains("://")) {
             let url = page.pathto(&format!("_static/{file}"), true);
             context.set(key, url.into());
         }
     }
     Ok(())
+}
+
+/// Whether the hook can read a true `value`. `Err` is the message of the
+/// `TypeError` of `'://' in value` or, where that is false, of
+/// `'_static/' + value`.
+fn check_path(value: &PyLiteral) -> Result<(), String> {
+    let is_url = match value {
+        PyLiteral::Str(_) => return Ok(()),
+        PyLiteral::List(items) | PyLiteral::Tuple(items) => {
+            (items.iter()).any(|item| matches!(item, PyLiteral::Str(text) if text == "://"))
+        }
+        PyLiteral::Dict(_) => value.get("://").is_some(),
+        _ => {
+            let type_name = value.type_name();
+            return Err(format!("argument of type '{type_name}' is not iterable"));
+        }
+    };
+    if is_url {
+        return Ok(());
+    }
+    let type_name = value.type_name();
+    Err(format!(
+        "can only concatenate str (not \"{type_name}\") to str"
+    ))
 }
 
 /// `update_context` of alabaster (`SP/alabaster/__init__.py:15-27`), which
@@ -497,6 +570,7 @@ pub(crate) fn document_context(
 ) -> Result<Context, HtmlError> {
     let docname = write.docname;
     let config = &cx.build.config;
+    check_rellinks(config).map_err(|crash| cx.crash(crash))?;
     let relations = relations(cx, write, sink)?;
     let link = |(link, title): (String, String)| -> Value {
         [("link", link), ("title", title)].into_iter().collect()
@@ -540,6 +614,22 @@ pub(crate) fn document_context(
     context.set("page_source_suffix", suffix.into());
     context.set("has_maths_elements", output.has_maths.into());
     Ok(context)
+}
+
+/// `self.globalcontext['rellinks'][:]` (`:569`), which only a value of
+/// `html_context` can fail.
+fn check_rellinks(config: &HtmlConfig) -> Result<(), SphinxCrash> {
+    let (exception, message) = match html_context_value(config, "rellinks") {
+        None | Some(PyLiteral::Str(_) | PyLiteral::List(_) | PyLiteral::Tuple(_)) => return Ok(()),
+        // Python 3.12 hashes a slice.
+        Some(PyLiteral::Dict(_)) => ("KeyError", "slice(None, None, None)".to_string()),
+        Some(value) => {
+            let type_name = value.type_name();
+            let message = format!("'{type_name}' object is not subscriptable");
+            ("TypeError", message)
+        }
+    };
+    Err(SphinxCrash::python(exception, message, LogLocation::None))
 }
 
 /// `env.metadata.get(docname)`. Whether a document without fields has `None`

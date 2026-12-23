@@ -5,13 +5,16 @@ use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use minijinja::value::{from_args, Enumerator, Kwargs, Object, ObjectRepr, ValueKind};
+use minijinja::value::{from_args, Enumerator, Kwargs, Object, ObjectRepr, Rest, ValueKind};
 use minijinja::{AutoEscape, Environment, Error, ErrorKind, State, Value};
 
+use super::preprocess::parked_macros;
 use super::{
-    failure, jinja2_only, stack_address, TemplateFailure, COLLECTED, JINJA2_ONLY, RENDER_FAILURE,
+    failure, jinja2_only, stack_address, TemplateFailure, COLLECTED, IMPORTED_BLOCK_MACRO,
+    JINJA2_ONLY, RENDER_FAILURE,
 };
 use crate::html::pytext::{markupsafe_escape, PyLiteral};
+use crate::html::RENDER_STACK;
 use crate::pyformat::float_repr;
 use crate::utils::py_repr_str;
 
@@ -209,6 +212,7 @@ pub(super) fn register(env: &mut Environment<'static>) {
     env.add_function("_sphinx_trans", trans);
     env.add_function("_sphinx_ntrans", ntrans);
     env.add_function("_sphinx_include_without_context", include_without_context);
+    env.add_function("_sphinx_import_guard", import_guard);
     env.add_function("accesskey", accesskey);
     env.add_function("idgen", || Value::from_object(IdGen::default()));
     env.add_function("warning", warning);
@@ -309,9 +313,12 @@ fn format_message(state: &State, message: &str, variables: &Kwargs) -> Result<Va
 /// context starts. Such an include is a render of its own, in which minijinja
 /// counts the depth from 0 to its limit of 500 again, so the depth of all the
 /// renders in each other is what the stack measures. The deepest single render
-/// (a block that calls itself) needs 6.5 MiB in a debug build and 1.6 MiB in a
-/// release build; with this much before it, it fits a stack of 8 MiB.
-const INCLUDE_STACK_LIMIT: usize = 512 * 1024;
+/// (a block that calls itself) needs 6.4 MiB in a debug build and 1.5 MiB in a
+/// release build. With these 4 MiB before it the worst case is 10.5 MiB, which
+/// leaves 5.5 MiB of [`RENDER_STACK`] to a target with larger frames than those
+/// of macOS arm64, where this was measured (10.4 MiB with 300 levels of a block
+/// before the include, 4.0 MiB in a release build).
+pub(crate) const INCLUDE_STACK_LIMIT: usize = RENDER_STACK / 4;
 
 /// What `{% include … without context %}` became: the named template, or the
 /// first of a list that exists, rendered with an empty context.
@@ -348,6 +355,48 @@ fn include_without_context(state: &State, names: Value, options: Kwargs) -> Resu
     }
     let detail = format!("template {} does not exist", py_repr_value(&names));
     Err(Error::new(ErrorKind::TemplateNotFound, detail))
+}
+
+/// The guard in front of an import tag, at `line`. `names` are what a
+/// `{% from %}` imports: one that is a macro sphinx-ultra made a block of ends
+/// the render. Without names the whole template is imported, and its lack of
+/// those macros is a notice. What the tag itself fails on is left to it.
+fn import_guard(
+    state: &State,
+    template: Value,
+    line: usize,
+    names: Rest<String>,
+) -> Result<bool, Error> {
+    let Some(name) = template.as_str() else {
+        return Ok(false);
+    };
+    let Ok(imported) = state.get_template(name) else {
+        return Ok(false);
+    };
+    let mut macros = parked_macros(imported.source());
+    if !names.is_empty() {
+        macros.retain(|name| names.contains(name));
+    }
+    if macros.is_empty() {
+        return Ok(false);
+    }
+    let (macros, template) = (macros.join(", "), py_repr_str(name));
+    if !names.is_empty() {
+        let detail = format!("macro {macros} of {template}");
+        let kind = TemplateFailure::LayerOnly;
+        return Err(failure(kind, IMPORTED_BLOCK_MACRO, detail));
+    }
+    let notice = format!(
+        "template {}, line {line}: import of a template with block-holding macros: {template} \
+         defines {macros}, which the imported name does not have in sphinx-ultra",
+        py_repr_str(state.name())
+    );
+    COLLECTED.with_borrow_mut(|collected| {
+        if !collected.notices.contains(&notice) {
+            collected.notices.push(notice);
+        }
+    });
+    Ok(false)
 }
 
 #[derive(Debug, Default)]

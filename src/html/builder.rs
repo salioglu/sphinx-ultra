@@ -17,7 +17,7 @@ use super::pytext::PyLiteral;
 use super::static_files::{copy_extra_files, copy_project_static, copy_theme_static};
 use super::theme::{load_theme, theme_notices, Theme, EMPTY_NAME_MESSAGE, FALLBACK_THEME};
 use super::uri::UriPolicy;
-use super::{notice, theme_error, HtmlBuild, HtmlError};
+use super::{notice, on_render_stack, theme_error, HtmlBuild, HtmlError};
 use crate::builder::BuilderKind;
 use crate::config::{literal_of_json, BuildConfig};
 use crate::diagnostics::{Category, Diagnostic, DiagnosticSink, Location, Severity};
@@ -62,6 +62,7 @@ pub(crate) struct HtmlWriteStep {
     writer: WriterConfig,
     dirs: BuildDirs,
     theme: Theme,
+    unbuilt_theme: Option<String>,
     modindex_common_prefix: Vec<String>,
     /// The `-t` tags and those of the HTML builder.
     tags: Tags,
@@ -93,6 +94,7 @@ impl HtmlWriteStep {
         if name.is_empty() {
             return Err(theme_error(EMPTY_NAME_MESSAGE.to_string()).into());
         }
+        let unbuilt_theme = built_in.is_none().then(|| name.clone());
         let theme = built_in.unwrap_or_else(|| {
             // They are another theme's. `config`, which `.buildinfo` hashes,
             // keeps them.
@@ -127,6 +129,7 @@ impl HtmlWriteStep {
             config: view,
             dirs,
             theme,
+            unbuilt_theme,
             modindex_common_prefix: config.modindex_common_prefix.clone(),
             tags: Tags::new(config.tags.iter().cloned().chain(own_tags)),
             include_patterns: config.include_patterns.clone(),
@@ -195,6 +198,7 @@ impl HtmlWriteStep {
         let build = HtmlBuild {
             writer: self.writer.clone(),
             theme: self.theme.clone(),
+            unbuilt_theme: self.unbuilt_theme.clone(),
             templates: CompatEnv::new(Arc::new(loader)),
             uris: UriPolicy::new(BuilderKind::Html),
             assets,
@@ -251,6 +255,14 @@ impl HtmlWriteStep {
         env: &BuildEnvironment,
         sink: &mut DiagnosticSink,
     ) -> Result<(), HtmlError> {
+        on_render_stack(|| self.copy_assets_here(env, sink))
+    }
+
+    fn copy_assets_here(
+        &self,
+        env: &BuildEnvironment,
+        sink: &mut DiagnosticSink,
+    ) -> Result<(), HtmlError> {
         let build = self.build();
         copy_download_files(build, env, sink)?;
         copy_theme_static(build, sink)?;
@@ -261,6 +273,14 @@ impl HtmlWriteStep {
     /// `write_doc` (`:650-665`).
     pub(crate) fn write_doc(
         &self,
+        page: &PageInput<'_>,
+        sink: &mut DiagnosticSink,
+    ) -> Result<(), HtmlError> {
+        on_render_stack(|| self.write_doc_here(page, sink))
+    }
+
+    fn write_doc_here(
+        &self,
         _page: &PageInput<'_>,
         _sink: &mut DiagnosticSink,
     ) -> Result<(), HtmlError> {
@@ -270,6 +290,14 @@ impl HtmlWriteStep {
 
     /// `finish` (`:675-683`).
     pub(crate) fn finish(
+        &self,
+        input: &FinishInput<'_>,
+        sink: &mut DiagnosticSink,
+    ) -> Result<(), HtmlError> {
+        on_render_stack(|| self.finish_here(input, sink))
+    }
+
+    fn finish_here(
         &self,
         _input: &FinishInput<'_>,
         _sink: &mut DiagnosticSink,
@@ -396,6 +424,19 @@ mod tests {
     use crate::html::jinja::globals::py_str_value;
     use crate::transforms::test_support::merge_project;
     use crate::utils::canonicalize_simplified;
+
+    /// What the entry points lend to the thread they render on.
+    #[test]
+    fn write_step_inputs_cross_threads() {
+        fn sync<T: Sync>() {}
+        fn send<T: Send>() {}
+        sync::<HtmlWriteStep>();
+        sync::<PageInput<'static>>();
+        sync::<FinishInput<'static>>();
+        sync::<BuildEnvironment>();
+        send::<DiagnosticSink>();
+        send::<HtmlError>();
+    }
 
     /// A project with this `conf.py`: its directory, the configuration and
     /// the directories of its build, the output directory an empty one.

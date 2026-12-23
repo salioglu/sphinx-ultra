@@ -6,13 +6,15 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use super::context::{page_context, Context, PageShared};
+use super::context::{page_context_with, Context, PageShared};
+use super::jinja::{TemplateError, TemplateFailure, MISSING_TEMPLATE};
 use super::static_files::{copy_output, output_path, warning, write_output};
-use super::{notice, HtmlBuild, HtmlError};
-use crate::diagnostics::DiagnosticSink;
+use super::{notice, render_error, HtmlBuild, HtmlError};
+use crate::diagnostics::{DiagnosticSink, Location};
 use crate::env::DocPaths;
 use crate::error::ConfigError;
 use crate::matching::pattern_match;
+use crate::rst::SphinxCrash;
 use crate::utils::py_repr_str;
 
 /// One render of a page.
@@ -22,6 +24,18 @@ pub(crate) struct PageCx<'a> {
     pub(crate) pagename: &'a str,
     /// The source file of the document the page is of; `None` for an index.
     pub(crate) source: Option<&'a Path>,
+}
+
+impl PageCx<'_> {
+    /// The end of the build with a crash of this page. Its place is the
+    /// document; that of an index is none.
+    pub(crate) fn crash(&self, crash: SphinxCrash) -> HtmlError {
+        let location = self.source.map_or(Location::None, |path| Location::Path {
+            path: path.display().to_string(),
+            line: None,
+        });
+        crash.rendered_at(location).into()
+    }
 }
 
 /// `handle_page`: the text of the page, its file and the copy of its source.
@@ -34,8 +48,19 @@ pub(crate) fn render_page(
     addctx: &Context,
     sink: &mut DiagnosticSink,
 ) -> Result<(), HtmlError> {
+    render_page_with(cx, template, addctx, sink, &notice)
+}
+
+/// [`render_page`], which gives the texts of its NOTICEs to `notice`.
+fn render_page_with(
+    cx: &PageCx<'_>,
+    template: &str,
+    addctx: &Context,
+    sink: &mut DiagnosticSink,
+    notice: &dyn Fn(&str),
+) -> Result<(), HtmlError> {
     let own_error = |message: String| HtmlError::Config(ConfigError(message));
-    let text = page_text(cx, template, addctx, sink)?;
+    let text = page_text_with(cx, template, addctx, sink, notice)?;
 
     let page = format!("{}.html", cx.pagename);
     let path = output_path(cx.build, &page);
@@ -78,9 +103,20 @@ pub(crate) fn page_text(
     addctx: &Context,
     sink: &mut DiagnosticSink,
 ) -> Result<String, HtmlError> {
+    page_text_with(cx, template, addctx, sink, &notice)
+}
+
+/// [`page_text`], which gives the texts of its NOTICEs to `notice`.
+fn page_text_with(
+    cx: &PageCx<'_>,
+    template: &str,
+    addctx: &Context,
+    sink: &mut DiagnosticSink,
+    notice: &dyn Fn(&str),
+) -> Result<String, HtmlError> {
     let shared = Arc::new(PageShared::new(cx));
-    let context = page_context(cx, &shared, addctx, sink)?;
-    render_context(cx, &shared, template, &context, sink)
+    let context = page_context_with(cx, &shared, addctx, sink, notice)?;
+    render_context(cx, &shared, template, &context, sink, notice)
 }
 
 /// The render of `template` under the whole context of a page. The records
@@ -92,6 +128,7 @@ pub(crate) fn render_context(
     template: &str,
     context: &Context,
     sink: &mut DiagnosticSink,
+    notice: &dyn Fn(&str),
 ) -> Result<String, HtmlError> {
     let rendered = cx.build.templates.render(template, context.to_value());
     let (text, warnings, notices) = match rendered {
@@ -113,9 +150,39 @@ pub(crate) fn render_context(
         sink.push_next(record);
     }
     for text in notices {
-        cx.build.notice_once(text, &notice);
+        cx.build.notice_once(text, notice);
     }
-    text.map_err(HtmlError::from)
+    text.map_err(|error| page_failure(cx, shared.take_raised(), &error))
+}
+
+/// What a failed render of the page ends the build with: Sphinx's error for
+/// the exception a function of the context raised, or an error of this
+/// crate's own, which names the page. Under the fallback theme a template
+/// that is missing can be one of the project's own theme.
+pub(crate) fn page_failure(
+    cx: &PageCx<'_>,
+    raised: Option<String>,
+    error: &TemplateError,
+) -> HtmlError {
+    if let Some(reason) = raised {
+        return cx.crash(render_error(cx.pagename, &reason));
+    }
+    let page = py_repr_str(cx.pagename);
+    let cause = match &cx.build.unbuilt_theme {
+        Some(theme) if error.construct == MISSING_TEMPLATE => format!(
+            "; html_theme {} is not built into sphinx-ultra, which renders the project with \
+             alabaster and has no template of that theme",
+            py_repr_str(theme)
+        ),
+        _ if error.kind == TemplateFailure::Shared => {
+            "; Sphinx 9.1.0 fails on this template too".to_string()
+        }
+        _ => String::new(),
+    };
+    HtmlError::Config(ConfigError(format!(
+        "{} for the page {page}{cause}",
+        error.message()
+    )))
 }
 
 /// The templates of the page's sidebars (`_get_sidebars`, `:1040-1060`): the
@@ -202,6 +269,7 @@ pub(crate) mod testing {
     };
     use crate::html::jinja::capture::{self, CapturedCase, CapturedPage};
     use crate::html::jinja::globals::py_str_value;
+    use crate::html::notice;
     use crate::html::pytext::PyLiteral;
     use crate::html::translator::WriteCx;
     use crate::html::uri::{relative_uri, UriPolicy};
@@ -528,7 +596,8 @@ pub(crate) mod testing {
             context.set(name, Value::from_function(call));
         }
 
-        let text = render_context(cx, &shared, &page.template, &context, &mut sink);
+        let template = &page.template;
+        let text = render_context(cx, &shared, template, &context, &mut sink, &notice);
         let text = text.map_err(|error| format!("{error:?}"))?;
         match next.load(Ordering::Relaxed) {
             made if made == page.calls.len() => Ok(text),
@@ -539,7 +608,9 @@ pub(crate) mod testing {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
     use std::path::{Path, PathBuf};
+    use std::rc::Rc;
     use std::sync::Arc;
 
     use minijinja::Value;
@@ -925,29 +996,102 @@ mod tests {
         assert_eq!(printed(&build, &context, "hasdoc('genindex')"), "False");
     }
 
-    /// Sphinx fails on every one of these values too, inside the hook.
+    /// `'://' in value` and `'_static/' + value` of the hook, for each type a
+    /// `conf.py` can give.
     //
-    // oracle: `S5b/t16b/probe_logo.out`.
+    // oracle: `S5b/t16c/probe_context_crashes.out`.
     #[test]
-    fn a_logo_that_is_no_str_ends_the_build() {
-        for (conf_py, expected) in [
-            (
-                "html_context = {'logo_url': 5}\n",
-                "html_context sets logo_url to 5: sphinx-ultra can only make a path of a str",
-            ),
-            (
-                "html_context = {'favicon_url': ['a']}\n",
-                "html_context sets favicon_url to ['a']: sphinx-ultra can only make a path of a \
-                 str",
-            ),
-        ] {
-            let build = project_build(conf_py, &[], &[("index", DOC)]);
+    fn a_logo_that_is_no_str_crashes_as_in_sphinx() {
+        let crash = |html_context: &str, pagename: &str| {
+            let conf_py = format!("html_context = {{{html_context}}}\n");
+            let build = project_build(&conf_py, &[], &[("index", DOC)]);
             let mut sink = DiagnosticSink::default();
-            let text = page_text(&build.cx("index"), "page.html", &Context::new(), &mut sink);
-            assert_eq!(config_error(text), expected);
+            let cx = build.cx(pagename);
+            crashed(page_text(&cx, "page.html", &Context::new(), &mut sink))
+        };
+        for (value, cause) in [
+            ("5", "argument of type 'int' is not iterable"),
+            ("5.0", "argument of type 'float' is not iterable"),
+            ("True", "argument of type 'bool' is not iterable"),
+            (
+                "1180591620717411303424",
+                "argument of type 'int' is not iterable",
+            ),
+            ("['a']", "can only concatenate str (not \"list\") to str"),
+            ("('a',)", "can only concatenate str (not \"tuple\") to str"),
+            ("{'a': 1}", "can only concatenate str (not \"dict\") to str"),
+        ] {
+            for key in ["logo_url", "favicon_url"] {
+                let crash = crash(&format!("'{key}': {value}"), "index");
+                assert_eq!(
+                    crash.report(),
+                    format!(
+                        "\nExtension error (sphinx.builders.html)!\n\n    \
+                         sphinx.errors.ExtensionError: Handler <function setup_resource_paths at \
+                         0x...> for event 'html-page-context' threw an exception (exception: \
+                         {cause})\n\n<SRCDIR>/index.rst: Sphinx 9.1.0 crashes on this input; \
+                         sphinx-ultra stops the build as it does.\n"
+                    ),
+                    "{key} {value}"
+                );
+            }
         }
-        let build = project_build("html_context = {'logo_url': 0}\n", &[], &[("index", DOC)]);
-        assert_eq!(context(&build, "index").get("logo_url"), Some(&0.into()));
+        // The favicon is first, and an index has no place in a document.
+        let crash = crash("'logo_url': 5, 'favicon_url': ['a']", "genindex");
+        assert!(crash.message.contains("\"list\""), "{}", crash.message);
+        assert_eq!(crash.rendered_location, None);
+
+        for value in ["['://']", "('://',)", "{'://': 1}", "0", "[]", "{}", "None"] {
+            let conf_py = format!("html_context = {{'logo_url': {value}}}\n");
+            let build = project_build(&conf_py, &[], &[("index", DOC)]);
+            let context = context(&build, "index");
+            assert_eq!(printed(&build, &context, "logo_url"), value);
+        }
+    }
+
+    /// `self.globalcontext['rellinks'][:]` of a document's page.
+    //
+    // oracle: `S5b/t16c/probe_context_crashes.out`.
+    #[test]
+    fn rellinks_that_cannot_be_sliced_crash_as_in_sphinx() {
+        let document_context = |value: &str| {
+            let conf_py = format!("html_context = {{'rellinks': {value}}}\n");
+            let build = project_build(&conf_py, &[], &[("index", DOC)]);
+            let mut sink = DiagnosticSink::default();
+            let (cx, write) = (build.cx("index"), build.write("index"));
+            let addctx = document_context(&cx, &write, &no_output(), &mut sink)?;
+            Ok(printed(&build, &addctx, "rellinks"))
+        };
+        for (value, exception, message) in [
+            ("5", "TypeError", "'int' object is not subscriptable"),
+            ("5.0", "TypeError", "'float' object is not subscriptable"),
+            ("True", "TypeError", "'bool' object is not subscriptable"),
+            (
+                "None",
+                "TypeError",
+                "'NoneType' object is not subscriptable",
+            ),
+            ("{}", "KeyError", "slice(None, None, None)"),
+            ("{'a': 1}", "KeyError", "slice(None, None, None)"),
+        ] {
+            let crash = crashed(document_context(value));
+            assert_eq!(
+                crash.report(),
+                format!(
+                    "\n\n    {exception}: {message}\n\n<SRCDIR>/index.rst: Sphinx 9.1.0 crashes \
+                     on this input; sphinx-ultra stops the build as it does.\n"
+                ),
+                "{value}"
+            );
+        }
+        for (value, expected) in [
+            ("'ab'", "['a', 'b']"),
+            ("('a',)", "['a']"),
+            ("[]", "[]"),
+            ("['x']", "['x']"),
+        ] {
+            assert_eq!(document_context(value).unwrap(), expected, "{value}");
+        }
     }
 
     // oracle: `S5b/plan5b2/probes/p03_page_context.out`, J1.
@@ -1061,7 +1205,10 @@ mod tests {
         let cx = build.cx("index");
         for (template, raised) in [
             ("whole.html", None),
-            ("failed.html", Some("ValueError('x')")),
+            (
+                "failed.html",
+                Some("An error happened in rendering the page index.\n    Reason: ValueError('x')"),
+            ),
         ] {
             let shared = Arc::new(PageShared::new(&cx));
             let mut context = context(&build, "index");
@@ -1085,14 +1232,14 @@ mod tests {
             context.set("fail", Value::from_function(fail));
 
             let mut sink = DiagnosticSink::default();
-            let text = render_context(&cx, &shared, template, &context, &mut sink);
+            let text = render_context(&cx, &shared, template, &context, &mut sink, &notice);
             let records = sink.into_ordered();
             let messages: Vec<&str> = records.iter().map(|r| r.message.as_str()).collect();
             let warning = |text: &str| format!("in rendering index.html: {text}");
             let (a, b) = (warning("a"), warning("b"));
             assert_eq!(messages, [&a, "note", "note", &b, "note"], "{template}");
-            assert_eq!(text.is_err(), raised.is_some(), "{template}");
-            assert_eq!(shared.take_raised().as_deref(), raised, "{template}");
+            let crash = raised.map(|_| crashed(text).message);
+            assert_eq!(crash.as_deref(), raised, "{template}");
         }
     }
 
@@ -1238,6 +1385,262 @@ mod tests {
             let expected = String::from_utf8(reference_file(case, "index.html")).unwrap();
             assert_eq!(difference(text, &expected), None, "{case}");
             assert_eq!(sink.into_ordered(), [], "{case}");
+        }
+    }
+
+    /// `index`, with a toctree of `b`; the orphan `a`; `b`.
+    const DOCUMENTS: [(&str, &str); 3] = [
+        ("index", "Index\n=====\n\n.. toctree::\n\n   b\n"),
+        ("a", ":orphan:\n\nA\n=\n"),
+        ("b", "B\n=\n"),
+    ];
+
+    /// The render of a page of [`DOCUMENTS`] and its records.
+    fn rendered(
+        build: &ProjectBuild,
+        pagename: &str,
+        template: &str,
+    ) -> (Result<String, HtmlError>, Vec<Diagnostic>) {
+        let mut sink = DiagnosticSink::default();
+        let addctx = addctx(build, pagename);
+        let text = page_text(&build.cx(pagename), template, &addctx, &mut sink);
+        (text, sink.into_ordered())
+    }
+
+    // oracle: `S5b/plan5b2/probes/p03_tag_errors.out`.
+    #[test]
+    fn a_tag_failure_is_sphinx_theme_error() {
+        const DIRECTORY: &str = "IsADirectoryError(21, 'Is a directory')";
+        let query = |name: &str| {
+            format!(
+                "ThemeError(\"Local asset file paths must not contain query strings: \
+                 '_static/{name}'\")"
+            )
+        };
+        for (conf_py, reason) in [
+            ("html_css_files = ['']\n", DIRECTORY.to_string()),
+            ("html_style = ''\n", DIRECTORY.to_string()),
+            ("html_css_files = ['a?b.css']\n", query("a?b.css")),
+            ("html_js_files = ['a?b.js']\n", query("a?b.js")),
+        ] {
+            let build = project_build(conf_py, &[], &DOCUMENTS);
+            let crash = crashed(rendered(&build, "a", "page.html").0);
+            assert_eq!(crash.exception, "sphinx.errors.ThemeError");
+            assert_eq!(crash.category, Some("Theme error"));
+            assert!(!crash.deliberate);
+            let message =
+                format!("An error happened in rendering the page a.\n    Reason: {reason}");
+            assert_eq!(crash.message, message, "{conf_py}");
+            assert_eq!(crash.rendered_location.as_deref(), Some("<SRCDIR>/a.rst"));
+            assert_eq!(
+                crash.report(),
+                format!(
+                    "\nTheme error!\n\n    sphinx.errors.ThemeError: {message}\n\n\
+                     <SRCDIR>/a.rst: Sphinx 9.1.0 crashes on this input; sphinx-ultra stops the \
+                     build as it does.\n"
+                )
+            );
+
+            let crash = crashed(rendered(&build, "genindex", "genindex.html").0);
+            assert_eq!(crash.rendered_location, None);
+            let page = "rendering the page genindex.\n";
+            assert!(crash.message.contains(page), "{}", crash.message);
+        }
+
+        let build = project_build("html_js_files = ['']\n", &[], &DOCUMENTS);
+        let (text, _) = page(&build, "a");
+        assert!(text.contains("<script></script>"), "{text}");
+    }
+
+    // Sphinx: `S5b/plan5b2/probes/fallback_missing_templates.out`, 12.
+    #[test]
+    fn a_missing_sidebar_is_this_crate_s_error() {
+        let conf_py = "html_sidebars = {'b': ['nosuch.html']}\n";
+        let build = project_build(conf_py, &[], &DOCUMENTS);
+        page(&build, "a");
+        let (texts, notice) = noticed();
+        let text = page_text_with(
+            &build.cx("b"),
+            "page.html",
+            &addctx(&build, "b"),
+            &mut DiagnosticSink::default(),
+            &notice,
+        );
+        let error = config_error(text);
+        assert!(
+            error.starts_with("sphinx-ultra cannot render template "),
+            "{error}"
+        );
+        for part in ["missing template", "nosuch.html", " for the page 'b'"] {
+            assert!(error.contains(part), "{error}");
+        }
+        let end = "; Sphinx 9.1.0 fails on this template too";
+        assert!(error.ends_with(end), "{error}");
+        assert_eq!(*texts.borrow(), [""; 0]);
+    }
+
+    /// A project whose `layout.html` is alabaster's with `footer` as the
+    /// block of that name.
+    fn with_footer(conf_py: &str, footer: &str) -> ProjectBuild {
+        let layout =
+            format!("{{% extends \"!layout.html\" %}}{{% block footer %}}{footer}{{% endblock %}}");
+        project_build(
+            &format!("project = 'P'\ntemplates_path = ['_templates']\n{conf_py}"),
+            &[("_templates/layout.html", layout.as_bytes())],
+            &DOCUMENTS,
+        )
+    }
+
+    #[test]
+    fn template_failures_name_the_page_by_class() {
+        let error = |footer: &str| {
+            let build = with_footer("", footer);
+            config_error(rendered(&build, "a", "page.html").0)
+        };
+        assert_eq!(
+            error("{{ 1.5|round }}"),
+            "sphinx-ultra cannot render template 'layout.html' (line 1): round or pprint filter: \
+             round for the page 'a'"
+        );
+        let layer_only = error("{{ project.startswith('P') }}");
+        let construct = "Python method or operator";
+        assert!(layer_only.contains(construct), "{layer_only}");
+        assert!(layer_only.ends_with(" for the page 'a'"), "{layer_only}");
+        let shared = error("{{ x");
+        assert!(shared.contains("template syntax"), "{shared}");
+        let end = " for the page 'a'; Sphinx 9.1.0 fails on this template too";
+        assert!(shared.ends_with(end), "{shared}");
+    }
+
+    #[test]
+    fn a_failed_render_keeps_its_records() {
+        let build = with_footer("", "{{ warning(\"seen\") }}{{ 1|nope }}");
+        let (text, records) = rendered(&build, "a", "page.html");
+        config_error(text);
+        let messages: Vec<&str> = records.iter().map(|r| r.message.as_str()).collect();
+        assert_eq!(messages, ["in rendering a.html: seen"]);
+    }
+
+    /// A `notice` that keeps the texts it is given, and the texts.
+    fn noticed() -> (Rc<RefCell<Vec<String>>>, impl Fn(&str)) {
+        let texts = Rc::<RefCell<Vec<String>>>::default();
+        let kept = Rc::clone(&texts);
+        (texts, move |text: &str| {
+            kept.borrow_mut().push(text.to_string());
+        })
+    }
+
+    #[test]
+    fn sidebars_of_another_theme_are_left_out() {
+        const FURO: &str = "{'**': ['sidebar/brand.html', 'sidebar/search.html', \
+                            'searchbox.html', 'sidebar/navigation.html']}";
+        let build = |theme: &str, html_sidebars: &str| {
+            let conf_py = format!("html_theme = '{theme}'\nhtml_sidebars = {html_sidebars}\n");
+            project_build(&conf_py, &[], &DOCUMENTS)
+        };
+        let left_out = |name: &str, theme: &str| {
+            format!(
+                "html_sidebars names the template '{name}', which sphinx-ultra does not have: \
+                 html_theme '{theme}' is not built in and the build uses alabaster; the sidebar \
+                 is left out"
+            )
+        };
+        for (theme, html_sidebars, sidebars, names) in [
+            (
+                "furo",
+                FURO,
+                "['searchbox.html']",
+                &[
+                    "sidebar/brand.html",
+                    "sidebar/search.html",
+                    "sidebar/navigation.html",
+                ][..],
+            ),
+            (
+                "sphinx_rtd_theme",
+                "{'**': ['globaltoc.html', 'versions.html']}",
+                "['globaltoc.html']",
+                &["versions.html"],
+            ),
+            (
+                "furo",
+                "{'**': ['sidebar/brand.html']}",
+                "[]",
+                &["sidebar/brand.html"],
+            ),
+        ] {
+            let build = build(theme, html_sidebars);
+            assert_eq!(build.step.build().unbuilt_theme.as_deref(), Some(theme));
+            let mut sink = DiagnosticSink::default();
+            let (texts, notice) = noticed();
+            let (cx, a) = (build.cx("a"), addctx(&build, "a"));
+            let text = page_text_with(&cx, "page.html", &a, &mut sink, &notice).unwrap();
+            let expected: Vec<_> = names.iter().map(|name| left_out(name, theme)).collect();
+            assert_eq!(*texts.borrow(), expected);
+            assert_eq!(
+                text.contains("<div class=\"sphinxsidebar\""),
+                sidebars != "[]",
+                "{text}"
+            );
+            let context = context(&build, "a");
+            assert_eq!(printed(&build, &context, "sidebars"), sidebars);
+
+            // Once per name per build.
+            texts.borrow_mut().clear();
+            let source = build.dir.path().join("conf.py");
+            let cx = PageCx {
+                source: Some(&source),
+                ..build.cx("b")
+            };
+            let b = addctx(&build, "b");
+            render_page_with(&cx, "page.html", &b, &mut sink, &notice).unwrap();
+            assert_eq!(*texts.borrow(), [""; 0]);
+            assert_eq!(sink.into_ordered(), []);
+        }
+
+        let build = build("alabaster", FURO);
+        assert_eq!(build.step.build().unbuilt_theme, None);
+        let mut sink = DiagnosticSink::default();
+        let (texts, notice) = noticed();
+        let (cx, a) = (build.cx("a"), addctx(&build, "a"));
+        let error = config_error(page_text_with(&cx, "page.html", &a, &mut sink, &notice));
+        assert!(error.contains("sidebar/brand.html"), "{error}");
+        assert_eq!(*texts.borrow(), [""; 0]);
+    }
+
+    #[test]
+    fn a_project_template_of_another_theme_ends_the_build() {
+        let build = project_build(
+            "html_theme = 'furo'\ntemplates_path = ['_templates']\n",
+            &[("_templates/page.html", b"{% extends \"furo/page.html\" %}")],
+            &DOCUMENTS,
+        );
+        let error = config_error(rendered(&build, "a", "page.html").0);
+        for part in ["missing template", "furo/page.html"] {
+            assert!(error.contains(part), "{error}");
+        }
+        let end = " for the page 'a'; html_theme 'furo' is not built into sphinx-ultra, which \
+                   renders the project with alabaster and has no template of that theme";
+        assert!(error.ends_with(end), "{error}");
+    }
+
+    #[test]
+    fn a_project_layout_renders_under_the_fallback() {
+        let build = with_footer(
+            "html_theme = 'furo'\nhtml_theme_options = {'light_css_variables': {'x': 1}}\n",
+            "[{{ theme_light_css_variables }}][{{ theme_navigation_depth|default('d') }}]",
+        );
+        let (text, _) = page(&build, "a");
+        assert!(text.contains("[][d]"), "{text}");
+        assert!(text.contains("<h1 class=\"logo\">"), "{text}");
+    }
+
+    /// The crash a page ends with.
+    #[track_caller]
+    fn crashed<T: std::fmt::Debug>(result: Result<T, HtmlError>) -> SphinxCrash {
+        match result {
+            Err(HtmlError::Crash(crash)) => crash,
+            other => panic!("{other:?}"),
         }
     }
 

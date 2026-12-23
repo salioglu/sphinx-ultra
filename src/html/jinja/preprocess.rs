@@ -6,8 +6,10 @@
 //! `without context` on an include, and renders a few constructs differently
 //! from Jinja2 3.1.6 without saying so. [`preprocess`] rewrites the first
 //! three into forms both engines render alike; what cannot be rewritten ends
-//! in a [`Finding`] that names the construct and its line. No rewrite moves a
-//! line: an error minijinja reports later has the line of the file on disk.
+//! in a [`Finding`] that names the construct and its line. An import of a
+//! macro that became a block is known only when the template runs: a guard in
+//! front of the tag reports it. No rewrite moves a line: an error minijinja
+//! reports later has the line of the file on disk.
 
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
@@ -79,7 +81,8 @@ pub(crate) const IMPORT_WITHOUT_CONTEXT: &str = "import without context";
 /// rejects as well.
 pub(crate) const SHARED_CONSTRUCTS: [&str; 3] = [MALFORMED_TRANS, DO_STATEMENT, LOOP_CONTROL];
 
-/// The four rewrites, then the static check. `Err` is the first construct
+/// The five rewrites and the static check, which reads the template before
+/// the last of them repeats an expression of it. `Err` is the first construct
 /// that cannot render as Jinja2 renders it. `block_macros` are the
 /// block-holding macros of the templates this one extends, `reserved` the
 /// names of [`DEFAULT_BLOCK_MACROS`] unless the template cannot see them.
@@ -95,6 +98,7 @@ pub(crate) fn preprocess(
     let text = macro_to_block(&text, block_macros, reserved)?;
     let text = rewrite_include_without_context(&text);
     let notices = static_check(&text)?;
+    let text = rewrite_import_guard(&text);
     Ok(Preprocessed { text, notices })
 }
 
@@ -964,6 +968,83 @@ pub(crate) fn rewrite_include_without_context(source: &str) -> String {
         .collect()
 }
 
+/// A guard in front of each `{% from EXPR import NAMES %}` and
+/// `{% import EXPR as NAME %}`, which reports the macros [`macro_to_block`]
+/// took from the imported template: `_sphinx_import_guard(EXPR, LINE, "NAME",
+/// …)`, a false condition, without names for the second form. The left
+/// whitespace mark moves to the guard. A tag without a template or a name
+/// stays as it is, for minijinja to report.
+pub(crate) fn rewrite_import_guard(source: &str) -> String {
+    let guarded = |token: &Token| -> Option<String> {
+        let (keyword, args) = token.statement();
+        let masked = mask_literals(args);
+        let (end, names) = match keyword {
+            "from" => {
+                let end = find_keyword(&masked, "import")?;
+                (end, imported_names(&masked[end + "import".len()..])?)
+            }
+            "import" => (find_keyword(&masked, "as")?, Vec::new()),
+            _ => return None,
+        };
+        let expression = on_one_line(args[..end].trim());
+        if expression.is_empty() {
+            return None;
+        }
+        let names: String = names.iter().map(|name| format!(", \"{name}\"")).collect();
+        let (left, inner, right) = token.parts();
+        Some(format!(
+            "{{%{left} if _sphinx_import_guard({expression}, {}{names}) %}}{{% endif %}}\
+             {{%{inner}{right}%}}",
+            token.line
+        ))
+    };
+    tokenize(source)
+        .iter()
+        .map(|token| guarded(token).unwrap_or_else(|| token.text.to_string()))
+        .collect()
+}
+
+/// The offset in `masked` of the word `keyword` that ends an expression: one
+/// outside every bracket that names no attribute.
+fn find_keyword(masked: &str, keyword: &str) -> Option<usize> {
+    static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\w+").unwrap());
+
+    let words = WORD.find_iter(masked).filter(|word| {
+        let before = &masked[..word.start()];
+        let count = |brackets: [char; 3]| before.matches(brackets).count();
+        count(['(', '[', '{']) == count([')', ']', '}']) && !before.trim_end().ends_with('.')
+    });
+    let mut words = words.filter(|word| word.as_str() == keyword);
+    words.next().map(|word| word.start())
+}
+
+/// The names a `{% from %}` tag imports, each before its `as`; `None` where
+/// `list`, what follows `import`, is no list of names.
+fn imported_names(list: &str) -> Option<Vec<&str>> {
+    static CONTEXT: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\bwith(?:out)?\s+context\s*$").unwrap());
+
+    let end = CONTEXT
+        .find(list)
+        .map_or(list.len(), |marker| marker.start());
+    let list = list[..end].trim();
+    let names = list.strip_suffix(',').unwrap_or(list).split(',');
+    names.map(|name| leading_name(name.trim_start())).collect()
+}
+
+/// The macros that [`macro_to_block`] made blocks of in the text `preprocess`
+/// returned, in source order.
+pub(crate) fn parked_macros(text: &str) -> Vec<String> {
+    let tokens = tokenize(text);
+    let blocks = tokens.iter().filter(|token| token.statement().0 == "block");
+    blocks
+        .filter_map(|token| {
+            let name = leading_name(token.statement().1.trim_start())?;
+            Some(name.strip_prefix("__m_")?.to_string())
+        })
+        .collect()
+}
+
 /// The first call `self.NAME(` of a block in a tag: its line, and the name
 /// as the template writes it, before [`macro_to_block`].
 fn block_call(token: &Token) -> Option<(usize, String)> {
@@ -1338,6 +1419,46 @@ mod tests {
             )
             .unwrap();
         assert_eq!(rendered.text, "a[]b");
+    }
+
+    #[test]
+    fn import_guards_keep_the_line_count() {
+        let text = |source: &str| preprocess(source, &[], &DEFAULT_BLOCK_MACROS).unwrap().text;
+
+        let tag = text("a\n{%- from \"m.html\"\n import box as b, c -%}\nz");
+        let expected = "{%- if _sphinx_import_guard(\"m.html\", 2, \"box\", \"c\") %}{% endif %}\
+                        {% from \"m.html\"\n import box as b, c -%}";
+        assert!(tag.contains(expected), "{tag}");
+        assert_eq!(line_feeds(&tag), 3);
+
+        let tag = text("{% import x ~ \".html\" as m with context %}");
+        let expected = "_sphinx_import_guard(x ~ \".html\", 1)";
+        assert!(tag.contains(expected), "{tag}");
+
+        for (source, guard) in [
+            // The words in a literal, in brackets and of an attribute.
+            (
+                "{% from {\"a\": \"x import y\"}[\"a\"] import b, without context %}",
+                "({\"a\": \"x import y\"}[\"a\"], 1, \"b\")",
+            ),
+            ("{% import x.as\n[\"\n\"] as m %}", "(x.as [\"\\n\"], 1)"),
+        ] {
+            let tag = text(source);
+            assert!(tag.contains(guard), "{tag}");
+            assert!(tag.ends_with(&source[2..]), "{tag}");
+            assert_eq!(line_feeds(&tag), line_feeds(source), "{tag}");
+        }
+
+        for source in [
+            "{% include \"import.html\" %}{{ import }}{# {% import \"m\" as m %} #}",
+            // No import tags, for minijinja to report.
+            "{% import \"m\" %}",
+            "{% from \"m\" import %}",
+            "{% from \"m\" import \"a\" %}",
+            "{% from import a %}",
+        ] {
+            assert_eq!(rewrite_import_guard(source), source);
+        }
     }
 
     /// A tag Jinja2 rejects for its own syntax passes the rewrites unchanged,

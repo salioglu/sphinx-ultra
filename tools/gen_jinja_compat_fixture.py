@@ -638,6 +638,7 @@ for name, template, *extra in APPENDED_CASES:
 # with the entry first.
 
 BLOCK_MACRO = '{% macro box() %}[{% block b %}x{% endblock %}]{% endmacro %}'
+BOX_AND_PLAIN = BLOCK_MACRO + '{% macro plain() %}P{% endmacro %}'
 PARENT = '<{% block y %}p{% endblock %}>'
 SAFE = Markup('<b>safe</b>')
 COPYRIGHT = ('2019, First', '2020, Second')
@@ -771,6 +772,16 @@ CONTROLLER_CASES = [
     ('err_include_itself', {'t': 'x{% include "t" %}'}),
     ('err_undefined_method', {'t': '{{ nope.x() }}'}),
     ('err_undefined_call_in_macro', {'t': '{% macro m() %}{{ nope() }}{% endmacro %}{{ m() }}'}),
+    # The import of a macro that holds a block.
+    ('e28_from_call', {'t': '{% from "m" import box %}<{{ box() }}>', 'm': BOX_AND_PLAIN}),
+    ('e28_from_alias', {'t': '{% from "m" import box as b %}<{{ b() }}>', 'm': BOX_AND_PLAIN}),
+    ('e28_from_with_context', {'t': '{% from "m" import box with context %}<{{ box() }}>', 'm': BOX_AND_PLAIN}),
+    ('e28_from_computed_name', {'t': '{% set t = "m" %}{% from t import box %}<{{ box() }}>', 'm': BOX_AND_PLAIN}),
+    ('e28_from_beside_plain', {'t': '{% from "m" import plain, box %}<{{ plain() }}>', 'm': BOX_AND_PLAIN}),
+    ('s28_from_plain_only', {'t': '{% from "m" import plain %}<{{ plain() }}>', 'm': BOX_AND_PLAIN}),
+    ('s28_from_dead_branch', {'t': '{% if false %}{% from "m" import box %}{% endif %}<ok>', 'm': BOX_AND_PLAIN}),
+    ('s28_from_missing_name', {'t': '{% from "m" import nosuch %}<{{ nosuch is defined }}>', 'm': BOX_AND_PLAIN}),
+    ('d28_import_truth', {'t': '{% import "m" as m %}<{% if m.box %}y{% else %}n{% endif %}>', 'm': BOX_AND_PLAIN}),
 ]
 for name, templates, *context in CONTROLLER_CASES:
     add_case(name, templates, next(iter(templates)), *(context or [{}]))
@@ -819,13 +830,16 @@ EXPECT = [
      D_test_callable D_global_lipsum D_global_cycler D_global_joiner e20_map_truncate
      e20_select_callable"""),
     ("E:20", PYTHON_METHOD_OR_OPERATOR, "B_super_super D_filter_int_bad"),
+    ("E:28", "import of a block-holding macro",
+     """d28_import_block_macro_truth e28_from_call e28_from_alias e28_from_with_context
+     e28_from_computed_name e28_from_beside_plain"""),
     ("D:10", None, "D_filter_dictsort D_filter_items D_filter_groupby"),
     ("D:16", None, "g5_m2b_base g5_m2b_child B_block_unscoped_in_for B_block_sees_outer_set"),
     ("D:19", None, "D_filter_attr"),
     ("D:25", None, "F_tuple_literal F_tuple_single"),
     ("D:26", None, "d26_plural_count_twice"),
     ("D:27", None, "d27_block_in_toplevel_with d27_block_in_toplevel_filter"),
-    ("D:28", None, "d28_import_block_macro_truth"),
+    ("D:28", None, "d28_import_truth"),
     ("D:29", None, "d29_tilde_list d29_upper_list"),
     ("D:30", None, "d30_tuple_plus d30_tuple_times d30_tuple_slice d30_tuple_equals_list"),
     ("D:31", None,

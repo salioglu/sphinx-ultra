@@ -78,6 +78,19 @@ pub(crate) fn theme_error(message: String) -> SphinxCrash {
     }
 }
 
+/// Sphinx's `ThemeError` around a failed page render
+/// (`SP/sphinx/builders/html/__init__.py:1234-1238`), whose message has two
+/// lines: the second is indented as [`SphinxCrash::report`] indents the
+/// first. It wraps an exception Sphinx does not expect.
+pub(crate) fn render_error(pagename: &str, reason: &str) -> SphinxCrash {
+    let message =
+        format!("An error happened in rendering the page {pagename}.\n    Reason: {reason}");
+    SphinxCrash {
+        category: Some("Theme error"),
+        ..SphinxCrash::python("sphinx.errors.ThemeError", message, LogLocation::None)
+    }
+}
+
 /// What the render of every page reads, made once by
 /// [`builder::HtmlWriteStep::prepare`].
 pub(crate) struct HtmlBuild {
@@ -85,6 +98,9 @@ pub(crate) struct HtmlBuild {
     #[allow(dead_code)] // 5b-T18b
     pub(crate) writer: WriterConfig,
     pub(crate) theme: Theme,
+    /// The configured `html_theme` when it is not built in and the build
+    /// renders with [`theme::FALLBACK_THEME`].
+    pub(crate) unbuilt_theme: Option<String>,
     pub(crate) templates: CompatEnv,
     pub(crate) uris: UriPolicy,
     pub(crate) assets: AssetLists,
@@ -104,7 +120,7 @@ pub(crate) struct HtmlBuild {
     /// The functions of a page's context read it: they outlive a borrow of
     /// the build's own.
     pub(crate) toc_env: BuildEnvironment,
-    /// The NOTICE texts of the copies printed so far.
+    /// The NOTICE texts of the copies and the pages printed so far.
     pub(crate) notices: Mutex<HashSet<String>>,
 }
 
@@ -117,6 +133,30 @@ impl HtmlBuild {
             printed.insert(text);
         }
     }
+}
+
+/// The stack a template render and a doctree walk run on.
+pub(crate) const RENDER_STACK: usize = 16 * 1024 * 1024;
+
+/// Runs `body` on a thread of its own with a stack of [`RENDER_STACK`] and
+/// returns what it returns; a panic of `body` goes on in the caller. If the
+/// thread cannot be started, `body` runs on the calling thread.
+pub(crate) fn on_render_stack<T: Send>(body: impl FnOnce() -> T + Send) -> T {
+    // Stays here when no thread takes it.
+    let mut body = Some(body);
+    let returned = std::thread::scope(|scope| {
+        let thread = std::thread::Builder::new()
+            .name("html-render".to_string())
+            .stack_size(RENDER_STACK);
+        let thread = thread.spawn_scoped(scope, || body.take().map(|body| body()));
+        thread.ok().map(|thread| thread.join())
+    });
+    match returned {
+        Some(Ok(value)) => value,
+        Some(Err(panic)) => std::panic::resume_unwind(panic),
+        None => body.take().map(|body| body()),
+    }
+    .expect("the body runs once")
 }
 
 /// Prints a NOTICE to stderr, which is outside the warning stream: `-w`
@@ -149,6 +189,28 @@ mod tests {
         let error = anyhow::Error::from(HtmlError::Config(ConfigError("m".into())));
         let config_error = error.downcast_ref::<ConfigError>().unwrap();
         assert_eq!(config_error.to_string(), "m");
+    }
+
+    #[test]
+    fn on_render_stack_returns_and_borrows() {
+        let mut text = String::from("a");
+        let len = on_render_stack(|| {
+            text.push('b');
+            text.len()
+        });
+        assert_eq!((len, text.as_str()), (2, "ab"));
+
+        // A thread of 2 MiB overflows.
+        #[inline(never)]
+        fn recurse(depth: usize) -> usize {
+            let local = [1u8; 512];
+            let below = if depth == 0 { 0 } else { recurse(depth - 1) };
+            below + usize::from(std::hint::black_box(&local)[depth % 512])
+        }
+        assert_eq!(on_render_stack(|| recurse(20_000)), 20_001);
+
+        let panic = std::panic::catch_unwind(|| on_render_stack(|| panic!("boom")));
+        assert_eq!(panic.unwrap_err().downcast_ref::<&str>(), Some(&"boom"));
     }
 
     #[test]

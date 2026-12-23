@@ -831,15 +831,14 @@ mod tests {
     #[test]
     fn a_500_level_nested_block_quote_translates_on_a_16_mib_stack() {
         const DEPTH: usize = 500;
-        let render = std::thread::Builder::new().stack_size(16 * 1024 * 1024);
-        let render = render.spawn(|| {
+        let output = crate::html::on_render_stack(|| {
             let mut node = at_line("paragraph", 1, vec![Node::text_node("x", Span::ZERO)]);
             for _ in 0..DEPTH {
                 node = at_line("block_quote", 1, vec![node]);
             }
             translate_tree(at_line("document", 0, vec![node])).map(|translated| translated.output)
         });
-        let output = render.unwrap().join().unwrap().unwrap();
+        let output = output.unwrap();
         let opened = output.body.matches("<blockquote").count();
         assert!(opened == 0 || opened == DEPTH, "{opened}");
         assert_eq!(output.body.matches("</blockquote>").count(), opened);
