@@ -12,6 +12,7 @@ pub(crate) mod golden;
 pub(crate) mod inline;
 pub(crate) mod kinds;
 pub(crate) mod lists;
+pub(crate) mod tables;
 pub(crate) mod tag;
 
 use std::path::Path;
@@ -162,6 +163,10 @@ pub(crate) enum Close {
     DescParameter,
     /// [`desc::depart_desc_optional`].
     DescOptional,
+    /// [`tables::depart_table`].
+    Table,
+    /// [`tables::depart_caption`].
+    TableCaption,
     /// The body is cut back to `start`: what the children wrote is dropped,
     /// what they changed elsewhere stays.
     Discard { start: usize },
@@ -191,6 +196,7 @@ pub(crate) struct Translator<'t> {
     pub(crate) protect_literal_text: usize,
     pub(crate) lists: lists::State,
     pub(crate) desc: desc::State,
+    pub(crate) tables: tables::State,
     /// From the root to the node being visited, each node with its index
     /// among its parent's children.
     path: Vec<(&'t Node, usize)>,
@@ -215,6 +221,7 @@ impl<'t> Translator<'t> {
             protect_literal_text: 0,
             lists: lists::State::default(),
             desc: desc::State::default(),
+            tables: tables::State::default(),
             path: Vec::new(),
             sink,
         }
@@ -265,6 +272,8 @@ impl<'t> Translator<'t> {
             Close::DescParameterList { close } => desc::depart_parameter_list(self, node, close)?,
             Close::DescParameter => desc::depart_desc_parameter(self, node)?,
             Close::DescOptional => desc::depart_desc_optional(self, node)?,
+            Close::Table => tables::depart_table(self, node)?,
+            Close::TableCaption => tables::depart_caption(self, node)?,
             Close::Discard { start } => self.body.truncate(start),
             Close::DocumentTitle { start } => self.title = self.body.split_off(start),
         }
@@ -398,7 +407,7 @@ pub(crate) const KINDS: &[(&str, KindState)] = &[
         Never("the citation domain turns it into a pending_xref at read time"),
     ),
     ("classifier", Ported(lists::visit_classifier)),
-    ("colspec", Pending("5b-T22")),
+    ("colspec", Ported(tables::visit_colspec)),
     ("comment", Ported(inline::visit_skipped)),
     ("compact_paragraph", Ported(lists::visit_transparent)),
     ("compound", Ported(blocks::visit_compound)),
@@ -448,7 +457,7 @@ pub(crate) const KINDS: &[(&str, KindState)] = &[
     ("document", Ported(core::visit_document)),
     ("download_reference", Pending("5b-T26")),
     ("emphasis", Ported(core::visit_emphasis)),
-    ("entry", Pending("5b-T22")),
+    ("entry", Ported(tables::visit_entry)),
     ("enumerated_list", Ported(lists::visit_enumerated_list)),
     ("error", Ported(blocks::visit_admonition)),
     ("field", Ported(lists::visit_field)),
@@ -515,7 +524,7 @@ pub(crate) const KINDS: &[(&str, KindState)] = &[
     ("raw", Ported(inline::visit_raw)),
     ("reference", Ported(inline::visit_reference)),
     ("revision", Never(DOCINFO)),
-    ("row", Pending("5b-T22")),
+    ("row", Ported(tables::visit_row)),
     ("rubric", Ported(blocks::visit_rubric)),
     ("section", Ported(core::visit_section)),
     ("seealso", Ported(blocks::visit_admonition)),
@@ -531,13 +540,13 @@ pub(crate) const KINDS: &[(&str, KindState)] = &[
     ("subtitle", Ported(blocks::visit_subtitle)),
     ("superscript", Ported(core::visit_superscript)),
     ("system_message", Pending("5b-T25c")),
-    ("table", Pending("5b-T22")),
+    ("table", Ported(tables::visit_table)),
     ("tabular_col_spec", Ported(inline::visit_skipped)),
     ("target", Ported(inline::visit_target)),
-    ("tbody", Pending("5b-T22")),
+    ("tbody", Ported(tables::visit_tbody)),
     ("term", Ported(lists::visit_term)),
-    ("tgroup", Pending("5b-T22")),
-    ("thead", Pending("5b-T22")),
+    ("tgroup", Ported(tables::visit_tgroup)),
+    ("thead", Ported(tables::visit_thead)),
     ("tip", Ported(blocks::visit_admonition)),
     ("title", Ported(core::visit_title)),
     ("title_reference", Ported(core::visit_title_reference)),

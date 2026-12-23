@@ -127,10 +127,12 @@ fn block_title<'t>(tr: &mut Translator<'t>, node: &'t Node) -> Result<Close, Sph
     Ok(Close::Tag("</p>\n"))
 }
 
-/// The caption of a table.
-// 5b-T22
-fn table_caption<'t>(_tr: &mut Translator<'t>, _node: &'t Node) -> Result<Close, SphinxCrash> {
-    Ok(Close::None)
+/// The caption of a table (`B:1768-1770`, `SX:516-538`).
+fn table_caption<'t>(tr: &mut Translator<'t>, node: &'t Node) -> Result<Close, SphinxCrash> {
+    tr.starttag(node, "caption", "", Atts::new());
+    // 5b-T26: numbering::add_fignumber
+    tr.body.push_str("<span class=\"caption-text\">");
+    Ok(Close::TableCaption)
 }
 
 /// `SX:553-577` for a heading `h<tag>`, whose text is inside a link to the
