@@ -11,7 +11,8 @@ use super::config::{
     math_renderer, pygments_style, DomainIndices, HtmlConfig, StyleChoice, WriterConfig,
 };
 use super::context::{
-    document_context, global_context, last_updated, DateCrash, DomainIndexLink, GlobalInputs,
+    default_failing_mathjax_values, document_context, global_context, last_updated, DateCrash,
+    DomainIndexLink, GlobalInputs,
 };
 use super::indices::write_index_pages;
 use super::jinja::loader::SphinxLoader;
@@ -136,6 +137,8 @@ impl HtmlWriteStep {
         let other_renderer = renderer.map_err(ConfigError)?;
         if let Some(text) = &other_renderer {
             notice(text);
+            // `config`, which `.buildinfo` hashes, keeps the values.
+            default_failing_mathjax_values(&mut view);
         }
         if let Some(text) = encoding_notice(&view.html_output_encoding) {
             notice(&text);

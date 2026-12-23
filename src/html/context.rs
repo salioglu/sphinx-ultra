@@ -3,8 +3,9 @@
 //! (`:564-642`) and what `handle_page` adds for each page (`:1079-1206`).
 
 use std::collections::BTreeMap;
+use std::path::Path;
 #[cfg(test)]
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use minijinja::value::{from_args, Kwargs};
@@ -15,7 +16,7 @@ use super::assets::{add_js_file, css_tag, js_tag, AssetLists, Attributes, JsFile
 use super::assets::{asset_lists, CssFile};
 #[cfg(test)]
 use super::config::{config_inited, correct_copyright_year};
-use super::config::{Copyright, HtmlConfig};
+use super::config::{default_of, Copyright, HtmlConfig};
 #[cfg(test)]
 use super::jinja::capture::{self, CapturedCase};
 #[cfg(test)]
@@ -29,7 +30,6 @@ use super::static_files::warning;
 use super::theme::load_theme;
 use super::translator::{render_partial, Output, WriteCx};
 use super::{HtmlBuild, HtmlError};
-#[cfg(test)]
 use crate::config::BuildConfig;
 use crate::diagnostics::{Category, Diagnostic, DiagnosticSink, Location, Severity};
 use crate::env::toctree::tocdepth;
@@ -584,12 +584,60 @@ fn mathjax_scripts(
         let attributes = vec![("body".to_string(), body)];
         add_js_file(script_files, "", SCRIPT_PRIORITY.into(), attributes);
     }
-    let failed = |cause: String| {
+    let (mut path, priority, attributes) = loader(&config.mathjax_path, &config.mathjax_options)?;
+    let default = default_of("mathjax_path");
+    if let (true, Some(PyLiteral::Str(default))) = (build.other_math_renderer, &default) {
+        // The options can be printed (`default_failing_mathjax_values`), so
+        // only the checksum of the file can fail the tag.
+        let mut loaders = Vec::new();
+        add_js_file(&mut loaders, path, priority.clone(), attributes.clone());
+        let pathto = |uri: &str, _| uri.to_string();
+        let fails = |file| js_tag(file, &pathto, &build.checksums).is_err();
+        if loaders.iter().any(fails) {
+            path = default;
+        }
+    }
+    add_js_file(script_files, path, priority, attributes);
+    Ok(())
+}
+
+/// Puts the default in the place of each value of MathJax that would end the
+/// build of a page with mathematics. For a build whose math renderer in
+/// Sphinx is another one: Sphinx does not read these values then, and builds.
+/// A path whose file cannot be linked is left to [`mathjax_scripts`], which
+/// runs when the files are written. The configuration scripts cannot fail.
+pub(super) fn default_failing_mathjax_values(config: &mut HtmlConfig) {
+    let defaults = HtmlConfig::new(&BuildConfig::default(), Path::new(""));
+    // A false path adds no script.
+    if config.mathjax_path.is_truthy() && !matches!(config.mathjax_path, PyLiteral::Str(_)) {
+        config.mathjax_path = defaults.mathjax_path;
+    }
+    let printable = |(name, value): &(String, PyLiteral)| {
+        name == "body" || matches!(value, PyLiteral::None | PyLiteral::Str(_))
+    };
+    let path = PyLiteral::Str(String::new());
+    let options = loader(&path, &config.mathjax_options);
+    if !options.is_ok_and(|(_, _, attributes)| attributes.iter().all(printable)) {
+        config.mathjax_options = defaults.mathjax_options;
+    }
+    if config.mathjax_inline.len() < 2 {
+        config.mathjax_inline = defaults.mathjax_inline;
+    }
+    if config.mathjax_display.len() < 2 {
+        config.mathjax_display = defaults.mathjax_display;
+    }
+}
+
+/// The path, the priority and the attributes of the script that loads
+/// MathJax, or the end of Sphinx's build.
+fn loader<'c>(
+    path: &'c PyLiteral,
+    options: &PyLiteral,
+) -> Result<(&'c str, Priority, Attributes), SphinxCrash> {
+    let (path, options) = loader_arguments(path, options).map_err(|cause| {
         let category = "Extension error (sphinx.ext.mathjax)";
         SphinxCrash::extension_error(category, "install_mathjax", "html-page-context", &cause)
-    };
-    let (path, options) = loader(&config.mathjax_path, &config.mathjax_options).map_err(failed)?;
-
+    })?;
     let mut priority = Priority::from(SCRIPT_PRIORITY);
     let mut attributes = Vec::new();
     for (name, value) in options {
@@ -607,14 +655,16 @@ fn mathjax_scripts(
         priority = Priority::of(value)
             .ok_or_else(|| SphinxCrash::python("TypeError", message, LogLocation::None))?;
     }
-    add_js_file(script_files, path, priority, attributes);
-    Ok(())
+    Ok((path, priority, attributes))
 }
 
 /// The arguments of `add_js_file(mathjax_path, **options)`, `defer` among
 /// the options unless they say how the script loads. `Err` is the message of
 /// the exception the call raises.
-fn loader<'c>(path: &'c PyLiteral, options: &PyLiteral) -> Result<(&'c str, Attributes), String> {
+fn loader_arguments<'c>(
+    path: &'c PyLiteral,
+    options: &PyLiteral,
+) -> Result<(&'c str, Attributes), String> {
     let mut options = dict_of(options)?;
     let mut names = options.iter().map(|(name, _)| name.as_str());
     if !names.any(|name| matches!(name, "async" | "defer")) {
@@ -1876,6 +1926,52 @@ mod tests {
             assert!(result.is_ok(), "{conf_py}: {result:?}");
             // The equality of `JsFile` ignores the order of the attributes.
             assert_eq!(format!("{added:?}"), format!("{expected:?}"), "{conf_py}");
+        }
+    }
+
+    // The exit status is Sphinx's (`S5b/t24/probe_imgmath.out`), the scripts
+    // are this crate's own.
+    #[test]
+    fn mathjax_scripts_under_another_renderer() {
+        const DEFAULT: (&str, &[(&str, &str)]) = (MATHJAX, &[("defer", "defer")]);
+        for (values, (filename, attributes)) in [
+            // Values MathJax can use stay.
+            (
+                "mathjax_path = 'mj.js'\nmathjax_options = {'async': 'x'}",
+                ("_static/mj.js", &[("async", "x")][..]),
+            ),
+            (
+                "mathjax_path = 'MathJax.js?config=a'",
+                ("_static/MathJax.js?config=a", DEFAULT.1),
+            ),
+            // One that fails gives way to its default, the other stays.
+            (
+                "mathjax_path = 'mj.js'\nmathjax_options = {'priority': 'x', 'async': 'x'}",
+                ("_static/mj.js", DEFAULT.1),
+            ),
+            (
+                "mathjax_path = 'mj.js?x'\nmathjax_options = {'async': 'x'}",
+                (MATHJAX, &[("async", "x")]),
+            ),
+            ("mathjax_path = 5", DEFAULT),
+            ("mathjax_path = ['a']", DEFAULT),
+            ("mathjax_path = '.'", DEFAULT),
+            ("mathjax_options = {'data-n': 1}", DEFAULT),
+            ("mathjax_options = {'filename': 'x'}", DEFAULT),
+            ("mathjax_options = {'self': 'x'}", DEFAULT),
+            ("mathjax_options = 'ab'", DEFAULT),
+            ("mathjax_options = 5", DEFAULT),
+        ] {
+            let conf_py = format!("extensions = ['sphinx.ext.imgmath']\n{values}\n");
+            let (result, added) = mathjax(&conf_py, true);
+            assert!(result.is_ok(), "{values}: {result:?}");
+            let attributes = attributes.iter();
+            let expected = JsFile {
+                filename: filename.to_string(),
+                priority: SCRIPT_PRIORITY.into(),
+                attributes: attributes.map(|(n, v)| (n.to_string(), s(v))).collect(),
+            };
+            assert_eq!(added, [expected], "{values}");
         }
     }
 

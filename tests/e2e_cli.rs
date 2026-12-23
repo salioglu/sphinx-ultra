@@ -16184,6 +16184,96 @@ fn a_mathjax_option_that_is_no_str_ends_the_build_at_the_page_with_math() {
     }
 }
 
+/// Under another math renderer Sphinx 9.1.0 reads no value of MathJax, so
+/// none can end its build. The mathematics written here for MathJax takes
+/// the default of a value that would. With MathJax chosen by name the value
+/// ends the build all the same.
+//
+// oracle: the exit status, the stream and the pages, S5b/t24/probe_imgmath.out;
+// what the page `m` holds is this crate's own.
+#[test]
+fn mathjax_values_under_another_renderer_end_no_build() {
+    const NOTICE: &str = "NOTICE: html_math_renderer 'imgmath' is not supported by sphinx-ultra: \
+                          math is written for MathJax\n";
+    let m = format!("{MATH_INLINE}\n.. math::\n\n   y\n");
+    let records = format!("{MATH_RECORD_A}{MATH_RECORD_M}{MATH_RECORD_M2}");
+    let wrong_type = |name: &str, found: &str, expected: &str| {
+        format!("WARNING: The config value `{name}' has type `{found}'; expected `{expected}'.\n")
+    };
+    for (row, value, before) in [
+        (
+            "attribute",
+            "mathjax_options = {'data-n': 1}",
+            String::new(),
+        ),
+        (
+            "parameter",
+            "mathjax_options = {'filename': 'x'}",
+            String::new(),
+        ),
+        (
+            "priority",
+            "mathjax_options = {'priority': 'x'}",
+            String::new(),
+        ),
+        (
+            "options",
+            "mathjax_options = 'ab'",
+            wrong_type("mathjax_options", "str", "dict"),
+        ),
+        (
+            "path",
+            "mathjax_path = 5",
+            wrong_type("mathjax_path", "int", "str"),
+        ),
+        ("query", "mathjax_path = 'mj.js?x'", String::new()),
+        // The directory `_static` itself.
+        ("directory", "mathjax_path = '.'", String::new()),
+        ("inline", "mathjax_inline = ['$']", String::new()),
+        ("display", "mathjax_display = []", String::new()),
+    ] {
+        let conf = format!("extensions = ['sphinx.ext.imgmath']\n{value}\n");
+        let test = format!("t24-other-renderer-{row}");
+        let src = temp_source(&test, &math_project(&conf, &m));
+        let out = out_dir(&test);
+        let (result, written) = warning_stream(&src, &out, &[]);
+        let stderr = srcdir_spelled(&result.stderr, &src);
+        assert_eq!(result.status.code(), Some(0), "{row}: {stderr}");
+        assert_eq!(written, format!("{before}{records}"), "{row}");
+        // The type of a value is checked before the renderer is chosen.
+        assert_eq!(stderr, format!("{before}{NOTICE}{records}"), "{row}");
+        let pages = ["a", "genindex", "index", "m", "search", "z"];
+        let pages = pages.map(|page| PathBuf::from(format!("{page}.html")));
+        assert_eq!(html_pages(&out), pages, "{row}");
+        let page = std::fs::read_to_string(out.join("m.html")).unwrap();
+        for part in [
+            r#"<script defer="defer" src="https://cdn.jsdelivr.net/npm/mathjax@4/tex-mml-chtml.js"></script>"#,
+            r#"<span class="math notranslate nohighlight">\(x\)</span>"#,
+            "<div class=\"math notranslate nohighlight\">\n\\[y\\]</div>\n",
+        ] {
+            assert!(page.contains(part), "{row}: {part}\n{page}");
+        }
+    }
+
+    let conf = "extensions = ['sphinx.ext.imgmath']\nhtml_math_renderer = 'mathjax'\n\
+                mathjax_inline = ['$']\n";
+    let report = crash_report(
+        None,
+        "IndexError: list index out of range",
+        Some("<SRCDIR>/m.rst:6"),
+    );
+    assert_eq!(
+        page_failure_stream(
+            "t24-other-renderer-mathjax",
+            &math_project(conf, MATH_INLINE),
+            &[],
+            "",
+            &["a.html", "index.html"],
+        ),
+        format!("{records}{report}")
+    );
+}
+
 /// A page with mathematics has the scripts of `mathjax3_config` and
 /// `mathjax4_config` and the loader with `mathjax_options`, by their
 /// priority between those of the project; the other pages have none.
