@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use log::{debug, info};
 use rayon::prelude::*;
 use std::borrow::Cow;
@@ -383,6 +383,17 @@ pub struct SphinxBuilder {
 /// included: tags select `only::` branches and therefore change the
 /// output.
 const EXCLUDED_FROM_FINGERPRINT: [&str; 2] = ["fail_on_warning", "nitpicky"];
+
+/// A document's text as Python's codec `source_encoding` gives it:
+/// `utf-8-sig`, Sphinx's default, drops one byte order mark at the start,
+/// and `utf-8` keeps it. (A document is read as UTF-8 whatever codec is
+/// configured.)
+fn without_byte_order_mark<'a>(content: &'a str, source_encoding: &str) -> &'a str {
+    match source_encoding.to_lowercase().as_str() {
+        "utf-8" | "utf8" | "utf_8" => content,
+        _ => content.strip_prefix('\u{feff}').unwrap_or(content),
+    }
+}
 
 /// blake3 over the configuration minus [`EXCLUDED_FROM_FINGERPRINT`].
 ///
@@ -1320,7 +1331,7 @@ impl SphinxBuilder {
         // failed write leaves the ones before it on disk.
         self.write_build_info().await?;
         self.generate_search_index().await?;
-        self.generate_indices(&processed_docs).await?;
+        self.generate_indices().await?;
 
         let build_time = start_time.elapsed();
         let output_size = utils::directory_size(&self.output_dir);
@@ -2181,7 +2192,7 @@ impl SphinxBuilder {
         let content = std::fs::read_to_string(file_path)?;
         let parsed = self.parser.parse_full_from(
             file_path,
-            &content,
+            without_byte_order_mark(&content, &self.config.source_encoding),
             &docname,
             Some(Arc::clone(found_docs)),
             Arc::clone(roles),
@@ -2878,14 +2889,15 @@ impl SphinxBuilder {
         }
     }
 
-    async fn generate_indices(&self, _documents: &[Document]) -> Result<()> {
+    async fn generate_indices(&self) -> Result<()> {
         info!("Generating indices and cross-references");
 
         // The same `get_objects()` rows the search index lists, written by
         // `InventoryFile::dump`.
         let domains = env::objects::domain_objects(&self.env);
+        let path = self.output_dir.join("objects.inv");
         InventoryFile::dump(
-            self.output_dir.join("objects.inv"),
+            &path,
             &html_config::project(&self.config),
             &html_config::version(&self.config),
             &domains,
@@ -2896,6 +2908,7 @@ impl SphinxBuilder {
             },
         )
         .await
+        .with_context(|| format!("cannot write {}", path.display()))
     }
 
     /// `doc2path(docname)` for a docname the project has no file for:
@@ -3062,8 +3075,10 @@ impl SphinxBuilder {
         info!("Generating search index");
         let value = self.search_index.lock().unwrap().freeze(&self.env);
         let contents = crate::search::dumps_sphinx_index(&value)?;
-        tokio::fs::write(self.output_dir.join("searchindex.js"), contents).await?;
-        Ok(())
+        let path = self.output_dir.join("searchindex.js");
+        tokio::fs::write(&path, contents)
+            .await
+            .with_context(|| format!("cannot write {}", path.display()))
     }
 
     /// The environment this build produced (empty before [`Self::build`]).

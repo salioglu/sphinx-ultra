@@ -11,7 +11,15 @@ use sphinx_ultra::rst::SphinxCrash;
 use sphinx_ultra::{analyze_project, BuildConfig, SphinxBuilder};
 
 #[derive(Parser)]
-#[command(author, version, about, long_about = None)]
+#[command(
+    author,
+    version,
+    about,
+    long_about = None,
+    after_help = "In place of sphinx-build:\n  \
+                  sphinx-ultra [OPTIONS] SOURCEDIR OUTPUTDIR\n\n\
+                  `sphinx-ultra SOURCEDIR OUTPUTDIR --help` lists the options of this form."
+)]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -133,7 +141,8 @@ struct SphinxBuildCli {
     #[arg(short = 'E', long = "fresh-env")]
     fresh_env: bool,
 
-    /// Write all files (default: only write new and changed files)
+    /// Read every document again instead of taking the unchanged ones from
+    /// the cache (all pages are written on every build, with or without -a)
     #[arg(short = 'a', long = "write-all")]
     write_all: bool,
 
@@ -141,8 +150,9 @@ struct SphinxBuildCli {
     #[arg(short = 'T', long = "show-traceback")]
     traceback: bool,
 
-    /// Run in parallel with N processes, or 'auto' for all cores
-    #[arg(short = 'j', long = "jobs", value_name = "N", value_parser = parse_jobs)]
+    /// Read the documents in parallel with N threads, or 'auto' for all
+    /// cores (the pages are written one after another)
+    #[arg(short = 'j', long = "jobs", value_name = "N", value_parser = parse_jobs, allow_negative_numbers = true)]
     jobs: Option<usize>,
 
     /// Turn warnings into errors
@@ -175,6 +185,9 @@ fn parse_jobs(s: &str) -> Result<usize, String> {
         Ok(std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(1))
+    } else if s.parse::<i64>().is_ok_and(|jobs| jobs <= 0) {
+        // `jobs_argument` (`SP/sphinx/cmd/build.py:52-67`).
+        Err("job number should be a positive number".to_string())
     } else {
         s.parse::<usize>()
             .map_err(|_| format!("expected a number or 'auto', got '{s}'"))
@@ -418,12 +431,28 @@ fn config_record(message: String) -> Diagnostic {
     }
 }
 
-/// `path` the way Sphinx spells a directory in an error message:
-/// `Path.resolve()`, absolute with symlinks resolved.
+/// `path` as Python's `Path.resolve()` gives it, which is how Sphinx compares
+/// directories and spells one in an error message: absolute, with the links of
+/// the part that exists followed, and `..` taken from the resolved path. The
+/// part that does not exist yet is kept as it is spelled.
 fn resolved(path: &Path) -> PathBuf {
-    sphinx_ultra::utils::canonicalize_simplified(path)
-        .or_else(|_| std::path::absolute(path))
-        .unwrap_or_else(|_| path.to_path_buf())
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut real = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::ParentDir => {
+                real.pop();
+            }
+            Component::Normal(name) => {
+                real.push(name);
+                if let Ok(existing) = sphinx_ultra::utils::canonicalize_simplified(&real) {
+                    real = existing;
+                }
+            }
+            other => real.push(other),
+        }
+    }
+    real
 }
 
 /// Sphinx's report of a `ConfigError` (`handle_exception`,
@@ -911,12 +940,10 @@ async fn run_build(args: RunArgs) -> Result<i32> {
         // The `SphinxError` Sphinx raises on purpose when its read did not
         // find the root document ends the build the same way, with a report
         // that says no crash (`SphinxCrash::deliberate`). The native
-        // subcommand's `ConfigError` comes after the same records, and
-        // `main` prints it.
-        Err(error)
-            if error.downcast_ref::<SphinxCrash>().is_some()
-                || error.downcast_ref::<ConfigError>().is_some() =>
-        {
+        // subcommand's `ConfigError` comes after the same records, as does
+        // any other error, a file that cannot be written, and the caller
+        // prints it.
+        Err(error) => {
             if !sphinx_mode {
                 stream.open(args.warning_file.as_deref())?;
                 for record in &config_records {
@@ -932,7 +959,6 @@ async fn run_build(args: RunArgs) -> Result<i32> {
             stream.raw(&crash.report())?;
             return Ok(2);
         }
-        Err(error) => return Err(error),
     };
 
     if !sphinx_mode {
@@ -1047,6 +1073,17 @@ async fn run_sphinx_build_mode(sb: SphinxBuildCli) -> i32 {
         _ => "trace",
     };
     init_logging(default_level);
+
+    // Sphinx looks at the source directory before anything else
+    // (`SP/sphinx/application.py:215-219`), but for the make-mode clean,
+    // which does not need it.
+    if !sb.sourcedir.is_dir() && sb.make_mode.as_deref() != Some("clean") {
+        let source = resolved(&sb.sourcedir);
+        return application_error(
+            sb.warning_file.as_deref(),
+            &format!("Cannot find source directory ({})", source.display()),
+        );
+    }
 
     // Refuse to build or clean into the source tree. Sphinx's make-mode
     // clean ends with exit 1 for both overlaps, and a build into the source
@@ -1181,11 +1218,11 @@ struct OutputOverlap {
 /// Refuse output locations that would clobber the sources: equal dirs, or an
 /// output dir that is an ancestor of the source dir. An output dir inside
 /// the source dir (`docs/_build`) is the usual layout and no overlap.
-/// Compared as [`resolved_leniently`], so `docs` matches `./docs/`, a link to
+/// Compared as [`resolved`], so `docs` matches `./docs/`, a link to
 /// it, and `docs/new/..`, which exists once a build has created `docs/new`.
 fn output_overlaps_source(source: &Path, output: &Path) -> Option<OutputOverlap> {
-    let source = resolved_leniently(source);
-    let output = resolved_leniently(output);
+    let source = resolved(source);
+    let output = resolved(output);
     let same = source == output;
     if !same && !source.starts_with(&output) {
         return None;
@@ -1199,29 +1236,6 @@ fn output_overlaps_source(source: &Path, output: &Path) -> Option<OutputOverlap>
         )
     };
     Some(OutputOverlap { same, reason })
-}
-
-/// `path` as Python's `Path.resolve()` gives it: absolute, with the links of
-/// the part that exists followed, and `..` taken from the resolved path. The
-/// part that does not exist yet is kept as it is spelled.
-fn resolved_leniently(path: &Path) -> PathBuf {
-    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-    let mut resolved = PathBuf::new();
-    for component in absolute.components() {
-        match component {
-            Component::ParentDir => {
-                resolved.pop();
-            }
-            Component::Normal(name) => {
-                resolved.push(name);
-                if let Ok(real) = sphinx_ultra::utils::canonicalize_simplified(&resolved) {
-                    resolved = real;
-                }
-            }
-            other => resolved.push(other),
-        }
-    }
-    resolved
 }
 
 /// Remove the contents of `dir` but keep the directory itself
@@ -1382,6 +1396,12 @@ mod tests {
         assert!(parse_jobs("auto").unwrap() >= 1);
         assert_eq!(parse_jobs("4").unwrap(), 4);
         assert!(parse_jobs("many").is_err());
+        for none in ["0", "-1"] {
+            assert_eq!(
+                parse_jobs(none).unwrap_err(),
+                "job number should be a positive number"
+            );
+        }
     }
 
     #[test]

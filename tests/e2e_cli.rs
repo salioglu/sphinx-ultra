@@ -17986,3 +17986,163 @@ fn a_notice_of_a_statement_of_several_lines_is_one_line() {
         expected(8, "latex_documents", "[ …") + &expected(12, "texinfo_documents", "[( …")
     );
 }
+
+/// docutils reads a source as `utf-8-sig`: a byte order mark at the start of
+/// a document is no part of its text, so the construct it stands before is
+/// read. Under `source_encoding = 'utf-8'` Python keeps it, and so the
+/// label is lost, as in Sphinx 9.1.0 (`final2/fix-cli/p4/red.out` and
+/// `enc_red.out`; Sphinx's copy in `_sources` keeps it too).
+#[test]
+fn a_byte_order_mark_at_the_start_of_a_document_is_not_read() {
+    let bom = "\u{feff}";
+    let build = |test: &str, mark: &str| {
+        let label = format!("{mark}.. _top:\n\nTop\n===\n\nText.\n");
+        let field = format!("{mark}:orphan:\n\nLonely\n======\n");
+        let title = format!("{mark}Title\n=====\n");
+        let src = temp_source(
+            test,
+            &[
+                (
+                    "index.rst",
+                    "Index\n=====\n\n.. toctree::\n\n   label\n   title\n\n:ref:`top`\n",
+                ),
+                ("label.rst", &label),
+                ("field.rst", &field),
+                ("title.rst", &title),
+            ],
+        );
+        silent_build(&src, &out_dir(test))
+    };
+    let mut marked = build("bom-marked", bom);
+    let mut plain = build("bom-plain", "");
+    for name in ["label", "field", "title"] {
+        let copy = format!("_sources/{name}.rst.txt");
+        let (marked, plain) = (marked.remove(&copy), plain.remove(&copy));
+        assert_eq!(
+            marked.unwrap(),
+            [bom.as_bytes(), &plain.unwrap()].concat(),
+            "{copy}"
+        );
+    }
+    for (name, page) in &plain {
+        assert!(marked.get(name) == Some(page), "{name}");
+    }
+    assert_eq!(marked.len(), plain.len());
+
+    let label = format!("{bom}.. _top:\n\nTop\n===\n\n:ref:`top`\n");
+    let src = temp_source("bom-kept", &[("index.rst", &label)]);
+    let keeps = ["-D", "source_encoding=utf-8"];
+    let (_, written) = warning_stream(&src, &out_dir("bom-kept"), &keeps);
+    assert_eq!(
+        written,
+        "<SRCDIR>/index.rst:6: WARNING: undefined label: 'top' [ref.ref]\n"
+    );
+}
+
+/// A final file that cannot be written ends the build after the records so
+/// far, with an error that names the file, in both modes.
+#[test]
+fn a_final_file_that_cannot_be_written_is_named_after_the_records() {
+    let record = "<SRCDIR>/index.rst:4: WARNING: undefined label: 'nosuch' [ref.ref]\n";
+    for name in ["searchindex.js", "objects.inv"] {
+        let test = format!("unwritable-{}", name.replace('.', "-"));
+        let src = temp_source(&test, &[("index.rst", "Title\n=====\n\n:ref:`nosuch`\n")]);
+        let out = out_dir(&test);
+        let path = out.join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        let error = format!("cannot write {}: ", path.display());
+
+        let (result, written) = warning_stream(&src, &out, &[]);
+        assert_eq!(result.status.code(), Some(2), "{name}");
+        assert_eq!(written, record, "{name}");
+        let stderr = srcdir_spelled(&result.stderr, &src);
+        let last = stderr.strip_prefix(record).unwrap_or(&stderr);
+        assert!(last.starts_with(&format!("Error: {error}")), "{stderr}");
+
+        let log = out.with_extension("native.w");
+        let native = build(&src, &out, &["-w", log.to_str().unwrap()]);
+        assert_eq!(native.status.code(), Some(1), "{name}");
+        let written = srcdir_spelled(&std::fs::read(&log).unwrap(), &src);
+        assert_eq!(written, record, "{name}");
+        // anyhow's own print, the cause on lines of its own.
+        let error = error.trim_end_matches(": ");
+        assert!(stderr_of(&native).contains(error), "{}", stderr_of(&native));
+    }
+}
+
+/// Sphinx looks at the source directory before the configuration
+/// (`final2/fix-cli/p1/probe_x7.out`); a make-mode clean does not need it.
+#[test]
+fn sphinx_build_names_a_missing_source_directory() {
+    let sandbox = out_dir("missing-source");
+    std::fs::create_dir_all(&sandbox).unwrap();
+    let sandbox = sphinx_ultra::utils::canonicalize_simplified(&sandbox).unwrap();
+    let source = sandbox.join("docz");
+    let file = sandbox.join("file.rst");
+    std::fs::write(&file, "Title\n=====\n").unwrap();
+    std::fs::write(sandbox.join("conf.py"), "").unwrap();
+    let out = sandbox.join("out");
+    let log = sandbox.join("w.log");
+    let path = |path: &Path| path.to_str().unwrap().to_string();
+    for (source, before) in [
+        (&source, &[][..]),
+        (&file, &[]),
+        (&source, &["-M".to_string(), "html".to_string()]),
+        (&source, &["-c".to_string(), path(&sandbox)]),
+    ] {
+        let mut args = before.to_vec();
+        args.extend([path(source), path(&out), "-w".to_string(), path(&log)]);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let result = sphinx_build(&args);
+        let report = format!(
+            "\nApplication error!\n\n    sphinx.errors.ApplicationError: Cannot find source \
+             directory ({})\n",
+            source.display()
+        );
+        assert_eq!(result.status.code(), Some(2), "{args:?}");
+        assert_eq!(stderr_of(&result), report, "{args:?}");
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), report, "{args:?}");
+        assert!(!out.exists(), "{args:?}");
+    }
+
+    std::fs::create_dir_all(out.join("html")).unwrap();
+    let clean = sphinx_build(&["-M", "clean", &path(&source), &path(&out)]);
+    assert_eq!(clean.status.code(), Some(0), "{}", stderr_of(&clean));
+    assert!(!out.join("html").exists());
+}
+
+/// `-j 0` is refused as Sphinx refuses it, before anything is built
+/// (`final2/fix-cli/p1/probe_x7.out`).
+#[test]
+fn sphinx_build_refuses_a_job_number_that_is_not_positive() {
+    let src = temp_source("jobs-zero", &[("index.rst", "Title\n=====\n")]);
+    let out = out_dir("jobs-zero");
+    for jobs in ["0", "-1"] {
+        let result = sphinx_build(&[src.to_str().unwrap(), out.to_str().unwrap(), "-j", jobs]);
+        assert_eq!(result.status.code(), Some(2), "{jobs}");
+        assert!(
+            stderr_of(&result).contains("job number should be a positive number"),
+            "{jobs}: {}",
+            stderr_of(&result)
+        );
+        assert!(!out.exists(), "{jobs}");
+    }
+}
+
+/// The help of the subcommands names the sphinx-build form, whose own help
+/// is a command away.
+#[test]
+fn the_top_level_help_names_the_sphinx_build_form() {
+    let stdout = |args: &[&str]| {
+        let result = sphinx_build(args);
+        assert_eq!(result.status.code(), Some(0), "{args:?}");
+        String::from_utf8(result.stdout).unwrap()
+    };
+    let top = stdout(&["--help"]);
+    assert!(
+        top.contains("sphinx-ultra [OPTIONS] SOURCEDIR OUTPUTDIR"),
+        "{top}"
+    );
+    let compatible = stdout(&["SOURCEDIR", "OUTPUTDIR", "--help"]);
+    assert!(compatible.contains("--write-all"), "{compatible}");
+}
