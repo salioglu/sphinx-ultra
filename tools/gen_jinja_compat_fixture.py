@@ -804,6 +804,28 @@ CONTROLLER_CASES = [
         't': '{% from "k" import box %}<{{ box() }}>',
         'k': '{% extends "m" %}{% macro box() %}plain{% endmacro %}', 'm': BOX_AND_PLAIN,
     }),
+    # Only the import tag of a macro or call body names the outer variable.
+    ('s28_from_in_macro_or', {
+        't': '{% set n = "p" %}{% macro o() %}{% from n or "q" import f with context %}{{ f() }}{% endmacro %}{{ o() }}',
+        **P_AND_Q,
+    }),
+    ('s28_import_in_macro_ternary', {
+        't': '{% set n = 1 %}{% macro o() %}{% import ("p" if n else "q") as m with context %}{{ m.f() }}'
+             '{% endmacro %}{{ o() }}', **P_AND_Q,
+    }),
+    ('s28_from_in_macro', {
+        't': '{% set n = "p" %}{% macro o() %}{% from n import f with context %}{{ f() }}{% endmacro %}{{ o() }}',
+        **P_AND_Q,
+    }),
+    ('s28_from_in_call_body', {
+        't': '{% set n = "p" %}{% macro w() %}[{{ caller() }}]{% endmacro %}'
+             '{% call w() %}{% from n import f with context %}{{ f() }}{% endcall %}', **P_AND_Q,
+    }),
+    ('s28_from_caller', {
+        't': '{% macro o() %}{% from caller() import f with context %}{{ f() }}{% endmacro %}'
+             '{% call o() %}p{% endcall %}', **P_AND_Q,
+    }),
+    ('s28_from_markers', {'t': 'a \n {%- from "p" import f with context -%} \n b{{ f() }}', **P_AND_Q}),
 ]
 for name, templates, *context in CONTROLLER_CASES:
     add_case(name, templates, next(iter(templates)), *(context or [{}]))

@@ -765,7 +765,7 @@ mod tests {
             ["3.1.6", "3.0.3", "9.1.0"]
         );
         assert_eq!(fixture.cases.len(), header.cases);
-        assert_eq!(header.cases, 481);
+        assert_eq!(header.cases, 487);
 
         let mut mismatches = Vec::new();
         let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
@@ -1528,6 +1528,104 @@ mod tests {
             assert_eq!(error.kind, TemplateFailure::Shared, "{tag}");
             assert_eq!(error.construct, TEMPLATE_SYNTAX, "{tag}");
             assert_eq!(error.line, Some(2), "{tag}");
+        }
+    }
+
+    /// A macro of minijinja holds the outer names its body uses, and an import
+    /// tag is not searched for them. Its white space and lines stay too.
+    //
+    // oracle: `S5b/t16c/probe_closure.out`.
+    #[test]
+    fn an_import_in_a_macro_body_sees_the_outer_names() {
+        let env = CompatEnv::new(templates(&[
+            ("p.html", "{% macro f() %}<f>{% endmacro %}"),
+            ("q.html", "{% macro f() %}<q>{% endmacro %}"),
+            ("a%}b", "{% macro f() %}<s>{% endmacro %}"),
+        ]));
+        let render = |source: &str| env.render_string(source, ().into());
+        let in_macro = |tag: &str| {
+            format!(
+                "{{% set t = \"p.html\" %}}{{% set p = \"p\" %}}\
+                 {{% macro o() %}}{{% {tag} %}}{{{{ f() }}}}{{% endmacro %}}{{{{ o() }}}}"
+            )
+        };
+        let sources = [
+            (
+                in_macro("from t or \"q.html\" import f with context"),
+                "<f>",
+            ),
+            (in_macro("from t import f with context"), "<f>"),
+            (
+                in_macro("from \"a%}b\" if t else \"q.html\" import f with context"),
+                "<s>",
+            ),
+            (
+                in_macro("from p\n ~ \".html\"\n import f with context"),
+                "<f>",
+            ),
+            (
+                "{% set t = \"p.html\" %}{% macro o() %}\
+                 {% import (\"p.html\" if t else \"q.html\") as m with context %}{{ m.f() }}\
+                 {% endmacro %}{{ o() }}"
+                    .to_string(),
+                "<f>",
+            ),
+            (
+                "{% set t = \"p.html\" %}{% macro w() %}[{{ caller() }}]{% endmacro %}\
+                 {% call w() %}{% from t import f with context %}{{ f() }}{% endcall %}"
+                    .to_string(),
+                "[<f>]",
+            ),
+            (
+                "{% macro o() %}{% from caller() import f with context %}{{ f() }}{% endmacro %}\
+                 {% call o() %}p.html{% endcall %}"
+                    .to_string(),
+                "<f>",
+            ),
+        ];
+        let outside = [
+            (
+                "a \n {%- from \"p.html\" import f with context %} \n b{{ f() }}",
+                "a \n b<f>",
+            ),
+            (
+                "a \n {%- from \"p.html\" import f with context -%} \n b{{ f() }}",
+                "ab<f>",
+            ),
+            (
+                "a \n {% from \"p.html\" import f with context -%} \n b{{ f() }}",
+                "a \n b<f>",
+            ),
+            (
+                "a \n {%- import \"p.html\" as m with context -%} \n b{{ m.f() }}",
+                "ab<f>",
+            ),
+            (
+                "a \n {%+ from \"p.html\" import f with context +%} \n b{{ f() }}",
+                "a \n  \n b<f>",
+            ),
+        ];
+        let outside = outside.map(|(source, expected)| (source.to_string(), expected));
+        let mut mismatches = Vec::new();
+        for (source, expected) in sources.into_iter().chain(outside) {
+            match render(&source) {
+                Ok(rendered) if rendered.text == expected => {}
+                other => mismatches.push(format!("{source}: {other:?}")),
+            }
+        }
+        assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+
+        for (source, construct) in [
+            // After the tag, and in its expression.
+            (
+                "{% from\n \"p.html\"\n import f with context %}\n{{ 1|nope }}",
+                UNDEFINED_NAME,
+            ),
+            ("\n{% from\n\n \"x\" ~ ~ \"y\" import f %}", TEMPLATE_SYNTAX),
+        ] {
+            let error = render(source).unwrap_err();
+            assert_eq!(error.construct, construct, "{source}");
+            assert_eq!(error.line, Some(4), "{source}");
         }
     }
 

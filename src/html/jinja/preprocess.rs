@@ -14,6 +14,7 @@
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
+use minijinja::Environment;
 use regex::Regex;
 
 use crate::utils::{py_is_word, py_isspace};
@@ -84,7 +85,8 @@ pub(crate) const SHARED_CONSTRUCTS: [&str; 3] = [MALFORMED_TRANS, DO_STATEMENT, 
 /// The five rewrites and the static check, which reads the import tags as they
 /// were written, before the last. `Err` is the first construct that cannot
 /// render as Jinja2 renders it. `block_macros` are the block-holding macros
-/// of the templates this one extends, `reserved` the names of [`DEFAULT_BLOCK_MACROS`] unless the template cannot see them.
+/// of the templates this one extends, `reserved` the names of
+/// [`DEFAULT_BLOCK_MACROS`] unless the template cannot see them.
 ///
 /// The text has as many line feeds as `source` has line ends, and what
 /// follows a rewritten tag is on the line it was on.
@@ -972,6 +974,11 @@ pub(crate) fn rewrite_include_without_context(source: &str) -> String {
 /// for the second form: a call that returns `EXPR` and reports the macros
 /// [`macro_to_block`] took from that template. A tag without a template or a
 /// name stays as it is, for minijinja to report.
+///
+/// In front of the tag, with its left whitespace mark, stands a copy of the
+/// expression that never runs: `{% if false %}{{ EXPR }}{% endif %}`. A macro
+/// of minijinja holds the outer names it finds in its body, and it does not
+/// look for them in an import tag.
 pub(crate) fn rewrite_import_guard(source: &str) -> String {
     let guarded = |token: &Token| -> Option<String> {
         let (keyword, args) = token.statement();
@@ -990,10 +997,19 @@ pub(crate) fn rewrite_import_guard(source: &str) -> String {
         }
         let expression = args[..end].trim_matches([' ', '\t']);
         let names: String = names.iter().map(|name| format!(", \"{name}\"")).collect();
-        let before = &token.text[..token.text.find(keyword)? + keyword.len()];
-        let after = &token.text[before.len() + end..];
+        let start = token.text.find(keyword)? + keyword.len();
+        let (before, after) = (&token.text[..start], &token.text[start + end..]);
+        let copy = on_one_line(expression.trim());
+        // The error of one that does not compile has its line in the tag only.
+        let (open, before) = if Environment::empty().compile_expression(&copy).is_ok() {
+            let (left, ..) = token.parts();
+            let open = format!("{{%{left} if false %}}{{{{ {copy} }}}}{{% endif %}}{{%");
+            (open, &before[2 + left.len()..])
+        } else {
+            (String::new(), before)
+        };
         Some(format!(
-            "{before} _sphinx_import_guard(({expression}), {}{names}) {after}",
+            "{open}{before} _sphinx_import_guard(({expression}), {}{names}) {after}",
             token.line
         ))
     };
@@ -1419,22 +1435,36 @@ mod tests {
         for (source, expected) in [
             (
                 "a\n{%- from \"m.html\"\n import box as b, c -%}\nz",
-                "a\n{%- from _sphinx_import_guard((\"m.html\"\n), 2, \"box\", \"c\") import box as \
+                "a\n{%- if false %}{{ \"m.html\" }}{% endif %}\
+                 {% from _sphinx_import_guard((\"m.html\"\n), 2, \"box\", \"c\") import box as \
                  b, c -%}\nz",
             ),
             (
                 "{% import x ~ \".html\" as m with context %}",
-                "{% import _sphinx_import_guard((x ~ \".html\"), 1) as m with context %}",
+                "{% if false %}{{ x ~ \".html\" }}{% endif %}\
+                 {% import _sphinx_import_guard((x ~ \".html\"), 1) as m with context %}",
             ),
             // The words in a literal, in brackets and of an attribute.
             (
                 "{% from {\"a\": \"x import y\"}[\"a\"] import b, without context %}",
-                "{% from _sphinx_import_guard(({\"a\": \"x import y\"}[\"a\"]), 1, \"b\") import b, \
+                "{% if false %}{{ {\"a\": \"x import y\"}[\"a\"] }}{% endif %}\
+                 {% from _sphinx_import_guard(({\"a\": \"x import y\"}[\"a\"]), 1, \"b\") import b, \
                  without context %}",
             ),
             (
                 "{%import x.as\n[\"\n\"] as m%}",
-                "{%import _sphinx_import_guard((x.as\n[\"\n\"]), 1) as m%}",
+                "{% if false %}{{ x.as [\"\\n\"] }}{% endif %}\
+                 {%import _sphinx_import_guard((x.as\n[\"\n\"]), 1) as m%}",
+            ),
+            (
+                "{%+ from \"a%}b\" import f %}",
+                "{%+ if false %}{{ \"a%}b\" }}{% endif %}\
+                 {% from _sphinx_import_guard((\"a%}b\"), 1, \"f\") import f %}",
+            ),
+            // No expression: its error has its own line only in the tag.
+            (
+                "{% from\n a b import f %}",
+                "{% from _sphinx_import_guard((\n a b), 1, \"f\") import f %}",
             ),
         ] {
             assert_eq!(text(source), expected);
@@ -1442,7 +1472,8 @@ mod tests {
         }
 
         for source in [
-            "{% include \"import.html\" %}{{ import }}{# {% import \"m\" as m %} #}",
+            "{% include \"import.html\" %}{{ import }}{# {% import \"m\" as m %} #}\
+             {% raw %}{% import \"m\" as m %}{% endraw %}",
             // No import tags, for minijinja to report.
             "{% import \"m\" %}",
             "{% from \"m\" import %}",
@@ -1527,6 +1558,10 @@ mod tests {
             unknown.unwrap_err().detail,
             "unknown variable for pluralize"
         );
+        // An import tag is checked as it was written, once.
+        let import = "\n{% from\n \"p.html\"|round import f %}";
+        let finding = preprocess(import, &[], &DEFAULT_BLOCK_MACROS).unwrap_err();
+        assert_eq!((finding.construct, finding.line), (ROUND_OR_PPRINT, 3));
         // A filter after nested brackets is still in the tag.
         let filter = static_check(r#"{{ {"a": {"b": 2.5}}["a"]["b"]|round }}"#);
         assert_eq!(filter.unwrap_err().construct, ROUND_OR_PPRINT);
