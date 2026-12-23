@@ -14609,3 +14609,34 @@ fn a_conf_py_sphinx_cannot_load_gets_one_notice() {
     assert_eq!(std::fs::read_to_string(&log).unwrap(), report);
     assert_eq!(stderr_of(&result), report);
 }
+
+/// A link in the sources to a directory around it is not followed, with a
+/// NOTICE for each: Sphinx reads the documents of every level again, and does
+/// not end where a directory holds two such links (`p01_links.out` A1, A2).
+#[cfg(unix)]
+#[test]
+fn a_link_cycle_in_the_sources_is_not_followed() {
+    let test = "t44-source-links";
+    let index = "Title\n=====\n\n.. toctree::\n\n   a\n";
+    let files = [("conf.py", ""), ("index.rst", index), ("a.rst", "A\n=\n")];
+    let src = temp_source(test, &files);
+    for link in ["l2", "l1"] {
+        std::os::unix::fs::symlink(".", src.join(link)).unwrap();
+    }
+    let out = out_dir(test);
+    let (result, written) = warning_stream(&src, &out, &[]);
+    let stderr = stderr_of(&result);
+    assert_eq!(result.status.code(), Some(0), "{stderr}");
+    assert_eq!(written, "");
+    let notice = |link: &str| {
+        format!(
+            "NOTICE: document discovery: '{link}' is a link to a directory that is being read \
+             and is not followed\n"
+        )
+    };
+    assert_eq!(stderr, notice("l1") + &notice("l2"));
+    assert!(out.join("index.html").is_file());
+    assert!(out.join("a.html").is_file());
+    assert!(!out.join("l1").exists());
+    assert!(!out.join("l2").exists());
+}

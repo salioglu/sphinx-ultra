@@ -1685,21 +1685,34 @@ impl SphinxBuilder {
     /// fails (an `OSError`) ends the build as `find_files` does, with
     /// `DocumentError('Failed to scan documents in %s: %r')`
     /// (`SP/sphinx/environment/__init__.py:516-519`, [`scan_failure`]).
+    ///
+    /// A link to a directory the walk is inside is not followed, and a
+    /// NOTICE says so: Sphinx finds the documents below it again, under the
+    /// link's name, at each level it enters.
     fn discover_source_files(&self) -> Result<Discovery> {
         let include_patterns = self.include_patterns();
         let exclude_patterns = self.discovery_excludes();
 
-        let files: Vec<PathBuf> =
-            matching::get_matching_files(&self.source_dir, &include_patterns, &exclude_patterns)
+        let walk =
+            matching::walk_matching_files(&self.source_dir, &include_patterns, &exclude_patterns)
                 .map_err(|error| match error.downcast::<std::io::Error>() {
-                    Ok(error) => anyhow::Error::new(scan_failure(&self.source_dir, &error)),
-                    Err(error) => anyhow::anyhow!("{error}"),
-                })?
-                .into_iter()
-                // Sphinx's Project.discover keeps only files with a
-                // configured source suffix, regardless of include_patterns
-                .filter(|path| self.is_source_file(path))
-                .collect();
+                Ok(error) => anyhow::Error::new(scan_failure(&self.source_dir, &error)),
+                Err(error) => anyhow::anyhow!("{error}"),
+            })?;
+        for link in &walk.links_not_followed {
+            crate::html::notice(&format!(
+                "document discovery: {} is a link to a directory that is being read and is not \
+                 followed",
+                py_repr_str(&matching::normalize_path(link))
+            ));
+        }
+        let files: Vec<PathBuf> = walk
+            .files
+            .into_iter()
+            // Sphinx's Project.discover keeps only files with a
+            // configured source suffix, regardless of include_patterns
+            .filter(|path| self.is_source_file(path))
+            .collect();
         let (files, records) = self.admit(files);
         Ok(Discovery { files, records })
     }

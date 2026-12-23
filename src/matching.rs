@@ -314,12 +314,34 @@ fn nfc_path(path: &Path) -> String {
 ///   `("**",)`, is the caller's to pass)
 /// - Exclusions from exclude_patterns take priority over inclusions
 /// - An empty exclude_patterns excludes nothing
+///
+/// One difference: a symbolic link to a directory the walk is inside is not
+/// followed. Sphinx follows it until the path has too many link levels, and
+/// does not end where a directory holds two such links.
 pub fn get_matching_files<P: AsRef<Path>>(
     dirname: P,
     include_patterns: &[String],
     exclude_patterns: &[String],
 ) -> Result<Vec<PathBuf>, Box<dyn std::error::Error>> {
-    let dirname = crate::utils::canonicalize_simplified(dirname.as_ref())?;
+    Ok(walk_matching_files(dirname.as_ref(), include_patterns, exclude_patterns)?.files)
+}
+
+/// What [`walk_matching_files`] finds.
+pub(crate) struct Walk {
+    /// The matching files, sorted.
+    pub(crate) files: Vec<PathBuf>,
+    /// The links to a directory the walk was inside, which it did not enter:
+    /// sorted, relative to the directory walked.
+    pub(crate) links_not_followed: Vec<PathBuf>,
+}
+
+/// [`get_matching_files`], with the links it did not follow.
+pub(crate) fn walk_matching_files(
+    dirname: &Path,
+    include_patterns: &[String],
+    exclude_patterns: &[String],
+) -> Result<Walk, Box<dyn std::error::Error>> {
+    let dirname = crate::utils::canonicalize_simplified(dirname)?;
 
     // Compile all patterns
     let mut include_regexes = Vec::new();
@@ -333,14 +355,18 @@ pub fn get_matching_files<P: AsRef<Path>>(
     }
 
     let mut matched_files = Vec::new();
+    let mut links_not_followed = Vec::new();
 
-    // Walk the directory recursively
+    // Walk the directory recursively. `open` holds the resolved paths of the
+    // directories the walk is inside, `dir` the last.
     fn walk_dir(
         dir: &Path,
         base_dir: &Path,
         include_regexes: &[Regex],
         exclude_regexes: &[Regex],
+        open: &mut Vec<PathBuf>,
         matched_files: &mut Vec<PathBuf>,
+        links_not_followed: &mut Vec<PathBuf>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         if !dir.is_dir() {
             return Ok(());
@@ -357,10 +383,10 @@ pub fn get_matching_files<P: AsRef<Path>>(
             let path = entry.path();
             // `DirEntry.is_dir()`: the entry's own type, a symbolic link
             // followed (`followlinks=True`), `False` when it cannot tell.
-            let is_dir = match entry.file_type() {
-                Ok(file_type) if file_type.is_symlink() => path.is_dir(),
-                Ok(file_type) => file_type.is_dir(),
-                Err(_) => false,
+            let (is_dir, is_link) = match entry.file_type() {
+                Ok(file_type) if file_type.is_symlink() => (path.is_dir(), true),
+                Ok(file_type) => (file_type.is_dir(), false),
+                Err(_) => (false, false),
             };
 
             if is_dir {
@@ -376,13 +402,31 @@ pub fn get_matching_files<P: AsRef<Path>>(
                     .any(|regex| regex.is_match(&normalized_path));
 
                 if !excluded {
+                    // A walk without an end goes through a link each time, so
+                    // only a link is resolved and compared.
+                    let real = if is_link {
+                        let real = crate::utils::canonicalize_simplified(&path)
+                            .unwrap_or_else(|_| path.clone());
+                        if open.contains(&real) {
+                            links_not_followed.push(relative_path.to_path_buf());
+                            continue;
+                        }
+                        real
+                    } else {
+                        let parent = open.last().map_or(dir, PathBuf::as_path);
+                        parent.join(entry.file_name())
+                    };
+                    open.push(real);
                     walk_dir(
                         &path,
                         base_dir,
                         include_regexes,
                         exclude_regexes,
+                        open,
                         matched_files,
+                        links_not_followed,
                     )?;
+                    open.pop();
                 }
             } else {
                 // `os.walk` yields every entry that is no directory as a
@@ -419,13 +463,19 @@ pub fn get_matching_files<P: AsRef<Path>>(
         &dirname,
         &include_regexes,
         &exclude_regexes,
+        &mut vec![dirname.clone()],
         &mut matched_files,
+        &mut links_not_followed,
     )?;
 
     // Sort for consistent results
     matched_files.sort();
+    links_not_followed.sort();
 
-    Ok(matched_files)
+    Ok(Walk {
+        files: matched_files,
+        links_not_followed,
+    })
 }
 
 #[cfg(test)]
@@ -704,5 +754,92 @@ mod tests {
                 .len(),
             1
         );
+    }
+
+    /// A link to a directory the walk is inside is neither entered nor a
+    /// file; every other link is followed, under its own name.
+    //
+    // probe: `p01_links.out` A1 to A5 and A7 (Sphinx 9.1.0 enters the
+    // first until the path has too many link levels).
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_directory_around_it_is_not_followed() {
+        /// The links, the further files, the files found, the links left.
+        type Row<'a> = (
+            &'a [(&'a str, &'a str)],
+            &'a [&'a str],
+            &'a [&'a str],
+            &'a [&'a str],
+        );
+        let rows: [Row; 6] = [
+            (&[("loop", ".")], &[], &["a.rst", "index.rst"], &["loop"]),
+            (
+                &[("l2", "."), ("l1", ".")],
+                &[],
+                &["a.rst", "index.rst"],
+                &["l1", "l2"],
+            ),
+            (
+                &[("d/e/up", "../..")],
+                &["d/e/x.rst"],
+                &["a.rst", "d/e/x.rst", "index.rst"],
+                &["d/e/up"],
+            ),
+            (
+                &[("alias", "d")],
+                &["d/x.rst"],
+                &["a.rst", "alias/x.rst", "d/x.rst", "index.rst"],
+                &[],
+            ),
+            (
+                &[("d/to_e", "../e"), ("e/to_d", "../d")],
+                &["d/x.rst", "e/y.rst"],
+                &[
+                    "a.rst",
+                    "d/to_e/y.rst",
+                    "d/x.rst",
+                    "e/to_d/x.rst",
+                    "e/y.rst",
+                    "index.rst",
+                ],
+                &["d/to_e/to_d", "e/to_d/to_e"],
+            ),
+            (
+                &[("gone", "nowhere"), ("self", "self")],
+                &[],
+                &["a.rst", "gone", "index.rst", "self"],
+                &[],
+            ),
+        ];
+        let native = |path: &str| path.split('/').collect::<PathBuf>();
+        let include = ["**".to_string()];
+        for (links, further, files, not_followed) in rows {
+            let temp_dir = TempDir::new().unwrap();
+            let dir = crate::utils::canonicalize_simplified(temp_dir.path()).unwrap();
+            for file in ["index.rst", "a.rst"].iter().chain(further) {
+                let file = dir.join(native(file));
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                fs::write(file, "").unwrap();
+            }
+            for (link, target) in links {
+                std::os::unix::fs::symlink(target, dir.join(native(link))).unwrap();
+            }
+
+            let walk = walk_matching_files(&dir, &include, &[]).unwrap();
+            let expected: Vec<PathBuf> = files.iter().map(|file| dir.join(native(file))).collect();
+            assert_eq!(walk.files, expected, "{links:?}");
+            let expected: Vec<PathBuf> = not_followed.iter().map(|link| native(link)).collect();
+            assert_eq!(walk.links_not_followed, expected, "{links:?}");
+            assert_eq!(
+                get_matching_files(&dir, &include, &[]).unwrap(),
+                walk.files,
+                "{links:?}"
+            );
+
+            // An excluded link is no link of the walk: it is not reported.
+            let exclude: Vec<String> = not_followed.iter().map(|link| link.to_string()).collect();
+            let walk = walk_matching_files(&dir, &include, &exclude).unwrap();
+            assert_eq!(walk.links_not_followed, Vec::<PathBuf>::new(), "{links:?}");
+        }
     }
 }
