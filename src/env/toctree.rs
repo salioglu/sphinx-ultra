@@ -1096,7 +1096,7 @@ fn parse_entry_repr(item: &str) -> Option<(Option<String>, String)> {
 
 /// Inverse of [`py_repr_str`]: the CPython string literal `s` starts with,
 /// decoded, plus whatever follows it.
-fn parse_py_str(s: &str) -> Option<(String, &str)> {
+pub(crate) fn parse_py_str(s: &str) -> Option<(String, &str)> {
     let mut chars = s.char_indices();
     let (_, quote) = chars.next()?;
     if quote != '\'' && quote != '"' {

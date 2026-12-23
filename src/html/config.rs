@@ -501,6 +501,75 @@ impl HtmlConfig {
     }
 }
 
+/// What the body writer reads of the configuration. Built once per build,
+/// read-only.
+///
+/// `numfig`, `math_numfig` and `math_numsep` are the typed fields of
+/// [`BuildConfig`], which the numbering and the resolver read: a number in a
+/// page and the reference to it come from one value.
+#[derive(Debug, Clone)]
+pub(crate) struct WriterConfig {
+    #[allow(dead_code)] // 5b-T15a
+    pub(crate) html_permalinks: bool,
+    #[allow(dead_code)] // 5b-T15a
+    pub(crate) html_permalinks_icon: String,
+    #[allow(dead_code)] // 5b-T26
+    pub(crate) html_secnumber_suffix: String,
+    /// docutils' setting `compact_lists` of a page.
+    #[allow(dead_code)] // 5b-T14
+    pub(crate) html_compact_lists: bool,
+    #[allow(dead_code)] // 5b-T25a
+    pub(crate) html_scaled_image_link: bool,
+    #[allow(dead_code)] // 5b-T38
+    pub(crate) html_codeblock_linenos_style: String,
+    /// By language: the items of the configured dict.
+    #[allow(dead_code)] // 5b-T38
+    pub(crate) highlight_options: Vec<(String, PyLiteral)>,
+    #[allow(dead_code)] // 5b-T24
+    pub(crate) numfig: bool,
+    /// The configured entries over the default ones. An entry may be `None`.
+    #[allow(dead_code)] // 5b-T26
+    pub(crate) numfig_format: Vec<(String, PyLiteral)>,
+    #[allow(dead_code)] // 5b-T24
+    pub(crate) math_numfig: bool,
+    #[allow(dead_code)] // 5b-T24
+    pub(crate) math_numsep: String,
+    #[allow(dead_code)] // 5b-T24
+    pub(crate) mathjax_inline: Vec<String>,
+    #[allow(dead_code)] // 5b-T24
+    pub(crate) mathjax_display: Vec<String>,
+}
+
+impl WriterConfig {
+    pub(crate) fn new(config: &HtmlConfig, build: &BuildConfig) -> WriterConfig {
+        WriterConfig {
+            html_permalinks: config.html_permalinks,
+            html_permalinks_icon: config.html_permalinks_icon.clone(),
+            html_secnumber_suffix: config.html_secnumber_suffix.clone(),
+            html_compact_lists: config.html_compact_lists,
+            html_scaled_image_link: config.html_scaled_image_link,
+            html_codeblock_linenos_style: config.html_codeblock_linenos_style.clone(),
+            highlight_options: items(config.highlight_options.clone()).unwrap_or_default(),
+            numfig: build.numfig,
+            numfig_format: config.numfig_format.clone(),
+            math_numfig: build.math_numfig,
+            math_numsep: build.math_numsep.clone(),
+            mathjax_inline: config.mathjax_inline.clone(),
+            mathjax_display: config.mathjax_display.clone(),
+        }
+    }
+
+    /// `config.highlight_options.get(language, {})`; `None` is the empty
+    /// dict.
+    #[allow(dead_code)] // 5b-T38
+    pub(crate) fn highlight_options_of(&self, language: &str) -> Option<&PyLiteral> {
+        self.highlight_options
+            .iter()
+            .find(|(key, _)| key == language)
+            .map(|(_, options)| options)
+    }
+}
+
 /// `project`: the one source of the project's name. A value that is no
 /// `str` reads as the default, here and for the next two.
 pub(crate) fn project(config: &BuildConfig) -> String {
@@ -2846,5 +2915,76 @@ mod tests {
         );
         let expected = serde_json::json!(["_static"]);
         assert_eq!(config.conf_values["html_static_path"], expected);
+    }
+
+    // oracle: `S5b/plan5b2/probes/p02_settings.out`, section 2.
+    #[test]
+    fn writer_config_follows_the_configuration() {
+        let writer = |conf_py: &str| {
+            let (dir, config) = crate::html::context::test_config(conf_py, &[]);
+            WriterConfig::new(&HtmlConfig::new(&config, dir.path()), &config)
+        };
+        let format = |figtype: &str, format: &str| (figtype.to_string(), s(format));
+
+        let defaults = writer("");
+        assert!(defaults.html_permalinks);
+        assert!(defaults.html_compact_lists);
+        assert!(defaults.html_scaled_image_link);
+        assert!(defaults.math_numfig);
+        assert!(!defaults.numfig);
+        assert_eq!(defaults.html_permalinks_icon, "¶");
+        assert_eq!(defaults.html_secnumber_suffix, ". ");
+        assert_eq!(defaults.html_codeblock_linenos_style, "inline");
+        assert_eq!(defaults.highlight_options, []);
+        assert_eq!(
+            defaults.numfig_format,
+            [
+                format("section", "Section %s"),
+                format("figure", "Fig. %s"),
+                format("table", "Table %s"),
+                format("code-block", "Listing %s"),
+            ]
+        );
+        assert_eq!(defaults.math_numsep, ".");
+        assert_eq!(defaults.mathjax_inline, ["\\(", "\\)"]);
+        assert_eq!(defaults.mathjax_display, ["\\[", "\\]"]);
+
+        let set = writer(
+            "html_permalinks = False\n\
+             html_permalinks_icon = '<b>#</b>'\n\
+             html_secnumber_suffix = ' - '\n\
+             html_compact_lists = False\n\
+             html_scaled_image_link = False\n\
+             html_codeblock_linenos_style = 'table'\n\
+             numfig = True\n\
+             numfig_format = {'figure': 'Figure %s', 'x': None}\n\
+             math_numfig = False\n\
+             math_numsep = '-'\n\
+             mathjax_inline = ['$', '$']\n\
+             mathjax_display = ['$$', '$$']\n",
+        );
+        assert!(!set.html_permalinks);
+        assert_eq!(set.html_permalinks_icon, "<b>#</b>");
+        assert_eq!(set.html_secnumber_suffix, " - ");
+        assert!(!set.html_compact_lists);
+        assert!(!set.html_scaled_image_link);
+        assert_eq!(set.html_codeblock_linenos_style, "table");
+        assert!(set.numfig);
+        assert_eq!(set.numfig_format.len(), 5);
+        assert_eq!(set.numfig_format[1], format("figure", "Figure %s"));
+        assert_eq!(set.numfig_format[4], ("x".to_string(), PyLiteral::None));
+        assert!(!set.math_numfig);
+        assert_eq!(set.math_numsep, "-");
+        assert_eq!(set.mathjax_inline, ["$", "$"]);
+        assert_eq!(set.mathjax_display, ["$$", "$$"]);
+
+        let by_language = writer("highlight_options = {'python': {'stripall': True}}\n");
+        let stripall = d([("stripall", PyLiteral::Bool(true))]);
+        assert_eq!(by_language.highlight_options_of("python"), Some(&stripall));
+        assert_eq!(by_language.highlight_options_of("c"), None);
+
+        // The old form, which `config-inited` converts.
+        let old_form = writer("highlight_options = {'stripall': True}\n");
+        assert_eq!(old_form.highlight_options_of("default"), Some(&stripall));
     }
 }

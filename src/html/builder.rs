@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use super::assets::{asset_lists, Checksums};
-use super::config::{math_renderer, pygments_style, DomainIndices, HtmlConfig, StyleChoice};
+use super::config::{
+    math_renderer, pygments_style, DomainIndices, HtmlConfig, StyleChoice, WriterConfig,
+};
 use super::context::{global_context, last_updated, DateCrash, DomainIndexLink, GlobalInputs};
 use super::jinja::loader::SphinxLoader;
 use super::jinja::CompatEnv;
@@ -55,6 +57,7 @@ pub(crate) struct FinishInput<'a> {
 /// The entry points of one HTML build, called in the order they stand here.
 pub(crate) struct HtmlWriteStep {
     config: HtmlConfig,
+    writer: WriterConfig,
     dirs: BuildDirs,
     theme: Theme,
     modindex_common_prefix: Vec<String>,
@@ -108,6 +111,7 @@ impl HtmlWriteStep {
             notice(&text);
         }
         Ok(HtmlWriteStep {
+            writer: WriterConfig::new(&view, config),
             config: view,
             dirs,
             theme,
@@ -173,6 +177,7 @@ impl HtmlWriteStep {
         let templates_path = templates_path.map(|path| confdir.join(path)).collect();
         let loader = SphinxLoader::new(templates_path, self.theme.dirs.clone());
         let build = HtmlBuild {
+            writer: self.writer.clone(),
             theme: self.theme.clone(),
             theme_options,
             templates: CompatEnv::new(Arc::new(loader)),

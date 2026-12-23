@@ -934,7 +934,7 @@ type Location = Option<(u16, u32)>;
 /// calls `set_source_info` on the signature only), so those three are
 /// skipped regardless of the span they carry. A zero line is "unstamped"
 /// for any kind.
-fn contributes_location(node: &Node) -> bool {
+pub(crate) fn contributes_location(node: &Node) -> bool {
     node.span.line != 0 && !matches!(node.kind, kinds::DOCUMENT | "desc" | "desc_content")
 }
 

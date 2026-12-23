@@ -11,6 +11,7 @@ pub(crate) mod jinja;
 pub(crate) mod pytext;
 pub(crate) mod static_files;
 pub(crate) mod theme;
+pub(crate) mod translator;
 pub(crate) mod uri;
 
 use std::collections::HashSet;
@@ -20,7 +21,7 @@ use std::sync::{Mutex, PoisonError};
 use crate::error::ConfigError;
 use crate::rst::{LogLocation, SphinxCrash};
 use assets::{AssetLists, Checksums};
-use config::HtmlConfig;
+use config::{HtmlConfig, WriterConfig};
 use context::Context;
 use jinja::{CompatEnv, TemplateError};
 use pytext::PyLiteral;
@@ -79,6 +80,8 @@ pub(crate) fn theme_error(message: String) -> SphinxCrash {
 /// [`builder::HtmlWriteStep::prepare`].
 pub(crate) struct HtmlBuild {
     pub(crate) config: HtmlConfig,
+    #[allow(dead_code)] // 5b-T18b
+    pub(crate) writer: WriterConfig,
     pub(crate) theme: Theme,
     /// The theme's options under `html_theme_options`.
     #[allow(dead_code)] // 5b-T16b
@@ -145,5 +148,6 @@ mod tests {
     fn html_build_is_send_and_sync() {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<HtmlBuild>();
+        assert_send_sync::<WriterConfig>();
     }
 }
