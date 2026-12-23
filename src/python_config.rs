@@ -1805,7 +1805,11 @@ fn declares_other_encoding(content: &str) -> bool {
         };
         if let Some(name) = coding_name(comment) {
             let name = name.to_ascii_lowercase().replace('_', "-");
-            // Python ignores what follows a `-` here (`utf-8-unix`).
+            // CPython reads `utf-8-unix` as `utf-8`, and `latin-1`,
+            // `iso-8859-1` and `iso-latin-1` so too (`get_normal_name`). It
+            // looks the other names up whole, with what follows a `-`: one
+            // it does not know (`ascii-unix`) fails the load, and one it
+            // does (`utf8-ucs2`) reads ASCII bytes as they are.
             return !ASCII_AS_IS.iter().any(|known| {
                 name.strip_prefix(known)
                     .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))

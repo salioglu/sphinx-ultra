@@ -14560,6 +14560,30 @@ fn a_conf_py_sphinx_cannot_load_gets_one_notice() {
         assert_eq!(stderr.matches("cannot load").count(), 1, "{test}: {stderr}");
     }
 
+    // The build ends here too: the NOTICE does not say that it goes on.
+    let test = "t45-unevaluable";
+    let src = project(test, b"source_suffix = {f(): 1\n");
+    let out = out_dir(test);
+    let log = out.with_extension("w");
+    let _ = std::fs::remove_file(&log);
+    let args = [&src, &out].map(|path| path.to_str().unwrap());
+    let result = sphinx_build(&[args[0], args[1], "-q", "-w", log.to_str().unwrap()]);
+    let stderr = stderr_of(&result);
+    assert_eq!(result.status.code(), Some(2), "{stderr}");
+    let report = configuration_error(
+        "cannot evaluate source_suffix (conf.py, line 1: unsupported expression): sphinx-ultra \
+         reads conf.py without running it, so source_suffix must be a string, list, tuple or dict \
+         literal; set it with -D source_suffix=... to build without editing conf.py (the override \
+         is one suffix, read as reStructuredText)",
+    );
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), report);
+    let notice = format!(
+        "NOTICE: {}:1: Sphinx cannot load this conf.py (a bracket that is never closed) and stops \
+         with a configuration error\n",
+        src.join("conf.py").display()
+    );
+    assert_eq!(stderr, format!("{notice}{report}"));
+
     let test = "t45-raise-in-a-block";
     let conf = b"if False:\n    raise ValueError('no')\nproject = 'p'\n";
     let src = project(test, conf);

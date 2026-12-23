@@ -1453,9 +1453,19 @@ impl BuildConfig {
         let mut parser = PythonConfigParser::new()?;
         let parsed = parser.parse_conf_py(conf_py_path);
         if let Some(Unloadable { line, reason }) = parser.unloadable() {
+            // A value left unevaluated ends this build too
+            // ([`Self::check_evaluated`]), unless a `-D` override, not known
+            // here, replaces it: nothing is said of the build then.
+            let goes_on = parsed
+                .as_ref()
+                .is_ok_and(|parsed| parsed.unevaluable.is_empty());
+            let build = match goes_on {
+                true => "; sphinx-ultra builds with the values it can read",
+                false => "",
+            };
             crate::html::notice(&format!(
                 "{}:{line}: Sphinx cannot load this conf.py ({reason}) and stops with a \
-                 configuration error; sphinx-ultra builds with the values it can read",
+                 configuration error{build}",
                 conf_py_path.display()
             ));
         }
