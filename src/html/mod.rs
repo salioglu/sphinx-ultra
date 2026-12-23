@@ -16,10 +16,11 @@ pub(crate) mod theme;
 pub(crate) mod translator;
 pub(crate) mod uri;
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
+use crate::env::toctree::Relation;
 use crate::env::BuildEnvironment;
 use crate::error::ConfigError;
 use crate::rst::{LogLocation, SphinxCrash};
@@ -121,6 +122,11 @@ pub(crate) struct HtmlBuild {
     /// The functions of a page's context read it: they outlive a borrow of
     /// the build's own.
     pub(crate) toc_env: BuildEnvironment,
+    /// `env.collect_relations()` (`SP/sphinx/builders/html/__init__.py:492`):
+    /// the parent, the previous and the next document of every document the
+    /// root document reaches through toctrees. The others have no entry.
+    #[allow(dead_code)] // 5b-T28
+    pub(crate) relations: BTreeMap<String, Relation>,
     /// The NOTICE texts of the copies and the pages printed so far.
     pub(crate) notices: Mutex<HashSet<String>>,
 }

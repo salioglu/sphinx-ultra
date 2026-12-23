@@ -13260,6 +13260,283 @@ fn last_updated_crashes_exit_two_in_prepare() {
     assert_eq!(srcdir_spelled(&result.stderr, &src), IMAGE_RECORD);
 }
 
+/// A document with a toctree of `entries`.
+fn toctree_doc(title: &str, entries: &[&str]) -> String {
+    let underline = "=".repeat(title.len());
+    let entries: String = (entries.iter())
+        .map(|entry| format!("   {entry}\n"))
+        .collect();
+    format!("{title}\n{underline}\n\n.. toctree::\n\n{entries}")
+}
+
+/// The report of a toctree cycle the root document reaches.
+fn recursion_report() -> String {
+    crash_report(
+        Some("Recursion error"),
+        "RecursionError: maximum recursion depth exceeded",
+        None,
+    )
+}
+
+/// Sphinx 9.1.0 never returns from the walk that collects the relations of
+/// the documents when the root document reaches a toctree cycle, and ends
+/// with Python's `RecursionError`: after the records of the read, the
+/// numbering and the consistency check, and after the two date crashes,
+/// before the theme's record and before a document is resolved.
+//
+// oracle: Sphinx 9.1.0, `S5b/plan5b2/probes/p04_cycles.out`; each row names
+//   its number there.
+#[test]
+fn a_toctree_cycle_the_root_reaches_exits_two() {
+    const CONF: &str = "project = 'P'\n";
+    const GLOB: &str = ".. toctree::\n   :glob:\n\n   *\n";
+    let index = toctree_doc("Index", &["a"]);
+    let a_lists_b = toctree_doc("A", &["b"]);
+    let b_lists_a = toctree_doc("B", &["a"]);
+    let report = recursion_report();
+
+    let glob_index = format!("Index\n=====\n\n{GLOB}");
+    let glob_a = format!("A\n=\n\n{GLOB}");
+    let a_lists_index = toctree_doc("A", &["index"]);
+    let b_lists_c = toctree_doc("B", &["c"]);
+    let b_lists_index = toctree_doc("B", &["index"]);
+    let c_lists_a = toctree_doc("C", &["a"]);
+    let c_lists_b = toctree_doc("C", &["b"]);
+    let contents = toctree_doc("Contents", &["a"]);
+    let a_lists_contents = toctree_doc("A", &["contents"]);
+    // Rows 8 to 10: a record of the read in `a`, and one `index` would have
+    // when it is resolved.
+    let index_with_label = format!("{index}\n:ref:`nolabel-index`\n");
+    let a_with_image = format!("{a_lists_b}\n.. image:: missing.png\n");
+    let image =
+        "<SRCDIR>/a.rst:8: WARNING: image file not readable: missing.png [image.not_readable]\n";
+    let recorded = |conf: &'static str| {
+        vec![
+            ("conf.py", conf),
+            ("index.rst", index_with_label.as_str()),
+            ("a.rst", a_with_image.as_str()),
+            ("b.rst", b_lists_a.as_str()),
+        ]
+    };
+
+    type Row<'a> = (
+        &'a str,
+        Vec<(&'a str, &'a str)>,
+        &'a [(&'a str, &'a str)],
+        String,
+    );
+    let rows: Vec<Row> = vec![
+        (
+            "1",
+            vec![
+                ("conf.py", CONF),
+                ("index.rst", &index),
+                ("a.rst", &a_lists_b),
+                ("b.rst", &b_lists_a),
+            ],
+            &[],
+            report.clone(),
+        ),
+        (
+            "2",
+            vec![
+                ("conf.py", CONF),
+                ("index.rst", &index),
+                ("a.rst", &a_lists_index),
+            ],
+            &[],
+            report.clone(),
+        ),
+        (
+            "3",
+            vec![
+                ("conf.py", CONF),
+                ("index.rst", &index),
+                ("a.rst", &a_lists_b),
+                ("b.rst", &b_lists_c),
+                ("c.rst", &c_lists_a),
+            ],
+            &[],
+            report.clone(),
+        ),
+        (
+            "4",
+            vec![
+                ("conf.py", CONF),
+                ("index.rst", &glob_index),
+                ("a.rst", &glob_a),
+            ],
+            &[],
+            report.clone(),
+        ),
+        (
+            "5",
+            vec![
+                ("conf.py", CONF),
+                (
+                    "index.rst",
+                    "Index\n=====\n\n.. toctree::\n   :numbered:\n\n   a\n",
+                ),
+                ("a.rst", &a_lists_b),
+                ("b.rst", &b_lists_a),
+            ],
+            &[],
+            format!(
+                "<SRCDIR>/b.rst:4: WARNING: a is already assigned section numbers (nested \
+                 numbered toctree?) [toc.secnum]\n{report}"
+            ),
+        ),
+        (
+            "12",
+            vec![
+                ("conf.py", CONF),
+                ("index.rst", &index),
+                ("a.rst", "A\n=\n\n.. toctree::\n   :hidden:\n\n   b\n"),
+                ("b.rst", &b_lists_index),
+                ("o.rst", ":orphan:\n\nO\n=\n"),
+            ],
+            &[],
+            report.clone(),
+        ),
+        (
+            "13",
+            vec![
+                ("conf.py", CONF),
+                ("index.rst", &index),
+                ("a.rst", &a_lists_b),
+                ("b.rst", &b_lists_c),
+                ("c.rst", &c_lists_b),
+            ],
+            &[],
+            report.clone(),
+        ),
+        (
+            "14",
+            vec![
+                ("conf.py", "project = 'P'\nroot_doc = 'contents'\n"),
+                ("contents.rst", &contents),
+                ("a.rst", &a_lists_contents),
+            ],
+            &[],
+            report.clone(),
+        ),
+        (
+            "8",
+            recorded("project = 'P'\nhtml_theme_options = {'no_such_option': 1}\n"),
+            &[],
+            format!("{image}{report}"),
+        ),
+        (
+            "9",
+            recorded("project = 'P'\nhtml_last_updated_fmt = '%W'\n"),
+            &[],
+            format!(
+                "{image}WARNING: Invalid Babel locale: 'en'. [i18n.babel]\n{}",
+                crash_report(None, "ValueError: Invalid length for field: 'WW'", None)
+            ),
+        ),
+        (
+            "10",
+            recorded("project = 'P'\nhtml_last_updated_fmt = ''\n"),
+            &[("SOURCE_DATE_EPOCH", "253402300800")],
+            format!(
+                "{image}{}",
+                crash_report(None, "ValueError: year 10000 is out of range", None)
+            ),
+        ),
+    ];
+    for (row, files, env, expected) in &rows {
+        let test = format!("t18a-cycle-{row}");
+        let written = crash_stream(&test, files, env, &[]);
+        assert_eq!(written, *expected, "row {row}");
+    }
+}
+
+/// The toctree cycles Sphinx 9.1.0 builds: a document that lists itself,
+/// which the directive reports, and a cycle the root document does not
+/// reach.
+//
+// oracle: Sphinx 9.1.0, `S5b/plan5b2/probes/p04_cycles.out`, 6 and 7.
+#[test]
+fn toctree_cycles_sphinx_survives_build() {
+    let rows = [
+        (
+            "6",
+            [
+                ("index.rst", toctree_doc("Index", &["index", "a"])),
+                ("a.rst", toctree_doc("A", &["a"])),
+            ]
+            .to_vec(),
+            "<SRCDIR>/a.rst:4: WARNING: toctree contains reference to nonexisting document 'a' \
+             [toc.not_readable]\n\
+             <SRCDIR>/index.rst:4: WARNING: toctree contains reference to nonexisting document \
+             'index' [toc.not_readable]\n",
+        ),
+        (
+            "7",
+            [
+                ("index.rst", "Index\n=====\n".to_string()),
+                ("a.rst", toctree_doc("A", &["b"])),
+                ("b.rst", toctree_doc("B", &["a"])),
+            ]
+            .to_vec(),
+            "<SRCDIR>/b.rst: WARNING: circular toctree references detected, ignoring: \
+             b <- a <- b [toc.circular]\n\
+             <SRCDIR>/a.rst: WARNING: circular toctree references detected, ignoring: \
+             a <- b <- a [toc.circular]\n",
+        ),
+    ];
+    for (row, files, expected) in &rows {
+        let test = format!("t18a-survives-{row}");
+        let mut sources = vec![("conf.py", "project = 'P'\n")];
+        sources.extend(files.iter().map(|(name, text)| (*name, text.as_str())));
+        let (result, written) = warning_stream(&temp_source(&test, &sources), &out_dir(&test), &[]);
+        assert_eq!(
+            result.status.code(),
+            Some(0),
+            "row {row}: {}",
+            stderr_of(&result)
+        );
+        assert_eq!(written, *expected, "row {row}");
+    }
+}
+
+/// The crash of a toctree cycle saves no environment, so the next build
+/// reads every document again.
+//
+// oracle: Sphinx 9.1.0, `S5b/plan5b2/probes/p04_cycles.out`, 16.
+#[test]
+fn a_toctree_cycle_leaves_no_saved_environment() {
+    let test = "t18a-saved";
+    let index = toctree_doc("Index", &["a", "c"]);
+    let a = toctree_doc("A", &["b"]);
+    let src = temp_source(
+        test,
+        &[
+            ("conf.py", "project = 'P'\n"),
+            ("index.rst", &index),
+            ("a.rst", &a),
+            ("b.rst", "B\n=\n"),
+            ("c.rst", "C\n=\n\n*oops\n"),
+        ],
+    );
+    let out = out_dir(test);
+    let env_bin = out.join(".sphinx-ultra-cache").join("env.bin");
+    let build = || {
+        let (result, written) = warning_stream(&src, &out, &[]);
+        (result.status.code(), written, env_bin.is_file())
+    };
+    let c_record = "<SRCDIR>/c.rst:4: WARNING: Inline emphasis start-string without end-string. \
+                    [docutils]\n";
+
+    let fresh = (Some(0), c_record.to_string(), true);
+    assert_eq!(build(), fresh, "no cycle");
+    std::fs::write(src.join("b.rst"), toctree_doc("B", &["a"])).unwrap();
+    assert_eq!(build(), (Some(2), recursion_report(), false), "a cycle");
+    std::fs::write(src.join("b.rst"), "B\n=\n").unwrap();
+    assert_eq!(build(), fresh, "after the crash");
+}
+
 /// What `init` cannot follow is a NOTICE on stderr, outside the warning
 /// stream: Sphinx 9.1.0 builds the same projects without a record
 /// (`S5b/plan5b1/probes/ws_init_probe.out`; the dotted style, which is no

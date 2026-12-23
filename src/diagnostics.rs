@@ -328,10 +328,11 @@ pub struct SphinxCrash {
     /// The exception's class as the last line of Sphinx's traceback names
     /// it: `IndexError`, `ValueError`, `sphinx.errors.SphinxError`.
     pub exception: &'static str,
+    /// What Sphinx's report opens with, followed by `!`:
     /// `SphinxError.category` for one of Sphinx's own errors (`Sphinx
-    /// error`, `Extension error (sphinx.config)`), which Sphinx's report
-    /// opens with, followed by `!`; `None` for a Python exception, whose
-    /// report opens with nothing.
+    /// error`, `Extension error (sphinx.config)`), `Recursion error` for
+    /// Python's `RecursionError`; `None` for every other Python exception,
+    /// whose report opens with nothing.
     pub category: Option<&'static str>,
     /// The exception's message.
     pub message: String,
@@ -375,6 +376,20 @@ impl SphinxCrash {
         SphinxCrash {
             category: Some("Sphinx error"),
             ..SphinxCrash::python("sphinx.errors.SphinxError", message.to_string(), location)
+        }
+    }
+
+    /// Python's `RecursionError`, which Sphinx's report opens with
+    /// `Recursion error!` (`SP/sphinx/_cli/util/errors.py:202-212`) and
+    /// which names no place in a document.
+    pub(crate) fn recursion_error() -> Self {
+        SphinxCrash {
+            category: Some("Recursion error"),
+            ..SphinxCrash::python(
+                "RecursionError",
+                "maximum recursion depth exceeded".to_string(),
+                LogLocation::None,
+            )
         }
     }
 
@@ -452,7 +467,7 @@ impl SphinxCrash {
     /// The report the build prints, to stderr and the `-w` file, before
     /// it exits 2: what Sphinx's report (`handle_exception`,
     /// `SP/sphinx/_cli/util/errors.py:162-245`) opens with, the category
-    /// line of a `SphinxError`, then the last line of its traceback, the
+    /// line ([`Self::category`]), then the last line of its traceback, the
     /// exception and its message (the bare exception for one without a
     /// message), indented as Sphinx indents it; then where the input is,
     /// and that Sphinx crashes on it.

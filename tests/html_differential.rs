@@ -5171,8 +5171,6 @@ const KNOWN_AUX_GAPS: &[(&str, AuxComponent, &str)] = &[
     ("core/environment_projects/numfig_on", AuxComponent::ExitClass, "CRASH:numfig-format: 5b-T26"),
     ("core/environment_projects/roles_download", AuxComponent::Warnings, "F17: 5b-T28"),
     ("core/environment_projects/title_directive", AuxComponent::Warnings, "F17: 5b-T28"),
-    ("core/environment_projects/toctree_circular", AuxComponent::Warnings, "CRASH:toctree-cycle: 5b-T18a"),
-    ("core/environment_projects/toctree_circular", AuxComponent::ExitClass, "CRASH:toctree-cycle: 5b-T18a"),
     ("core/html_projects/html_toctree_warnings", AuxComponent::Warnings, "F17: 5b-T28"),
     ("core/html_projects/html_user_templates", AuxComponent::Warnings, "F16: 5b-T18b"),
     ("core/sphinx_read_snippets/sphinx_read-0590", AuxComponent::Warnings, "F13: 5b-T38"),

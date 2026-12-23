@@ -2,6 +2,7 @@
 //! its `init`, before it writes the first page, for each page and after the
 //! last (`SP/sphinx/builders/html/__init__.py`).
 
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -25,10 +26,12 @@ use crate::diagnostics::{Category, Diagnostic, DiagnosticSink, Location, Severit
 use crate::doctree::Doctree;
 use crate::env::genindex::IndexGroup;
 use crate::env::py_domain::{generate_modindex, PyModindex};
+use crate::env::toctree::collect_relations;
 use crate::env::{BuildEnvironment, DocPaths};
 use crate::error::ConfigError;
 use crate::pydate::Clock;
 use crate::read::ReadSettings;
+use crate::rst::SphinxCrash;
 use crate::transforms::tags::Tags;
 use crate::utils::py_repr_str;
 
@@ -169,6 +172,11 @@ impl HtmlWriteStep {
             }
         };
 
+        if toctree_cycle(&env.toctree_includes, &env.root_doc) {
+            return Err(SphinxCrash::recursion_error().into());
+        }
+        let relations = collect_relations(env);
+
         let (theme_options, unsupported) = self.theme.get_options(&config.html_theme_options);
         for message in unsupported {
             sink.push_next(Diagnostic {
@@ -210,6 +218,7 @@ impl HtmlWriteStep {
             tags: self.tags.clone(),
             include_patterns: self.include_patterns.clone(),
             toc_env: toctree_side(env),
+            relations,
             notices: Mutex::default(),
             config,
         };
@@ -352,6 +361,39 @@ impl HtmlWriteStep {
     }
 }
 
+/// Whether `_traverse_toctree` (`SP/sphinx/environment/__init__.py:914-939`)
+/// never returns from `root`: whether a depth-first walk of
+/// `toctree_includes`, which skips an entry that names its own document,
+/// meets a document that is on the walk's current path. The path is a stack
+/// of its own: a chain of documents may be of any length.
+fn toctree_cycle(toctree_includes: &BTreeMap<String, Vec<String>>, root: &str) -> bool {
+    let entries_of = |docname: &str| toctree_includes.get(docname).into_iter().flatten();
+    // The documents seen so far: whether each is on the current path.
+    let mut on_path = HashMap::from([(root, true)]);
+    // Each document of the current path with the entries still to walk.
+    let mut path = vec![(root, entries_of(root))];
+    while let Some((docname, entries)) = path.last_mut() {
+        let docname = *docname;
+        let Some(entry) = entries.next() else {
+            on_path.insert(docname, false);
+            path.pop();
+            continue;
+        };
+        if entry == docname {
+            continue;
+        }
+        match on_path.get(entry.as_str()) {
+            Some(true) => return true,
+            Some(false) => {}
+            None => {
+                on_path.insert(entry, true);
+                path.push((entry, entries_of(entry)));
+            }
+        }
+    }
+    false
+}
+
 /// The fields of the environment [`HtmlBuild::toc_env`] holds.
 fn toctree_side(env: &BuildEnvironment) -> BuildEnvironment {
     BuildEnvironment {
@@ -465,11 +507,37 @@ mod tests {
         (dir, config, dirs)
     }
 
-    /// `prepare` over an empty environment, with the records it leaves.
+    /// [`prepare_over`] an empty environment.
     fn prepare(step: &HtmlWriteStep) -> (Result<(), HtmlError>, Vec<Diagnostic>) {
+        prepare_over(step, &BuildEnvironment::default())
+    }
+
+    /// `prepare` over `env`, with the records it leaves.
+    fn prepare_over(
+        step: &HtmlWriteStep,
+        env: &BuildEnvironment,
+    ) -> (Result<(), HtmlError>, Vec<Diagnostic>) {
         let mut sink = DiagnosticSink::default();
-        let result = step.prepare(&BuildEnvironment::default(), &clock(), &mut sink);
+        let result = step.prepare(env, &clock(), &mut sink);
         (result, sink.into_ordered())
+    }
+
+    /// A `toctree_includes` with these entries.
+    fn includes(entries: &[(&str, &[&str])]) -> BTreeMap<String, Vec<String>> {
+        let owned = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
+        (entries.iter())
+            .map(|(docname, names)| (docname.to_string(), owned(names)))
+            .collect()
+    }
+
+    /// An environment that holds a root document and toctrees, and nothing
+    /// else.
+    fn env_of(root: &str, entries: &[(&str, &[&str])]) -> BuildEnvironment {
+        BuildEnvironment {
+            root_doc: root.to_string(),
+            toctree_includes: includes(entries),
+            ..BuildEnvironment::default()
+        }
     }
 
     fn entries(dir: &Path) -> Vec<String> {
@@ -508,6 +576,150 @@ mod tests {
         let messages: Vec<&str> = records.iter().map(|r| r.message.as_str()).collect();
         assert_eq!(messages, ["Invalid Babel locale: 'en'."]);
         assert!(entries(&outdir).is_empty());
+    }
+
+    // oracle: `S5b/t18a/traverse.out`; the chains hold more documents than
+    // Python's recursion limit lets Sphinx walk.
+    #[test]
+    fn the_root_reaches_a_toctree_cycle() {
+        type Entries<'a> = &'a [(&'a str, &'a [&'a str])];
+        let rows: &[(Entries, &str, bool)] = &[
+            (
+                &[("index", &["a"]), ("a", &["b"]), ("b", &["a"])],
+                "index",
+                true,
+            ),
+            (&[("index", &["a"]), ("a", &["index"])], "index", true),
+            (
+                &[
+                    ("index", &["a"]),
+                    ("a", &["b"]),
+                    ("b", &["c"]),
+                    ("c", &["a"]),
+                ],
+                "index",
+                true,
+            ),
+            (
+                &[
+                    ("index", &["a"]),
+                    ("a", &["b"]),
+                    ("b", &["c"]),
+                    ("c", &["b"]),
+                ],
+                "index",
+                true,
+            ),
+            (
+                &[("contents", &["a"]), ("a", &["contents"])],
+                "contents",
+                true,
+            ),
+            // Behind a second entry.
+            (
+                &[("index", &["a"]), ("a", &["o", "b"]), ("b", &["index"])],
+                "index",
+                true,
+            ),
+            // A document that lists itself.
+            (&[("index", &["index", "a"]), ("a", &["a"])], "index", false),
+            // Out of the root's reach.
+            (
+                &[("index", &[]), ("a", &["b"]), ("b", &["a"])],
+                "index",
+                false,
+            ),
+            // A document with two parents.
+            (
+                &[
+                    ("index", &["a", "b"]),
+                    ("a", &["c"]),
+                    ("b", &["c"]),
+                    ("c", &["d"]),
+                ],
+                "index",
+                false,
+            ),
+            (&[], "index", false),
+            // The root of an environment no build has read.
+            (&[("a", &["b"]), ("b", &["a"])], "", false),
+        ];
+        for (entries, root, expected) in rows {
+            let found = toctree_cycle(&includes(entries), root);
+            assert_eq!(found, *expected, "{root}: {entries:?}");
+        }
+
+        let mut chain: BTreeMap<String, Vec<String>> = (0..99_999)
+            .map(|n| (format!("d{n}"), vec![format!("d{}", n + 1)]))
+            .collect();
+        assert!(!toctree_cycle(&chain, "d0"));
+        chain.insert("d99999".to_string(), vec!["d50000".to_string()]);
+        assert!(toctree_cycle(&chain, "d0"));
+    }
+
+    // oracle: `S5b/plan5b2/probes/p04_cycles.out`, 8 and 9.
+    #[test]
+    fn prepare_ends_a_cyclic_project_before_the_theme_record() {
+        let env = env_of("index", &[("index", &["a"]), ("a", &["b"]), ("b", &["a"])]);
+        let options = "html_theme_options = {'nosuch': 1}\n";
+        let (_dir, config, dirs) = project(options);
+        let outdir = dirs.outdir.clone();
+        let step = HtmlWriteStep::init(&config, dirs).unwrap();
+        let (result, records) = prepare_over(&step, &env);
+        let Err(HtmlError::Crash(crash)) = result else {
+            panic!("no crash: {result:?}");
+        };
+        assert_eq!(crash, SphinxCrash::recursion_error());
+        assert!(records.is_empty(), "{records:?}");
+        assert!(entries(&outdir).is_empty());
+
+        assert_eq!(crash.exception, "RecursionError");
+        assert_eq!(crash.category, Some("Recursion error"));
+        assert_eq!(crash.message, "maximum recursion depth exceeded");
+        assert_eq!(crash.rendered_location, None);
+        assert!(!crash.deliberate);
+        assert_eq!(
+            crash.report(),
+            "\nRecursion error!\n\n    RecursionError: maximum recursion depth exceeded\n\n\
+             Sphinx 9.1.0 crashes on this input; sphinx-ultra stops the build as it does.\n"
+        );
+
+        // The date crash comes first.
+        let (_dir, config, dirs) = project(&format!("{options}html_last_updated_fmt = '%W'\n"));
+        let step = HtmlWriteStep::init(&config, dirs).unwrap();
+        let (result, records) = prepare_over(&step, &env);
+        let Err(HtmlError::Crash(crash)) = result else {
+            panic!("no crash: {result:?}");
+        };
+        assert_eq!(crash.message, "Invalid length for field: 'WW'");
+        let messages: Vec<&str> = records.iter().map(|r| r.message.as_str()).collect();
+        assert_eq!(messages, ["Invalid Babel locale: 'en'."]);
+    }
+
+    // oracle: `S5b/t18a/traverse.out`, the last row.
+    #[test]
+    fn prepare_collects_the_relations() {
+        let (_dir, config, dirs) = project("");
+        let step = HtmlWriteStep::init(&config, dirs).unwrap();
+        let env = env_of("index", &[("index", &["a", "b"]), ("a", &["c"])]);
+        prepare_over(&step, &env).0.unwrap();
+        let relations = &step.build().relations;
+
+        let relation = |parent: Option<&str>, prev: Option<&str>, next: Option<&str>| {
+            let owned = |name: Option<&str>| name.map(str::to_string);
+            (owned(parent), owned(prev), owned(next))
+        };
+        let expected = BTreeMap::from([
+            ("index".to_string(), relation(None, None, Some("a"))),
+            (
+                "a".to_string(),
+                relation(Some("index"), Some("index"), Some("c")),
+            ),
+            ("c".to_string(), relation(Some("a"), Some("a"), Some("b"))),
+            ("b".to_string(), relation(Some("index"), Some("c"), None)),
+        ]);
+        assert_eq!(*relations, expected);
+        assert_eq!(*relations, collect_relations(&env));
     }
 
     /// The functions of a page's context read the documents and the toctrees
