@@ -856,8 +856,8 @@ mod tests {
             let body = translate_source(rst, conf).unwrap().output.body;
             assert_eq!(body, *expected, "{name}");
         }
-        // The container and the caption around a resolved toctree are
-        // 5b-T20's; its list is compared here.
+        // `blocks.rs` pins the container and the caption around a resolved
+        // toctree; its list is compared here.
         let toctree = "Top\n===\n\n.. toctree::\n   :caption: Cap & <b>\n\n   self\n   Ext Title <https://example.org/>\n";
         let body = translate_source(toctree, "").unwrap().output.body;
         let entries = "<ul class=\"current\">\n<li class=\"toctree-l1 current\"><a class=\"current reference internal\" href=\"#\">Top</a></li>\n<li class=\"toctree-l1\"><a class=\"reference external\" href=\"https://example.org/\">Ext Title</a></li>\n</ul>\n";

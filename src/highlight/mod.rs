@@ -1,5 +1,3 @@
-#![allow(dead_code)] // 5b-T20: the literal_block visitor is the first caller
-
 //! Code highlighting: the calls Sphinx's HTML writer makes of
 //! `PygmentsBridge` (`SP/sphinx/highlighting.py`).
 //!
@@ -20,11 +18,15 @@ pub(crate) struct HighlightRequest<'a> {
     /// `node.get('language', 'default')`, as the node spells it.
     pub(crate) language: &'a str,
     /// `config.highlight_options.get(lang, {})`.
+    #[allow(dead_code)] // 5b-T38
     pub(crate) options: Option<&'a PyLiteral>,
     /// `node.get('force', False)`.
+    #[allow(dead_code)] // 5b-T38
     pub(crate) force: bool,
+    #[allow(dead_code)] // 5b-T38
     pub(crate) linenos: LineNos,
     /// The node's `highlight_args`.
+    #[allow(dead_code)] // 5b-T38
     pub(crate) args: HighlightArgs,
 }
 
@@ -34,7 +36,9 @@ pub(crate) struct HighlightRequest<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LineNos {
     Off,
+    #[allow(dead_code)] // 5b-T38
     Inline,
+    #[allow(dead_code)] // 5b-T38
     Table,
 }
 
@@ -76,6 +80,7 @@ pub(crate) fn highlight_block(request: &HighlightRequest<'_>) -> Highlighted {
 /// `highlight_block(node.astext(), lang, opts=opts, location=node,
 /// nowrap=True).strip()` (`SP/sphinx/writers/html5.py:690-700`). `options`
 /// has no effect yet.
+#[allow(dead_code)] // 5b-T38
 pub(crate) fn highlight_inline(
     source: &str,
     language: &str,

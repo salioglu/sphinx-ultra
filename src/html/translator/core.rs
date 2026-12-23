@@ -90,16 +90,41 @@ fn document_title<'t>(tr: &mut Translator<'t>, _node: &'t Node) -> Result<Close,
     Ok(Close::DocumentTitle { start })
 }
 
-/// The caption of a resolved toctree (`SX:517-525`).
-// 5b-T20
-fn toctree_caption<'t>(_tr: &mut Translator<'t>, _node: &'t Node) -> Result<Close, SphinxCrash> {
-    Ok(Close::None)
+/// The caption of a resolved toctree (`SX:517-525`). In a `compact_paragraph`
+/// of no toctree, where docutils asserts, the title prints its children.
+fn toctree_caption<'t>(tr: &mut Translator<'t>, node: &'t Node) -> Result<Close, SphinxCrash> {
+    if !tr
+        .parent()
+        .is_some_and(|parent| attrs::flag(parent, "toctree"))
+    {
+        return Ok(Close::None);
+    }
+    let atts = Atts::new().class("caption").attr("role", "heading");
+    tr.starttag(node, "p", "", atts);
+    tr.body.push_str("<span class=\"caption-text\">");
+    Ok(Close::Tag("</span></p>\n"))
 }
 
-/// The title of a topic, a sidebar or an admonition.
-// 5b-T20
-fn block_title<'t>(_tr: &mut Translator<'t>, _node: &'t Node) -> Result<Close, SphinxCrash> {
-    Ok(Close::None)
+/// The title of a topic, a sidebar or an admonition (`B:1751-1766`,
+/// `SX:526-534`). Sphinx takes back the link to `#top` docutils writes in the
+/// title of a table of contents (`SX:541-551`).
+fn block_title<'t>(tr: &mut Translator<'t>, node: &'t Node) -> Result<Close, SphinxCrash> {
+    let parent = tr.parent();
+    let class = match parent.map(|parent| parent.kind) {
+        Some("topic") => "topic-title",
+        Some("sidebar") => "sidebar-title",
+        _ => "admonition-title",
+    };
+    let atts = Atts::new().class(class);
+    let is_summary = parent.is_some_and(|parent| {
+        kinds::is_admonition(parent.kind) && parent.get("collapsible").is_some()
+    });
+    if is_summary {
+        tr.starttag(node, "summary", "", atts);
+        return Ok(Close::Tag("</summary>\n"));
+    }
+    tr.starttag(node, "p", "", atts);
+    Ok(Close::Tag("</p>\n"))
 }
 
 /// The caption of a table.
@@ -227,7 +252,7 @@ pub(crate) fn visit_superscript<'t>(
 
 /// `H5:249-277`. Sphinx empties `supported_inline_tags` (`SX:53`), so a
 /// class never becomes the tag. The line numbers of a `code` block (the
-/// class `ln`) are left to the block's visitor (5b-T20).
+/// class `ln`) are written by [`super::blocks::visit_literal_block`].
 pub(crate) fn visit_inline<'t>(
     tr: &mut Translator<'t>,
     node: &'t Node,
