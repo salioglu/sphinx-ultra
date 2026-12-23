@@ -5,6 +5,7 @@
 pub(crate) mod attrs;
 pub(crate) mod blocks;
 pub(crate) mod core;
+pub(crate) mod desc;
 pub(crate) mod escape;
 #[cfg(test)]
 pub(crate) mod golden;
@@ -153,6 +154,14 @@ pub(crate) enum Close {
     BulletList { compact_simple: bool },
     /// [`lists::depart_field_list`].
     FieldList,
+    /// [`desc::depart_desc_signature`].
+    DescSignature,
+    /// [`desc::depart_parameter_list`], with the closing bracket.
+    DescParameterList { close: &'static str },
+    /// [`desc::depart_desc_parameter`].
+    DescParameter,
+    /// [`desc::depart_desc_optional`].
+    DescOptional,
     /// The body is cut back to `start`: what the children wrote is dropped,
     /// what they changed elsewhere stays.
     Discard { start: usize },
@@ -181,6 +190,7 @@ pub(crate) struct Translator<'t> {
     /// Sphinx's `protect_literal_text`, a counter.
     pub(crate) protect_literal_text: usize,
     pub(crate) lists: lists::State,
+    pub(crate) desc: desc::State,
     /// From the root to the node being visited, each node with its index
     /// among its parent's children.
     path: Vec<(&'t Node, usize)>,
@@ -204,6 +214,7 @@ impl<'t> Translator<'t> {
             in_mailto: false,
             protect_literal_text: 0,
             lists: lists::State::default(),
+            desc: desc::State::default(),
             path: Vec::new(),
             sink,
         }
@@ -250,6 +261,10 @@ impl<'t> Translator<'t> {
             Close::Reference => inline::depart_reference(self, node)?,
             Close::BulletList { compact_simple } => lists::depart_bullet_list(self, compact_simple),
             Close::FieldList => lists::depart_field_list(self),
+            Close::DescSignature => desc::depart_desc_signature(self, node)?,
+            Close::DescParameterList { close } => desc::depart_parameter_list(self, node, close)?,
+            Close::DescParameter => desc::depart_desc_parameter(self, node)?,
+            Close::DescOptional => desc::depart_desc_optional(self, node)?,
             Close::Discard { start } => self.body.truncate(start),
             Close::DocumentTitle { start } => self.title = self.body.split_off(start),
         }
@@ -399,31 +414,34 @@ pub(crate) const KINDS: &[(&str, KindState)] = &[
         "definition_list_item",
         Ported(lists::visit_definition_list_item),
     ),
-    ("desc", Pending("5b-T21")),
-    ("desc_addname", Pending("5b-T21")),
-    ("desc_annotation", Pending("5b-T21")),
-    ("desc_content", Pending("5b-T21")),
+    ("desc", Ported(desc::visit_desc)),
+    ("desc_addname", Ported(desc::visit_desc_span)),
+    ("desc_annotation", Ported(desc::visit_desc_annotation)),
+    ("desc_content", Ported(desc::visit_desc_content)),
     ("desc_inline", Never(C_DOMAINS)),
-    ("desc_name", Pending("5b-T21")),
-    ("desc_optional", Pending("5b-T21")),
-    ("desc_parameter", Pending("5b-T21")),
-    ("desc_parameterlist", Pending("5b-T21")),
-    ("desc_returns", Pending("5b-T21")),
+    ("desc_name", Ported(desc::visit_desc_span)),
+    ("desc_optional", Ported(desc::visit_desc_optional)),
+    ("desc_parameter", Ported(desc::visit_desc_parameter)),
+    ("desc_parameterlist", Ported(desc::visit_desc_parameterlist)),
+    ("desc_returns", Ported(desc::visit_desc_returns)),
     ("desc_sig_element", Never(C_DOMAINS)),
-    ("desc_sig_keyword", Pending("5b-T21")),
+    ("desc_sig_keyword", Ported(core::visit_inline)),
     ("desc_sig_keyword_type", Never(C_DOMAINS)),
     ("desc_sig_literal_char", Never(C_DOMAINS)),
-    ("desc_sig_literal_number", Pending("5b-T21")),
-    ("desc_sig_literal_string", Pending("5b-T21")),
-    ("desc_sig_name", Pending("5b-T21")),
-    ("desc_sig_operator", Pending("5b-T21")),
-    ("desc_sig_punctuation", Pending("5b-T21")),
-    ("desc_sig_space", Pending("5b-T21")),
-    ("desc_signature", Pending("5b-T21")),
+    ("desc_sig_literal_number", Ported(core::visit_inline)),
+    ("desc_sig_literal_string", Ported(core::visit_inline)),
+    ("desc_sig_name", Ported(core::visit_inline)),
+    ("desc_sig_operator", Ported(core::visit_inline)),
+    ("desc_sig_punctuation", Ported(core::visit_inline)),
+    ("desc_sig_space", Ported(core::visit_inline)),
+    ("desc_signature", Ported(desc::visit_desc_signature)),
     ("desc_signature_line", Never(C_DOMAINS)),
     ("desc_type", Never(C_DOMAINS)),
-    ("desc_type_parameter", Pending("5b-T21")),
-    ("desc_type_parameter_list", Pending("5b-T21")),
+    ("desc_type_parameter", Ported(desc::visit_desc_parameter)),
+    (
+        "desc_type_parameter_list",
+        Ported(desc::visit_desc_type_parameter_list),
+    ),
     ("description", Ported(lists::visit_description)),
     ("docinfo", Never(DOCINFO)),
     ("doctest_block", Ported(blocks::visit_literal_block)),
