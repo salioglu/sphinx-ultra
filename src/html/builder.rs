@@ -20,7 +20,8 @@ use super::jinja::CompatEnv;
 use super::page::{encoding_notice, render_page, PageCx};
 use super::pytext::PyLiteral;
 use super::static_files::{
-    copy_extra_files, copy_output, copy_project_static, copy_theme_static, output_path, read,
+    below_output, copy_extra_files, copy_output, copy_project_static, copy_theme_static,
+    output_path, read,
 };
 use super::theme::{load_theme, theme_notices, Theme, EMPTY_NAME_MESSAGE, FALLBACK_THEME};
 use super::translator::media::{post_process_images, BuilderImages, ImagePlans, PageImages};
@@ -147,6 +148,17 @@ impl HtmlWriteStep {
         }
         if let Some(text) = encoding_notice(&view.html_output_encoding) {
             notice(&text);
+        }
+        // Asked before the first write; the copy of a source would fail too.
+        if view.html_copy_source {
+            let suffix = &view.html_sourcelink_suffix;
+            below_output(&format!("_sources/<page>{suffix}")).map_err(|error| {
+                ConfigError(format!(
+                    "html_sourcelink_suffix is set to {}, and the copies of the sources cannot \
+                     be written: {error}",
+                    py_repr_str(suffix)
+                ))
+            })?;
         }
         let own_tags = BuilderKind::Html.tags().iter().map(|tag| tag.to_string());
         Ok(HtmlWriteStep {
@@ -530,8 +542,9 @@ fn copy_download_files(
     for (path, (_, destination)) in env.dlfiles.iter() {
         let relpath = format!("_downloads/{destination}");
         // The directory of the digest is there also when the copy fails.
-        let digest = output_path(build, &relpath);
-        let copied = std::fs::create_dir_all(digest.parent().unwrap_or(&dir))
+        let digest = destination.split('/').next().unwrap_or_default();
+        let copied = output_path(build, &format!("_downloads/{digest}"))
+            .and_then(std::fs::create_dir_all)
             .and_then(|()| read(&build.srcdir.join(path)))
             .and_then(|bytes| copy_output(build, &relpath, &bytes));
         if let Err(error) = copied {
@@ -581,8 +594,8 @@ fn copy_image_files(
     for (path, name) in images.iter() {
         // As `pathlib` joins them.
         let source: PathBuf = build.srcdir.join(path).components().collect();
-        let copied = std::fs::read(&source)
-            .and_then(|bytes| copy_output(build, &format!("_images/{name}"), &bytes));
+        let copied =
+            read(&source).and_then(|bytes| copy_output(build, &format!("_images/{name}"), &bytes));
         if let Err(error) = copied {
             sink.push_next(Diagnostic {
                 location: Location::None,

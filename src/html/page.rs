@@ -1,7 +1,7 @@
 //! One page of the output: `StandaloneHTMLBuilder.handle_page`
 //! (`SP/sphinx/builders/html/__init__.py:1070-1257`).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::context::{page_context_with, Context, PageShared};
@@ -61,7 +61,12 @@ fn render_page_with(
     let text = page_text_with(cx, template, addctx, sink, notice)?;
 
     let page = format!("{}.html", cx.pagename);
-    let path = output_path(cx.build, &page);
+    let path = output_path(cx.build, &page).map_err(|error| {
+        own_error(format!(
+            "sphinx-ultra cannot write the page {}: {error}",
+            py_repr_str(cx.pagename)
+        ))
+    })?;
     let dir = path.parent().expect("a page is below the output directory");
     std::fs::create_dir_all(dir).map_err(|error| {
         own_error(format!(
@@ -89,7 +94,10 @@ fn render_page_with(
         own_error(format!(
             "sphinx-ultra cannot copy {} to {}: {error}",
             source.display(),
-            output_path(cx.build, &copy).display()
+            cx.build
+                .outdir
+                .join(copy.split('/').collect::<PathBuf>())
+                .display()
         ))
     })
 }

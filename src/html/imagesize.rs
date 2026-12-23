@@ -107,8 +107,12 @@ pub(crate) fn measure(bytes: &[u8]) -> Measured {
 }
 
 /// The answer for the file at `path`; `NoSize` for one that cannot be opened
-/// or read.
+/// or read. A file that is not a regular one is not opened: that of a named
+/// pipe waits for a writer, as Sphinx does.
 pub(crate) fn measure_file(path: &Path) -> Measured {
+    if !path.is_file() {
+        return Measured::NoSize;
+    }
     File::open(path)
         .and_then(|mut file| measure_from(&mut file))
         .unwrap_or(Measured::NoSize)

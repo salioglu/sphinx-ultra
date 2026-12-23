@@ -18303,3 +18303,152 @@ fn the_top_level_help_names_the_sphinx_build_form() {
     let compatible = stdout(&["SOURCEDIR", "OUTPUTDIR", "--help"]);
     assert!(compatible.contains("--write-all"), "{compatible}");
 }
+
+/// An `html_sourcelink_suffix` that leads out of the output directory ends
+/// the build before it writes anything there, where Sphinx 9.1.0 copies the
+/// source to the place it names. The suffixes stop inside the test's own
+/// directory, where a copy that is written would be found.
+//
+// oracle: final2/fix-pages/p1_red.out, "suffix", "suffix-inside", "suffix-nocopy".
+#[test]
+fn a_source_copy_never_leaves_the_output_directory() {
+    let sandbox = out_dir("sourcelink-suffix");
+    let (src, out) = (
+        sandbox.join("work").join("src"),
+        sandbox.join("work").join("out"),
+    );
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join("index.rst"), "Title\n=====\n").unwrap();
+    let log = sandbox.join("w.log");
+    let run = |conf: &str| {
+        let _ = std::fs::remove_dir_all(&out);
+        std::fs::write(src.join("conf.py"), conf).unwrap();
+        let [src, out, log] = [&src, &out, &log].map(|path| path.to_str().unwrap());
+        let result = sphinx_build(&[src, out, "-q", "-w", log]);
+        let below = |name: &String| name.starts_with("work/out/") || name == "w.log";
+        let mut outside = files_below(&sandbox);
+        outside.retain(|name, _| !below(name));
+        let outside: Vec<String> = outside.into_keys().collect();
+        assert_eq!(
+            outside,
+            ["work/src/conf.py", "work/src/index.rst"],
+            "{conf}"
+        );
+        (result, std::fs::read_to_string(log).unwrap())
+    };
+
+    for suffix in ["/../../../X.txt", "/../../../../X.txt", "/../X.txt", "/.."] {
+        let (result, written) = run(&format!("html_sourcelink_suffix = '{suffix}'\n"));
+        let expected = format!(
+            "\nConfiguration error!\n\n    sphinx.errors.ConfigError: html_sourcelink_suffix is set \
+             to '{suffix}', and the copies of the sources cannot be written: the path \
+             '_sources/<page>{suffix}' can lead out of the output directory, and sphinx-ultra writes \
+             only inside it\n"
+        );
+        assert_eq!(stderr_of(&result), expected);
+        assert_eq!(written, expected);
+        assert_eq!(result.status.code(), Some(2), "{suffix}");
+        assert!(output_files(&out).is_empty(), "{suffix}");
+    }
+
+    // A suffix that names a file below the source's name, and one no copy
+    // is made with.
+    for (conf, sources) in [
+        (
+            "html_sourcelink_suffix = '/src.txt'\n",
+            &["index.rst/src.txt"][..],
+        ),
+        (
+            "html_copy_source = False\nhtml_sourcelink_suffix = '/../../../X.txt'\n",
+            &[],
+        ),
+    ] {
+        let (result, written) = run(conf);
+        assert_eq!((result.status.code(), written.as_str()), (Some(0), ""));
+        let copies: Vec<String> = files_below(&out.join("_sources")).into_keys().collect();
+        assert_eq!(copies, sources, "{conf}");
+    }
+}
+
+/// A named pipe as an image and as a download is a record of the copy, as
+/// in Sphinx 9.1.0, and the build goes on: nothing opens the pipe, which
+/// would wait for a writer. The image with a `:scale:` is where Sphinx waits.
+/// Only unix has named pipes in directories.
+//
+// oracle: final2/fix-pages/p1_red.out, "image-fifo", "image-fifo-scale" (it
+// does not end), "download-fifo".
+#[cfg(unix)]
+#[test]
+fn a_named_pipe_is_not_read() {
+    let index = "Title\n=====\n\n.. image:: pipe.png\n\n:download:`pipe.bin`\n";
+    let scaled = "Scaled\n======\n\n.. image:: pipe.png\n   :scale: 50\n";
+    let files = [
+        ("index.rst", index),
+        ("scaled.rst", scaled),
+        ("conf.py", "exclude_patterns = ['scaled.rst']\n"),
+    ];
+    let src = temp_source("named-pipe", &files);
+    for name in ["pipe.png", "pipe.bin"] {
+        match Command::new("mkfifo").arg(src.join(name)).status() {
+            Ok(status) => assert!(status.success(), "{name}"),
+            Err(error) => {
+                println!("a_named_pipe_is_not_read is skipped: mkfifo: {error}");
+                return;
+            }
+        }
+    }
+    let copies = "\
+WARNING: cannot copy downloadable file _StrPath('<SRCDIR>/pipe.bin'): `<SRCDIR>/pipe.bin` is a named pipe
+WARNING: cannot copy image file '<SRCDIR>/pipe.png': `<SRCDIR>/pipe.png` is a named pipe
+";
+    let size = "\
+<SRCDIR>/scaled.rst:4: WARNING: Could not obtain image size. :scale: option is ignored.
+<SRCDIR>/scaled.rst:4: WARNING: Cannot scale image!
+  Could not get size from \"_images/pipe.png\":
+  Requires Python Imaging Library. [docutils]
+";
+    let (_, last) = copies.split_at(copies.find('\n').unwrap() + 1);
+    let out = out_dir("named-pipe");
+    for (extra, expected) in [
+        (&[][..], copies.to_string()),
+        (
+            &["-D", "exclude_patterns=index.rst", "-D", "root_doc=scaled"],
+            [size, last].concat(),
+        ),
+    ] {
+        let _ = std::fs::remove_dir_all(&out);
+        let mut child = bin()
+            .arg(&src)
+            .arg(&out)
+            .arg("-q")
+            .args(extra)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        // The records fit the buffer of the pipe they are read from below.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if std::time::Instant::now() > deadline {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                panic!("the build waits for the named pipe: {extra:?}");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        let mut stderr = Vec::new();
+        child
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_end(&mut stderr)
+            .unwrap();
+        assert_eq!(srcdir_spelled(&stderr, &src), expected, "{extra:?}");
+        assert_eq!(status.code(), Some(0), "{extra:?}");
+        assert!(files_below(&out.join("_images")).is_empty(), "{extra:?}");
+        assert!(files_below(&out).contains_key("searchindex.js"));
+    }
+}
