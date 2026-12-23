@@ -1330,6 +1330,7 @@ pub(crate) fn math_renderer(
 mod tests {
     use super::*;
     use crate::config::test_literals::{d, i, l, s, t};
+    use crate::html::assets::asset_lists;
     use crate::html::theme::load_theme;
     use crate::pydate::FixedClock;
 
@@ -1636,11 +1637,12 @@ mod tests {
                 let mut config = from_conf(&format!("{setting} = {value}\n"));
                 let records = inited(&mut config).records;
                 let view = HtmlConfig::new(&config, Path::new("conf"));
+                let links = asset_lists(&view, &load_theme("alabaster").unwrap());
                 let entries = match setting {
                     "html_css_files" => view.html_css_files,
                     _ => view.html_js_files,
                 };
-                (entries, records)
+                (entries, records, links)
             };
             for (value, list) in [
                 ("'ab'", "['a', 'b']"),
@@ -1648,12 +1650,14 @@ mod tests {
                 ("{'a.css': 1, 'b.css': 2}", "['a.css', 'b.css']"),
                 ("('a.css',)", "['a.css']"),
             ] {
-                let (entries, records) = read(value);
+                let (entries, records, links) = read(value);
+                let (expected, _, expected_links) = read(list);
                 assert!(!entries.is_empty(), "{setting} = {value}");
-                assert_eq!(entries, read(list).0, "{setting} = {value}");
+                assert_eq!(entries, expected, "{setting} = {value}");
+                assert_eq!(links, expected_links, "{setting} = {value}");
                 assert_eq!(records, [""; 0], "{setting} = {value}");
             }
-            let (entries, records) = read("b'ab'");
+            let (entries, records, links) = read("b'ab'");
             assert_eq!(
                 entries,
                 [PyLiteral::Int(97), PyLiteral::Int(98)],
@@ -1661,6 +1665,8 @@ mod tests {
             );
             let dropped = [97, 98].map(|byte| format!("invalid {kind}: {byte}, ignored"));
             assert_eq!(records, vec![dropped; times].concat(), "{setting}");
+            assert_eq!(links, read("[]").2, "{setting}: neither is linked");
+            assert_ne!(links, read("['a', 'b']").2, "{setting}");
         }
     }
 

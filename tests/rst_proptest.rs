@@ -20,6 +20,7 @@ use std::sync::OnceLock;
 use proptest::prelude::*;
 use sphinx_ultra::py::annotations::{parse_annotation, PyRefContext};
 use sphinx_ultra::py::PySigConfig;
+use sphinx_ultra::python_config::PythonConfigParser;
 use sphinx_ultra::rst::{parse_rst, ParseOptions};
 
 fn opts() -> ParseOptions {
@@ -612,6 +613,15 @@ fn rst_prolog() -> impl Strategy<Value = Option<String>> {
     ]
 }
 
+/// Reads `path` as `BuildConfig::from_conf_py` does, without the NOTICE
+/// lines that prints for what the reader drops.
+fn read_conf_py(path: &Path) {
+    let mut parser = PythonConfigParser::new().expect("a parser");
+    let _ = parser
+        .parse_conf_py(path)
+        .and_then(|parsed| parsed.to_build_config());
+}
+
 proptest! {
     /// The conf.py reader over arbitrary text: it never panics, whatever
     /// it makes of the text (a configuration, or an error).
@@ -619,7 +629,7 @@ proptest! {
     fn conf_py_reader_never_panics_on_arbitrary_text(s in "(?s)\\PC{0,300}") {
         let path = conf_dir("arbitrary").join("conf.py");
         std::fs::write(&path, &s).expect("write conf.py");
-        let _ = sphinx_ultra::config::BuildConfig::from_conf_py(&path);
+        read_conf_py(&path);
     }
 
     /// The conf.py reader over bracket-nested text, deeper than CPython
@@ -628,7 +638,7 @@ proptest! {
     fn conf_py_reader_never_panics_on_nested_brackets(s in bracket_text()) {
         let path = conf_dir("brackets").join("conf.py");
         std::fs::write(&path, &s).expect("write conf.py");
-        let _ = sphinx_ultra::config::BuildConfig::from_conf_py(&path);
+        read_conf_py(&path);
     }
 
     /// The whole read (parse, transforms, collectors) with smart quotes on,
