@@ -294,7 +294,6 @@ pub(crate) mod testing {
     /// A project read and prepared for its pages, its documents noted at
     /// `<SRCDIR>/<docname>.rst`. The output directory is `_out` in `dir`.
     pub(crate) struct ProjectBuild {
-        case: Option<&'static CapturedCase>,
         pub(crate) step: HtmlWriteStep,
         pub(crate) project: Project,
         pub(crate) paths: Arc<DocPaths>,
@@ -349,7 +348,7 @@ text
     ) -> ProjectBuild {
         let (dir, config) = test_config(conf_py, files);
         let srcdir = dir.path().to_path_buf();
-        built(None, &config, srcdir, dir, documents)
+        built(&config, srcdir, dir, documents)
     }
 
     /// The build of a captured case over its own files.
@@ -363,14 +362,13 @@ text
         let documents = case.all_docs.iter().map(String::as_str);
         let documents: Vec<_> = documents.zip(sources.iter().map(String::as_str)).collect();
         let dir = tempfile::tempdir().unwrap();
-        let build = built(Some(case), &config, srcdir, dir, &documents);
+        let build = built(&config, srcdir, dir, &documents);
         let read: Vec<&String> = build.project.env.all_docs.keys().collect();
         assert!(read.into_iter().eq(&case.all_docs), "{}", case.case);
         build
     }
 
     fn built(
-        case: Option<&'static CapturedCase>,
         config: &BuildConfig,
         srcdir: PathBuf,
         dir: tempfile::TempDir,
@@ -407,7 +405,6 @@ text
             noted.insert(docname.clone(), document);
         }
         ProjectBuild {
-            case,
             step,
             project,
             paths: Arc::new(paths),
@@ -452,7 +449,6 @@ text
                 source_path: &document.source,
                 srcdir: Path::new("<SRCDIR>"),
                 env: &self.project.env,
-                uris: UriPolicy::new(BuilderKind::Html),
                 imgpath: &document.imgpath,
                 images: &NO_IMAGES,
                 dlpath: &document.dlpath,
@@ -475,57 +471,21 @@ text
         }
     }
 
-    /// What a page has in Sphinx and not here yet.
-    #[allow(dead_code)] // EXCEPTED has no row
-    #[derive(Clone, Copy)]
-    pub(crate) enum Entry {
-        Keys(&'static [&'static str]),
-        /// The result of a function of the context.
-        Call(&'static str),
-    }
-
-    /// The pages an [`Entry`] is of.
-    #[allow(dead_code)] // EXCEPTED has no row
-    #[derive(Clone, Copy)]
-    pub(crate) enum Pages {
-        Documents,
-        All,
-    }
-
-    /// What the tests take from the capture instead of comparing it: the
-    /// task that ends it, the entry and its pages. Every key and every call
-    /// is compared: it is empty.
-    pub(crate) const EXCEPTED: [(&str, Entry, Pages); 0] = [];
-
     /// The captured builds have this date where the environment gives one:
-    /// `prepare` takes it from there.
+    /// `prepare` takes it from there. The tests leave out the comparison of a
+    /// case that has another; a line says so.
     pub(crate) fn has_the_captured_date(case: &str) -> bool {
-        case != "core/html_projects/html_last_updated"
-            || std::env::var("SOURCE_DATE_EPOCH").map_or(true, |epoch| epoch == "1700000000")
+        let same = case != "core/html_projects/html_last_updated"
+            || std::env::var("SOURCE_DATE_EPOCH").map_or(true, |epoch| epoch == "1700000000");
+        if !same {
+            eprintln!("{case} is not compared: SOURCE_DATE_EPOCH is not 1700000000");
+        }
+        same
     }
 
     /// Whether a page of a case is a document's; the others are index pages.
     pub(crate) fn is_document(case: &CapturedCase, page: &CapturedPage) -> bool {
         case.all_docs.contains(&page.pagename)
-    }
-
-    /// The entries of [`EXCEPTED`] for a page of a case.
-    fn excepted(case: &CapturedCase, page: &CapturedPage) -> Vec<Entry> {
-        let of_page = |pages: &Pages| match pages {
-            Pages::Documents => is_document(case, page),
-            Pages::All => true,
-        };
-        let rows = EXCEPTED.iter().filter(|(_, _, pages)| of_page(pages));
-        rows.map(|(_, entry, _)| *entry).collect()
-    }
-
-    fn excepted_keys(case: &CapturedCase, page: &CapturedPage) -> Vec<&'static str> {
-        let entries = excepted(case, page).into_iter();
-        let keys = entries.filter_map(|entry| match entry {
-            Entry::Keys(keys) => Some(keys.iter().copied()),
-            Entry::Call(_) => None,
-        });
-        keys.flatten().collect()
     }
 
     /// The captured value of a key of the page's context.
@@ -539,8 +499,8 @@ text
     }
 
     /// Where the context of a page differs from the captured one: the keys
-    /// and their order, then each value that [`EXCEPTED`] does not name. The
-    /// functions are compared by their calls ([`replayed`]).
+    /// and their order, then each value. The functions are compared by their
+    /// calls ([`replayed`]).
     ///
     /// `meta` is `None` or `{}` in Sphinx by the toctrees it resolved
     /// before, and has the order of the document's fields: here a page that
@@ -550,10 +510,9 @@ text
         page: &CapturedPage,
         actual: &Context,
     ) -> Vec<String> {
-        let excepted = excepted_keys(build.case.unwrap(), page);
         let is_root = page.pagename == build.project.env.root_doc;
         mismatches_where(actual, &page.context, &|key, actual, expected| {
-            if excepted.contains(&key) || expected["__py__"] == "callable" {
+            if expected["__py__"] == "callable" {
                 return false;
             }
             let same_meta = match expected {
@@ -566,29 +525,22 @@ text
         })
     }
 
-    /// The text of a captured page under the context of `cx` and `addctx`,
-    /// what [`EXCEPTED`] names taken from the capture. Each call of the five
-    /// functions must be the recorded one, with its result.
+    /// The text of a captured page under the context of `cx` and `addctx`.
+    /// Each call of the five functions must be the recorded one, with its
+    /// result.
     pub(crate) fn replayed(
-        build: &CaseBuild,
         page: &'static CapturedPage,
         cx: &PageCx<'_>,
         addctx: &Context,
     ) -> Result<String, String> {
-        let case = build.case.unwrap();
         let mut sink = DiagnosticSink::default();
         let shared = Arc::new(PageShared::new(cx));
         let context = page_context(cx, &shared, addctx, &mut sink);
         let mut context = context.map_err(|error| format!("{error:?}"))?;
-        for key in excepted_keys(case, page) {
-            context.set(key, decoded(captured(page, key)));
-        }
 
         let next = Arc::new(AtomicUsize::new(0));
         for name in ["pathto", "hasdoc", "toctree", "css_tag", "js_tag"] {
             let own = context.get(name).unwrap().clone();
-            let mut entries = excepted(case, page).into_iter();
-            let is_excepted = entries.any(|e| matches!(e, Entry::Call(call) if call == name));
             let next = Arc::clone(&next);
             let call = move |state: &State, args: &[Value]| -> Result<Value, Error> {
                 let at = next.fetch_add(1, Ordering::Relaxed);
@@ -610,9 +562,6 @@ text
                 }
                 let result = own.call(state, args)?;
                 let expected = decoded(&recorded["result"]);
-                if is_excepted {
-                    return Ok(expected);
-                }
                 if (result.kind(), &result) != (expected.kind(), &expected) {
                     return Err(differs(format!("{result:?}, Sphinx: {expected:?}")));
                 }
@@ -642,7 +591,6 @@ mod tests {
 
     use super::testing::*;
     use super::*;
-    use crate::builder::BuilderKind;
     use crate::diagnostics::{Category, Diagnostic, DiagnosticSink, Location, Severity};
     use crate::env::DocPaths;
     use crate::error::ConfigError;
@@ -656,7 +604,6 @@ mod tests {
     use crate::html::translator::golden::resolved_document;
     use crate::html::translator::media::NO_IMAGES;
     use crate::html::translator::{translate, Output, WriteCx};
-    use crate::html::uri::UriPolicy;
     use crate::html::HtmlError;
 
     // oracle: `S5b/plan5b2/probes/p03_encoding.out` and
@@ -1270,12 +1217,12 @@ mod tests {
 
     #[test]
     fn document_page_contexts_match_captured() {
-        assert!(EXCEPTED.is_empty());
         let mut pages = 0;
         let mut mismatches = Vec::new();
         let mut records = Vec::new();
         for case in &capture().cases {
             let build = case_build(case);
+            let is_compared = has_the_captured_date(&case.case);
             for page in &case.pages {
                 if !is_document(case, page) {
                     continue;
@@ -1288,7 +1235,7 @@ mod tests {
                 let context = page_context(&cx, &shared, &addctx, &mut sink).unwrap();
                 let logged = sink.into_ordered().into_iter();
                 records.extend(logged.map(|record| (case.case.as_str(), record.message)));
-                if has_the_captured_date(&case.case) {
+                if is_compared {
                     let found = page_context_mismatches(&build, page, &context).into_iter();
                     let page = &page.pagename;
                     mismatches.extend(found.map(|found| format!("{} {page}: {found}", case.case)));
@@ -1330,6 +1277,7 @@ mod tests {
         let mut differences = Vec::new();
         for case in &capture().cases {
             let build = case_build(case);
+            let is_compared = has_the_captured_date(&case.case);
             for page in &case.pages {
                 if !is_document(case, page) {
                     continue;
@@ -1338,8 +1286,8 @@ mod tests {
                 calls += page.calls.len();
                 let mut sink = DiagnosticSink::default();
                 let addctx = captured_document_context(&build, page, &mut sink);
-                let text = replayed(&build, page, &build.cx(&page.pagename), &addctx);
-                if !has_the_captured_date(&case.case) {
+                let text = replayed(page, &build.cx(&page.pagename), &addctx);
+                if !is_compared {
                     continue;
                 }
                 if let Some(difference) = difference(text, &expected_page(case, page)) {
@@ -1387,7 +1335,6 @@ mod tests {
                 source_path: &read.source_path,
                 srcdir: &read.source_dir,
                 env: &resolved.env,
-                uris: UriPolicy::new(BuilderKind::Html),
                 imgpath: "_images",
                 images: &NO_IMAGES,
                 dlpath: "_downloads",

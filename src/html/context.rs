@@ -336,7 +336,7 @@ pub(super) fn page_context_with(
     let mut script_files = build.assets.script_files.clone();
     let has_maths = context.get("has_maths_elements");
     let has_maths = has_maths.is_some_and(Value::is_true);
-    mathjax_scripts(build, has_maths, &mut script_files, sink).map_err(|error| match error {
+    mathjax_scripts(build, has_maths, &mut script_files).map_err(|error| match error {
         HtmlError::Crash(crash) => cx.crash(crash),
         error => error,
     })?;
@@ -561,7 +561,6 @@ fn mathjax_scripts(
     build: &HtmlBuild,
     has_maths: bool,
     script_files: &mut Vec<JsFile>,
-    _sink: &mut DiagnosticSink,
 ) -> Result<(), HtmlError> {
     let config = &build.config;
     if !config.mathjax_path.is_truthy() {
@@ -809,7 +808,6 @@ fn sidebar_toctree(page: &PageShared, kwargs: &[(String, Value)]) -> Result<Stri
         source_path: &source_path,
         srcdir: &build.srcdir,
         env,
-        uris: build.uris,
         imgpath: &uri::relative_uri(&page_uri, "_images"),
         images: &NO_IMAGES,
         dlpath: &dlpath(build.uris, pagename),
@@ -2794,9 +2792,7 @@ mod tests {
         copied.unwrap();
         let build = step.build();
         let mut scripts = build.assets.script_files.clone();
-        let mut sink = DiagnosticSink::default();
-        let result = mathjax_scripts(build, has_maths, &mut scripts, &mut sink);
-        assert_eq!(sink.into_ordered(), [], "{conf_py}");
+        let result = mathjax_scripts(build, has_maths, &mut scripts);
         let known = build.assets.script_files.len();
         assert_eq!(scripts[..known], build.assets.script_files, "{conf_py}");
         (result, scripts.split_off(known))

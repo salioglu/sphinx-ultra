@@ -104,8 +104,10 @@ pub(crate) fn depart_label(tr: &mut Translator<'_>, _node: &Node) -> Result<(), 
     Ok(())
 }
 
-/// `SX:1026-1034`, `B:1124-1126`. The read gives every reference it leaves
-/// in the tree a `refid`; it makes one without a footnote a `problematic`.
+/// `SX:1026-1034`, `B:1124-1126`. The read of this crate gives every
+/// reference it leaves in the tree a `refid`; it makes one without a footnote
+/// a `problematic`. Sphinx reaches the `KeyError` by an `include` with
+/// `:parser: rst` and by a translated title, neither of which is read here.
 pub(crate) fn visit_footnote_reference<'t>(
     tr: &mut Translator<'t>,
     node: &'t Node,

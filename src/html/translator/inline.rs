@@ -278,7 +278,6 @@ pub(crate) fn visit_discarded<'t>(
 mod tests {
     use std::path::Path;
 
-    use crate::builder::BuilderKind;
     use crate::diagnostics::DiagnosticSink;
     use crate::doctree::{AttrValue, Doctree, Node, Span};
     use crate::env::BuildEnvironment;
@@ -287,7 +286,6 @@ mod tests {
     use crate::html::translator::golden::{mismatches, translate_source, translate_tree};
     use crate::html::translator::media::NO_IMAGES;
     use crate::html::translator::{render_partial, translate, WriteCx, VIEWPORT_META};
-    use crate::html::uri::UriPolicy;
 
     // oracle: `S5b/plan5b2/probes/p02_goldens.out`, section B: the built
     // snippet cases whose resolved tree holds only the kinds of `core.rs`
@@ -637,7 +635,6 @@ mod tests {
             source_path: Path::new("<SRCDIR>/index.rst"),
             srcdir: Path::new("<SRCDIR>"),
             env: &BuildEnvironment::default(),
-            uris: UriPolicy::new(BuilderKind::Html),
             imgpath: "_images",
             images: &NO_IMAGES,
             dlpath: "_downloads",

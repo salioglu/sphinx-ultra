@@ -41,7 +41,7 @@ pub(crate) struct State {
 
 impl State {
     /// Whether the group at `index` is a required parameter; Python raises
-    /// an `IndexError` past the end, which no tree reaches.
+    /// an `IndexError` past the end, which no source reaches.
     fn is_required(&self, index: usize) -> bool {
         self.list_is_required_param
             .get(index)

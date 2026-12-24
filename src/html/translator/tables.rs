@@ -197,7 +197,8 @@ pub(crate) fn visit_entry<'t>(
 
     let level = tr.tables.top();
     let is_stub = level.stubs.get(level.column).copied().unwrap_or(false);
-    level.column += 1 + morecols.map_or(0, |more| usize::try_from(more).unwrap_or(0));
+    let more = morecols.map_or(0, |more| usize::try_from(more).unwrap_or(0));
+    level.column = level.column.saturating_add(more).saturating_add(1);
 
     let mut classes = Vec::new();
     if in_head {
@@ -213,10 +214,10 @@ pub(crate) fn visit_entry<'t>(
     };
     let mut atts = Atts::new().classes(&classes);
     if let Some(more) = morerows {
-        atts = atts.attr("rowspan", (more + 1).to_string());
+        atts = atts.attr("rowspan", more.saturating_add(1).to_string());
     }
     if let Some(more) = morecols {
-        atts = atts.attr("colspan", (more + 1).to_string());
+        atts = atts.attr("colspan", more.saturating_add(1).to_string());
     }
     tr.starttag(node, tag, "", atts);
     Ok(Close::Tag(close))
@@ -401,7 +402,8 @@ mod tests {
     /// divergence.
     //
     // oracle: `S5b/plan5b2/probes/p06_widths.out`, "named vectors";
-    // `S5b/t22/review/big.out`.
+    // `S5b/t22/review/big.out`; the pair of the divergence,
+    // `S5b/t22/review/rr1_big.out`.
     #[test]
     fn width_text_rows() {
         const MAX: i64 = i64::MAX;

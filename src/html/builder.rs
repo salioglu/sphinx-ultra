@@ -355,7 +355,6 @@ impl HtmlWriteStep {
             source_path: page.source_path,
             srcdir: &build.srcdir,
             env: page.env,
-            uris: build.uris,
             imgpath: &imgpath,
             images: &PageImages::new(&copied, plans),
             dlpath: &dlpath,

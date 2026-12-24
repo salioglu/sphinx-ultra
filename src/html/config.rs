@@ -6,7 +6,9 @@
 
 use std::path::{Path, PathBuf};
 
-use super::pytext::{py_repr, py_str, PyLiteral};
+#[cfg(test)]
+use super::pytext::py_str;
+use super::pytext::{py_repr, PyLiteral};
 use super::static_files::pygments_css;
 use super::theme::Theme;
 use crate::config::{literal_of_json, BuildConfig, ConfigInited, Setting};
@@ -338,20 +340,20 @@ pub(crate) struct HtmlConfig {
     pub(crate) exclude_patterns: Vec<String>,
     pub(crate) pygments_style: Option<String>,
     pub(crate) highlight_options: Option<PyLiteral>,
-    #[allow(dead_code)] // read by the table test of this file; the writer reads BuildConfig's
+    #[cfg(test)] // the writer reads BuildConfig's, by another rule
     pub(crate) numfig: bool,
     /// The configured entries over the default ones.
     pub(crate) numfig_format: Vec<(String, PyLiteral)>,
-    #[allow(dead_code)] // read by the table test of this file; the writer reads BuildConfig's
+    #[cfg(test)] // the writer reads BuildConfig's, by another rule
     pub(crate) math_numfig: bool,
-    #[allow(dead_code)] // read by the table test of this file; the writer reads BuildConfig's
+    #[cfg(test)] // the writer reads BuildConfig's, by another rule
     pub(crate) math_numsep: String,
     pub(crate) html_theme: String,
     pub(crate) html_theme_options: Vec<(String, PyLiteral)>,
     pub(crate) html_context: Vec<(String, PyLiteral)>,
-    #[allow(dead_code)] // read by the tests of this file
+    #[cfg(test)]
     pub(crate) html_title: String,
-    #[allow(dead_code)] // read by the tests of this file
+    #[cfg(test)]
     pub(crate) html_short_title: String,
     /// `html_title` as a template sees it: a value of another type is that
     /// value, and `html_title` its text.
@@ -430,6 +432,7 @@ impl HtmlConfig {
             exclude_patterns: values.texts("exclude_patterns"),
             pygments_style: values.optional_text("pygments_style"),
             highlight_options: values.optional_literal("highlight_options"),
+            #[cfg(test)]
             numfig: values.flag("numfig"),
             numfig_format: {
                 let mut formats = items(default_of("numfig_format")).unwrap_or_default();
@@ -442,12 +445,16 @@ impl HtmlConfig {
                 }
                 formats
             },
+            #[cfg(test)]
             math_numfig: values.flag("math_numfig"),
+            #[cfg(test)]
             math_numsep: values.text("math_numsep"),
             html_theme: values.text("html_theme"),
             html_theme_options: values.dict("html_theme_options"),
             html_context: values.dict("html_context"),
+            #[cfg(test)]
             html_title: py_str(&docstitle),
+            #[cfg(test)]
             html_short_title: py_str(&shorttitle),
             docstitle,
             shorttitle,

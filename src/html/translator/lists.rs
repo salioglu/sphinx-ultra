@@ -987,7 +987,9 @@ mod tests {
         }
     }
 
-    /// Trees no source builds.
+    /// Trees the read builds from no source. Sphinx builds that of the row "a
+    /// start past i64" from an enumerated list, in which the parser here
+    /// reads a paragraph.
     //
     // oracle: `S5b/t19/probe_handbuilt.out`.
     #[test]

@@ -11,12 +11,7 @@ use crate::env::toctree::parse_py_str;
 
 /// The truth of a value that is never `None`; an absent one is false.
 pub(crate) fn flag(node: &Node, key: &'static str) -> bool {
-    match node.get(key) {
-        Some(AttrValue::Int(value)) => *value != 0,
-        Some(AttrValue::Str(value)) => !value.is_empty(),
-        Some(AttrValue::List(items)) => !items.is_empty(),
-        None => false,
-    }
+    node.get(key).is_some_and(AttrValue::is_truthy)
 }
 
 /// A `str` that is never `None`.
@@ -25,12 +20,6 @@ pub(crate) fn text<'n>(node: &'n Node, key: &'static str) -> Option<&'n str> {
         Some(AttrValue::Str(value)) => Some(value),
         _ => None,
     }
-}
-
-/// A `str` that may be `None`.
-#[allow(dead_code)] // read by the test decoder_rows
-pub(crate) fn optional_text<'n>(node: &'n Node, key: &'static str) -> Option<&'n str> {
-    text(node, key).filter(|value| !is_none_sentinel(value))
 }
 
 /// Whether the attribute is there and `None`.
@@ -140,14 +129,6 @@ mod tests {
             (None, None),
         ] {
             assert_eq!(text(&node("refuri", value), "refuri"), expected);
-        }
-
-        for (value, expected) in [
-            (str_value("True"), None),
-            (str_value("1"), Some("1")),
-            (None, None),
-        ] {
-            assert_eq!(optional_text(&node("number", value), "number"), expected);
         }
 
         for (value, expected) in [

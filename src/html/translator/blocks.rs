@@ -683,7 +683,7 @@ mod tests {
         assert_eq!(translated.records, []);
     }
 
-    /// Trees no source builds.
+    /// Trees built by hand; most have no source.
     //
     // oracle: `S5b/plan5b2/probes/p05_handbuilt.out` and
     // `S5b/t20/probe_handbuilt.out`.

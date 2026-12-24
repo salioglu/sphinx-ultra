@@ -477,6 +477,7 @@ mod tests {
             let captured_names: Vec<&str> = captured.iter().map(|p| p.pagename.as_str()).collect();
             assert_eq!(captured_names, names, "{}", case.case);
 
+            let is_compared = has_the_captured_date(&case.case);
             for page in captured {
                 pages += 1;
                 let addctx = match page.pagename.as_str() {
@@ -489,8 +490,8 @@ mod tests {
                 let mut sink = DiagnosticSink::default();
                 let context = page_context(&cx, &shared, &addctx, &mut sink).unwrap();
                 assert_eq!(sink.into_ordered(), [], "{}", case.case);
-                let text = replayed(&build, page, &cx, &addctx);
-                if !has_the_captured_date(&case.case) {
+                let text = replayed(page, &cx, &addctx);
+                if !is_compared {
                     continue;
                 }
                 let mut found = page_context_mismatches(&build, page, &context);

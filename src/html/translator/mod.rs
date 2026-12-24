@@ -25,13 +25,11 @@ use std::path::Path;
 use crate::diagnostics::{Category, Diagnostic, DiagnosticSink, Location, Severity};
 use crate::doctree::kinds as node_kinds;
 use crate::doctree::{Doctree, Node, Span};
-use crate::env::resolve::contributes_location;
 use crate::env::BuildEnvironment;
 use crate::html::config::WriterConfig;
-use crate::html::uri::UriPolicy;
 use crate::rst::{LogLocation, SphinxCrash};
 use tag::Atts;
-use KindState::{Never, Pending, Ported};
+use KindState::{Never, Ported};
 
 /// What one translation reads.
 pub(crate) struct WriteCx<'a> {
@@ -43,9 +41,6 @@ pub(crate) struct WriteCx<'a> {
     /// The source directory (`builder.srcdir`).
     pub(crate) srcdir: &'a Path,
     pub(crate) env: &'a BuildEnvironment,
-    // I-14's field without a reader in this PR: 5b-T29 deletes it if none has come.
-    #[allow(dead_code)] // 5b-T29
-    pub(crate) uris: UriPolicy,
     /// The URI of `_images` relative to the page
     /// (`SP/sphinx/builders/html/__init__.py:655`).
     pub(crate) imgpath: &'a str,
@@ -259,12 +254,12 @@ impl<'t> Translator<'t> {
         Ok(())
     }
 
-    /// A kind that is not ported, or has no row, renders its children and
-    /// prints nothing else.
+    /// A kind that never reaches the writer, or has no row, renders its
+    /// children and prints nothing else.
     fn visit(&mut self, node: &'t Node) -> Result<Close, SphinxCrash> {
         match kind_state(node.kind) {
             Some(Ported(visit)) => visit(self, node),
-            Some(Pending(_) | Never(_)) | None => Ok(Close::None),
+            Some(Never(_)) | None => Ok(Close::None),
         }
     }
 
@@ -337,17 +332,11 @@ impl<'t> Translator<'t> {
         self.body.push_str(&tag);
     }
 
-    /// `get_node_location(node)` of the node being visited: the source and
-    /// line of the nearest of the node and its ancestors that has them.
+    /// `get_node_location(node)` of the node being visited
+    /// ([`messages::written_location`]).
     pub(crate) fn node_location(&self) -> Location {
-        let mut nodes = self.path.iter().rev().map(|(node, _)| *node);
-        match nodes.find(|node| contributes_location(node)) {
-            Some(node) => LogLocation::render_node(
-                &self.cx.doctree.sources,
-                self.cx.srcdir,
-                node.span.source,
-                node.span.line,
-            ),
+        match self.path.last() {
+            Some((node, _)) => messages::written_location(self, node).logger(self.cx),
             None => Location::None,
         }
     }
@@ -388,9 +377,6 @@ impl<'t> Translator<'t> {
 pub(crate) enum KindState {
     /// Ported: its visit half.
     Ported(VisitFn),
-    /// Waits for the task named.
-    #[allow(dead_code)] // read by the test every_kind_has_a_row
-    Pending(&'static str),
     /// Never reaches the writer: why.
     #[allow(dead_code)] // for the reader of the table
     Never(&'static str),
@@ -595,7 +581,6 @@ mod tests {
 
     use super::golden::{partial, translate_source, translate_tree, translated};
     use super::*;
-    use crate::builder::BuilderKind;
     use crate::doctree::{AttrValue, Span};
     use crate::html::config::HtmlConfig;
     use crate::html::context::test_config;
@@ -619,7 +604,6 @@ mod tests {
             source_path: Path::new("<SRCDIR>/index.rst"),
             srcdir: Path::new("<SRCDIR>"),
             env: &BuildEnvironment::default(),
-            uris: UriPolicy::new(BuilderKind::Html),
             imgpath: "_images",
             images: &media::NO_IMAGES,
             dlpath: "_downloads",
@@ -1014,10 +998,6 @@ mod tests {
     /// reaches its producer through a variable.
     #[test]
     fn every_kind_has_a_row() {
-        const OWNERS: [&str; 11] = [
-            "5b-T15a", "5b-T15b", "5b-T19", "5b-T20", "5b-T21", "5b-T22", "5b-T23", "5b-T24",
-            "5b-T25a", "5b-T25c", "5b-T26",
-        ];
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let src = root.join("src");
         let constants = fs::read_to_string(src.join("doctree").join("kinds.rs")).unwrap();
@@ -1070,17 +1050,10 @@ mod tests {
             .filter(|kind| !found.iter().any(|(_, kinds)| kinds.contains(**kind)))
             .collect();
         assert!(unfounded.is_empty(), "rows of no known kind: {unfounded:?}");
-        let ownerless: Vec<_> = KINDS
-            .iter()
-            .filter_map(|(kind, state)| match state {
-                KindState::Pending(owner) if !OWNERS.contains(owner) => Some((kind, owner)),
-                _ => None,
-            })
-            .collect();
-        assert!(ownerless.is_empty(), "no such task: {ownerless:?}");
     }
 
-    // oracle: `S5b/plan5b2/probes/p02_partial.out`.
+    // oracle: `S5b/plan5b2/probes/p02_partial.out`; the rows it does not hold,
+    // `S5b/t27/review/partial.out`.
     #[test]
     fn partial_renders_follow_sphinx() {
         let elem = |kind: &'static str, children: Vec<Node>| {

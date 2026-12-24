@@ -318,7 +318,6 @@ fn on_page<T>(
         source_path,
         srcdir,
         env,
-        uris,
         imgpath: &imgpath,
         images: &PageImages::new(&copied, plans),
         dlpath: &relative_uri(&page, "_downloads"),
@@ -328,7 +327,9 @@ fn on_page<T>(
 }
 
 /// One line per case of `cases` whose page `index` is not the reference's
-/// ([`difference`]).
+/// ([`difference`]): its body and its metatags are compared. What the
+/// translation records, `has_maths` and its notices are not: the page gates
+/// compare the pages and the streams of these cases.
 pub(crate) fn mismatches(cases: &[&str]) -> Vec<String> {
     let mismatch = |case: &&str| {
         let body = reference_body(case, "index");

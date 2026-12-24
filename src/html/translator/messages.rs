@@ -41,7 +41,6 @@ pub(crate) struct WriteLoc {
 
 impl WriteLoc {
     /// `get_node_location(node)`, which locates a logger record.
-    #[allow(dead_code)] // 5b-T38
     pub(crate) fn logger(self, cx: &WriteCx<'_>) -> Location {
         match self.source {
             Some(source) => LogLocation::render_node(
@@ -262,13 +261,11 @@ mod tests {
     };
     use super::super::media::NO_IMAGES;
     use super::*;
-    use crate::builder::BuilderKind;
     use crate::doctree::messages::system_message;
     use crate::doctree::{Doctree, Span};
     use crate::env::BuildEnvironment;
     use crate::html::config::{HtmlConfig, WriterConfig};
     use crate::html::context::test_config;
-    use crate::html::uri::UriPolicy;
 
     const INDEX: &str = "<SRCDIR>/index.rst";
     const SCALE_IGNORED: &str = "Could not obtain image size. :scale: option is ignored.";
@@ -745,7 +742,6 @@ mod tests {
             source_path: Path::new("own.rst"),
             srcdir: Path::new("<SRCDIR>"),
             env: &BuildEnvironment::default(),
-            uris: UriPolicy::new(BuilderKind::Html),
             imgpath: "_images",
             images: &NO_IMAGES,
             dlpath: "_downloads",
