@@ -274,6 +274,14 @@ sphinx-ultra docs _build`. In native mode use `--verbose`.
 sphinx-build mode a configuration is required; pass `-c` or create one. Native
 `build` falls back to defaults instead.
 
+**`Cannot find source directory (…)`** (exit 2). The source directory does not
+exist or is a file. sphinx-build mode says so before it reads the
+configuration, as Sphinx does; `-M clean` does not need the source directory.
+`sphinx-ultra build --clean` adds `Nothing was removed`: it looks for the
+source directory before it removes the old output, which stays as it was.
+Without `--clean`, `sphinx-ultra build` reports the same mistake as `Failed to
+scan documents in …` (exit 2).
+
 **`Source directory and destination directory cannot be identical`** (exit 2),
 **`'…' directory contains source directory!`** (exit 1). The output directory
 may be neither the source directory, as in Sphinx, nor a directory above it,
