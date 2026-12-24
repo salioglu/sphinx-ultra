@@ -18658,6 +18658,222 @@ fn build_clean_refuses_the_documents_a_build_was_written_beside() {
                 assert!(stderr.contains("The build did not run"), "{case}: {stderr}");
             }
         }
+        // `clean` knows no project: it looks for `.rst` and `.md`.
+        if document == "a.rst" {
+            let result = clean(&guide);
+            assert_survives(test, &kept);
+            assert_holds_sources(test, &result, &guide, &["a.rst"]);
+        }
+    }
+}
+
+/// The refusal of a clean of `dir`, which a build wrote, for one of `found`
+/// below it.
+fn assert_holds_sources(case: &str, result: &Output, dir: &Path, found: &[&str]) {
+    let stderr = stderr_of(result);
+    assert_eq!(result.status.code(), Some(1), "{case}: {stderr}");
+    let prefix = format!(
+        "sphinx-ultra does not remove '{}': it holds ",
+        dir.display()
+    );
+    assert!(
+        found.iter().any(|name| {
+            let path = dir.join(name.split('/').collect::<PathBuf>());
+            stderr.contains(&format!("{prefix}'{}'", path.display()))
+        }),
+        "{case}: {stderr}"
+    );
+    assert!(stderr.contains("Nothing was removed"), "{case}: {stderr}");
+    assert!(
+        stderr.contains("A file that a build copied there itself"),
+        "{case}: {stderr}"
+    );
+}
+
+/// One rule for both commands, wherever the directory lies: a source file
+/// outside the `_sources` and `_downloads` at its top keeps it. Names are
+/// compared without regard to case, on every file system.
+#[test]
+fn clean_refuses_a_marked_directory_that_holds_a_source_file() {
+    let root = out_dir("clean-source-files");
+    write_tree(
+        &root,
+        &[
+            ("docs/conf.py", "source_suffix = ['.txt', '.Inc']\n"),
+            ("docs/index.txt", "Title\n=====\n"),
+        ],
+    );
+    // The file, and whether `clean` and `build --clean` refuse it.
+    for (index, (name, by_clean, by_build)) in [
+        ("a.rst", true, true),
+        ("sub/a.RST", true, true),
+        ("_static/README.rst", true, true),
+        ("html/_downloads/1/a.rst", true, true),
+        ("notes.md", true, false),
+        ("sub/Conf.py", true, true),
+        (".GIT/HEAD", true, true),
+        ("sub/a.txt", false, true),
+        ("sub/a.INC", false, true),
+        ("_downloads/1/a.rst", false, false),
+        ("_sources/a.md", false, false),
+        ("sub/a.rst.txt.html", false, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dir = root.join(format!("out-{index}"));
+        let entry = name.strip_suffix("/HEAD").unwrap_or(name);
+        for (command, refused) in [("clean", by_clean), ("build --clean", by_build)] {
+            let case = format!("{command}, {name}");
+            let written = write_tree(&dir, &[(".buildinfo", "mark\n"), (name, "text\n")]);
+            let result = match command {
+                "clean" => clean(&dir),
+                _ => build(&root.join("docs"), &dir, &["--clean"]),
+            };
+            if refused {
+                assert_survives(&case, &written);
+                assert_holds_sources(&case, &result, &dir, &[entry]);
+            } else {
+                let stderr = stderr_of(&result);
+                assert_eq!(result.status.code(), Some(0), "{case}: {stderr}");
+                assert!(!written[1].0.exists(), "{case}");
+            }
+        }
+    }
+}
+
+/// The document a build was written beside, with the output directory given
+/// through a link. Symbolic links need a privilege on Windows.
+#[cfg(unix)]
+#[test]
+fn clean_refuses_documents_under_another_name_of_the_directory() {
+    let root = out_dir("clean-other-name");
+    let kept = write_tree(
+        &root.join("docs"),
+        &[
+            ("conf.py", ""),
+            ("index.rst", "Title\n=====\n"),
+            ("guide/a.rst", "A\n=\n"),
+        ],
+    );
+    let link = root.join("link");
+    std::os::unix::fs::symlink(root.join("docs"), &link).unwrap();
+    let guide = link.join("guide");
+    let first = build(&root.join("docs"), &guide, &[]);
+    assert_eq!(first.status.code(), Some(0), "{}", stderr_of(&first));
+    for case in ["clean", "build --clean"] {
+        let result = match case {
+            "clean" => clean(&guide),
+            _ => build(&root.join("docs"), &guide, &["--clean"]),
+        };
+        assert_survives(case, &kept);
+        assert_holds_sources(case, &result, &guide, &["a.rst"]);
+    }
+}
+
+/// The layouts a build writes stay cleanable: inside the sources and
+/// outside, without source copies, and with an `.rst` file as a download.
+/// A make-mode directory of Sphinx's has no mark at its top; its `html` has.
+#[test]
+fn clean_removes_the_usual_layouts() {
+    for (index, conf) in ["", "html_copy_source = False\n"].into_iter().enumerate() {
+        let root = out_dir(&format!("clean-layouts-{index}"));
+        let docs = root.join("docs");
+        let kept = write_tree(
+            &docs,
+            &[
+                ("conf.py", conf),
+                ("index.rst", "Title\n=====\n\n:download:`files/a.rst`\n"),
+                ("files/a.rst", ":orphan:\n\nA\n=\n"),
+            ],
+        );
+        for out in [
+            docs.join("_build"),
+            // One the native discovery does not leave out.
+            docs.join("site"),
+            root.join("out"),
+            root.join("make").join("html"),
+        ] {
+            let case = format!("{conf:?} {}", out.display());
+            for run in 0..3 {
+                let result = build(&docs, &out, &["--clean"]);
+                let stderr = stderr_of(&result);
+                assert_eq!(result.status.code(), Some(0), "{case}, {run}: {stderr}");
+                assert!(!out.join("stale.html").exists(), "{case}, {run}");
+                assert!(out.join("files").join("a.html").is_file(), "{case}, {run}");
+                assert!(out.join("_downloads").is_dir(), "{case}, {run}");
+                // No document was read from the output it removed.
+                assert!(!out.join("site").exists(), "{case}, {run}");
+                std::fs::write(out.join("stale.html"), "").unwrap();
+            }
+            if out.ends_with("html") {
+                let make = out.parent().unwrap();
+                write_tree(make, &[("doctrees/environment.pickle", "")]);
+                assert_no_build_output(&case, &clean(make), make);
+                assert!(out.join("index.html").is_file(), "{case}");
+            }
+            let result = clean(&out);
+            assert_eq!(
+                result.status.code(),
+                Some(0),
+                "{case}: {}",
+                stderr_of(&result)
+            );
+            assert!(!out.exists(), "{case}");
+            assert_survives(&case, &kept);
+        }
+    }
+}
+
+/// What stops a build before it writes stops it before it removes: the
+/// output of the last good build stays, byte for byte.
+#[test]
+fn build_clean_removes_nothing_when_the_build_cannot_start() {
+    let root = out_dir("clean-cannot-start");
+    let docs = root.join("docs");
+    write_tree(
+        &docs,
+        &[
+            ("conf.py", ""),
+            ("index.rst", "Title\n=====\n"),
+            ("notes.md", "# Notes\n"),
+        ],
+    );
+    let out = root.join("out");
+    let good = build(&docs, &out, &[]);
+    assert_eq!(good.status.code(), Some(0), "{}", stderr_of(&good));
+    let before = output_files(&out);
+    for (conf, status, error) in [
+        (
+            "source_suffix = {'.rst': 'restructuredtext', '.md': 'markdown'}\n",
+            1,
+            "reads only reStructuredText documents",
+        ),
+        ("source_suffix = 3\n", 1, "source_suffix"),
+        ("html_theme = ''\n", 2, "Theme error!"),
+        ("template_bridge = 'x.Y'\n", 1, "template_bridge"),
+        (
+            "html_sourcelink_suffix = '/../x'\n",
+            1,
+            "html_sourcelink_suffix",
+        ),
+        ("html_math_renderer = 'nosuch'\n", 1, "nosuch"),
+        ("exclude_patterns = 3\n", 2, "TypeError"),
+        ("exclude_patterns = ['[b-a]']\n", 2, "bad character range"),
+        ("templates_path = 3\n", 2, "TypeError"),
+        (
+            "extensions = ['sphinx.ext.intersphinx']\n\
+             intersphinx_mapping = {'a': ('https://example.invalid/', ())}\n",
+            1,
+            "intersphinx_mapping",
+        ),
+    ] {
+        std::fs::write(docs.join("conf.py"), conf).unwrap();
+        let result = build(&docs, &out, &["--clean"]);
+        let stderr = stderr_of(&result);
+        assert!(output_files(&out) == before, "{conf}: {stderr}");
+        assert_eq!(result.status.code(), Some(status), "{conf}: {stderr}");
+        assert!(stderr.contains(error), "{conf}: {stderr}");
     }
 }
 

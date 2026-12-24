@@ -888,10 +888,10 @@ async fn run_build(args: RunArgs) -> Result<i32> {
     // Save the fail_on_warning flag before moving config
     let should_fail_on_warning = config.fail_on_warning;
 
-    // Before the builder makes anything in the output directory.
+    // Asked again as the build removes it, and here before the builder makes
+    // anything in the output directory: a refused run leaves nothing there.
     if args.clean_first {
-        SphinxBuilder::refuse_to_remove_documents(&config, &args.source, &args.output)
-            .map_err(not_built)?;
+        SphinxBuilder::refuse_to_clean(&config, &args.output).map_err(not_built)?;
     }
 
     let mut builder = SphinxBuilder::new(config, args.source, args.output.clone())?;
@@ -902,7 +902,7 @@ async fn run_build(args: RunArgs) -> Result<i32> {
     }
 
     if args.clean_first {
-        builder.clean().await?;
+        builder.clean_before_build();
     }
 
     if args.fresh_env {
@@ -1297,18 +1297,14 @@ async fn main() -> Result<()> {
                 to_stderr(&format!("Error: {}\n", overlap.reason));
                 std::process::exit(if overlap.same { 2 } else { 1 });
             }
-            // Here and not only in `SphinxBuilder::clean`: a refused run
-            // leaves nothing in the directory, and one that cannot find its
-            // sources keeps the last build's output.
-            if clean {
-                if !source.is_dir() {
-                    to_stderr(&format!(
-                        "Error: Cannot find source directory ({}). Nothing was removed\n",
-                        resolved(&source).display()
-                    ));
-                    std::process::exit(2);
-                }
-                SphinxBuilder::refuse_to_remove_sources(&output).map_err(not_built)?;
+            // A run that cannot find its sources keeps the last build's
+            // output.
+            if clean && !source.is_dir() {
+                to_stderr(&format!(
+                    "Error: Cannot find source directory ({}). Nothing was removed\n",
+                    resolved(&source).display()
+                ));
+                std::process::exit(2);
             }
             let code = run_build(RunArgs {
                 config_file: cli.config,
@@ -1328,7 +1324,9 @@ async fn main() -> Result<()> {
         Commands::Clean { output } => {
             info!("Cleaning output directory: {}", output.display());
             if output.exists() {
-                SphinxBuilder::refuse_to_remove_sources(&output)?;
+                // No project is known here: the two suffixes sources
+                // commonly have.
+                SphinxBuilder::refuse_to_remove(&output, &[".rst", ".md"])?;
                 std::fs::remove_dir_all(&output)?;
                 info!("Clean completed");
             } else {

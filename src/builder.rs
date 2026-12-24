@@ -356,6 +356,9 @@ pub struct SphinxBuilder {
     /// Whether [`Self::build`] empties the cache directory once it gets
     /// past Sphinx's application set-up ([`Self::fresh_env`]).
     clear_before_read: bool,
+    /// The build removes its output directory once it is set up
+    /// ([`Self::clean_before_build`]).
+    clean_pending: bool,
 }
 
 /// [`BuildConfig`] fields deliberately kept *out* of the cache fingerprint.
@@ -429,11 +432,13 @@ fn is_build_output(dir: &Path) -> std::io::Result<bool> {
 const COPIES_DIRS: [&str; 2] = ["_sources", "_downloads"];
 
 /// The error of a clean of `dir`, which a build wrote and which holds
-/// `kept`, `what` a clean must not delete.
-fn holds_sources(dir: &Path, kept: &Path, what: &str) -> anyhow::Error {
+/// `kept`, which a clean must not delete.
+fn holds_sources(dir: &Path, kept: &Path) -> anyhow::Error {
     anyhow::anyhow!(
-        "sphinx-ultra does not remove '{}': it holds '{}', which looks like {what}. Nothing was \
-         removed; if the directory is not needed, delete it by hand",
+        "sphinx-ultra does not remove '{}': it holds '{}', which may be a repository or a source \
+         file. Nothing was removed. A file that a build copied there itself, such as \
+         _static/README.rst or a conf.py under html/_downloads, is refused too: if the directory \
+         is not needed, delete it by hand",
         dir.display(),
         kept.display()
     )
@@ -1008,6 +1013,7 @@ impl SphinxBuilder {
             native_cli: false,
             fresh_env_used,
             clear_before_read: false,
+            clean_pending: false,
         })
     }
 
@@ -1212,15 +1218,20 @@ impl SphinxBuilder {
         self.config.fail_on_warning
     }
 
-    /// Fail when a clean must not remove `dir`, whatever its caller checked:
-    /// it directly holds a `conf.py`, so it is a documentation source
-    /// directory, or no build wrote it ([`is_build_output`]), or a
-    /// repository (`.git`) or a project's `conf.py` lies somewhere below it,
-    /// other than a `conf.py` a build copied ([`COPIES_DIRS`]). A project
-    /// that has a build copy one elsewhere, through `html_static_path` or
+    /// Fail when a clean must not remove `dir`: it directly holds a
+    /// `conf.py`, or no build wrote it ([`is_build_output`]), or there lies
+    /// somewhere below it a repository (`.git`), a project's `conf.py` or a
+    /// source file, one whose name ends with one of `suffixes`; but not a
+    /// file under the [`COPIES_DIRS`] at its top, where a build copies a
+    /// project's own. It does not ask where `dir` lies: a build into a
+    /// directory that holds sources writes its marks beside them, and a path
+    /// has more than one spelling. Names compare without regard to ASCII
+    /// case, as some file systems take them.
+    ///
+    /// A source file a build copied elsewhere, through `html_static_path` or
     /// `html_extra_path`, is refused too: nothing tells the copy from a
     /// source. A path that does not exist is no directory to refuse.
-    pub fn refuse_to_remove_sources(dir: &Path) -> Result<()> {
+    pub fn refuse_to_remove(dir: &Path, suffixes: &[&str]) -> Result<()> {
         if !dir.exists() {
             return Ok(());
         }
@@ -1242,61 +1253,55 @@ impl SphinxBuilder {
                 BUILD_MARKS.join(", ")
             );
         }
+        let suffixes: Vec<String> = suffixes.iter().map(|s| s.to_ascii_lowercase()).collect();
         let kept = first_entry_below(dir, |name, is_dir, in_copies| {
-            name == ".git" || name == "conf.py" && !is_dir && !in_copies
+            let name = name.to_string_lossy().to_ascii_lowercase();
+            let is_source = || name == "conf.py" || suffixes.iter().any(|s| name.ends_with(s));
+            name == ".git" || !is_dir && !in_copies && is_source()
         })?;
         match kept {
-            Some(kept) => Err(holds_sources(dir, &kept, "a repository or a project")),
+            Some(kept) => Err(holds_sources(dir, &kept)),
             None => Ok(()),
         }
     }
 
-    /// Fail when a clean of `output_dir`, which lies inside `source_dir`,
-    /// would remove one of the project's documents: a file with one of
-    /// `config`'s source suffixes, other than the copies a build made
-    /// ([`COPIES_DIRS`]). A build into a directory that holds documents
-    /// writes its marks beside them, so those do not show it.
-    pub fn refuse_to_remove_documents(
-        config: &BuildConfig,
-        source_dir: &Path,
-        output_dir: &Path,
-    ) -> Result<()> {
-        let resolved = |dir: &Path| crate::utils::canonicalize_simplified(dir);
-        let (Ok(source), Ok(output)) = (resolved(source_dir), resolved(output_dir)) else {
-            // One of them does not exist.
-            return Ok(());
-        };
-        if !output.starts_with(&source) {
-            return Ok(());
-        }
-        let kept = first_entry_below(output_dir, |name, is_dir, in_copies| {
-            let name = name.to_string_lossy();
-            let is_document = || (config.source_suffix.suffixes()).any(|s| name.ends_with(s));
-            !is_dir && !in_copies && is_document()
-        })?;
-        match kept {
-            Some(kept) => Err(holds_sources(output_dir, &kept, "a source document")),
-            None => Ok(()),
-        }
+    /// [`Self::refuse_to_remove`] of the output directory of a build of
+    /// `config`: its source files have the suffixes `config` names, or
+    /// `.rst`, the default.
+    pub fn refuse_to_clean(config: &BuildConfig, output_dir: &Path) -> Result<()> {
+        let suffixes: Vec<&str> = (config.source_suffix.suffixes()).chain([".rst"]).collect();
+        Self::refuse_to_remove(output_dir, &suffixes)
     }
 
     /// Remove the output directory and forget what earlier builds saved.
     /// Removes only a directory that is empty, or that a build wrote and
-    /// that holds no sources ([`Self::refuse_to_remove_sources`],
-    /// [`Self::refuse_to_remove_documents`]).
+    /// that holds no sources ([`Self::refuse_to_clean`]).
     pub async fn clean(&mut self) -> Result<()> {
+        self.remove_output()?;
+        self.env = BuildEnvironment::default();
+        self.fresh_env_used = true;
+        Ok(())
+    }
+
+    /// [`Self::clean`] as the first thing [`Self::build`] writes: once what
+    /// can stop the build before that has not, so that a build that cannot
+    /// start keeps the output of the last one.
+    pub fn clean_before_build(&mut self) {
+        self.env = BuildEnvironment::default();
+        self.fresh_env_used = true;
+        self.clean_pending = true;
+    }
+
+    fn remove_output(&mut self) -> Result<()> {
         if self.output_dir.exists() {
-            Self::refuse_to_remove_sources(&self.output_dir)?;
-            Self::refuse_to_remove_documents(&self.config, &self.source_dir, &self.output_dir)?;
-            tokio::fs::remove_dir_all(&self.output_dir).await?;
+            Self::refuse_to_clean(&self.config, &self.output_dir)?;
+            std::fs::remove_dir_all(&self.output_dir)
+                .with_context(|| format!("cannot remove {}", self.output_dir.display()))?;
         }
         // A clean build must not reuse documents cached before the clean
         // (the on-disk cache lived inside the output dir we just removed),
         // nor the environment that was loaded from it.
-        self.cache.clear()?;
-        self.env = BuildEnvironment::default();
-        self.fresh_env_used = true;
-        Ok(())
+        self.cache.clear()
     }
 
     /// Run the build: read → merge → resolve → write, then validation.
@@ -1389,6 +1394,21 @@ impl SphinxBuilder {
         };
         if let Some(crash) = self.builder_init_crash() {
             return Err(crash.into());
+        }
+        if self.clean_pending {
+            // Checked later too, where Sphinx's build comes to them: here
+            // for what they stop, the removal.
+            if let Some(discovery) = &setup {
+                self.check_source_filetypes(&discovery.files)?;
+            }
+            // The one error `intersphinx::load_mappings` returns.
+            let mapping = &self.config.intersphinx_mapping;
+            if mapping.values().any(|(_, locations)| locations.is_empty()) {
+                self.load_intersphinx_inventories()?;
+            }
+            self.remove_output()?;
+            std::fs::create_dir_all(&self.output_dir)?;
+            self.clean_pending = false;
         }
         self.load_intersphinx_inventories()?;
         Ok(setup)
@@ -1868,12 +1888,17 @@ impl SphinxBuilder {
                 py_repr_str(&matching::normalize_path(link))
             ));
         }
+        let removed = (self.clean_pending)
+            .then(|| crate::utils::canonicalize_simplified(&self.output_dir).ok())
+            .flatten();
         let files: Vec<PathBuf> = walk
             .files
             .into_iter()
             // Sphinx's Project.discover keeps only files with a
             // configured source suffix, regardless of include_patterns
             .filter(|path| self.is_source_file(path))
+            // Nor one of an output directory this build is to remove.
+            .filter(|path| !removed.as_ref().is_some_and(|dir| path.starts_with(dir)))
             .collect();
         let (files, records) = self.admit(files);
         Ok(Discovery { files, records })
