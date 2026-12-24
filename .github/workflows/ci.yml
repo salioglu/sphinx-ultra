@@ -228,9 +228,13 @@ jobs:
           files: lcov.info
           fail_ci_if_error: false
 
-  # Every generated file is what its generator writes, and every licence
-  # text is the one vendor/PROVENANCE.json records. One line per check in
-  # tools/generators.list; this job is not edited to add one.
+  # Every file of tools/generators.list is what its generator writes, and every
+  # licence text is the one vendor/PROVENANCE.json records. One exception: the
+  # check html-oracle-core builds nothing. It compares the core HTML oracle's
+  # ledger with its files, the profile's lock and the inputs it finds, so a
+  # reference and its ledger entry changed together pass; the workflow
+  # "HTML oracle", started by hand, regenerates them. One line per check in the
+  # list; this job is not edited to add one.
   generators:
     name: Generators and licences
     runs-on: ubuntu-latest

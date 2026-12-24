@@ -26,8 +26,8 @@ use support::html_oracle::{
     page_component_of, parse_inventory, parse_keep, read_record, reference_crash_diagnostics,
     reference_crash_stream_matches, reference_html_regions, resolve_ultra_binary, status_name,
     walk_tree, warning_diagnostics_with_roots, write_logical_file, AuxComponent, CaseRecord,
-    CaseResult, CaseStatus, Diagnostic, IndexDocument, InventoryRecord, Keep, PageComponent,
-    Policy, ProfileRecord, ReportInputs, CRASH_SENTENCE, INDEX_PAGE_PATHS,
+    CaseResult, CaseStatus, Diagnostic, FixtureSuite, IndexDocument, InventoryRecord, Keep,
+    PageComponent, Policy, ProfileRecord, ReportInputs, CRASH_SENTENCE, INDEX_PAGE_PATHS,
 };
 use support::text_diff::first_differing_line;
 
@@ -222,6 +222,39 @@ fn schema_rejects_hash_mismatch() {
     )
     .unwrap();
     assert!(IndexDocument::load(&index_path).is_err());
+}
+
+/// A file that several records name is read once; each record is still held
+/// to its own size and hash.
+#[test]
+fn schema_rejects_a_later_record_of_the_same_file_that_does_not_match() {
+    let hello = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+    let record = |name: &str, sha256: &str, size: u64| {
+        json!({
+            "logical_path": name,
+            "storage": "input",
+            "storage_path": "inputs/synthetic/case-1/index.rst",
+            "sha256": sha256,
+            "size": size
+        })
+    };
+    let root = tempfile::tempdir().unwrap();
+    let directory = root.path().join("inputs").join("synthetic").join("case-1");
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(directory.join("index.rst"), b"hello").unwrap();
+    for (second, error) in [
+        (
+            record("b.rst", &"f".repeat(64), 5),
+            "hash mismatch for b.rst",
+        ),
+        (record("b.rst", hello, 6), "size mismatch for b.rst"),
+    ] {
+        let mut case = minimal_case();
+        case["input_files"] = json!([record("a.rst", hello, 5), second]);
+        let document = IndexDocument::from_value(minimal_index(case)).unwrap();
+        let found = document.validate_files(root.path()).unwrap_err();
+        assert!(found.starts_with(error), "{found}");
+    }
 }
 
 #[test]
@@ -926,9 +959,7 @@ fn warning_diagnostics_see_a_final_line_break_difference() {
 
 #[test]
 fn committed_ledgers_load_and_validate() {
-    let fixture_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/html_oracle");
-    let suite = load_fixture_suite(&fixture_root)
-        .unwrap_or_else(|error| panic!("committed HTML oracle ledgers must load: {error}"));
+    let suite = fixture_suite();
     for (profile, document) in &suite.profiles {
         let record = &document.profiles[profile];
         assert_eq!(record.platform, "linux");
@@ -1635,9 +1666,8 @@ fn missing_fixture_corpus_has_a_clear_error() {
 ///
 /// Set `HTML_ORACLE_ULTRA_BIN` to an alternate Ultra executable for fix branches.
 fn html_oracle_exhaustive() {
-    let fixture_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/html_oracle");
-    let suite = load_fixture_suite(&fixture_root)
-        .unwrap_or_else(|error| panic!("cannot run HTML oracle exhaustive test: {error}"));
+    let fixture_root = fixture_root();
+    let suite = fixture_suite();
     let keep = parse_keep(std::env::var("HTML_ORACLE_KEEP").ok().as_deref())
         .unwrap_or_else(|error| panic!("{error}"));
     let filter = std::env::var("HTML_ORACLE_FILTER").ok();
@@ -2360,15 +2390,29 @@ fn check_gate_case_counts(cases: &[CaseRecord]) {
     );
 }
 
+/// The directory of the committed ledgers, one subdirectory per profile.
+fn fixture_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/html_oracle")
+}
+
 /// The directory of the core ledger, `index.json`, and its files.
 fn core_profile_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/html_oracle/core")
+    fixture_root().join("core")
+}
+
+/// The committed ledgers, loaded and validated once per test process: the
+/// validation reads and hashes every file they name.
+fn fixture_suite() -> &'static FixtureSuite {
+    static SUITE: LazyLock<FixtureSuite> = LazyLock::new(|| {
+        load_fixture_suite(&fixture_root())
+            .unwrap_or_else(|error| panic!("committed HTML oracle ledgers must load: {error}"))
+    });
+    &SUITE
 }
 
 fn run_gate_cases() -> Vec<GateCase> {
     let profile_root = core_profile_root();
-    let ledger = IndexDocument::load(&profile_root.join("index.json"))
-        .unwrap_or_else(|error| panic!("cannot load the core HTML oracle ledger: {error}"));
+    let ledger = &fixture_suite().profiles["core"];
     let source_date_epoch = ledger
         .profiles
         .get("core")
@@ -2376,8 +2420,9 @@ fn run_gate_cases() -> Vec<GateCase> {
         .map(str::to_string);
     let cases = ledger
         .cases
-        .into_iter()
+        .iter()
         .filter(|case| case.status.runs_in_aux_gate())
+        .cloned()
         .collect::<Vec<_>>();
     check_gate_case_counts(&cases);
     let run_root = canonical_run_root("gate-runs");
@@ -3335,9 +3380,9 @@ fn family_sort_key(family: &str) -> (bool, u32, &str) {
     }
 }
 
-/// `[docutils]` records that only a transform not ported yet, or the HTML
-/// writer, creates, by message, with that family. Every other `[docutils]`
-/// record is one the parser creates, which the reporter channel prints since
+/// `[docutils]` records that the HTML writer creates, by message, with that
+/// family. The writer prints them since 5b-T25c; the rule stays so that the
+/// census names a regression of it. Every other `[docutils]` record is one the parser creates, which the reporter channel prints since
 /// T8 (F1) [TW §6.3, §7.4], or one a ported transform creates (`Transitions`'
 /// since T9c, F7; the hyperlink-target transforms' since T10, F4's
 /// `Unknown target name`, `Anonymous hyperlink mismatch` and `Indirect
@@ -3347,21 +3392,23 @@ fn family_sort_key(family: &str) -> (bool, u32, &str) {
 const REPORTER_MESSAGE_FIXES: &[(&str, GapFix)] =
     &[("Cannot scale image!", gap_fix("F8", "5b-T25c"))];
 
-/// Logger records Ultra does not print, by message [TW §6.3, §7.3]. The
+/// Logger records by message [TW §6.3, §7.3], each with its family and the
+/// task that prints it. Ultra does not print two families yet: the
+/// highlighter's (F13) and the c and cpp domains' `resolve_xref` records of a
+/// cross-reference their declaration parsers reject (F19), with the parsers'
+/// error trees: the design leaves both domains past wave 5. The others it
+/// prints, and their rules stay so that the census names a regression: the
+/// configuration error (F9), the image size's (F8), the static and extra path
+/// checks' (F14), the theme option check's (F15), the sidebar pattern check's
+/// (F16), the sidebar toctree's per-page copies of an untitled entry's record
+/// (F17, [GS §5]; the multiset diff of `warning_record_diff` leaves them on
+/// the expected side) and the `epub_copyright` type check a list `copyright`
+/// meets under `SOURCE_DATE_EPOCH` (F18). Records without a rule: the
 /// unreferenced-footnote warning (`[ref.footnote]`, F6) is printed since
 /// T11, the image collector's `image file not readable` (F3) since T13a,
 /// and the citation and math domains' `Citation [X] is not referenced.`
 /// and `citation not found` (F6) and `equation not found` (F10) since
-/// T13b. The HTML write step's records, which the writer of wave 5b prints:
-/// the highlighter's (F13), the static and extra path checks' (F14), the
-/// theme option check's (F15), the sidebar pattern check's (F16), the
-/// sidebar toctree's per-page copies of an untitled entry's record (F17,
-/// [GS §5]; the multiset diff of `warning_record_diff` leaves them on the
-/// expected side) and the `epub_copyright` type check a list `copyright`
-/// meets under `SOURCE_DATE_EPOCH` (F18). The c and cpp domains'
-/// `resolve_xref` records of a cross-reference their declaration parsers
-/// reject (F19), with the parsers' error trees: the design leaves both
-/// domains past wave 5.
+/// T13b.
 const MISSING_LOGGER_FIXES: &[(&str, GapFix)] = &[
     ("Configuration error!", gap_fix("F9", "5a-T3")),
     ("Could not obtain image size. ", gap_fix("F8", "5b-T25c")),
@@ -4782,7 +4829,7 @@ fn page_gate_observes_one_row_per_case_and_component() {
     use PageComponent::{Body, Chrome, Static};
     let case: CaseRecord = serde_json::from_value(minimal_case()).unwrap();
     let diagnostics = [
-        aux_diagnostic("html-body-fallback", "index.html"), // HEAD's placeholder page
+        aux_diagnostic("html-body-fallback", "index.html"), // a page without Sphinx's body element
         aux_diagnostic("missing-file", "_static/basic.css"),
         aux_diagnostic("text-value", "_static/doctools.js"),
         aux_diagnostic("missing-file", "objects.inv"), // the aux gate's

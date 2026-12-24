@@ -18780,3 +18780,102 @@ fn an_override_after_a_statement_that_reads_extensions_is_a_record() {
         assert_eq!(noticed, status == 0, "{statement}");
     }
 }
+
+/// A table of 5,000 cells is written whole, each cell once and in order.
+// Sphinx 9.1.0: `final2/fix-gates/g11/probe.out`; `g11/check_formula.py` holds the text built
+// here to its page.
+#[test]
+fn a_table_of_five_thousand_cells_is_written_whole() {
+    let test = "wide-table";
+    let mut source = "T\n=\n\n.. list-table::\n\n".to_string();
+    let mut expected = "<table class=\"docutils align-default\">\n<tbody>\n".to_string();
+    for row in 0..100 {
+        let parity = if row % 2 == 0 { "odd" } else { "even" };
+        expected.push_str(&format!("<tr class=\"row-{parity}\">"));
+        for column in 0..50 {
+            let bullet = if column == 0 { "* -" } else { "  -" };
+            source.push_str(&format!("   {bullet} r{row}c{column}\n"));
+            expected.push_str(&format!("<td><p>r{row}c{column}</p></td>\n"));
+        }
+        expected.push_str("</tr>\n");
+    }
+    expected.push_str("</tbody>\n</table>");
+
+    let src = temp_source(test, &[("index.rst", &source)]);
+    let out = out_dir(test);
+    let (result, stream) = warning_stream(&src, &out, &[]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert_eq!(stream, "");
+    let page = std::fs::read_to_string(out.join("index.html")).unwrap();
+    let start = page.find("<table").unwrap();
+    let end = page.rfind("</table>").unwrap() + "</table>".len();
+    // Not assert_eq!: the two texts have 116,214 characters.
+    assert!(page[start..end] == expected, "the table differs");
+}
+
+/// Markup characters in titles and in a document's first paragraph: the
+/// search index holds the titles as text, unescaped, and none of the
+/// paragraph's punctuation; the summary under a search result is cut in the
+/// browser from the page, which holds the paragraph escaped, as the search
+/// page holds the titles of its sidebar.
+// Sphinx 9.1.0: `final2/fix-gates/g11/probe.out`.
+#[test]
+fn the_search_index_and_the_pages_hold_markup_characters_as_sphinx_does() {
+    let test = "search-markup";
+    let src = temp_source(
+        test,
+        &[
+            (
+                "index.rst",
+                "Fish & <b>chips</b> \"now\" it's\n==============================\n\n\
+                 A <script>alert(\"x\")</script> & 'summary' of ``a<b && c>d``.\n\n\
+                 .. toctree::\n\n   sub\n",
+            ),
+            (
+                "sub.rst",
+                "Sub <i> & \"q\"\n=============\n\nText &amp; more <em>.\n\n\
+                 Part 1 < 2 & '3'\n----------------\n\nEnd.\n",
+            ),
+        ],
+    );
+    let out = out_dir(test);
+    let (result, stream) = warning_stream(&src, &out, &[]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert_eq!(stream, "");
+
+    let read = |name: &str| std::fs::read_to_string(out.join(name)).unwrap();
+    let index = read("searchindex.js");
+    let titles = r#"Search.setIndex({"alltitles":{"Fish & <b>chips</b> \u201cnow\u201d it\u2019s":[[0,null]],"Part 1 < 2 & \u20183\u2019":[[1,"part-1-2-3"]],"Sub <i> & \u201cq\u201d":[[1,null]]},"docnames":["#;
+    assert!(index.starts_with(titles), "{index}");
+    let terms = r#""terms":{"A":0,"alert":0,"amp":1,"c":0,"d":0,"em":1,"end":1,"part":0,"q":0,"script":0,"sub":0,"summari":0,"text":1,"x":0},"titles":["Fish & <b>chips</b> \u201cnow\u201d it\u2019s","Sub <i> & \u201cq\u201d"],"titleterms":{"b":0,"chip":0,"fish":0,"now":0,"part":1,"q":1,"s":0,"sub":1}})"#;
+    assert!(index.ends_with(terms), "{index}");
+
+    for (name, parts) in [
+        (
+            "index.html",
+            [
+                "<title>Fish &amp; &lt;b&gt;chips&lt;/b&gt; “now” it’s &#8212; Temp  documentation</title>",
+                "\n<p>A &lt;script&gt;alert(“x”)&lt;/script&gt; &amp; ‘summary’ of <code class=\"docutils literal notranslate\"><span class=\"pre\">a&lt;b</span> <span class=\"pre\">&amp;&amp;</span> <span class=\"pre\">c&gt;d</span></code>.</p>\n",
+            ],
+        ),
+        (
+            "sub.html",
+            [
+                "<title>Sub &lt;i&gt; &amp; “q” &#8212; Temp  documentation</title>",
+                "\n<p>Text &amp;amp; more &lt;em&gt;.</p>\n",
+            ],
+        ),
+        (
+            "search.html",
+            [
+                "<title>Search &#8212; Temp  documentation</title>",
+                "\n<li class=\"toctree-l1\"><a class=\"reference internal\" href=\"sub.html\">Sub &lt;i&gt; &amp; “q”</a></li>\n",
+            ],
+        ),
+    ] {
+        let page = read(name);
+        for part in parts {
+            assert!(page.contains(part), "{name}: {part}\n{page}");
+        }
+    }
+}

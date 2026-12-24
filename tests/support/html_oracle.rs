@@ -292,12 +292,19 @@ impl IndexDocument {
 
     pub fn validate_files(&self, profile_root: &Path) -> Result<(), String> {
         let mut expected = BTreeSet::new();
+        // One theme file is a record of every case: it is read and hashed once.
+        let mut hashed = BTreeMap::new();
         for case in &self.cases {
             let input_entries = case
                 .input_files
                 .iter()
                 .map(|record| {
-                    self.validate_file_record(profile_root, record, &[FileStorage::Input])
+                    self.validate_file_record(
+                        profile_root,
+                        record,
+                        &[FileStorage::Input],
+                        &mut hashed,
+                    )
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             let output_entries = case
@@ -308,6 +315,7 @@ impl IndexDocument {
                         profile_root,
                         record,
                         &[FileStorage::Ref, FileStorage::Blob],
+                        &mut hashed,
                     )
                 })
                 .collect::<Result<Vec<_>, _>>()?;
@@ -332,18 +340,22 @@ impl IndexDocument {
                 expected.insert(record.storage_path.clone());
             }
             if let Some(record) = &case.needs_json {
-                self.validate_file_record(profile_root, record, &[FileStorage::Ref])?;
+                self.validate_file_record(profile_root, record, &[FileStorage::Ref], &mut hashed)?;
                 expected.insert(record.storage_path.clone());
             }
         }
         validate_reverse_artifacts(profile_root, &expected)
     }
 
+    /// Checks one record against its file and returns its logical path and
+    /// hash. `hashed` holds the size and the hash of every file read so far,
+    /// by storage path; each record is compared with them all the same.
     fn validate_file_record(
         &self,
         profile_root: &Path,
         record: &FileRecord,
         allowed_storages: &[FileStorage],
+        hashed: &mut BTreeMap<String, (u64, String)>,
     ) -> Result<(String, String), String> {
         if !allowed_storages.contains(&record.storage) {
             return Err(format!(
@@ -365,34 +377,37 @@ impl IndexDocument {
                 record.logical_path
             ));
         }
-        let path = profile_root.join(
-            record
-                .storage_path
-                .replace('/', std::path::MAIN_SEPARATOR_STR),
-        );
-        reject_symlink_components(profile_root, &path)?;
-        let metadata = fs::metadata(&path)
-            .map_err(|error| format!("read metadata {}: {error}", path.display()))?;
-        if !metadata.is_file() {
-            return Err(format!("{} is not a regular file", path.display()));
+        if !hashed.contains_key(&record.storage_path) {
+            let path = profile_root.join(
+                record
+                    .storage_path
+                    .replace('/', std::path::MAIN_SEPARATOR_STR),
+            );
+            reject_symlink_components(profile_root, &path)?;
+            let metadata = fs::metadata(&path)
+                .map_err(|error| format!("read metadata {}: {error}", path.display()))?;
+            if !metadata.is_file() {
+                return Err(format!("{} is not a regular file", path.display()));
+            }
+            let bytes =
+                fs::read(&path).map_err(|error| format!("read {}: {error}", path.display()))?;
+            let size = u64::try_from(bytes.len()).map_err(|error| error.to_string())?;
+            hashed.insert(record.storage_path.clone(), (size, sha256_hex(&bytes)));
         }
-        if metadata.len() != record.size {
+        let (size, actual_hash) = &hashed[&record.storage_path];
+        if *size != record.size {
             return Err(format!(
-                "size mismatch for {}: ledger {}, file {}",
-                record.logical_path,
-                record.size,
-                metadata.len()
+                "size mismatch for {}: ledger {}, file {size}",
+                record.logical_path, record.size
             ));
         }
-        let bytes = fs::read(&path).map_err(|error| format!("read {}: {error}", path.display()))?;
-        let actual_hash = sha256_hex(&bytes);
-        if actual_hash != record.sha256 {
+        if *actual_hash != record.sha256 {
             return Err(format!(
                 "hash mismatch for {}: ledger {}, file {}",
                 record.logical_path, record.sha256, actual_hash
             ));
         }
-        Ok((record.logical_path.clone(), actual_hash))
+        Ok((record.logical_path.clone(), actual_hash.clone()))
     }
 }
 

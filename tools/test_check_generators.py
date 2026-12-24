@@ -1,6 +1,6 @@
 """Tests of tools/check_generators.py. Run under the core oracle profile:
 
-    PYTHONNOUSERSITE=1 uv run --locked --python 3.12 \\
+    PYTHONNOUSERSITE=1 uv run --locked --python 3.12.2 \\
         --project tools/oracle_profiles/core python -m pytest tools/test_check_generators.py -q
 """
 
@@ -172,6 +172,7 @@ def test_the_committed_list_is_well_formed():
         "doctree", "sphinx", "sphinx-docutils", "env", "smartquotes-variant",
         "smartquotes-units", "smartquotes-tables", "punctuation", "digit-tables",
         "pygments-aliases", "inventory", "pattern", "pyformat", "read-state",
+        "confval-registry", "toctree-adapters", "imagesize-fixture",
     } <= set(names)
     assert len(names) == len(set(names))
     for check in checks:

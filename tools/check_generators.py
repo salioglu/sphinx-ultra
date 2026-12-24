@@ -27,7 +27,7 @@ from typing import NamedTuple
 
 LICENCE_CHECK = "licence-hashes"
 DEFAULT_LP = (
-    "env PYTHONNOUSERSITE=1 uv run --locked --python 3.12 "
+    "env PYTHONNOUSERSITE=1 uv run --locked --python 3.12.2 "
     "--project tools/oracle_profiles/core python"
 )
 

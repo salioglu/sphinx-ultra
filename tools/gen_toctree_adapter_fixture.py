@@ -44,6 +44,7 @@ from pathlib import Path
 VERSIONS = {"sphinx": "9.1.0", "docutils": "0.22.4"}
 for package, expected in VERSIONS.items():
     assert version(package) == expected, (package, version(package))
+assert sys.version_info[:3] == (3, 12, 2), sys.version
 
 from sphinx import addnodes  # noqa: E402
 from sphinx.application import Sphinx  # noqa: E402
