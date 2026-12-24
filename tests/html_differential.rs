@@ -18,16 +18,16 @@ use std::sync::{mpsc, Arc, LazyLock, Mutex};
 use std::time::Duration;
 use support::diagnostics::{run_bounded, run_bounded_with_timeout, ExitStatusKind, ProcessOutput};
 use support::html_oracle::{
-    apply_retention, aux_component_of, bounded_assertion_message, build_report, case_key,
-    compare_file, compare_trees, compare_warnings, compare_warnings_with_roots, diagnose_html,
-    diagnose_inventory, diagnose_needs_json, diagnose_searchindex, diagnose_warnings,
-    group_first_divergences, is_document_page, load_fixture_suite, materialize_case_expected,
-    materialize_case_inputs, page_component_of, parse_inventory, parse_keep, read_record,
-    reference_crash_diagnostics, reference_crash_stream_matches, reference_html_regions,
-    resolve_ultra_binary, status_name, walk_tree, warning_diagnostics_with_roots,
-    write_logical_file, AuxComponent, CaseRecord, CaseResult, CaseStatus, Diagnostic,
-    IndexDocument, InventoryRecord, Keep, PageComponent, Policy, ProfileRecord, ReportInputs,
-    CRASH_SENTENCE, INDEX_PAGE_PATHS,
+    apply_retention, aux_component_of, body_outside_highlighting, bounded_assertion_message,
+    build_report, case_key, compare_file, compare_trees, compare_warnings,
+    compare_warnings_with_roots, diagnose_html, diagnose_inventory, diagnose_needs_json,
+    diagnose_searchindex, diagnose_warnings, exit_code_diagnostic, group_first_divergences,
+    is_document_page, load_fixture_suite, materialize_case_expected, materialize_case_inputs,
+    page_component_of, parse_inventory, parse_keep, read_record, reference_crash_diagnostics,
+    reference_crash_stream_matches, reference_html_regions, resolve_ultra_binary, status_name,
+    walk_tree, warning_diagnostics_with_roots, write_logical_file, AuxComponent, CaseRecord,
+    CaseResult, CaseStatus, Diagnostic, IndexDocument, InventoryRecord, Keep, PageComponent,
+    Policy, ProfileRecord, ReportInputs, CRASH_SENTENCE, INDEX_PAGE_PATHS,
 };
 use support::text_diff::first_differing_line;
 
@@ -379,6 +379,39 @@ fn comparator_replaces_source_root_in_text_and_searchindex_only() {
     .is_empty());
 }
 
+/// A page holds the source directory HTML-escaped (the title of a system
+/// message), so a root with markup characters has a second spelling there.
+#[test]
+fn comparator_replaces_the_escaped_source_root_in_pages_only() {
+    let source_root = Path::new("/w/user@host/<a> & \"b\"/input");
+    let expected = b"<SRCDIR>/index.rst, <SRCDIR>/a.rst\n";
+    let actual = b"/w/user&#64;host/&lt;a&gt; &amp; &quot;b&quot;/input/index.rst, \
+/w/user@host/<a> & \"b\"/input/a.rst\n";
+    assert!(compare_file("index.html", expected, actual, Some(source_root)).is_empty());
+    let localized = |path: &str| {
+        support::html_oracle::mismatch_diagnostics_with_source_root(
+            path,
+            expected,
+            actual,
+            Some(source_root),
+        )
+    };
+    assert!(localized("index.html").is_empty());
+    // A real difference shows no trace of the root.
+    let differs = support::html_oracle::mismatch_diagnostics_with_source_root(
+        "index.html",
+        b"<SRCDIR>/index.rst",
+        b"/w/user&#64;host/&lt;a&gt; &amp; &quot;b&quot;/input/other.rst",
+        Some(source_root),
+    );
+    assert_eq!(differs[0].actual, "<SRCDIR>/other.rst");
+    // The escaped spelling outside a page is no spelling of the root.
+    assert_eq!(localized("_sources/index.rst.txt").len(), 1);
+    // The path boundary holds for the escaped spelling too.
+    let sibling = b"/w/user&#64;host/&lt;a&gt; &amp; &quot;b&quot;/input-2/a.rst";
+    assert!(compare_file("index.html", sibling, sibling, Some(source_root)).is_empty());
+}
+
 #[test]
 fn comparator_normalizes_all_runtime_tokens_in_warnings() {
     let expected = b"<SRCDIR>/index.rst <OUTDIR>/index.html <DOCTREEDIR>/index.doctree <CASEDIR>\\warnings.txt <SPHINX_ERR_LOG>\n";
@@ -515,10 +548,32 @@ fn inventory_bytes(records: &str) -> Vec<u8> {
 }
 
 #[test]
-fn comparator_canonicalizes_inventory_records_and_keeps_opaque_bytes_exact() {
+fn comparator_holds_the_order_of_inventory_records_and_keeps_opaque_bytes_exact() {
     let first = inventory_bytes("alpha py:function 1 a.html -\nbeta py:function 1 b.html Beta\n");
     let second = inventory_bytes("beta py:function 1 b.html Beta\nalpha py:function 1 a.html -\n");
-    assert!(compare_file("objects.inv", &first, &second, None).is_empty());
+    assert!(compare_file("objects.inv", &first, &first, None).is_empty());
+    // The same records in another order: both the comparator and the
+    // localized form say so, on the first line that differs.
+    for diagnostics in [
+        compare_file("objects.inv", &first, &second, None),
+        support::html_oracle::mismatch_diagnostics_with_source_root(
+            "objects.inv",
+            &first,
+            &second,
+            None,
+        ),
+    ] {
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0].category, "objects-inventory-value");
+        assert_eq!(
+            first_differing_line(&diagnostics[0].expected, &diagnostics[0].actual),
+            Some((
+                5,
+                "alpha py:function 1 a.html -",
+                "beta py:function 1 b.html Beta"
+            ))
+        );
+    }
     assert_eq!(
         compare_file("image.png", b"\x00\x01", b"\x00\x02", None)[0].category,
         "bytes-value"
@@ -553,9 +608,6 @@ fn parse_inventory_accepts_every_sphinx_v2_record_shape() {
     assert_eq!(
         got,
         vec![
-            ("", "", 0, "", "", Some(empty_name)), // opaque raw record
-            ("f", "py:function", 1, "api.html#$", "-", None),
-            ("index", "std:doc", -1, "", "Welcome", None),
             (
                 "my label",
                 "std:label",
@@ -564,8 +616,11 @@ fn parse_inventory_accepts_every_sphinx_v2_record_shape() {
                 "My label",
                 None
             ),
+            ("index", "std:doc", -1, "", "Welcome", None),
+            ("f", "py:function", 1, "api.html#$", "-", None),
+            ("", "", 0, "", "", Some(empty_name)), // opaque raw record
         ]
-    ); // parse_inventory sorts records
+    ); // in the order of the file
     let with = |line: &str| inventory_bytes(&format!("f py:function 1 api.html#$ -\n{line}\n"));
     assert!(compare_file("objects.inv", &with(empty_name), &with(empty_name), None).is_empty());
     let changed = compare_file(
@@ -654,7 +709,7 @@ fn parse_inventory_splits_and_strips_lines_as_the_loader_does() {
     let line = |name: &str| format!("{name} py:function 1 api.html -\n");
     assert_eq!(
         records(&format!("{}\n{}", line("a"), line("b"))),
-        [vec![raw("")], parsed("ab")].concat()
+        [parsed("a"), vec![raw("")], parsed("b")].concat()
     );
 
     for (shape, payload) in [
@@ -2179,6 +2234,9 @@ struct PageFinding {
     components: &'static [PageComponent],
     /// `first_differing_line` of the two texts, each line through `cap_line`.
     first_difference: Option<(usize, String, String)>,
+    /// For a finding of `Body`: how the two bodies differ with their highlighted blocks blanked
+    /// (`body_outside_highlighting`), as `difference_lines` prints it. `None` when they do not.
+    outside_highlighting: Option<String>,
 }
 
 /// What the gates keep of one gate case's build.
@@ -2187,7 +2245,7 @@ struct GateCase {
     case: CaseRecord,
     /// Every diagnostic `aux_component_of` claims, texts included.
     aux: Vec<Diagnostic>,
-    /// One finding per diagnostic `page_component_of` claims; empty unless `built`.
+    /// One finding per diagnostic `page_component_of` claims.
     page: Vec<PageFinding>,
 }
 
@@ -2201,11 +2259,41 @@ fn page_findings(diagnostics: &[Diagnostic]) -> Vec<PageFinding> {
                 path: diagnostic.logical_path.clone(),
                 category: diagnostic.category.clone(),
                 components,
-                first_difference: first_differing_line(&diagnostic.expected, &diagnostic.actual)
-                    .map(|(line, expected, actual)| (line, cap_line(expected), cap_line(actual))),
+                first_difference: capped_first_difference(&diagnostic.expected, &diagnostic.actual),
+                outside_highlighting: components
+                    .contains(&PageComponent::Body)
+                    .then(|| {
+                        difference_outside_highlighting(&diagnostic.expected, &diagnostic.actual)
+                    })
+                    .flatten(),
             })
         })
         .collect()
+}
+
+/// `first_differing_line`, each line through `cap_line`.
+fn capped_first_difference(expected: &str, actual: &str) -> Option<(usize, String, String)> {
+    first_differing_line(expected, actual)
+        .map(|(line, expected, actual)| (line, cap_line(expected), cap_line(actual)))
+}
+
+/// How a failure message prints a first differing line.
+fn difference_lines(difference: Option<&(usize, String, String)>) -> String {
+    match difference {
+        Some((line, expected, actual)) => format!(
+            "        expected line {line}: {expected}\n        actual line {line}:   {actual}"
+        ),
+        None => "        only a final line break differs".to_string(),
+    }
+}
+
+/// How the bodies of two pages differ outside their highlighted blocks; the line numbers count
+/// from the body element's first line, a blanked block being one line.
+fn difference_outside_highlighting(expected: &str, actual: &str) -> Option<String> {
+    let expected = body_outside_highlighting(expected);
+    let actual = body_outside_highlighting(actual);
+    (expected != actual)
+        .then(|| difference_lines(capped_first_difference(&expected, &actual).as_ref()))
 }
 
 /// The first finding of every mismatching `(case_key, component)`.
@@ -2272,9 +2360,13 @@ fn check_gate_case_counts(cases: &[CaseRecord]) {
     );
 }
 
+/// The directory of the core ledger, `index.json`, and its files.
+fn core_profile_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/html_oracle/core")
+}
+
 fn run_gate_cases() -> Vec<GateCase> {
-    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let profile_root = manifest_dir.join("tests/fixtures/html_oracle/core");
+    let profile_root = core_profile_root();
     let ledger = IndexDocument::load(&profile_root.join("index.json"))
         .unwrap_or_else(|error| panic!("cannot load the core HTML oracle ledger: {error}"));
     let source_date_epoch = ledger
@@ -2308,11 +2400,7 @@ fn run_gate_cases() -> Vec<GateCase> {
                         )
                         .unwrap_or_else(|error| panic!("{}: {error}", case_key(case)));
                         // Texts are dropped here: only the aux diagnostics keep theirs.
-                        let page = if case.status == CaseStatus::Built {
-                            page_findings(&diagnostics)
-                        } else {
-                            Vec::new()
-                        };
+                        let page = page_findings(&diagnostics);
                         let aux = diagnostics
                             .into_iter()
                             .filter(|diagnostic| aux_component_of(diagnostic).is_some())
@@ -2369,12 +2457,12 @@ fn run_gate_case(
     Ok(diagnostics)
 }
 
-/// Builds one gate case in `run_dir` and compares it with the ledger. A
-/// `built` or `build-error` case: the whole output tree and the warning
-/// stream, as `run_html_case` compares them. A `reference-crash` case: only
-/// the exit status and the stream, under the crash rule (O4); its output tree
-/// is never read. A build that times out, fails to spawn or loses its pipes
-/// is its process diagnostic, whatever the status.
+/// Builds one gate case in `run_dir` and compares it with the ledger,
+/// whatever the case's status: the exit code, the whole output tree (what a
+/// build wrote before it ended) and the warning stream, a `reference-crash`
+/// case's under the crash rule (O4). A build that times out, fails to spawn
+/// or loses its pipes has no exit code and is its process diagnostic; its
+/// tree is not read.
 fn build_gate_case(
     case: &CaseRecord,
     profile_root: &Path,
@@ -2412,22 +2500,10 @@ fn build_gate_case(
         doctree_root: Some(&cache_dir),
         case_root: Some(run_dir),
     });
-    if case.status == CaseStatus::ReferenceCrash {
-        let Some(actual_exit_code) = actual_exit_code else {
-            return Ok(vec![process_diagnostic(&process)]);
-        };
-        // An absent warning file is an empty stream, as in `run_html_case`.
-        let actual_warnings = read_if_present(&warnings_path)?.unwrap_or_default();
-        return Ok(reference_crash_diagnostics(
-            &case.warnings,
-            case.exit_code,
-            Some(actual_exit_code),
-            &actual_warnings,
-            roots,
-        ));
-    }
-    let mut diagnostics = match process_status(&process) {
-        Some(actual_status) => {
+    // An absent warning file is an empty stream, as in `run_html_case`.
+    let actual_warnings = read_if_present(&warnings_path)?.unwrap_or_default();
+    let mut diagnostics = match actual_exit_code {
+        Some(_) => {
             let expected = case
                 .files
                 .iter()
@@ -2441,21 +2517,34 @@ fn build_gate_case(
             compare_trees(
                 &expected,
                 &walk_tree(&output_dir)?,
-                Some(case.status),
-                Some(actual_status),
+                None,
+                None,
                 Some(&input_dir),
             )
         }
         None => vec![process_diagnostic(&process)],
     };
-    // An absent warning file is an empty stream, as in `run_html_case`.
-    let actual_warnings = read_if_present(&warnings_path)?.unwrap_or_default();
-    diagnostics.extend(warning_diagnostics_with_roots(
-        case.warnings.as_bytes(),
-        &actual_warnings,
-        None,
-        roots,
-    ));
+    if case.status == CaseStatus::ReferenceCrash {
+        if actual_exit_code.is_some() {
+            diagnostics.extend(reference_crash_diagnostics(
+                &case.warnings,
+                case.exit_code,
+                actual_exit_code,
+                &actual_warnings,
+                roots,
+            ));
+        }
+    } else {
+        if actual_exit_code.is_some() {
+            diagnostics.extend(exit_code_diagnostic(case.exit_code, actual_exit_code));
+        }
+        diagnostics.extend(warning_diagnostics_with_roots(
+            case.warnings.as_bytes(),
+            &actual_warnings,
+            None,
+            roots,
+        ));
+    }
     Ok(diagnostics)
 }
 
@@ -2467,12 +2556,12 @@ fn read_if_present(path: &Path) -> Result<Option<Vec<u8>>, String> {
     }
 }
 
-/// Holds the warning stream, exit class, `objects.inv` and `searchindex.js`
+/// Holds the warning stream, exit code, `objects.inv` and `searchindex.js`
 /// of every core case the aux gate runs (`CaseStatus::runs_in_aux_gate`) to
 /// the oracle, strictly: the set of mismatching `(case_key, component)` pairs
-/// must equal `KNOWN_AUX_GAPS`. A reference-crash case is held to its exit
-/// status and the crash rule of its stream (O4). A task that fixes a row
-/// deletes it; a new mismatch fails the gate.
+/// must equal `KNOWN_AUX_GAPS`, and each row's reason must be the census's.
+/// A reference-crash case's stream is held to the crash rule (O4). A task that
+/// fixes a row deletes it; a new mismatch fails the gate.
 #[test]
 #[cfg_attr(
     windows,
@@ -2494,12 +2583,36 @@ fn html_oracle_aux_gate() {
         "{}",
         aux_gate_failure(&diff, &observed, KNOWN_AUX_GAPS)
     );
+    let censuses = gate_cases()
+        .iter()
+        .flat_map(|gate_case| {
+            aux_case_census(gate_case)
+                .into_iter()
+                .map(|(component, census)| {
+                    ((case_key(&gate_case.case), component), census.reason())
+                })
+        })
+        .collect::<BTreeMap<_, _>>();
+    let wrong = rows_unlike_the_census(
+        KNOWN_AUX_GAPS
+            .iter()
+            .map(|(case, component, reason)| ((case.to_string(), *component), reason.to_string())),
+        &censuses,
+    );
+    assert!(
+        wrong.is_empty(),
+        "KNOWN_AUX_GAPS is not what html_oracle_aux_census prints:\n{}",
+        wrong.join("\n")
+    );
 }
 
-/// Holds every output file of every built core case to the oracle, strictly: the set of
-/// mismatching `(case_key, component)` pairs must equal the rows of tests/html_page_gaps.tsv.
-/// It reads the aux gate's builds (`gate_cases`); every output path belongs to exactly one of
-/// the two gates (`page_component_of`). A non-built case is in the aux gate alone.
+/// Holds every output file of every core case the gates build to the oracle, strictly: the set
+/// of mismatching `(case_key, component)` pairs must equal the rows of tests/html_page_gaps.tsv,
+/// and each row's owner and features must be the census's. A `Body` row excuses highlighting
+/// only: the pages of its case must equal the reference outside their highlighted blocks
+/// (`pages_that_differ_outside_highlighting`). The gate reads the aux gate's builds
+/// (`gate_cases`); every output path belongs to exactly one of the two gates
+/// (`page_component_of`).
 #[test]
 #[cfg_attr(
     windows,
@@ -2513,11 +2626,88 @@ fn html_oracle_page_gate() {
         &observed.keys().cloned().collect(),
         rows.iter().map(|row| (row.case.clone(), row.component)),
     );
-    assert!(
-        diff.is_clean(),
-        "{}",
-        page_gate_failure(&diff, &observed, &rows)
+    // Neither check hides the other's findings.
+    let mut failures = Vec::new();
+    if !diff.is_clean() {
+        failures.push(page_gate_failure(&diff, &observed, &rows));
+    }
+    let outside = pages_that_differ_outside_highlighting(gate_cases(), &rows);
+    if !outside.is_empty() {
+        let mut message = "pages whose Body a row of tests/html_page_gaps.tsv exempts differ from \
+             the reference outside their highlighted blocks, which no row excuses"
+            .to_string();
+        push_bounded_list(&mut message, "pages", outside.into_iter());
+        failures.push(message);
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+
+    let profile_root = core_profile_root();
+    let censuses = gate_cases()
+        .iter()
+        .flat_map(|gate_case| {
+            page_case_census(gate_case, &profile_root)
+                .into_iter()
+                .map(|(component, census)| {
+                    let row = format!("{}\t{}", census.owner(), census.features());
+                    ((case_key(&gate_case.case), component), row)
+                })
+        })
+        .collect::<BTreeMap<_, _>>();
+    let wrong = rows_unlike_the_census(
+        rows.iter().map(|row| {
+            (
+                (row.case.clone(), row.component),
+                format!("{}\t{}", row.owner, row.features),
+            )
+        }),
+        &censuses,
     );
+    assert!(
+        wrong.is_empty(),
+        "tests/html_page_gaps.tsv is not what html_oracle_page_census writes:\n{}",
+        wrong.join("\n")
+    );
+}
+
+/// The document pages whose `Body` a row exempts and whose bodies differ from the reference
+/// outside their highlighted blocks, each with its case, its path and the first differing line.
+fn pages_that_differ_outside_highlighting(cases: &[GateCase], rows: &[PageGapRow]) -> Vec<String> {
+    let exempt = rows
+        .iter()
+        .filter(|row| row.component == PageComponent::Body)
+        .map(|row| row.case.as_str())
+        .collect::<BTreeSet<_>>();
+    let mut pages = Vec::new();
+    for gate_case in cases {
+        let key = case_key(&gate_case.case);
+        if !exempt.contains(key.as_str()) {
+            continue;
+        }
+        for finding in &gate_case.page {
+            if let Some(difference) = &finding.outside_highlighting {
+                pages.push(format!("    {key} {}\n{difference}", finding.path));
+            }
+        }
+    }
+    pages
+}
+
+/// The rows of a gap table whose text besides the key (owner and features, or a reason) is not
+/// the one the census gives, a line each. The keys themselves are `gate_diff`'s.
+fn rows_unlike_the_census<C: Ord + std::fmt::Debug>(
+    table: impl IntoIterator<Item = ((String, C), String)>,
+    censuses: &BTreeMap<(String, C), String>,
+) -> Vec<String> {
+    table
+        .into_iter()
+        .filter_map(|(key, listed)| {
+            let census = censuses.get(&key);
+            let (case, component) = &key;
+            (census != Some(&listed)).then(|| {
+                format!("    {case} {component:?}: the table has {listed:?}, the census {census:?}")
+            })
+        })
+        .collect()
 }
 
 /// The page gate's failure message: the counts, the regressions per
@@ -2580,12 +2770,10 @@ fn page_gate_failure(
                 finding.path,
                 finding.category
             );
-            match &finding.first_difference {
-                Some((line, expected, actual)) => format!(
-                    "{head}\n        expected line {line}: {expected}\n        actual line {line}:   {actual}"
-                ),
-                None => format!("{head}\n        only a final line break differs"),
-            }
+            format!(
+                "{head}\n{}",
+                difference_lines(finding.first_difference.as_ref())
+            )
         }),
     );
     push_bounded_list(
@@ -2635,14 +2823,8 @@ fn aux_gate_failure(
                 "    {case} {component:?}: {} ({})",
                 diagnostic.category, diagnostic.detail
             );
-            match first_differing_line(&diagnostic.expected, &diagnostic.actual) {
-                Some((line, expected, actual)) => format!(
-                    "{head}\n        expected line {line}: {}\n        actual line {line}:   {}",
-                    cap_line(expected),
-                    cap_line(actual)
-                ),
-                None => format!("{head}\n        only a final line break differs"),
-            }
+            let difference = capped_first_difference(&diagnostic.expected, &diagnostic.actual);
+            format!("{head}\n{}", difference_lines(difference.as_ref()))
         }),
     );
     push_bounded_list(
@@ -2697,35 +2879,8 @@ fn html_oracle_aux_census() {
     let mut counts = BTreeMap::<AuxComponent, usize>::new();
     let mut unexplained_rows = 0;
     let mut table = String::new();
-    for GateCase {
-        case,
-        aux: diagnostics,
-        ..
-    } in gate_cases()
-    {
-        let mut by_component = BTreeMap::<AuxComponent, Vec<Diagnostic>>::new();
-        for diagnostic in diagnostics {
-            let component = aux_component_of(diagnostic).expect("only aux diagnostics are kept");
-            by_component
-                .entry(component)
-                .or_default()
-                .push(diagnostic.clone());
-        }
-        if by_component.is_empty() {
-            continue;
-        }
-        for (component, diagnostics) in by_component {
-            let census = match component {
-                _ if case.status == CaseStatus::ReferenceCrash => reference_crash_census(case),
-                AuxComponent::Warnings => warning_census(case, &diagnostics),
-                AuxComponent::ExitClass => {
-                    GapCensus::unattributed(diagnostics.iter().map(|diagnostic| {
-                        format!("{}: {}", diagnostic.category, diagnostic.detail)
-                    }))
-                }
-                AuxComponent::ObjectsInv => inventory_census(&diagnostics),
-                AuxComponent::SearchIndex => searchindex_census(&diagnostics),
-            };
+    for gate_case in gate_cases() {
+        for (component, census) in aux_case_census(gate_case) {
             *counts.entry(component).or_default() += 1;
             if !census.unexplained.is_empty() {
                 unexplained_rows += 1;
@@ -2737,7 +2892,7 @@ fn html_oracle_aux_census() {
             }
             table.push_str(&format!(
                 "    ({:?}, AuxComponent::{component:?}, {:?}),\n",
-                case_key(case),
+                case_key(&gate_case.case),
                 census.reason()
             ));
         }
@@ -2750,6 +2905,40 @@ fn html_oracle_aux_census() {
     );
 }
 
+/// The census of every component of one gate case that differs.
+fn aux_case_census(gate_case: &GateCase) -> BTreeMap<AuxComponent, GapCensus> {
+    let case = &gate_case.case;
+    let mut by_component = BTreeMap::<AuxComponent, Vec<Diagnostic>>::new();
+    for diagnostic in &gate_case.aux {
+        let component = aux_component_of(diagnostic).expect("only aux diagnostics are kept");
+        by_component
+            .entry(component)
+            .or_default()
+            .push(diagnostic.clone());
+    }
+    by_component
+        .into_iter()
+        .map(|(component, diagnostics)| {
+            let census = match component {
+                AuxComponent::Warnings | AuxComponent::ExitClass
+                    if case.status == CaseStatus::ReferenceCrash =>
+                {
+                    reference_crash_census(case)
+                }
+                AuxComponent::Warnings => warning_census(case, &diagnostics),
+                AuxComponent::ExitClass => {
+                    GapCensus::unattributed(diagnostics.iter().map(|diagnostic| {
+                        format!("{}: {}", diagnostic.category, diagnostic.detail)
+                    }))
+                }
+                AuxComponent::ObjectsInv => inventory_census(&diagnostics),
+                AuxComponent::SearchIndex => searchindex_census(&diagnostics),
+            };
+            (component, census)
+        })
+        .collect()
+}
+
 /// Writes the page gate's table to target/html-oracle/page-census.tsv (P9): one row per
 /// mismatching `(case_key, component)` of a built core case, its owner and features by
 /// `page_census` (a finding of two components joins both rows). It prints the row count, the
@@ -2760,30 +2949,11 @@ fn html_oracle_aux_census() {
 #[test]
 #[ignore]
 fn html_oracle_page_census() {
-    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let profile_root = manifest_dir
-        .join("tests")
-        .join("fixtures")
-        .join("html_oracle")
-        .join("core");
+    let profile_root = core_profile_root();
     let mut rows = BTreeMap::<(String, PageComponent), PageCensus>::new();
     for gate_case in gate_cases() {
-        if gate_case.page.is_empty() {
-            continue;
-        }
-        let inputs =
-            census_inputs(&gate_case.case, &profile_root).unwrap_or_else(|error| panic!("{error}"));
-        let mut by_component = BTreeMap::<PageComponent, Vec<&PageFinding>>::new();
-        for finding in &gate_case.page {
-            for &component in finding.components {
-                by_component.entry(component).or_default().push(finding);
-            }
-        }
-        for (component, findings) in by_component {
-            rows.insert(
-                (case_key(&gate_case.case), component),
-                page_census(component, &findings, &inputs),
-            );
+        for (component, census) in page_case_census(gate_case, &profile_root) {
+            rows.insert((case_key(&gate_case.case), component), census);
         }
     }
 
@@ -2814,7 +2984,7 @@ fn html_oracle_page_census() {
             unexplained.push(format!("? {case} {}: {note}", component.name()));
         }
     }
-    let path = manifest_dir
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("target")
         .join("html-oracle")
         .join("page-census.tsv");
@@ -2840,6 +3010,29 @@ fn html_oracle_page_census() {
          or a regression of a closed owner's work, to fix",
         unexplained.len()
     );
+}
+
+/// The census of every page component of one gate case that differs. The references are read
+/// only for a case with a finding.
+fn page_case_census(
+    gate_case: &GateCase,
+    profile_root: &Path,
+) -> BTreeMap<PageComponent, PageCensus> {
+    if gate_case.page.is_empty() {
+        return BTreeMap::new();
+    }
+    let inputs =
+        census_inputs(&gate_case.case, profile_root).unwrap_or_else(|error| panic!("{error}"));
+    let mut by_component = BTreeMap::<PageComponent, Vec<&PageFinding>>::new();
+    for finding in &gate_case.page {
+        for &component in finding.components {
+            by_component.entry(component).or_default().push(finding);
+        }
+    }
+    by_component
+        .into_iter()
+        .map(|(component, findings)| (component, page_census(component, &findings, &inputs)))
+        .collect()
 }
 
 /// The page gate's table: one row per mismatching `(case_key, component)` of
@@ -3686,7 +3879,8 @@ fn matching_features<'a>(
 /// The census of one page-gate row: the features of the reference that the row's component
 /// needs, by the rules of T2b (the feature tables above). A finding of `Media` or `Other` no
 /// rule names, a highlight language `HIGHLIGHT_LANGUAGES` lacks, a `.buildinfo` difference
-/// without a conf feature and a difference only rules of closed owners match are unexplained.
+/// without a conf feature, a body that differs outside its highlighted blocks (every row that
+/// is left is highlighting's) and a difference only rules of closed owners match are unexplained.
 /// `findings` holds one or more.
 fn page_census(
     component: PageComponent,
@@ -3732,6 +3926,14 @@ fn page_census(
                     None => census
                         .unexplained
                         .push(format!("highlight language {language}")),
+                }
+            }
+            for finding in findings {
+                if let Some(difference) = &finding.outside_highlighting {
+                    census.unexplained.push(format!(
+                        "{} differs outside its highlighted blocks\n{difference}",
+                        finding.path
+                    ));
                 }
             }
             census.explain(&causes, first);
@@ -4262,6 +4464,294 @@ fn page_gate_diff_reports_regressions_fixed_and_duplicate_rows() {
     assert_eq!(diff.duplicate_rows, [key("core/s/red", Body)]);
     assert!(!diff.is_clean());
     assert!(gate_diff(&observed, observed.iter().cloned()).is_clean());
+}
+
+/// A synthetic page whose body holds `content`.
+fn page_with_body(content: &str) -> String {
+    format!(
+        "<html><div class=\"body\" role=\"main\">\n{content}\n</div><footer>f</footer></html>\n"
+    )
+}
+
+/// What a `Body` row does not excuse. Each pair is (what it shows, the
+/// reference's content, sphinx-ultra's, whether the page passes).
+#[test]
+fn a_body_row_excuses_the_content_of_highlighted_blocks_only() {
+    let block = |content: &str| {
+        format!(
+            "<p>a</p>\n<div class=\"highlight-python notranslate\"><div class=\"highlight\">\
+             {content}</div>\n</div>\n<p>b</p>"
+        )
+    };
+    let tokens = block("<pre><span></span><span class=\"n\">x</span> &lt; 1\n</pre>");
+    let plain = block("<pre><span></span>x &lt; 1\n</pre>");
+    let table = block(
+        "<table class=\"highlighttable\"><tr><td class=\"linenos\"><div class=\"linenodiv\">\
+         <pre><span class=\"normal\">1</span></pre></div></td><td class=\"code\"><div><pre>\
+         <span></span><span class=\"n\">x</span>\n</pre></div></td></tr></table>",
+    );
+    let inline =
+        |class: &str, content: &str| format!("<p><code class=\"{class}\">{content}</code></p>");
+    let role = "code highlight x python3 docutils literal highlight-python3";
+    let changed = |page: &str, from: &str, to: &str| {
+        assert!(page.contains(from), "{from:?} in {page}");
+        page.replacen(from, to, 1)
+    };
+    let rows = [
+        ("inside a block", tokens.clone(), plain.clone(), true),
+        (
+            "line numbers in a table",
+            table.clone(),
+            plain.clone(),
+            true,
+        ),
+        (
+            "inside an inline literal",
+            inline(role, "<span class=\"n\">x</span>"),
+            inline(role, "x"),
+            true,
+        ),
+        (
+            "before a block",
+            tokens.clone(),
+            changed(&plain, "<p>a", "<p>c"),
+            false,
+        ),
+        (
+            "after a block",
+            tokens.clone(),
+            changed(&plain, "<p>b", "<p>c"),
+            false,
+        ),
+        (
+            "the wrapper's class",
+            tokens.clone(),
+            changed(&plain, "highlight-python", "highlight-default"),
+            false,
+        ),
+        (
+            "an attribute of the wrapper",
+            tokens.clone(),
+            changed(&plain, "notranslate\">", "notranslate\" id=\"i\">"),
+            false,
+        ),
+        (
+            "the inline literal's class",
+            inline(role, "x"),
+            inline(&role.replace(" x ", " y "), "x"),
+            false,
+        ),
+        // No role `code`: a literal with a class of its own is no block.
+        (
+            "a literal that is not highlighted",
+            inline("docutils literal highlight-x", "a"),
+            inline("docutils literal highlight-x", "b"),
+            false,
+        ),
+        // A block left open in one place or another hides nothing.
+        (
+            "no </pre>",
+            tokens.clone(),
+            changed(&plain, "</pre>", ""),
+            false,
+        ),
+        (
+            "no </div>",
+            tokens.clone(),
+            changed(&plain, "</pre></div>", "</pre>"),
+            false,
+        ),
+        (
+            "no end at all, and a change after it",
+            tokens.clone(),
+            changed(&changed(&plain, "</pre></div>\n</div>", ""), "<p>b", "<p>c"),
+            false,
+        ),
+        (
+            "both sides open, and a change after it",
+            changed(&tokens, "</pre>", ""),
+            changed(&changed(&tokens, "</pre>", ""), "<p>b", "<p>c"),
+            false,
+        ),
+        (
+            "text between the end of the <pre> and of the block",
+            tokens.clone(),
+            changed(&plain, "</pre></div>", "</pre><p>x</p></div>"),
+            false,
+        ),
+        (
+            "a tag that is no token",
+            tokens.clone(),
+            changed(&plain, "x &lt;", "<b>x</b> &lt;"),
+            false,
+        ),
+        (
+            "a block of the reference missing",
+            tokens.clone(),
+            "<p>a</p>\n<p>b</p>".to_string(),
+            false,
+        ),
+    ];
+    let case: CaseRecord = serde_json::from_value(minimal_case()).unwrap();
+    let row = |component| PageGapRow {
+        case: case_key(&case),
+        component,
+        owner: "5b-T38".to_string(),
+        features: "code,page".to_string(),
+    };
+    for (shape, expected, actual, passes) in &rows {
+        let diagnostic = Diagnostic {
+            logical_path: "index.html".to_string(),
+            ..diagnose_html(&page_with_body(expected), &page_with_body(actual))
+        };
+        let cases = [GateCase {
+            case: case.clone(),
+            aux: Vec::new(),
+            page: page_findings(&[diagnostic]),
+        }];
+        let failing = pages_that_differ_outside_highlighting(&cases, &[row(PageComponent::Body)]);
+        assert_eq!(failing.is_empty(), *passes, "{shape}: {failing:?}");
+        // The table's own check does not see it: the row covers the finding.
+        let observed = page_gate_observed(&cases);
+        assert!(
+            observed.contains_key(&(case_key(&case), PageComponent::Body)),
+            "{shape}"
+        );
+        // Without a `Body` row the finding is a regression of the table's check.
+        assert!(
+            pages_that_differ_outside_highlighting(&cases, &[row(PageComponent::Chrome)])
+                .is_empty()
+        );
+        // The census gives such a difference to nobody, highlighting's owner least.
+        let inputs = CensusInputs {
+            body: expected.clone(),
+            ..CensusInputs::default()
+        };
+        let findings = cases[0].page.iter().collect::<Vec<_>>();
+        let census = page_census(PageComponent::Body, &findings, &inputs);
+        assert_eq!(census.unexplained.is_empty(), *passes, "{shape}");
+        assert_eq!(census.owner() == "?", !passes, "{shape}");
+    }
+
+    // A page that is not there has no body to split at: it is taken whole.
+    let missing = Diagnostic {
+        expected: page_with_body(&tokens),
+        ..aux_diagnostic("missing-file", "index.html")
+    };
+    assert!(page_findings(&[missing])[0].outside_highlighting.is_some());
+}
+
+#[test]
+fn a_page_that_differs_outside_highlighting_is_named_with_its_line() {
+    let content = "<div class=\"highlight\"><pre>{}</pre></div>\n<p>b</p>";
+    let case: CaseRecord = serde_json::from_value(minimal_case()).unwrap();
+    let diagnostic = Diagnostic {
+        logical_path: "sub/a.html".to_string(),
+        ..diagnose_html(
+            &page_with_body(&content.replace("{}", "<span></span>x\ny\n")),
+            &page_with_body(
+                &content
+                    .replace("{}", "x\ny\n")
+                    .replace("<p>b", "<p class=\"c\">b"),
+            ),
+        )
+    };
+    let row = PageGapRow {
+        case: case_key(&case),
+        component: PageComponent::Body,
+        owner: "5b-T38".to_string(),
+        features: "code,page".to_string(),
+    };
+    let cases = [GateCase {
+        case,
+        aux: Vec::new(),
+        page: page_findings(&[diagnostic]),
+    }];
+    assert_eq!(
+        pages_that_differ_outside_highlighting(&cases, &[row]),
+        ["    core/synthetic/case-1 sub/a.html
+        expected line 3: \"<p>b</p>\"
+        actual line 3:   \"<p class=\\\"c\\\">b</p>\""]
+    );
+}
+
+#[test]
+fn a_row_with_another_owner_or_features_than_the_census_is_reported() {
+    use PageComponent::{Body, Chrome};
+    let key = |case: &str, component| (case.to_string(), component);
+    let row = |case: &str, component, text: &str| (key(case, component), text.to_string());
+    let censuses = BTreeMap::from([
+        row("core/s/a", Body, "5b-T38\tcode,page"),
+        row("core/s/a", Chrome, "5b-T38\tpage"),
+        row("core/s/b", Body, "?\tcode,page,?"),
+    ]);
+    assert!(rows_unlike_the_census(censuses.clone(), &censuses).is_empty());
+    let table = [
+        row("core/s/a", Body, "5b-T38\tcode"),
+        row("core/s/a", Chrome, "5b-T39\tpage"),
+        row("core/s/b", Body, "5b-T38\tcode,page"),
+    ];
+    assert_eq!(
+        rows_unlike_the_census(table, &censuses),
+        [
+            r#"    core/s/a Body: the table has "5b-T38\tcode", the census Some("5b-T38\tcode,page")"#,
+            r#"    core/s/a Chrome: the table has "5b-T39\tpage", the census Some("5b-T38\tpage")"#,
+            r#"    core/s/b Body: the table has "5b-T38\tcode,page", the census Some("?\tcode,page,?")"#,
+        ]
+    );
+}
+
+/// The gates hold the exit code and the output tree of a build that ends
+/// with an error, whatever the case's status: a ledger that says otherwise
+/// than the build is a difference.
+#[test]
+#[cfg_attr(
+    windows,
+    ignore = "it reads the gates' cases, which do not run on Windows"
+)]
+fn the_exit_code_and_the_tree_of_a_build_that_fails_are_compared() {
+    let case_of = |key: &str| {
+        let found = gate_cases()
+            .iter()
+            .find(|gate_case| case_key(&gate_case.case) == key);
+        found
+            .unwrap_or_else(|| panic!("no case {key}"))
+            .case
+            .clone()
+    };
+    let run_root = canonical_run_root("gate-tests");
+    let run = |case: &CaseRecord| {
+        run_gate_case(case, &core_profile_root(), &run_root, Some("1700000000"))
+            .unwrap()
+            .iter()
+            .map(|diagnostic| {
+                (
+                    diagnostic.category.clone(),
+                    diagnostic.logical_path.clone(),
+                    diagnostic.expected.clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let status = |expected: &str| ("status".to_string(), String::new(), expected.to_string());
+
+    let mut build_error = case_of("core/html_projects/literalinclude");
+    assert_eq!(run(&build_error), []);
+    build_error.exit_code = Some(1); // the same status class
+    assert_eq!(run(&build_error), [status("exit 1")]);
+
+    let mut crash = case_of("core/environment_projects/numfig_on");
+    assert_eq!(crash.files.len(), 15);
+    assert_eq!(run(&crash), []);
+    let gone = crash.files.remove(0).logical_path;
+    crash.exit_code = Some(1);
+    assert_eq!(
+        run(&crash),
+        [
+            ("unexpected-file".to_string(), gone, String::new()),
+            status("exit 1")
+        ]
+    );
 }
 
 /// One gate case fewer, of whichever status, fails the check.

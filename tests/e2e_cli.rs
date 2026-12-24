@@ -17053,11 +17053,22 @@ fn writer_messages_follow_the_records_of_the_page() {
     let page = read(out.join("index.html"));
     let deep_page = read(out.join("sub").join("deep.html"));
     let root = sphinx_ultra::utils::canonicalize_simplified(&src).unwrap();
+    // As docutils' `encode` writes text: the temporary directory may hold
+    // any of these characters.
+    let escaped = |path: &Path| {
+        path.display()
+            .to_string()
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('"', "&quot;")
+            .replace('>', "&gt;")
+            .replace('@', "&#64;")
+    };
     let title = |source: &str, line: u32| {
         format!("System Message: WARNING/2 (<span class=\"docutils literal\">{source}</span>, line {line})</p>")
     };
     for part in [
-        title(&root.join("index.rst").display().to_string(), 4),
+        title(&escaped(&root.join("index.rst")), 4),
         title("part.inc", 1),
     ] {
         assert!(page.contains(&part), "{part}\n{page}");
@@ -17071,7 +17082,7 @@ fn writer_messages_follow_the_records_of_the_page() {
     assert!(deep_page.contains(text), "{deep_page}");
     let out = sphinx_ultra::utils::canonicalize_simplified(&out).unwrap();
     // The source directory is `<out>-src`, so the separator is part of it.
-    let out = out.join("").display().to_string();
+    let out = escaped(&out.join(""));
     for page in [&page, &deep_page] {
         assert!(!page.contains(&out), "{page}");
     }
