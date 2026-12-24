@@ -12,6 +12,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use super::escape::encode;
 use super::inline::{has_class, reference_href};
 use super::tag::Atts;
 use super::{attrs, messages, numbering, Close, Translator};
@@ -316,7 +317,9 @@ pub(crate) fn visit_image<'t>(
             }
             let atts = atts.attr("title", alt).attr("src", &*uri);
             tr.starttag(&video, "video", suffix, atts);
-            // docutils encodes neither the URI nor the text.
+            // docutils does not encode the URI. It encodes the text since
+            // 0.23.1 (GHSA-v94f-35v7-v735), the pinned 0.22.4 does not.
+            let alt = encode(alt);
             tr.body.push_str(&format!(
                 "<a href=\"{uri}\">{alt}</a>{suffix}</video>{suffix}"
             ));
@@ -324,8 +327,9 @@ pub(crate) fn visit_image<'t>(
         MimeClass::Flash => {
             let atts = atts.attr("type", "application/x-shockwave-flash");
             tr.starttag(node, "object", "", atts.attr("data", &*uri));
-            // Not encoded either.
-            tr.body.push_str(&format!("{alt}</object>{suffix}"));
+            // The text is encoded as a video's is.
+            tr.body
+                .push_str(&format!("{}</object>{suffix}", encode(alt)));
         }
         MimeClass::Svg | MimeClass::Other => {
             let atts = atts.attr("alt", alt).attr("src", &*uri);
@@ -746,7 +750,9 @@ mod tests {
 
     // oracle: `S5b/plan5b2/probes/p07_visit.out`; the image in a title,
     // `p07_copy.out`; the captions, the two classes and the mailto URI,
-    // `S5b/t25a/cx-verbose.out`.
+    // `S5b/t25a/cx-verbose.out`. The alt text inside `video` and `object` is
+    // encoded, as docutils 0.23.1 writes it: the probes, of 0.22.4, have it
+    // as it stands.
     #[rustfmt::skip]
     const ROWS: &[(&str, &str, &str, &str)] = &[
         ("width and scale", "",
@@ -778,13 +784,13 @@ mod tests {
          "<video src=\"_images/movie.mp4\" title=\"_images/movie.mp4\">\n<a href=\"_images/movie.mp4\">_images/movie.mp4</a>\n</video>\n"),
         ("video with options", "",
          ".. image:: movie.mp4\n   :alt: A <movie> & \"more\"\n   :class: controls wide\n   :width: 320\n   :align: center\n",
-         "<a class=\"controls wide reference internal image-reference\" href=\"_images/movie.mp4\"><video class=\"align-center wide\" controls=\"controls\" src=\"_images/movie.mp4\" title=\"A &lt;movie&gt; &amp; &quot;more&quot;\" width=\"320\">\n<a href=\"_images/movie.mp4\">A <movie> & \"more\"</a>\n</video>\n</a>\n"),
+         "<a class=\"controls wide reference internal image-reference\" href=\"_images/movie.mp4\"><video class=\"align-center wide\" controls=\"controls\" src=\"_images/movie.mp4\" title=\"A &lt;movie&gt; &amp; &quot;more&quot;\" width=\"320\">\n<a href=\"_images/movie.mp4\">A &lt;movie&gt; &amp; &quot;more&quot;</a>\n</video>\n</a>\n"),
         ("lazy video", "",
          ".. image:: clip.webm\n   :loading: lazy\n",
          "<video loading=\"lazy\" src=\"_images/clip.webm\" title=\"_images/clip.webm\">\n<a href=\"_images/clip.webm\">_images/clip.webm</a>\n</video>\n"),
         ("Flash", "",
          ".. image:: flash.swf\n   :alt: Flash <alt>\n   :height: 10\n",
-         "<a class=\"reference internal image-reference\" href=\"_images/flash.swf\"><object data=\"_images/flash.swf\" height=\"10\" type=\"application/x-shockwave-flash\">Flash <alt></object>\n</a>\n"),
+         "<a class=\"reference internal image-reference\" href=\"_images/flash.swf\"><object data=\"_images/flash.swf\" height=\"10\" type=\"application/x-shockwave-flash\">Flash &lt;alt&gt;</object>\n</a>\n"),
         ("inline video and Flash", "",
          "Inline |v| video and |f| flash.\n\n.. |v| image:: movie.mp4\n.. |f| image:: flash.swf\n",
          "<p>Inline <video src=\"_images/movie.mp4\" title=\"v\"><a href=\"_images/movie.mp4\">v</a></video> video and <object data=\"_images/flash.swf\" type=\"application/x-shockwave-flash\">f</object> flash.</p>\n"),
