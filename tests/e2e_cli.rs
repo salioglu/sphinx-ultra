@@ -19375,3 +19375,67 @@ fn a_role_with_a_reference_suffix_is_a_mismatch() {
     let search = std::fs::read_to_string(out.join("searchindex.js")).unwrap();
     assert!(search.contains(terms), "{search}");
 }
+
+/// docutils locates a directive's messages at the line its state machine
+/// counts, and the machine of a grid- or simple-table cell counts one high
+/// (`build_table_row` starts it at `tableline + offset`,
+/// `docutils/parsers/rst/states.py`), two high in a table in a table: an
+/// unknown directive, a directive's option error and its missing content
+/// are each reported one line below the directive there, in the stream and
+/// in the page's system messages (`keep_warnings`), and at the directive's
+/// own line outside a table.
+#[test]
+fn a_directive_message_in_a_table_cell_is_one_line_down() {
+    let test = "read6-directive-line-in-cell";
+    let index = "T\n=\n\n\
+                 +--------------------+---------------+\n\
+                 | para               | .. note::     |\n\
+                 |                    |    :bogus: 1  |\n\
+                 | .. nodir::         |               |\n\
+                 +--------------------+---------------+\n\
+                 | +----------------+ | para          |\n\
+                 | | .. nested::    | |               |\n\
+                 | +----------------+ | .. note::     |\n\
+                 +--------------------+---------------+\n\
+                 \n\
+                 ============  ==\n\
+                 a             b\n\
+                 .. simple::   c\n\
+                 ============  ==\n\
+                 \n\
+                 .. top::\n";
+    let src = temp_source(
+        test,
+        &[
+            ("conf.py", "project = 'Temp'\nkeep_warnings = True\n"),
+            ("index.rst", index),
+        ],
+    );
+    let out = out_dir(test);
+    let (result, stream) = warning_stream(&src, &out, &[]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert_eq!(
+        stream,
+        "<SRCDIR>/index.rst:8: ERROR: Unknown directive type \"nodir\".\n\n.. nodir:: [docutils]\n\
+         <SRCDIR>/index.rst:6: ERROR: Error in \"note\" directive:\nunknown option: \"bogus\".\n\n\
+         .. note::\n   :bogus: 1 [docutils]\n\
+         <SRCDIR>/index.rst:12: ERROR: Unknown directive type \"nested\".\n\n.. nested:: [docutils]\n\
+         <SRCDIR>/index.rst:12: ERROR: Content block expected for the \"note\" directive; none \
+         found. [docutils]\n\
+         <SRCDIR>/index.rst:17: ERROR: Unknown directive type \"simple\".\n\n.. simple:: [docutils]\n\
+         <SRCDIR>/index.rst:19: ERROR: Unknown directive type \"top\".\n\n.. top:: [docutils]\n"
+    );
+
+    // The end of each system message's title on the page, after the source
+    // path (which the page spells as the platform does).
+    let page = std::fs::read_to_string(out.join("index.html")).unwrap();
+    let located: Vec<&str> = page
+        .lines()
+        .filter(|line| {
+            line.starts_with("<p class=\"system-message-title\">System Message: ERROR/3 (")
+        })
+        .filter_map(|line| line.rsplit("index.rst</span>, ").next())
+        .collect();
+    let expected = [8, 6, 12, 12, 17, 19].map(|line| format!("line {line})</p>"));
+    assert_eq!(located, expected, "{page}");
+}
