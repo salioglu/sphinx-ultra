@@ -18514,3 +18514,258 @@ fn a_template_that_is_not_utf8_is_this_crate_s_error() {
         assert!(message.ends_with(" for the page 'a'"), "{message}");
     }
 }
+
+/// Writes `files` below `root`, each name's parts joined, and gives their
+/// paths with their texts.
+fn write_tree(root: &Path, files: &[(&str, &'static str)]) -> Vec<(PathBuf, &'static str)> {
+    let mut written = Vec::new();
+    for (name, text) in files {
+        let path = root.join(name.split('/').collect::<PathBuf>());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        written.push((path, *text));
+    }
+    written
+}
+
+fn assert_survives(case: &str, files: &[(PathBuf, &str)]) {
+    for (path, text) in files {
+        assert_eq!(
+            std::fs::read_to_string(path).ok().as_deref(),
+            Some(*text),
+            "{case}: {}",
+            path.display()
+        );
+    }
+}
+
+/// A mark of a build at the top does not make what lies below a build's: a
+/// repository or a project anywhere in the directory keeps it whole, for
+/// `clean` and for `build --clean`.
+#[test]
+fn clean_refuses_a_marked_directory_that_holds_a_repository_or_a_project() {
+    let root = out_dir("clean-marked-sources");
+    write_tree(&root, &[("docs/index.rst", "Title\n=====\n")]);
+    for (index, (files, found)) in [
+        (
+            &[
+                (".buildinfo", "mark\n"),
+                (".git/HEAD", "ref: refs/heads/main\n"),
+                ("docs/conf.py", "project = 'P'\n"),
+                ("docs/index.rst", "Title\n=====\n"),
+            ][..],
+            &[".git", "docs/conf.py"][..],
+        ),
+        (
+            &[("objects.inv", ""), ("a/b/conf.py", "project = 'P'\n")],
+            &["a/b/conf.py"],
+        ),
+        // A worktree's `.git` is a file.
+        (
+            &[("searchindex.js", ""), (".git", "gitdir: elsewhere\n")],
+            &[".git"],
+        ),
+        // Only the `_downloads` at the top is a build's, and only its
+        // `conf.py`.
+        (
+            &[(".buildinfo", ""), ("site/_downloads/1/conf.py", "")],
+            &["site/_downloads/1/conf.py"],
+        ),
+        (
+            &[(".buildinfo", ""), ("_downloads/clone/.git/HEAD", "")],
+            &["_downloads/clone/.git"],
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dir = root.join(format!("marked-{index}"));
+        let written = write_tree(&dir, files);
+        for (case, result) in [
+            ("clean", clean(&dir)),
+            (
+                "build --clean",
+                build(&root.join("docs"), &dir, &["--clean"]),
+            ),
+        ] {
+            let case = format!("{case} {index}");
+            assert_survives(&case, &written);
+            let stderr = stderr_of(&result);
+            assert_eq!(result.status.code(), Some(1), "{case}: {stderr}");
+            let prefix = format!(
+                "sphinx-ultra does not remove '{}': it holds ",
+                dir.display()
+            );
+            assert!(
+                found.iter().any(|name| {
+                    let path = dir.join(name.split('/').collect::<PathBuf>());
+                    stderr.contains(&format!("{prefix}'{}'", path.display()))
+                }),
+                "{case}: {stderr}"
+            );
+            assert!(stderr.contains("Nothing was removed"), "{case}: {stderr}");
+        }
+        assert!(!dir.join("index.html").exists(), "{index}");
+    }
+}
+
+/// A build without `--clean` into a directory of documents puts its marks
+/// beside them, as Sphinx's does; `--clean` still keeps the documents. The
+/// suffixes are the project's own.
+#[test]
+fn build_clean_refuses_the_documents_a_build_was_written_beside() {
+    for (test, conf, document) in [
+        ("clean-two-steps", "project = 'P'\n", "a.rst"),
+        ("clean-two-steps-txt", "source_suffix = '.txt'\n", "a.txt"),
+    ] {
+        let root = out_dir(test);
+        let docs = root.join("docs");
+        let guide = docs.join("guide");
+        let index = document.replace('a', "index");
+        let kept = write_tree(
+            &docs,
+            &[
+                ("conf.py", conf),
+                (&index, "Title\n=====\n\n.. toctree::\n\n   guide/a\n"),
+                (&format!("guide/{document}"), "A\n=\n"),
+            ],
+        );
+        for (step, extra, status) in [
+            ("first", &["--clean"][..], 1),
+            ("second", &[], 0),
+            ("third", &["--clean"], 1),
+            ("fourth", &["--clean"], 1),
+        ] {
+            let case = format!("{test}, {step}");
+            let result = build(&docs, &guide, extra);
+            assert_survives(&case, &kept);
+            let stderr = stderr_of(&result);
+            assert_eq!(result.status.code(), Some(status), "{case}: {stderr}");
+            assert_eq!(guide.join("index.html").exists(), step != "first", "{case}");
+            if step == "third" {
+                assert!(stderr.contains(document), "{case}: {stderr}");
+                assert!(stderr.contains("The build did not run"), "{case}: {stderr}");
+            }
+        }
+    }
+}
+
+/// What a build of a project itself copies is no reason to keep its output:
+/// a `conf.py` offered as a download, and the source copies, in an output
+/// directory inside the sources too.
+#[test]
+fn clean_removes_a_build_that_offers_a_conf_py_as_a_download() {
+    let root = out_dir("clean-download");
+    let docs = root.join("docs");
+    let kept = write_tree(
+        &docs,
+        &[
+            ("conf.py", "html_sourcelink_suffix = ''\n"),
+            (
+                "index.rst",
+                "Title\n=====\n\n:download:`examples/conf.py`\n",
+            ),
+            ("examples/conf.py", "project = 'Example'\n"),
+        ],
+    );
+    let out = docs.join("_build");
+    for extra in [&[][..], &["--clean"]] {
+        let result = build(&docs, &out, extra);
+        assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+        assert!(out.join("_sources").join("index.rst").is_file());
+        let downloads = std::fs::read_dir(out.join("_downloads")).unwrap();
+        let copied = downloads
+            .map(|entry| entry.unwrap().path().join("conf.py"))
+            .filter(|path| path.is_file())
+            .count();
+        assert_eq!(copied, 1);
+        std::fs::write(out.join("stale.html"), "").unwrap();
+    }
+    let result = build(&docs, &out, &["--clean"]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert!(!out.join("stale.html").exists());
+    let result = clean(&out);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert!(!out.exists());
+    assert_survives("the sources", &kept);
+}
+
+/// A link in the output directory is an entry, not a directory to enter:
+/// what it points to neither keeps the directory nor is removed with it.
+/// Symbolic links need a privilege on Windows.
+#[cfg(unix)]
+#[test]
+fn clean_does_not_follow_a_link_to_a_project() {
+    let root = out_dir("clean-linked-project");
+    let kept = write_tree(
+        &root.join("other"),
+        &[("conf.py", "project = 'P'\n"), (".git/HEAD", "ref\n")],
+    );
+    let out = root.join("out");
+    write_tree(&out, &[(".buildinfo", "")]);
+    std::os::unix::fs::symlink(root.join("other"), out.join("link")).unwrap();
+    std::os::unix::fs::symlink(&out, out.join("itself")).unwrap();
+    let result = clean(&out);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert!(!out.exists());
+    assert_survives("the link's target", &kept);
+}
+
+/// `--clean` with a `--source` that does not exist removes nothing: the
+/// output of the last good build stays.
+#[test]
+fn build_clean_looks_for_the_source_directory_before_it_removes() {
+    let root = out_dir("clean-missing-source");
+    write_tree(
+        &root,
+        &[("docs/conf.py", ""), ("docs/index.rst", "Title\n=====\n")],
+    );
+    let out = root.join("out");
+    let good = build(&root.join("docs"), &out, &[]);
+    assert_eq!(good.status.code(), Some(0), "{}", stderr_of(&good));
+    let before = output_files(&out);
+    let file = root.join("docs").join("index.rst");
+    for source in [root.join("docz"), file] {
+        let result = build(&source, &out, &["--clean"]);
+        assert!(output_files(&out) == before, "{}", source.display());
+        let stderr = stderr_of(&result);
+        assert_eq!(result.status.code(), Some(2), "{stderr}");
+        assert!(stderr.contains("Cannot find source directory"), "{stderr}");
+    }
+}
+
+/// A dropped statement that only reads `extensions` leaves the list known,
+/// so a `-D` of an unknown name is Sphinx's record, which `-W` counts; one
+/// that may change it does not (`final2/fix-cli/p6/ext_green.out`).
+#[test]
+fn an_override_after_a_statement_that_reads_extensions_is_a_record() {
+    let record = "WARNING: unknown config value 'nosuch' in override, ignoring\n";
+    for (index, (statement, status)) in [
+        ("for e in extensions: pass\n", 1),
+        ("for e in extensions:\n    print(e)\n", 1),
+        ("def setup(app):\n    print(app.extensions)\n", 1),
+        ("extensions.append('sphinx.ext.ifconfig')\n", 0),
+        ("for e in names: extensions.append(e)\n", 0),
+        ("for e in extensions: extensions.append(e)\n", 0),
+        (
+            "def setup(app):\n    app.extensions, extensions[0] = x\n",
+            0,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let test = format!("extensions-read-{index}");
+        let conf = format!("extensions = ['sphinx.ext.todo']\n{statement}");
+        let src = temp_source(
+            &test,
+            &[("conf.py", &conf), ("index.rst", "Title\n=====\n")],
+        );
+        let (result, written) = warning_stream(&src, &out_dir(&test), &["-W", "-D", "nosuch=1"]);
+        assert_eq!(result.status.code(), Some(status), "{statement}");
+        let expected = if status == 1 { record } else { "" };
+        assert_eq!(written, expected, "{statement}");
+        let noticed = stderr_of(&result).contains("NOTICE: -D nosuch: ");
+        assert_eq!(noticed, status == 0, "{statement}");
+    }
+}

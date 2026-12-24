@@ -424,6 +424,48 @@ fn is_build_output(dir: &Path) -> std::io::Result<bool> {
     Ok(empty)
 }
 
+/// The directories at the top of an output directory that hold copies of a
+/// project's own files under their own names: its sources and its downloads.
+const COPIES_DIRS: [&str; 2] = ["_sources", "_downloads"];
+
+/// The error of a clean of `dir`, which a build wrote and which holds
+/// `kept`, `what` a clean must not delete.
+fn holds_sources(dir: &Path, kept: &Path, what: &str) -> anyhow::Error {
+    anyhow::anyhow!(
+        "sphinx-ultra does not remove '{}': it holds '{}', which looks like {what}. Nothing was \
+         removed; if the directory is not needed, delete it by hand",
+        dir.display(),
+        kept.display()
+    )
+}
+
+/// The first entry below `dir` that `is_kept` names, given an entry's name,
+/// whether it is a directory, and whether it lies in one of the
+/// [`COPIES_DIRS`] at the top. It reads names and types only, and enters no
+/// link, which removing `dir` does not follow either.
+fn first_entry_below(
+    dir: &Path,
+    is_kept: impl Fn(&std::ffi::OsStr, bool, bool) -> bool,
+) -> Result<Option<PathBuf>> {
+    let mut pending = vec![(dir.to_path_buf(), false)];
+    while let Some((parent, in_copies)) = pending.pop() {
+        let unreadable = || format!("cannot read {}", parent.display());
+        for entry in std::fs::read_dir(&parent).with_context(unreadable)? {
+            let entry = entry.with_context(unreadable)?;
+            let is_dir = entry.file_type().with_context(unreadable)?.is_dir();
+            let name = entry.file_name();
+            if is_kept(&name, is_dir, in_copies) {
+                return Ok(Some(entry.path()));
+            }
+            if is_dir {
+                let copies = parent == dir && COPIES_DIRS.iter().any(|copies| name == *copies);
+                pending.push((entry.path(), in_copies || copies));
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// A document's text as Python's codec `source_encoding` gives it:
 /// `utf-8-sig`, Sphinx's default, drops one byte order mark at the start,
 /// and `utf-8` keeps it. (A document is read as UTF-8 whatever codec is
@@ -1172,8 +1214,12 @@ impl SphinxBuilder {
 
     /// Fail when a clean must not remove `dir`, whatever its caller checked:
     /// it directly holds a `conf.py`, so it is a documentation source
-    /// directory, or no build wrote it ([`is_build_output`]). A path that
-    /// does not exist is no directory to refuse.
+    /// directory, or no build wrote it ([`is_build_output`]), or a
+    /// repository (`.git`) or a project's `conf.py` lies somewhere below it,
+    /// other than a `conf.py` a build copied ([`COPIES_DIRS`]). A project
+    /// that has a build copy one elsewhere, through `html_static_path` or
+    /// `html_extra_path`, is refused too: nothing tells the copy from a
+    /// source. A path that does not exist is no directory to refuse.
     pub fn refuse_to_remove_sources(dir: &Path) -> Result<()> {
         if !dir.exists() {
             return Ok(());
@@ -1196,15 +1242,52 @@ impl SphinxBuilder {
                 BUILD_MARKS.join(", ")
             );
         }
-        Ok(())
+        let kept = first_entry_below(dir, |name, is_dir, in_copies| {
+            name == ".git" || name == "conf.py" && !is_dir && !in_copies
+        })?;
+        match kept {
+            Some(kept) => Err(holds_sources(dir, &kept, "a repository or a project")),
+            None => Ok(()),
+        }
+    }
+
+    /// Fail when a clean of `output_dir`, which lies inside `source_dir`,
+    /// would remove one of the project's documents: a file with one of
+    /// `config`'s source suffixes, other than the copies a build made
+    /// ([`COPIES_DIRS`]). A build into a directory that holds documents
+    /// writes its marks beside them, so those do not show it.
+    pub fn refuse_to_remove_documents(
+        config: &BuildConfig,
+        source_dir: &Path,
+        output_dir: &Path,
+    ) -> Result<()> {
+        let resolved = |dir: &Path| crate::utils::canonicalize_simplified(dir);
+        let (Ok(source), Ok(output)) = (resolved(source_dir), resolved(output_dir)) else {
+            // One of them does not exist.
+            return Ok(());
+        };
+        if !output.starts_with(&source) {
+            return Ok(());
+        }
+        let kept = first_entry_below(output_dir, |name, is_dir, in_copies| {
+            let name = name.to_string_lossy();
+            let is_document = || (config.source_suffix.suffixes()).any(|s| name.ends_with(s));
+            !is_dir && !in_copies && is_document()
+        })?;
+        match kept {
+            Some(kept) => Err(holds_sources(output_dir, &kept, "a source document")),
+            None => Ok(()),
+        }
     }
 
     /// Remove the output directory and forget what earlier builds saved.
-    /// Removes only a directory that is empty or that a build wrote
-    /// ([`Self::refuse_to_remove_sources`]).
+    /// Removes only a directory that is empty, or that a build wrote and
+    /// that holds no sources ([`Self::refuse_to_remove_sources`],
+    /// [`Self::refuse_to_remove_documents`]).
     pub async fn clean(&mut self) -> Result<()> {
         if self.output_dir.exists() {
             Self::refuse_to_remove_sources(&self.output_dir)?;
+            Self::refuse_to_remove_documents(&self.config, &self.source_dir, &self.output_dir)?;
             tokio::fs::remove_dir_all(&self.output_dir).await?;
         }
         // A clean build must not reuse documents cached before the clean

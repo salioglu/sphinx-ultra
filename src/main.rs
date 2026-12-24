@@ -888,6 +888,12 @@ async fn run_build(args: RunArgs) -> Result<i32> {
     // Save the fail_on_warning flag before moving config
     let should_fail_on_warning = config.fail_on_warning;
 
+    // Before the builder makes anything in the output directory.
+    if args.clean_first {
+        SphinxBuilder::refuse_to_remove_documents(&config, &args.source, &args.output)
+            .map_err(not_built)?;
+    }
+
     let mut builder = SphinxBuilder::new(config, args.source, args.output.clone())?;
     builder.set_confdir(confdir);
 
@@ -1208,6 +1214,11 @@ fn application_error(warning_file: Option<&Path>, message: &str) -> i32 {
     2
 }
 
+/// The refusal of a clean, as `build --clean` reports it.
+fn not_built(refusal: anyhow::Error) -> anyhow::Error {
+    anyhow::anyhow!("{refusal:#}. The build did not run")
+}
+
 /// An output directory that is the source directory or contains it.
 struct OutputOverlap {
     /// The two are one directory; otherwise the output contains the source.
@@ -1287,10 +1298,17 @@ async fn main() -> Result<()> {
                 std::process::exit(if overlap.same { 2 } else { 1 });
             }
             // Here and not only in `SphinxBuilder::clean`: a refused run
-            // leaves nothing in the directory.
+            // leaves nothing in the directory, and one that cannot find its
+            // sources keeps the last build's output.
             if clean {
-                SphinxBuilder::refuse_to_remove_sources(&output)
-                    .map_err(|error| anyhow::anyhow!("{error:#}. The build did not run"))?;
+                if !source.is_dir() {
+                    to_stderr(&format!(
+                        "Error: Cannot find source directory ({}). Nothing was removed\n",
+                        resolved(&source).display()
+                    ));
+                    std::process::exit(2);
+                }
+                SphinxBuilder::refuse_to_remove_sources(&output).map_err(not_built)?;
             }
             let code = run_build(RunArgs {
                 config_file: cli.config,

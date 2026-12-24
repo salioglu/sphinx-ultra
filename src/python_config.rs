@@ -595,6 +595,7 @@ impl PythonConfigParser {
                 .filter_map(|name| watched_name(name))
                 .collect(),
             None => (words_of(stmt).into_iter())
+                .filter(|name| *name != "extensions" || may_change_extensions(stmt))
                 .filter_map(watched_name)
                 .collect(),
         };
@@ -1742,6 +1743,27 @@ fn watched_name(name: &str) -> Option<&'static str> {
         "extensions" => Some("extensions"),
         name => registered_name(name),
     }
+}
+
+/// Whether `stmt` names `extensions` otherwise than as an attribute
+/// (`app.extensions`) or as what an `in` reads (`for e in extensions:`, `'x'
+/// in extensions`), neither of which changes the list. A call or an item
+/// after the name may (`in extensions.pop():`).
+fn may_change_extensions(stmt: &str) -> bool {
+    let code = code_of(stmt);
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    code.match_indices("extensions").any(|(start, name)| {
+        let (before, after) = (&code[..start], &code[start + name.len()..]);
+        if before.ends_with(is_word) || after.starts_with(is_word) {
+            return false;
+        }
+        let before = before.trim_end();
+        let read = before
+            .strip_suffix("in")
+            .is_some_and(|rest| !rest.ends_with(is_word))
+            && !after.trim_start().starts_with(['.', '[']);
+        !(read || before.ends_with('.'))
+    })
 }
 
 /// First ~60 chars of a construct's first line, for warning messages, which
