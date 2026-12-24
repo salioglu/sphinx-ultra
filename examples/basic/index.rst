@@ -9,7 +9,6 @@ Getting Started
 Sphinx Ultra is a high-performance Rust-based documentation builder that provides:
 
 * **Fast builds** - Parallel processing for maximum speed
-* **Live reload** - Instant preview of changes during development
 * **Modern themes** - Beautiful, responsive documentation
 * **Easy configuration** - Simple YAML-based setup
 
@@ -61,12 +60,6 @@ Build documentation:
 .. code-block:: bash
 
    sphinx-ultra build --source . --output _build
-
-Start development server:
-
-.. code-block:: bash
-
-   sphinx-ultra serve --source . --port 8000
 
 Constraint Validation Demo
 ~~~~~~~~~~~~~~~~~~~~~~~~~~

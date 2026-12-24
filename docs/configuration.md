@@ -47,21 +47,41 @@ Every other construct the parser cannot evaluate (`import`, function calls,
 `.append()`, `del`) is dropped with a notice that names the line. For a value
 the HTML build follows (`html_theme`, `release`, `copyright`, `project` and
 the like) an assignment that cannot be evaluated also says what the build
-uses instead and how to set the value; for any other name it is a log line:
+uses instead and how to set the value; for any other name the notice names the
+statement:
 
 ```
 NOTICE: conf.py:4: sphinx-ultra cannot evaluate html_theme; the build uses Sphinx's default for it; set the value with -D html_theme=<value>
-[... WARN  sphinx_ultra::config] conf.py:5: unsupported value for 'my_name' dropped (unsupported expression): os.environ['X']
+NOTICE: conf.py:5: unsupported value for 'my_name' dropped (unsupported expression): os.environ['X']
 ```
 
 These notices go to stderr but are **not** part of the warning stream: they
-are not counted toward `-W` and not written to the `-w` file. Executing a
+are not counted toward `-W`, not written to the `-w` file, and not hidden by
+`RUST_LOG`. Executing a
 dynamic `conf.py` inside the project's virtualenv is the M5 Python sidecar.
 
 Because the file is read and not run, a `conf.py` that raises an exception
 or does not parse as Python does not stop the build by itself: what the
 reader understands is used, the rest is dropped as above, and the build can
-exit 0. `sphinx-build` exits 2 for such a file.
+exit 0. `sphinx-build` exits 2 for such a file. Where the reader can tell, a
+notice says so: `Sphinx cannot load this conf.py (<reason>) and stops with a
+configuration error; sphinx-ultra builds with the values it can read`. It
+recognizes nine shapes: a NUL byte; a string literal, or a bracket, that is
+never closed; a closing bracket without an opening one, or of the wrong kind;
+an unexpected indent; a block without an indented body; an unindent that
+matches no outer level; and a `raise` at the top level. It does not recognize:
+
+- any other syntax error (`x = = 1`, `print 'x'`, inconsistent tabs, …);
+- a `NameError`, a failing import, `sys.exit()`, an exception a call raises,
+  an `assert`, a `setup` that cannot be called;
+- a `raise` in a block, a function or a one-line compound statement, or one
+  followed by a non-ASCII character;
+- an indentation error in a file whose indentation holds a tab, a form feed or
+  a backslash continuation;
+- a coding line Python rejects, and anything but a NUL byte in a file whose
+  coding line names an encoding other than UTF-8, ASCII or Latin-1.
+
+A `conf.py` that is not UTF-8 stops the build (exit 2).
 
 Two readings differ from Python's on real projects. The header of a
 top-level `if`, `try` or `else` block is dropped with a notice, and every
@@ -126,38 +146,57 @@ what the `.buildinfo` config hash is computed from (so the hash matches
 | `source_suffix` | Which files are documents (default `.rst`; a string, a list or a dict, in the dict's order), in both CLI modes. A `-D` value is one suffix. A suffix mapped to a type other than `restructuredtext` stops the build once discovery finds a document of that type, with a configuration error naming it | wave 5a-2 |
 | `include_patterns`, `exclude_patterns` | Source discovery, with Sphinx 9.1's exact pattern semantics ([SPHINX_PATTERNS_COMPATIBILITY.md](SPHINX_PATTERNS_COMPATIBILITY.md)); `include_patterns = []` discovers nothing | 0.4 / wave 5a-2 |
 | `html_static_path`, `html_extra_path` | Copied as Sphinx copies them: the files of `html_static_path` into the output's `_static/`, those of `html_extra_path` into the output root. A `_static` directory that `html_static_path` does not name is not copied. Files ending in `.jinja` or `_t` below `html_static_path` are rendered as templates ([below](#static-templates)). An entry that does not exist, or that lies in the output directory, warns as in Sphinx; `None`, a number or bytes stops the build (exit 2). Both are excluded from discovery | wave 5a-2 / 5b-1 |
-| `templates_path` | Where a static template finds the templates it includes or extends; excluded from discovery and never copied. Page templates in it (`layout.html`, …) have no effect until pages are rendered (M2 wave 5b-2) | wave 5a-2 / 5b-1 |
-| `html_theme`, `html_theme_options` | `alabaster` (the default) and `basic` are built in: their static files are written to `_static/`, with the options applied to `alabaster.css`. **Any other theme is replaced by `alabaster`** with its default options: a notice says so, and `html_theme_options` is ignored. `.buildinfo` still hashes the theme and the options you configured, as Sphinx does. An empty name stops the build (exit 2), as in Sphinx. An option that `alabaster` or `basic` does not have warns `unsupported theme option '...' given`, which counts toward `-W` | wave 5b-1 |
-| `html_logo`, `html_favicon` | The file is copied into `_static/`; a value that is neither a file nor a URL is dropped with Sphinx's warning | wave 5b-1 |
+| `templates_path` | Where pages and static templates find the project's templates; excluded from discovery and never copied. Templates in it replace or extend the theme's ([page templates](#page-templates)) | wave 5a-2 / 5b-2 |
+| `html_theme`, `html_theme_options` | `alabaster` (the default) and `basic` are built in and render the pages, with the theme's options. **Any other theme is replaced by `alabaster`** with its default options: a notice says so, and `html_theme_options` is ignored. `.buildinfo` still hashes the theme and the options you configured, as Sphinx does. An empty name stops the build (exit 2), as in Sphinx. An option that `alabaster` or `basic` does not have warns `unsupported theme option '...' given`, which counts toward `-W`. A theme option that is a yes/no value is read by Python's truth in most places, so the string `'false'` is true: write `False` | wave 5b-1 / 5b-2 |
+| `html_logo`, `html_favicon` | The file is copied into `_static/` and linked from the pages; a value that is neither a file nor a URL is dropped with Sphinx's warning | wave 5b-1 |
 | `pygments_style` | Selects `_static/pygments.css`: the styles of alabaster, `sphinx` and `none` are built in. Another style that Pygments has prints a notice and the theme's own is used; a plain name that Pygments does not have stops the build (exit 2), as in Sphinx | wave 5b-1 |
 | `source_encoding` | Encoding of files inserted by `include`/`literalinclude` (default `utf-8-sig`); a non-UTF-8 value prints Sphinx's deprecation warning | 0.5 |
-| `numfig`, `numfig_format`, `numfig_secnum_depth` | Figure/table/code-block numbering and `:numref:` rendering (`numfig_format` and explicit titles formatted as Python's `str.format`/`%` format them since wave 5a-2) | 0.5 |
+| `numfig`, `numfig_format`, `numfig_secnum_depth` | Figure/table/code-block numbering, captions and `:numref:` rendering (`numfig_format` and explicit titles formatted as Python's `str.format`/`%` format them). A caption needs the `%s` form (`{'figure': 'Fig. %s'}`): an entry `%` cannot apply to the number, such as `'Fig. {number}'`, stops the build with exit 2, as it crashes Sphinx | 0.5 / wave 5b-2 |
 | `nitpicky`, `nitpick_ignore`, `nitpick_ignore_regex` | Reference-resolution strictness. A `nitpick_ignore_regex` entry in syntax the `regex` crate does not support (look-around, back-references) ignores nothing and prints a notice | 0.4 / 0.5 |
 | `intersphinx_mapping`, `intersphinx_disabled_reftypes`, `intersphinx_resolve_self`, `intersphinx_cache_limit`, `intersphinx_timeout` | Intersphinx, validated with Sphinx's own `ConfigError` texts | 0.5 |
 | `tls_verify`, `tls_cacerts`, `user_agent` | The HTTP settings used when fetching inventories | 0.5 |
 | `maximum_signature_line_length`, `python_maximum_signature_line_length`, `python_trailing_comma_in_multi_line_signatures`, `python_display_short_literal_types`, `python_use_unqualified_type_names`, `toc_object_entries`, `toc_object_entries_show_parents`, `add_function_parentheses`, `add_module_names`, `strip_signature_backslash` | Object-signature rendering and toc entries for `py:*` objects | 0.5 |
 | `modindex_common_prefix` | `py-modindex` grouping | 0.5 |
-| `validate_directives` | Run the built-in directive/role validators in the native `build` subcommand (default on; `-D validate_directives=0` disables). Always off in sphinx-build mode, which prints docutils' and Sphinx's own diagnostics instead | 0.4 / wave 5a-1 |
+| `validate_directives` | Run the built-in directive/role validators in the native `build` subcommand (default on; set it in a YAML or JSON file). Always off in sphinx-build mode, which prints docutils' and Sphinx's own diagnostics instead | 0.4 / wave 5a-1 |
 | `fail_on_warning` | Same as `-W` | 0.1 |
 | `parallel_jobs` | Read-phase parallelism (`-j`) | 0.1 |
 | `doctree_dir` | Cache directory (`-d`) | 0.4 |
 | `max_cache_size_mb`, `cache_expiration_hours` | Cache retention | 0.4 |
 | `tags` | Tags (with `-t`) that `.. only::` expressions are evaluated against, beside the builder's `html`, `format_html` and `builder_html`; also hashed into `.buildinfo` | 0.6 / wave 5a-1 |
-| `html_context` | Variables of the static templates; hashed into `.buildinfo`. Its `css_files` and `script_files` entries are ignored with a notice | 0.5 / wave 5b-1 |
-| `extensions` | Not loaded; listed for the `.buildinfo` hash only | — |
+| `html_context` | Variables of the page and static templates; hashed into `.buildinfo`. Its `css_files` and `script_files` entries are ignored with a notice | 0.5 / wave 5b-1 |
+| `extensions` | Not loaded. The `sphinx.ext` modules it names are listed in `searchindex.js`, and their settings are accepted and type-checked | — |
 
-Document pages are still a placeholder, so the keys that shape a page are
-read and hashed into `.buildinfo`, but **no page shows them yet** (M2 wave
-5b-2): `html_title`, `html_short_title`, `html_style`, `html_css_files`,
-`html_js_files`, `html_sidebars`, `html_show_copyright`, `html_show_sphinx`,
-`html_copy_source`, `html_show_sourcelink`, `html_sourcelink_suffix`,
-`html_show_search_summary`, `html_use_index`, `html_domain_indices`,
-`html_permalinks`, `html_permalinks_icon`, `html_last_updated_fmt`,
-`html_last_updated_use_utc`, `html_baseurl`, `html_secnumber_suffix`,
-`html_scaled_image_link`, `html_codeblock_linenos_style` and
-`html_math_renderer`. Three of them already reach
-`_static/documentation_options.js`: `html_copy_source`,
-`html_sourcelink_suffix` and `html_show_search_summary`.
+### Keys that shape a page
+
+Read since M2 wave 5b-2, with Sphinx's effect:
+
+| Key | Effect |
+|---|---|
+| `html_title`, `html_short_title` | The title of the site in `<title>` and in the page frame |
+| `html_style`, `html_css_files`, `html_js_files` | The style sheets and scripts a page links. An empty name stops the build (exit 2), as in Sphinx |
+| `html_sidebars` | The sidebar templates by page pattern; two patterns for one page warn |
+| `html_show_copyright`, `html_show_sphinx`, `html_show_sourcelink` | What the footer and the sidebar show |
+| `html_copy_source`, `html_sourcelink_suffix` | Whether `_sources/` is written, and the ending of its files (`.txt`). A suffix that could lead out of the output directory stops the build |
+| `html_show_search_summary` | Whether search results show a summary |
+| `html_use_index`, `html_domain_indices` | Whether `genindex.html` and the domain index pages (`py-modindex.html`) are written |
+| `html_permalinks`, `html_permalinks_icon` | The links beside headings, captions, signatures and glossary terms |
+| `html_last_updated_fmt`, `html_last_updated_use_utc` | The date a page was built, where the theme shows it |
+| `html_baseurl` | The canonical link of a page |
+| `html_compact_lists` | Whether the paragraphs of a simple list lose their `<p>` |
+| `html_secnumber_suffix` | The text after a section number. A `%` conversion in it stops the build at the first numbered link, as it crashes Sphinx |
+| `html_scaled_image_link` | Whether a scaled image links to the file |
+| `mathjax_path`, `mathjax_options`, `mathjax_inline`, `mathjax_display`, `mathjax3_config`, `mathjax4_config` | Math for MathJax: the script a page with math loads (a name without `://` is looked up under `_static/`), the attributes of its tag, the delimiters (two strings each) and the configuration written before it. An empty `mathjax_path`, a list of fewer than two delimiters or an option that is no string stops the build, as in Sphinx |
+| `html_math_renderer` | Math is written for MathJax whatever it names, with a notice; a name nothing registers stops the build |
+| `html_codeblock_linenos_style` | Checked and hashed; no effect until line numbers are written (wave 5b-3) |
+| `html_output_encoding` | UTF-8 only: another value prints a notice and pages are written as UTF-8 |
+
+The `download` role copies its file to `_downloads/<hash of the path>/<name>`,
+and images are copied to `_images/`. For an image pattern (`name.*`) the page
+takes the first of SVG, PNG, GIF and JPEG. alabaster's `sidebar_collapse` and
+`sidebar_includehidden`, and `basic`'s `globaltoc_collapse`,
+`globaltoc_includehidden` and `globaltoc_maxdepth`, shape the sidebar's
+toctree. A warning about a toctree entry prints once more for each page whose
+sidebar shows the entry, as in Sphinx.
 
 Keys that sphinx-ultra **does not support** print one line, `NOTICE: <key> is
 not supported by sphinx-ultra and is ignored`, when a project uses them:
@@ -179,21 +218,50 @@ the order Sphinx's handlers run: an `html_css_files` or `html_js_files` entry
 of the wrong shape is dropped with `invalid css_file: ..., ignored` (or
 `js_file`; the css record can print twice, as in Sphinx); an `html_logo` or
 `html_favicon` that is neither a file under the configuration directory nor
-a URL is dropped with Sphinx's warning; `include_patterns`, `exclude_patterns`, `templates_path`,
-`rst_prolog`, `rst_epilog`, `smartquotes`, `smartquotes_excludes` and the two
-`*_signature_line_length` keys are type-checked the way `check_confval_types`
-checks them (a `-D` string value for a `*_signature_line_length` key warns and
-leaves the key unset, as it does under Sphinx), and so is the value set of
-`toc_object_entries_show_parents`; a `source_suffix` of the wrong type is
+a URL is dropped with Sphinx's warning; the type of every setting is checked
+(below), and the value set of `toc_object_entries_show_parents` and the like;
+a `source_suffix` of the wrong type is
 Sphinx's `ConfigError`; an unknown `primary_domain` warns; and a value Sphinx
 crashes on (a non-string `source_suffix` item, an unreadable
 `SOURCE_DATE_EPOCH`, or a value that conf.py's `setup()` or a `config-inited`
 handler deletes or augments so that Sphinx crashes) stops the build with exit
 2 after the records before it.
 
-Sphinx checks the type of every key it knows. sphinx-ultra does not yet:
-`html_title = 5` or `html_show_sphinx = 'yes'` prints nothing here, where
-Sphinx warns and a `-W` build fails.
+**Types.** sphinx-ultra checks every setting Sphinx registers, its other
+builders' and those of the `sphinx.ext` modules in `extensions` included, as
+`check_confval_types` does: `html_title = 5` prints ``The config value
+`html_title' has type `int'; expected `str'.``, which counts toward `-W`. The
+setting then has its default, or the value itself where Sphinx prints it (a
+title). The check covers values that `conf.py` sets with a top-level literal.
+It is silent, although Sphinx may warn, for a value set in a block or by `+=`,
+and for a value set before a statement that uses `exec`, `eval`, `compile`,
+`__import__`, `globals` or the like as code: in a file with `re.compile(...)` or
+`__import__('pkg').__version__`, only the values after that line are checked.
+
+**Links.** A symbolic link in the source tree to a directory the search for
+documents is already inside is not followed: `NOTICE: document discovery:
+'<path>' is a link to a directory that is being read and is not followed`.
+
+### Page templates
+
+A template in `templates_path` with the name of a theme template replaces it,
+and `{% extends "!layout.html" %}` extends the original, as in Sphinx. Pages see
+Sphinx's variables and functions (`pathto`, `hasdoc`, `toctree`, …), the
+`theme_<option>` values, `html_context` and `-A`.
+
+Templates run in sphinx-ultra's own engine, not in Jinja2. A template it cannot
+render stops the build (exit 2) with an error that names the template, the line
+and the construct. The ones a project is likely to meet:
+
+- the filters `center`, `filesizeformat`, `forceescape`, `random`, `tojson`,
+  `truncate`, `urlencode`, `urlize`, `wordcount`, `wordwrap` and `xmlattr`;
+- Python methods of strings and other values, such as `'a,b'.split(',')`;
+- `{% from 'x.html' import m %}` where the macro `m` holds a `{% block %}`;
+- a template that does not exist, which also stops Sphinx.
+
+Under a theme that is not built in, `html_sidebars` may name a template only
+that theme has: it is left out, with one notice per name. A project template
+that extends or includes a template of that theme stops the build.
 
 ### Static templates
 
@@ -208,7 +276,7 @@ Templates run in sphinx-ultra's own engine, not in Jinja2. In a directory, a
 template with a syntax error, or one that includes a template that does not
 exist, prints Sphinx's `Failed to copy a file in html_static_file` warning
 and the build goes on. A template with a construct that Jinja2 renders and
-sphinx-ultra cannot (`{{ 1.5|round }}`, a Python method as in
+sphinx-ultra cannot (a filter of the list above, a Python method as in
 `{{ project.startswith('P') }}`) stops the build with an error that names the
 template, the line and the construct. A few constructs render differently;
 they are listed in
@@ -239,16 +307,21 @@ sphinx-ultra docs _build -D project="My Docs" -D numfig=1 -D exclude_patterns=_b
   `-D output.html_theme=furo` is ignored with no record, as in Sphinx; a
   dict setting given whole warns `cannot override dictionary config
   setting`. A bool key takes `0` or `1`, as in Sphinx: `-D numfig=true` is
-  a configuration error (exit 2). Only `nitpicky`, `show_warning_types`,
-  `tls_verify` and sphinx-ultra's own bool keys (`validate_directives`,
-  `fail_on_warning`) still accept `true`/`false` too. An unknown key warns with sphinx-build's text and counts toward
+  a configuration error (exit 2). A number Python cannot read warns and is
+  ignored. Every setting Sphinx registers is accepted, those of its other
+  builders and of the `sphinx.ext` modules in `extensions` included. Another
+  name, sphinx-ultra's own keys among them (`fail_on_warning`, `tags`,
+  `parallel_jobs`, `doctree_dir`, `validate_directives`: use `-W`, `-t`, `-j`,
+  `-d`), warns with sphinx-build's text and counts toward
   `-W`. `-D rst_prolog`, `-D rst_epilog` and `-D source_suffix` replace a
   conf.py value the reader cannot evaluate (above). The remaining differences
   are listed in
   [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md#known-divergences-from-sphinx-910-m2-wave-5a-2).
+  Where an extension sphinx-ultra does not know may register the name, or
+  `extensions` could not be evaluated, it is ignored with a notice instead.
 - `-A name=value` sets an `html_context` entry; a value Python's `int()`
-  reads is stored as a number, as Sphinx stores it. Until pages are rendered
-  only static templates see it.
+  reads is stored as a number, as Sphinx stores it. Page and static templates
+  see it.
 - `-t TAG` defines a tag. `.. only::` expressions are evaluated against the
   tags and the builder's `html`, `format_html` and `builder_html`, and the tags
   reach the `.buildinfo` hash.
@@ -364,7 +437,7 @@ html_static_path: ["_static"] # an entry that does not exist warns
 html_extra_path: []
 templates_path: ["_templates"]
 
-# HTML keys; no page shows them yet
+# HTML keys
 html_css_files: []
 html_js_files: []
 html_logo: null               # copied to _static/

@@ -12,16 +12,16 @@ for the sphinx-needs profile `sphinx-needs==8.5.0` at commit `58bcb59` with
 ## Running the suite
 
 ```bash
-cargo test --locked --all-features        # what CI runs: 1,961 tests (+7 ignored), 15 targets
+cargo test --locked --all-features        # what CI runs: 2,281 tests (+7 ignored), 15 targets
 scripts/dev.sh check                       # fmt --check, clippy -D warnings, then the suite
 ```
 
 | Target | Tests | What it pins |
 |---|---|---|
-| lib unit tests (`src/`) | 1,485 | parser, read transforms, environment, domains, search, inventory, config, the conf.py reader; over their unit fixtures: smart quotes, Python formatting and text functions, the HTML configuration, the template engine and Sphinx's captured template contexts; the hashes of the vendored files |
+| lib unit tests (`src/`) | 1,714 | parser, read transforms, environment, domains, search, inventory, config, the conf.py reader; over their unit fixtures: smart quotes, Python formatting and text functions, the HTML configuration, Sphinx's type check and `-D` conversion, the template engine and Sphinx's captured template contexts, image sizes, page fragments of the HTML oracle; the hashes of the vendored files |
 | bin unit tests (`src/main.rs`) | 7 | argument-mode dispatch |
-| `tests/e2e_cli.rs` | 261 | the real binary against fixture projects: exit codes, the warning stream on stderr and `-w`, record order at `-j 1` and `-j 4`, output trees, `--config` routing, incremental rebuilds, the three Sphinx artifacts, every input that crashes Sphinx 9.1.0 in both CLI modes, conf.py reading, `-D`/`-A`, discovery and the root check, the theme's and the project's static files, the notices |
-| `tests/html_differential.rs` | 96 (+4 ignored) | the HTML oracle harness: ledger schema, comparators, diagnostics, report, and the two strict gates (pages and other output files; warnings, exit class, inventory and search index) over every runnable core case |
+| `tests/e2e_cli.rs` | 346 | the real binary against fixture projects: exit codes, the warning stream on stderr and `-w`, record order at `-j 1` and `-j 4`, output trees, `--config` routing, incremental rebuilds, the three Sphinx artifacts, every input that crashes Sphinx 9.1.0 in both CLI modes, conf.py reading, `-D`/`-A`, discovery and the root check, the theme's and the project's static files, the notices, pages and index pages, images and downloads, what `clean` removes and refuses |
+| `tests/html_differential.rs` | 102 (+4 ignored) | the HTML oracle harness: ledger schema, comparators, diagnostics, report, and the two strict gates (pages and other output files; warnings, exit status, inventory and search index) over every runnable core case |
 | `tests/env_differential.rs` | 64 | the environment oracle, one test per compared key group |
 | `tests/rst_proptest.rs` | 17 | the parser never panics on arbitrary input, signatures, annotations, include options; nor do the conf.py reader, the smart-quotes read and Python formatting |
 | `tests/pattern_compatibility_tests.rs` | 10 | hand-written Sphinx 9.1 pattern semantics |
@@ -51,10 +51,13 @@ and the censuses that print each strict table's current rows.
 | English search terms | `tests/fixtures/search_english.tsv` | 25,000 words | `tools/gen_search_english_fixture.py` | `src/search.rs` unit tests |
 | HTML output, `core` profile | `tests/fixtures/html_oracle/core/` | 1,691 (1,687 built, 3 reference crashes, 1 build error) | `tools/gen_html_oracle.py` | `tests/html_differential.rs` |
 | HTML output, `local_needs` profile | `tests/fixtures/html_oracle/local_needs/` | 142 sphinx-needs projects (87 built, 49 need PlantUML, 3 need network, 2 build errors, 1 reference crash) | same, `--profile local_needs` | same |
-| Jinja2 as Sphinx sets it up | `tests/fixtures/jinja_compat.json` | 464 templates | `tools/gen_jinja_compat_fixture.py` | `src/html/jinja/` unit tests |
+| Jinja2 as Sphinx sets it up | `tests/fixtures/jinja_compat.json` | 487 templates | `tools/gen_jinja_compat_fixture.py` | `src/html/jinja/` unit tests |
 | Template contexts of real Sphinx builds | `tests/fixtures/html_context_capture.json` | 17 builds | `tools/gen_html_context_fixture.py` | `src/html/` unit tests |
 | HTML configuration (literals, defaults, config-time rewrites, asset tags) | `tests/fixtures/html_config_units.json` | 98 defaults and 8 further sections | `tools/gen_html_config_fixture.py` | `src/html/`, `src/config.rs` unit tests |
-| Python text functions (`str`, `repr`, `html.escape`, `html.unescape`, MarkupSafe) | `tests/fixtures/pytext_units.json` | 138 | `tools/gen_pytext_fixture.py` | `src/html/pytext.rs` unit tests |
+| Python text functions (`str`, `repr`, `json.dumps`, `html.escape`, `html.unescape`, MarkupSafe) | `tests/fixtures/pytext_units.json` | 238 | `tools/gen_pytext_fixture.py` | `src/html/pytext.rs` unit tests |
+| Sphinx's configuration values: registry, type check, `-D` conversion | `tests/fixtures/confval_units.json`; generated `src/confval_registry.rs` | 3,575 checks, 1,422 overrides | `tools/gen_confval_registry.py` | `src/config.rs` unit tests |
+| Toctree calls of a page (local toc, sidebar) | `tests/fixtures/toctree_adapters.json` | 6 projects | `tools/gen_toctree_adapter_fixture.py` | `src/env/toctree.rs` unit tests |
+| Image sizes (imagesize 2.0.1, docutils' `image_size`) | `tests/fixtures/imagesize_units.json`, `image_attrs.json` | 321 files, 701 SVG lengths, 117 option sets | `tools/gen_imagesize_fixture.py` | `src/html/imagesize.rs` unit tests |
 | HTML entity tables | `src/html/entities.rs` | generated source | `tools/gen_html_entities.py` | compiled in |
 | Theme files, Pygments style sheets, licence texts | `vendor/` | 57 files and `PROVENANCE.json` | `tools/gen_pygments_styles.py`, then `tools/vendor_theme_files.py` | embedded; hashes checked by a unit test |
 | Unicode tables | `src/rst/digits.rs`, `src/rst/punctuation.rs` | generated source | `tools/gen_digit_tables.py`, `tools/gen_punctuation_tables.py` | compiled in |
@@ -64,13 +67,13 @@ and the censuses that print each strict table's current rows.
 
 Every known gap is pinned in a strict, self-cleaning table: a listed case
 that stops diverging fails the test, and so does an unlisted case that
-diverges, so the tables are an accurate list of what is left. As of M2 wave
-5b-1:
+diverges, so the tables are an accurate list of what is left. A row owned by
+a finished task is refused too. As of M2 wave 5b-2:
 
 | Table | Rows | Owner |
 |---|---|---|
-| `KNOWN_AUX_GAPS` (`tests/html_differential.rs`): warning stream, exit class, `objects.inv`, `searchindex.js` of the 1,688 runnable core HTML-oracle cases, and warning stream and exit class of the 3 that crash Sphinx | 16 | the HTML writer (5b-2 and 5b-3): 13; the C and C++ domains (M5): 3 |
-| `tests/html_page_gaps.tsv` (`tests/html_differential.rs`): every other output file of the 1,687 built core cases, one row per case and part of the output (page body, page frame, index pages, `_sources/`, images and downloads) | 6,751 | the HTML writer (5b-2 and 5b-3); 1 row waits for a Ruby lexer. No row is about `_static/` or a file of `html_extra_path` |
+| `KNOWN_AUX_GAPS` (`tests/html_differential.rs`): warning stream, exit status, `objects.inv`, `searchindex.js` of the 1,688 runnable core HTML-oracle cases, and warning stream, exit status and files of the 3 that crash Sphinx | 5 | highlighting (5b-3): 2; the C and C++ domains (M5): 3 |
+| `tests/html_page_gaps.tsv` (`tests/html_differential.rs`): every other output file of the 1,687 built core cases, one row per case and part of the output (page body, page frame, index pages, `_sources/`, images and downloads) | 89, all page bodies | highlighting (5b-3): 88; 1 row waits for a Ruby lexer. A row excuses the content of highlighted blocks only: the rest of its pages is compared |
 | `KNOWN_READ_STATE_GAPS` (`tests/read_state_differential.rs`) | 0 | — |
 | `KNOWN_POST_READ_GAPS`, `KNOWN_RESOLVED_STANDALONE_GAPS` (`tests/sphinx_doctree_differential.rs`) | 0 | — |
 | `KNOWN_TOC_GAPS`, `KNOWN_STD_GAPS`, `KNOWN_WARNING_GAPS`, `KNOWN_RESOLVED_GAPS`, `KNOWN_INERT_CONF` (`tests/env_differential.rs`) | 0 | — |
@@ -88,11 +91,11 @@ user site-packages on `sys.path`, and a user-site Pygments silently changes
 every `code::` case.
 
 Every generator but the digit tables runs from the locked core profile
-(`uv sync --locked --python 3.12 --project tools/oracle_profiles/core`
+(`uv sync --locked --python 3.12.2 --project tools/oracle_profiles/core`
 creates it):
 
 ```bash
-run() { PYTHONNOUSERSITE=1 uv run --locked --python 3.12 --project tools/oracle_profiles/core python "$@"; }
+run() { PYTHONNOUSERSITE=1 uv run --locked --python 3.12.2 --project tools/oracle_profiles/core python "$@"; }
 run tools/gen_doctree_fixture.py
 run tools/gen_sphinx_fixture.py
 run tools/gen_sphinx_fixture.py --corpus html-oracle-docutils
@@ -113,13 +116,22 @@ run tools/gen_html_config_fixture.py --out tests/fixtures/html_config_units.json
 run tools/gen_pytext_fixture.py
 run tools/gen_html_entities.py
 run tools/gen_pygments_styles.py && run tools/vendor_theme_files.py
-PYTHONNOUSERSITE=1 uv run --python 3.12 python tools/gen_digit_tables.py && cargo fmt --all
+run tools/gen_confval_registry.py --out
+run tools/gen_toctree_adapter_fixture.py --out tests/fixtures/toctree_adapters.json
+run tools/gen_imagesize_fixture.py
+PYTHONNOUSERSITE=1 uv run --python 3.12.2 python tools/gen_digit_tables.py && cargo fmt --all
 ```
 
 Each generator's module docstring is the authoritative command and explains
-the held-out cases. The six HTML ones above and `vendor_theme_files.py` also
-take `--check` (`gen_html_config_fixture.py --check FIXTURE`), which writes
-nothing and fails when the committed files differ. Files under `vendor/` are
+the held-out cases.
+
+`python3 tools/check_generators.py` checks that every committed file is what
+its generator writes, and hashes the licence texts. It reads
+`tools/generators.list`, one check per line (`--only NAME` runs some of them),
+leaves the tree as it was, and takes about a minute. The CI job
+`Generators and licences` runs it. Two checks are left out, with the reason in
+the list: the English search terms and the `local_needs` profile of the HTML
+oracle. A new generator adds its line to the list. Files under `vendor/` are
 exact copies: never edit one.
 
 ### The HTML oracle corpus
@@ -138,12 +150,14 @@ file documents the generator's determinism shims and gotchas.
 Every test run on Linux and macOS already builds the runnable core cases once
 and compares them under two strict gates (the references spell POSIX paths, so
 Windows skips them): `html_oracle_page_gate` (every output file) and
-`html_oracle_aux_gate` (the warning stream, exit class, `objects.inv` and
+`html_oracle_aux_gate` (the warning stream, exit status, `objects.inv` and
 `searchindex.js`). They fail on any difference their tables do not list, and
 on any row that no longer differs.
 
 The exhaustive comparison has no exemption table. It is `#[ignore]`d and **red
-by design** until the HTML writer lands; a nonzero exit is the normal signal.
+by design** while the tables above have rows; a nonzero exit is the normal
+signal. At the end of wave 5b-2, 1,595 of the 1,688 runnable core cases pass; the
+93 others are the cases of the two tables.
 It runs every runnable case through the real binary and writes a report:
 
 ```bash
@@ -167,6 +181,7 @@ first divergences, and a rerun filter per case; each failing case leaves
 |---|---|
 | Test (ubuntu/windows/macos × stable, plus beta on ubuntu) | `cargo fmt --check`, `cargo clippy --all-targets --all-features -D warnings` (stable only), `cargo test --locked --all-features` |
 | MSRV (1.85) | `cargo check --locked --all-targets` on the declared minimum |
+| Generators and licences | `python3 tools/check_generators.py`, and the tests of that script |
 | Musl build | `cross build --locked --target x86_64-unknown-linux-musl` |
 | Benchmark | `cargo bench --locked --no-run` (compile only) |
 | Security audit | `cargo audit` on the lockfile; `cargo deny check` for licenses, bans and sources |
@@ -176,6 +191,5 @@ first divergences, and a rerun filter per case; each failing case leaves
 
 `benches/builder_benchmark.rs` compiles but its first group hands the parser a
 `test.rst` path that does not exist, so `cargo bench` panics on the first
-iteration; CI only compiles it. The benchmarks are rewritten together with
-the HTML writer, when there is a real page to measure (ROADMAP M2 wave 5 and
-M7).
+iteration; CI only compiles it. The benchmarks are rewritten in M2 wave 5c
+(ROADMAP M2 wave 5 and M7).
