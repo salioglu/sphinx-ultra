@@ -19313,3 +19313,65 @@ fn a_toctree_class_option_is_on_the_wrapper() {
          <div class=\"toctree-wrapper side compound\">\n</div>\n";
     assert!(page.contains(wrappers), "{page}");
 }
+
+/// A role with a trailing `_` or `__` is docutils' `Mismatch` WARNING,
+/// whichever side of the text the role stands on and whatever the role is
+/// (`Inliner.interpreted_or_phrase_ref`, `docutils/parsers/rst/states.py`):
+/// the construct is a `problematic`, the role never runs (no download is
+/// copied, no label is looked up, an unknown role is not reported), and the
+/// words of the construct are in the search index. A role on both sides is
+/// the `Multiple roles` WARNING, the suffix included.
+#[test]
+fn a_role_with_a_reference_suffix_is_a_mismatch() {
+    let test = "read6-role-mismatch";
+    let src = temp_source(
+        test,
+        &[
+            (
+                "index.rst",
+                "T\n=\n\n:download:`f.txt`_\n\nA :emphasis:`x`_ and `y`:strong:__ here.\n\n\
+                 * :py:func:`f`_ and :ref:`nolabel`_\n* :nope:`z`_\n\n\
+                 Both :emphasis:`a`:strong:_ end.\n\nKept `ref`_ and :emphasis:`plain`.\n\n\
+                 .. _ref: https://e.org/\n",
+            ),
+            ("f.txt", "x"),
+        ],
+    );
+    let out = out_dir(test);
+    let (result, stream) = warning_stream(&src, &out, &[]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    let prefix =
+        "WARNING: Mismatch: both interpreted text role prefix and reference suffix. [docutils]\n";
+    let suffix =
+        "WARNING: Mismatch: both interpreted text role suffix and reference suffix. [docutils]\n";
+    assert_eq!(
+        stream,
+        format!(
+            "<SRCDIR>/index.rst:4: {prefix}<SRCDIR>/index.rst:6: {prefix}<SRCDIR>/index.rst:6: \
+             {suffix}<SRCDIR>/index.rst:8: {prefix}<SRCDIR>/index.rst:8: {prefix}\
+             <SRCDIR>/index.rst:9: {prefix}<SRCDIR>/index.rst:11: WARNING: Multiple roles in \
+             interpreted text (both prefix and suffix present; only one allowed). [docutils]\n"
+        )
+    );
+
+    let page = std::fs::read_to_string(out.join("index.html")).unwrap();
+    let body = r##"<h1>T<a class="headerlink" href="#t" title="Link to this heading">¶</a></h1>
+<p><a href="#id1"><span class="problematic" id="id2">:download:`f.txt`_</span></a></p>
+<p>A <a href="#id3"><span class="problematic" id="id4">:emphasis:`x`_</span></a> and <a href="#id5"><span class="problematic" id="id6">`y`:strong:__</span></a> here.</p>
+<ul class="simple">
+<li><p><a href="#id7"><span class="problematic" id="id8">:py:func:`f`_</span></a> and <a href="#id9"><span class="problematic" id="id10">:ref:`nolabel`_</span></a></p></li>
+<li><p><a href="#id11"><span class="problematic" id="id12">:nope:`z`_</span></a></p></li>
+</ul>
+<p>Both <a href="#id13"><span class="problematic" id="id14">:emphasis:`a`:strong:_</span></a> end.</p>
+<p>Kept <a class="reference external" href="https://e.org/">ref</a> and <em>plain</em>.</p>
+</section>
+"##;
+    assert!(page.contains(body), "{page}");
+    assert!(
+        !out.join("_downloads").exists(),
+        "no role ran, so no file is copied"
+    );
+    let terms = r#""terms":{"A":0,"Both":0,"_":0,"__":0,"download":0,"emphasi":0,"end":0,"f":0,"func":0,"kept":0,"nolabel":0,"nope":0,"plain":0,"py":0,"ref":0,"strong":0,"txt":0,"x":0,"y":0,"z":0},"#;
+    let search = std::fs::read_to_string(out.join("searchindex.js")).unwrap();
+    assert!(search.contains(terms), "{search}");
+}

@@ -656,7 +656,14 @@ impl<'a> Inliner<'a> {
     }
 
     /// Backtick constructs: phrase references (trailing `_`/`__`),
-    /// role-prefixed/suffixed interpreted text, or the default role.
+    /// role-prefixed/suffixed interpreted text, or the default role
+    /// (`Inliner.interpreted_or_phrase_ref`, `states.py:860-906`).
+    ///
+    /// The end is `` ` ``, then `(?P<role>:simplename:)?`, then
+    /// `(?P<refend>__?)?`, then the end-string suffix
+    /// (`patterns.interpreted_or_phrase_ref`, `states.py:779-786`): the
+    /// reference suffix may follow a role, and the text of a construct
+    /// docutils rejects runs to the end of both.
     fn backtick_construct(&mut self, i: usize) -> usize {
         // Detect a `:name:` role prefix ending exactly at `i`.
         let prefix_role = self.role_prefix_before(i);
@@ -669,41 +676,60 @@ impl<'a> Inliner<'a> {
             }
         };
         let raw: String = self.chars[content_from..end].iter().collect();
-        if underscores > 0 && prefix_role.is_none() {
-            // `rawsource = unescape(string[matchstart:textend], True)`
-            // (`states.py:890`): the whole construct, backquotes and
-            // underscores included.
-            let construct: String = self.chars[i..end + 1 + underscores].iter().collect();
-            self.phrase_reference(&raw, &unescape(&construct, true), underscores);
-            return end + 1 + underscores;
-        }
-        // Suffix role `text`:name: (only when no trailing underscores).
-        let suffix_role = if underscores == 0 {
-            self.role_suffix_after(end)
-        } else {
-            None
+        // Suffix role `text`:name:, which the pattern tries before a bare
+        // reference suffix; underscores right after the backquote leave no
+        // room for one.
+        let suffix_role = self.role_suffix_after(end);
+        let (textend, refend) = match &suffix_role {
+            Some((textend, _, refend)) => (*textend, *refend),
+            None => (end + 1 + underscores, underscores),
         };
+        if let (Some((pstart, _)), Some(_)) = (&prefix_role, &suffix_role) {
+            // Both prefix and suffix: WARNING + problematic over the span,
+            // `string[rolestart:textend]`.
+            self.trim_pending(i - pstart);
+            let rawsource: String = self.chars[*pstart..textend].iter().collect();
+            self.role_problematic(
+                &rawsource,
+                None,
+                messages::WARNING,
+                "Multiple roles in interpreted text (both prefix and suffix present; only one allowed).",
+            );
+            return textend;
+        }
+        if refend > 0 {
+            // `if rawsource[-1:] == '_':` (`states.py:891`): a reference,
+            // unless a role stands on either side.
+            let (rolestart, position) = match (&prefix_role, &suffix_role) {
+                (Some((pstart, _)), _) => (*pstart, "prefix"),
+                (None, Some(_)) => (i, "suffix"),
+                (None, None) => {
+                    // `rawsource = unescape(string[matchstart:textend], True)`
+                    // (`states.py:890`): the whole construct, backquotes and
+                    // underscores included.
+                    let construct: String = self.chars[i..textend].iter().collect();
+                    self.phrase_reference(&raw, &unescape(&construct, true), refend);
+                    return textend;
+                }
+            };
+            self.trim_pending(i - rolestart);
+            let rawsource: String = self.chars[rolestart..textend].iter().collect();
+            self.role_problematic(
+                &rawsource,
+                None,
+                messages::WARNING,
+                &format!("Mismatch: both interpreted text role {position} and reference suffix."),
+            );
+            return textend;
+        }
         match (prefix_role, suffix_role) {
-            (Some((pstart, pname)), Some((send, sname))) => {
-                let _ = (pname, sname);
-                // Both prefix and suffix: WARNING + problematic over the span.
-                self.trim_pending(i - pstart);
-                let rawsource: String = self.chars[pstart..send].iter().collect();
-                self.role_problematic(
-                    &rawsource,
-                    None,
-                    messages::WARNING,
-                    "Multiple roles in interpreted text (both prefix and suffix present; only one allowed).",
-                );
-                send
-            }
-            (Some((pstart, name)), None) => {
+            (Some((pstart, name)), _) => {
                 self.trim_pending(i - pstart);
                 let rawsource: String = self.chars[pstart..end + 1].iter().collect();
                 self.apply_role(&name, &raw, &rawsource);
                 end + 1
             }
-            (None, Some((send, name))) => {
+            (None, Some((send, name, _))) => {
                 let rawsource: String = self.chars[i..send].iter().collect();
                 self.apply_role(&name, &raw, &rawsource);
                 send
@@ -758,9 +784,11 @@ impl<'a> Inliner<'a> {
         None
     }
 
-    /// `:name:` immediately after the closing backtick at `end`. Returns
-    /// (construct_end_exclusive, role_name).
-    fn role_suffix_after(&self, end: usize) -> Option<(usize, String)> {
+    /// `:name:` immediately after the closing backtick at `end`, with the
+    /// reference suffix after it (`__?`, greedy: a third underscore is no
+    /// end-string suffix, so no shorter one matches either). Returns
+    /// (construct_end_exclusive, role_name, underscores).
+    fn role_suffix_after(&self, end: usize) -> Option<(usize, String, usize)> {
         let mut j = end + 1;
         if self.chars.get(j) != Some(&':') {
             return None;
@@ -772,11 +800,16 @@ impl<'a> Inliner<'a> {
             return None;
         }
         j += 1;
+        let name: String = self.chars[end + 2..j - 1].iter().collect();
+        let mut underscores = 0usize;
+        while underscores < 2 && self.chars.get(j) == Some(&'_') {
+            j += 1;
+            underscores += 1;
+        }
         if !is_end_suffix_ok(self.chars.get(j).copied()) {
             return None;
         }
-        let name: String = self.chars[end + 2..j - 1].iter().collect();
-        Some((j, name))
+        Some((j, name, underscores))
     }
 
     /// Remove the last `n` chars from pending (a role prefix that turned
@@ -1893,6 +1926,112 @@ mod tests {
             msgs[0].children[0].astext(),
             "Inline substitution_reference start-string without end-string."
         );
+    }
+
+    /// The end of interpreted text is `` ` ``, an optional role and an
+    /// optional `_` or `__` (`Inliner.interpreted_or_phrase_ref`,
+    /// `SP/docutils/parsers/rst/states.py:860-906`). With a role before or
+    /// after the text, a reference suffix is docutils' `Mismatch` WARNING
+    /// and the whole construct, suffix included, is a `problematic`, before
+    /// the role is looked up (`:nope:`); with a role on both sides it is
+    /// the `Multiple roles` WARNING, which takes the suffix too. The last
+    /// rows are what stays as it was: a suffix no end-string follows, and a
+    /// phrase reference.
+    //
+    // oracle (Sphinx 9.1.0, docutils 0.22.4): each input read as
+    //   `index.rst` through tools/gen_read_state_fixture.py's harness
+    //   (`read_case`: `keep_warnings = True`).
+    #[test]
+    fn a_role_with_a_reference_suffix_is_a_mismatch() {
+        use crate::transforms::test_support::{differences, SphinxRead};
+        let rows = [
+            SphinxRead {
+                rst: "A :emphasis:`x`_ b.\n",
+                body: "    <paragraph>\n        A \n        <problematic ids=\"id2\" refid=\"id1\">\n            :emphasis:`x`_\n         b.\n    <system_message backrefs=\"id2\" ids=\"id1\" level=\"2\" line=\"1\" source=\"<SRCDIR>/index.rst\" type=\"WARNING\">\n        <paragraph>\n            Mismatch: both interpreted text role prefix and reference suffix.\n",
+                warnings: &["<SRCDIR>/index.rst:1: WARNING: Mismatch: both interpreted text role prefix and reference suffix. [docutils]"],
+                trace: &[("parse", "system_message", "id1", true), ("parse", "problematic", "id2", true)],
+            },
+            SphinxRead {
+                rst: "A `x`:emphasis:_ b.\n",
+                body: "    <paragraph>\n        A \n        <problematic ids=\"id2\" refid=\"id1\">\n            `x`:emphasis:_\n         b.\n    <system_message backrefs=\"id2\" ids=\"id1\" level=\"2\" line=\"1\" source=\"<SRCDIR>/index.rst\" type=\"WARNING\">\n        <paragraph>\n            Mismatch: both interpreted text role suffix and reference suffix.\n",
+                warnings: &["<SRCDIR>/index.rst:1: WARNING: Mismatch: both interpreted text role suffix and reference suffix. [docutils]"],
+                trace: &[("parse", "system_message", "id1", true), ("parse", "problematic", "id2", true)],
+            },
+            SphinxRead {
+                rst: "A :emphasis:`x`__ b.\n",
+                body: "    <paragraph>\n        A \n        <problematic ids=\"id2\" refid=\"id1\">\n            :emphasis:`x`__\n         b.\n    <system_message backrefs=\"id2\" ids=\"id1\" level=\"2\" line=\"1\" source=\"<SRCDIR>/index.rst\" type=\"WARNING\">\n        <paragraph>\n            Mismatch: both interpreted text role prefix and reference suffix.\n",
+                warnings: &["<SRCDIR>/index.rst:1: WARNING: Mismatch: both interpreted text role prefix and reference suffix. [docutils]"],
+                trace: &[("parse", "system_message", "id1", true), ("parse", "problematic", "id2", true)],
+            },
+            SphinxRead {
+                rst: "A `x`:emphasis:__ b.\n",
+                body: "    <paragraph>\n        A \n        <problematic ids=\"id2\" refid=\"id1\">\n            `x`:emphasis:__\n         b.\n    <system_message backrefs=\"id2\" ids=\"id1\" level=\"2\" line=\"1\" source=\"<SRCDIR>/index.rst\" type=\"WARNING\">\n        <paragraph>\n            Mismatch: both interpreted text role suffix and reference suffix.\n",
+                warnings: &["<SRCDIR>/index.rst:1: WARNING: Mismatch: both interpreted text role suffix and reference suffix. [docutils]"],
+                trace: &[("parse", "system_message", "id1", true), ("parse", "problematic", "id2", true)],
+            },
+            SphinxRead {
+                rst: "A :nope:`x`_ b.\n",
+                body: "    <paragraph>\n        A \n        <problematic ids=\"id2\" refid=\"id1\">\n            :nope:`x`_\n         b.\n    <system_message backrefs=\"id2\" ids=\"id1\" level=\"2\" line=\"1\" source=\"<SRCDIR>/index.rst\" type=\"WARNING\">\n        <paragraph>\n            Mismatch: both interpreted text role prefix and reference suffix.\n",
+                warnings: &["<SRCDIR>/index.rst:1: WARNING: Mismatch: both interpreted text role prefix and reference suffix. [docutils]"],
+                trace: &[("parse", "system_message", "id1", true), ("parse", "problematic", "id2", true)],
+            },
+            SphinxRead {
+                rst: "A :emphasis:`x`:strong:_ b.\n",
+                body: "    <paragraph>\n        A \n        <problematic ids=\"id2\" refid=\"id1\">\n            :emphasis:`x`:strong:_\n         b.\n    <system_message backrefs=\"id2\" ids=\"id1\" level=\"2\" line=\"1\" source=\"<SRCDIR>/index.rst\" type=\"WARNING\">\n        <paragraph>\n            Multiple roles in interpreted text (both prefix and suffix present; only one allowed).\n",
+                warnings: &["<SRCDIR>/index.rst:1: WARNING: Multiple roles in interpreted text (both prefix and suffix present; only one allowed). [docutils]"],
+                trace: &[("parse", "system_message", "id1", true), ("parse", "problematic", "id2", true)],
+            },
+            SphinxRead {
+                rst: "A :emphasis:`x\\`_ y`_ b.\n",
+                body: "    <paragraph>\n        A \n        <problematic ids=\"id2\" refid=\"id1\">\n            :emphasis:`x\\`_ y`_\n         b.\n    <system_message backrefs=\"id2\" ids=\"id1\" level=\"2\" line=\"1\" source=\"<SRCDIR>/index.rst\" type=\"WARNING\">\n        <paragraph>\n            Mismatch: both interpreted text role prefix and reference suffix.\n",
+                warnings: &["<SRCDIR>/index.rst:1: WARNING: Mismatch: both interpreted text role prefix and reference suffix. [docutils]"],
+                trace: &[("parse", "system_message", "id1", true), ("parse", "problematic", "id2", true)],
+            },
+            SphinxRead {
+                rst: "A :py:func:`x`_ and :ref:`y`_ b.\n",
+                body: "    <paragraph>\n        A \n        <problematic ids=\"id2\" refid=\"id1\">\n            :py:func:`x`_\n         and \n        <problematic ids=\"id4\" refid=\"id3\">\n            :ref:`y`_\n         b.\n    <system_message backrefs=\"id2\" ids=\"id1\" level=\"2\" line=\"1\" source=\"<SRCDIR>/index.rst\" type=\"WARNING\">\n        <paragraph>\n            Mismatch: both interpreted text role prefix and reference suffix.\n    <system_message backrefs=\"id4\" ids=\"id3\" level=\"2\" line=\"1\" source=\"<SRCDIR>/index.rst\" type=\"WARNING\">\n        <paragraph>\n            Mismatch: both interpreted text role prefix and reference suffix.\n",
+                warnings: &["<SRCDIR>/index.rst:1: WARNING: Mismatch: both interpreted text role prefix and reference suffix. [docutils]", "<SRCDIR>/index.rst:1: WARNING: Mismatch: both interpreted text role prefix and reference suffix. [docutils]"],
+                trace: &[("parse", "system_message", "id1", true), ("parse", "problematic", "id2", true), ("parse", "system_message", "id3", true), ("parse", "problematic", "id4", true)],
+            },
+            SphinxRead {
+                rst: "A :emphasis:`x`_b c.\n",
+                body: "    <paragraph>\n        A :emphasis:\n        <problematic ids=\"id2\" refid=\"id1\">\n            `\n        x`_b c.\n    <system_message backrefs=\"id2\" ids=\"id1\" level=\"2\" line=\"1\" source=\"<SRCDIR>/index.rst\" type=\"WARNING\">\n        <paragraph>\n            Inline interpreted text or phrase reference start-string without end-string.\n",
+                warnings: &["<SRCDIR>/index.rst:1: WARNING: Inline interpreted text or phrase reference start-string without end-string. [docutils]"],
+                trace: &[("parse", "system_message", "id1", true), ("parse", "problematic", "id2", true)],
+            },
+            SphinxRead {
+                rst: "A `x`:emphasis:_b c.\n",
+                body: "    <paragraph>\n        A \n        <title_reference>\n            x\n        :emphasis:_b c.\n",
+                warnings: &[],
+                trace: &[],
+            },
+            SphinxRead {
+                rst: "A `x`:a:b c.\n",
+                body: "    <paragraph>\n        A \n        <title_reference>\n            x\n        :a:b c.\n",
+                warnings: &[],
+                trace: &[],
+            },
+            SphinxRead {
+                rst: "A `x`:emphasis:___ b.\n",
+                body: "    <paragraph>\n        A \n        <title_reference>\n            x\n        :emphasis:___ b.\n",
+                warnings: &[],
+                trace: &[],
+            },
+            SphinxRead {
+                rst: "A :emphasis:`x`:strong: b.\n",
+                body: "    <paragraph>\n        A \n        <problematic ids=\"id2\" refid=\"id1\">\n            :emphasis:`x`:strong:\n         b.\n    <system_message backrefs=\"id2\" ids=\"id1\" level=\"2\" line=\"1\" source=\"<SRCDIR>/index.rst\" type=\"WARNING\">\n        <paragraph>\n            Multiple roles in interpreted text (both prefix and suffix present; only one allowed).\n",
+                warnings: &["<SRCDIR>/index.rst:1: WARNING: Multiple roles in interpreted text (both prefix and suffix present; only one allowed). [docutils]"],
+                trace: &[("parse", "system_message", "id1", true), ("parse", "problematic", "id2", true)],
+            },
+            SphinxRead {
+                rst: "A `x`_ b.\n\n.. _x: https://e.org/\n",
+                body: "    <paragraph>\n        A \n        <reference name=\"x\" refuri=\"https://e.org/\">\n            x\n         b.\n    <target ids=\"x\" names=\"x\" refuri=\"https://e.org/\">\n",
+                warnings: &[],
+                trace: &[("parse", "target", "x", true)],
+            },
+        ];
+        let differences = differences(&rows);
+        assert!(differences.is_empty(), "{}", differences.join("\n\n"));
     }
 
     #[test]
