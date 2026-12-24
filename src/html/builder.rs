@@ -2148,6 +2148,7 @@ mod tests {
         result.unwrap();
         assert_eq!(records.len(), 2, "{records:?}");
         for (record, path) in records.iter().zip(&blocked) {
+            let path = canonicalize_simplified(path).unwrap();
             let expected = format!("error writing file {}: ", path.display());
             assert!(record.message.starts_with(&expected), "{}", record.message);
         }

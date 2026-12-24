@@ -16236,8 +16236,9 @@ fn sources_are_copied_under_sphinx_names() {
 
 /// A page that cannot be written is a record, which `-W` counts, and the
 /// build goes on: the page's source is copied and the other pages are
-/// written, as in Sphinx 9.1.0. The end of the record is the platform's
-/// text.
+/// written, as in Sphinx 9.1.0. The record names the file below the resolved
+/// output directory, whatever the command line calls it; its end is the
+/// platform's text.
 //
 // oracle: S5b/plan5b2/probes/p03_write_failures.out, 1;
 // S5b/t18b/c/probe_c.out, 30.
@@ -16248,6 +16249,14 @@ fn a_page_that_cannot_be_written_is_a_record() {
     for (extra, code) in [(&[][..], 0), (&["-W"], 1)] {
         let out = out_dir(test);
         std::fs::create_dir_all(out.join("a.html")).unwrap();
+        let resolved = sphinx_ultra::utils::canonicalize_simplified(&out).unwrap();
+        let start = format!(
+            "WARNING: error writing file {}: ",
+            resolved.join("a.html").display()
+        );
+        // Another spelling of the same directory.
+        let dotted = out.parent().unwrap().join(".");
+        let out = dotted.join(out.file_name().unwrap());
         let (result, written) = warning_stream(&src, &out, extra);
         assert_eq!(result.status.code(), Some(code), "{}", stderr_of(&result));
         let lines: Vec<&str> = written.split_inclusive('\n').collect();
@@ -16255,10 +16264,7 @@ fn a_page_that_cannot_be_written_is_a_record() {
             panic!("four records: {written}");
         };
         assert_eq!([a, b, index], [RECORD_A, RECORD_B, RECORD_INDEX]);
-        assert!(
-            failure.starts_with("WARNING: error writing file ") && failure.contains("a.html"),
-            "{failure}"
-        );
+        assert!(failure.starts_with(&start), "{failure}");
         for name in ["b.html", "index.html", "genindex.html", "search.html"] {
             assert!(out.join(name).is_file(), "{name}");
         }
@@ -18450,5 +18456,61 @@ WARNING: cannot copy image file '<SRCDIR>/pipe.png': `<SRCDIR>/pipe.png` is a na
         assert_eq!(status.code(), Some(0), "{extra:?}");
         assert!(files_below(&out.join("_images")).is_empty(), "{extra:?}");
         assert!(files_below(&out).contains_key("searchindex.js"));
+    }
+}
+
+/// A title with an image has the image's `alt` in the search index, in
+/// `alltitles` and among the words of the titles, as `image.astext()` gives it
+/// to Sphinx 9.1.0.
+//
+// oracle: final2/fix-pages/m11_x4_red.out, "small".
+#[test]
+fn the_search_index_has_the_alt_of_an_image_in_a_title() {
+    let index = "Top |i|\n=======\n\n.. toctree::\n\n   a\n\nSec |j| end\n-----------\n\n\
+                 .. |i| image:: pic.png\n.. |j| image:: pic.png\n   :alt: Some word\n";
+    let files = [
+        ("index.rst", index),
+        ("a.rst", "A\n=\n"),
+        ("pic.png", "x"),
+        ("conf.py", ""),
+    ];
+    let out = out_dir("title-image");
+    silent_build(&temp_source("title-image", &files), &out);
+    let value = search_value(&out);
+    let expected = serde_json::json!({
+        "A": [[0, null]], "Sec Some word end": [[1, "sec-j-end"]], "Top i": [[1, null]],
+    });
+    assert_eq!(value["alltitles"], expected);
+    let expected = serde_json::json!({
+        "A": 0, "Some": 1, "end": 1, "sec": 1, "top": 1, "word": 1,
+    });
+    assert_eq!(value["titleterms"], expected);
+}
+
+/// A project template that is not UTF-8 ends the build with an error of this
+/// crate's own, which does not say that Sphinx fails: Sphinx 9.1.0 prints a
+/// warning for each page, writes none and exits 0.
+//
+// oracle: final2/fix-pages/m11_x4_red.out, "x4", "x4-include".
+#[test]
+fn a_template_that_is_not_utf8_is_this_crate_s_error() {
+    let conf = "project = 'P'\ntemplates_path = ['_templates']\n";
+    let include = footer_layout("", "{% include \"b.html\" %}");
+    for (row, name, index) in [("layout", "layout.html", 46), ("include", "b.html", 0)] {
+        let test = format!("template-not-utf8-{row}");
+        let files = page_project(conf, &[("_templates/layout.html", include.as_str())]);
+        let src = temp_source(&test, &files);
+        let mut bytes = footer_layout("", "").into_bytes()[..index].to_vec();
+        bytes.push(0xff);
+        std::fs::write(src.join("_templates").join(name), bytes).unwrap();
+        let (result, written) = warning_stream(&src, &out_dir(&test), &[]);
+        assert_eq!(result.status.code(), Some(2), "{row}");
+        let message = configuration_message(&written, RECORD_A);
+        let start =
+            format!("sphinx-ultra cannot render template '{name}': template that is not UTF-8: ");
+        assert!(message.starts_with(&start), "{message}");
+        let end = format!("{name}: invalid utf-8 sequence of 1 bytes from index {index}");
+        assert!(message.contains(&end), "{message}");
+        assert!(message.ends_with(" for the page 'a'"), "{message}");
     }
 }

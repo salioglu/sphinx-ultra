@@ -326,7 +326,8 @@ fn feed_visit_nodes(node: &Node, parent_ids: &[String], store: &mut WordStore) {
         }
         kinds::TEXT => store.words.extend(search_words(&node.astext())),
         kinds::TITLE => {
-            let title = node.astext();
+            // With the `alt` of an image in it.
+            let title = node.astext_docutils();
             // The first title met is the document's; only later ones carry
             // their parent's anchor.
             let is_main_title = store.titles.is_empty();

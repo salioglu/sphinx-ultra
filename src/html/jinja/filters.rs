@@ -52,6 +52,7 @@ pub(super) fn register(env: &mut Environment<'static>) {
     env.add_filter("toint", toint);
     env.add_filter("todim", todim);
     env.add_filter("slice_index", slice_index);
+    env.add_filter("slice", slice);
     env.add_filter("default", default);
     env.add_filter("d", default);
     env.add_filter("string", string);
@@ -227,6 +228,30 @@ fn todim(value: Value) -> Value {
     }
 }
 
+/// The most columns a list is cut into. Jinja2 makes them one at a time: it
+/// never ends on an absurd number, unless the template takes the first few
+/// only. Here all are made at once.
+const MOST_COLUMNS: usize = 1_000_000;
+
+fn check_columns(filter: &str, columns: usize) -> Result<(), Error> {
+    if columns <= MOST_COLUMNS {
+        return Ok(());
+    }
+    let detail = format!("{filter} filter: more than {MOST_COLUMNS} columns");
+    Err(failure(TemplateFailure::LayerOnly, RENDER_FAILURE, detail))
+}
+
+/// `do_slice` (`jinja2/filters.py`), for at most [`MOST_COLUMNS`].
+fn slice(
+    state: &State,
+    value: Value,
+    count: usize,
+    fill_with: Option<Value>,
+) -> Result<Value, Error> {
+    check_columns("slice", count)?;
+    minijinja::filters::slice(state, value, count, fill_with)
+}
+
 /// `_slice_index` (`sphinx/jinja2glue.py:63-83`): the entries of the general
 /// index in `slices` columns of about the same height, an entry counting one
 /// line and one for each of its subitems.
@@ -248,9 +273,10 @@ fn slice_index(values: Value, args: &[Value]) -> Result<Value, Error> {
         })
         .collect::<Result<Vec<usize>, Error>>()?;
     let slices = usize::try_from(slices).unwrap_or(0);
+    check_columns("slice_index", slices)?;
     let per_slice = heights.iter().sum::<usize>() / slices.max(1);
 
-    let mut columns = Vec::with_capacity(slices);
+    let mut columns = Vec::new();
     let mut offset = 0;
     for column in 1..=slices {
         let start = offset;

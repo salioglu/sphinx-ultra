@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::preprocess::{block_macro_names, extends_target, Extends};
-use super::{TemplateSource, TemplateText};
+use super::{LoadError, TemplateSource, TemplateText};
 use crate::html::theme::VENDORED_THEMES;
 use crate::vendored;
 
@@ -26,7 +26,7 @@ impl SphinxLoader {
         }
     }
 
-    fn find(&self, name: &str) -> Result<Option<String>, String> {
+    fn find(&self, name: &str) -> Result<Option<String>, LoadError> {
         let (templates_path, name) = match name.strip_prefix('!') {
             Some(name) => (&[][..], name),
             None => (self.templates_path.as_slice(), name),
@@ -61,7 +61,7 @@ impl SphinxLoader {
 }
 
 impl TemplateSource for SphinxLoader {
-    fn load(&self, name: &str) -> Result<Option<TemplateText>, String> {
+    fn load(&self, name: &str) -> Result<Option<TemplateText>, LoadError> {
         Ok(self.find(name)?.map(|text| TemplateText {
             block_macros: self.inherited_block_macros(name, &text),
             text,
@@ -93,10 +93,10 @@ impl TemplateSource for SphinxLoader {
     }
 }
 
-fn read(path: &Path) -> Result<String, String> {
+fn read(path: &Path) -> Result<String, LoadError> {
     let failed = |error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
-    let bytes = fs::read(path).map_err(|error| failed(&error))?;
-    String::from_utf8(bytes).map_err(|error| failed(&error))
+    let bytes = fs::read(path).map_err(|error| LoadError::Unreadable(failed(&error)))?;
+    String::from_utf8(bytes).map_err(|error| LoadError::NotUtf8(failed(&error)))
 }
 
 /// The file `name` names from the parent of the theme directory `dir`. Sphinx
@@ -181,7 +181,9 @@ mod tests {
         ] {
             assert_eq!(text(&loader, name), expected, "{name}");
         }
-        let error = loader.load("binary.html").err().unwrap();
+        let Err(LoadError::NotUtf8(error)) = loader.load("binary.html") else {
+            panic!("no text is found in binary.html");
+        };
         assert!(error.contains("invalid utf-8"), "{error}");
 
         write(&first, "legacy.jinja", "current");

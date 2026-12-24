@@ -4,8 +4,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use super::config::resolved;
 use super::context::{page_context_with, Context, PageShared};
-use super::jinja::{TemplateError, TemplateFailure, MISSING_TEMPLATE};
+use super::jinja::{TemplateError, TemplateFailure, MISSING_TEMPLATE, UNDECODABLE_TEMPLATE};
 use super::static_files::{copy_output, output_path, warning, write_output};
 use super::{notice, render_error, HtmlBuild, HtmlError};
 use crate::diagnostics::{DiagnosticSink, Location};
@@ -77,7 +78,9 @@ fn render_page_with(
     if let Err(error) = write_output(cx.build, &page, text.as_bytes()) {
         sink.push_next(warning(format!(
             "error writing file {}: {error}",
-            path.display()
+            resolved(&cx.build.outdir)
+                .join(page.split('/').collect::<PathBuf>())
+                .display()
         )));
     }
 
@@ -165,7 +168,8 @@ pub(crate) fn render_context(
 /// What a failed render of the page ends the build with: Sphinx's error for
 /// the exception a function of the context raised, or an error of this
 /// crate's own, which names the page. Under the fallback theme a template
-/// that is missing can be one of the project's own theme.
+/// that is missing can be one of the project's own theme. Sphinx does not
+/// end on a template that is not UTF-8, and the error does not say so.
 pub(crate) fn page_failure(
     cx: &PageCx<'_>,
     raised: Option<String>,
@@ -181,6 +185,7 @@ pub(crate) fn page_failure(
              alabaster and has no template of that theme",
             py_repr_str(theme)
         ),
+        _ if error.construct == UNDECODABLE_TEMPLATE => String::new(),
         _ if error.kind == TemplateFailure::Shared => {
             "; Sphinx 9.1.0 fails on this template too".to_string()
         }
@@ -1526,6 +1531,8 @@ mod tests {
         assert!(shared.contains("template syntax"), "{shared}");
         let end = " for the page 'a'; Sphinx 9.1.0 fails on this template too";
         assert!(shared.ends_with(end), "{shared}");
+        let columns = error("{{ [1, 2]|slice(1000000000000000000)|first }}");
+        assert!(columns.ends_with(" for the page 'a'"), "{columns}");
     }
 
     #[test]
@@ -1738,7 +1745,8 @@ mod tests {
         let [record] = &records[..] else {
             panic!("one record: {records:?}");
         };
-        let expected = format!("error writing file {}: ", page.display());
+        let resolved_page = crate::utils::canonicalize_simplified(&page).unwrap();
+        let expected = format!("error writing file {}: ", resolved_page.display());
         assert!(record.message.starts_with(&expected), "{}", record.message);
         assert_eq!(record.location, Location::None);
         assert_eq!(record.category, Category::None);

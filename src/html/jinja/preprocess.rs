@@ -1405,11 +1405,11 @@ mod tests {
     /// minijinja ignores `without context` and prints `a[3]b`.
     #[test]
     fn include_without_context_renders_as_jinja2() {
-        use crate::html::jinja::{CompatEnv, TemplateSource, TemplateText};
+        use crate::html::jinja::{CompatEnv, LoadError, TemplateSource, TemplateText};
 
         struct Included;
         impl TemplateSource for Included {
-            fn load(&self, name: &str) -> Result<Option<TemplateText>, String> {
+            fn load(&self, name: &str) -> Result<Option<TemplateText>, LoadError> {
                 Ok((name == "i").then(|| TemplateText {
                     text: "[{{ n }}]".to_string(),
                     block_macros: Vec::new(),

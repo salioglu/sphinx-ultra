@@ -36,12 +36,22 @@ pub(crate) mod preprocess;
 pub(crate) trait TemplateSource: Send + Sync {
     /// The template as Jinja2's loader finds it (a leading `!` is part of
     /// the name), before any rewrite. `Ok(None)`: not found. `Err`: found,
-    /// but unreadable or not UTF-8, with what is wrong.
-    fn load(&self, name: &str) -> Result<Option<TemplateText>, String>;
+    /// but unreadable or not UTF-8.
+    fn load(&self, name: &str) -> Result<Option<TemplateText>, LoadError>;
 
     /// The block-holding macros of the templates that `text`, the template
     /// `name`, extends, as far as the `{% extends %}` names are literals.
     fn inherited_block_macros(&self, name: &str, text: &str) -> Vec<String>;
+}
+
+/// Why a template that is found has no text, with the detail.
+#[derive(Debug)]
+pub(crate) enum LoadError {
+    Unreadable(String),
+    /// Jinja2 fails on it too, but Sphinx goes on: it leaves out the page,
+    /// with a warning (`handle_page`,
+    /// `SP/sphinx/builders/html/__init__.py:1209-1218`).
+    NotUtf8(String),
 }
 
 pub(crate) struct TemplateText {
@@ -137,6 +147,7 @@ pub(crate) const JINJA2_ONLY: &str = "Jinja2 feature minijinja lacks";
 pub(crate) const TEMPLATE_SYNTAX: &str = "template syntax";
 pub(crate) const MISSING_TEMPLATE: &str = "missing template";
 pub(crate) const UNREADABLE_TEMPLATE: &str = "unreadable template";
+pub(crate) const UNDECODABLE_TEMPLATE: &str = "template that is not UTF-8";
 pub(crate) const UNDEFINED_NAME: &str = "undefined name";
 pub(crate) const RENDER_FAILURE: &str = "render failure";
 
@@ -250,13 +261,19 @@ impl CompatEnv {
                 .map(Some)
             }
             Ok(None) => Ok(None),
-            Err(detail) => Err(LayerFailure {
-                kind: TemplateFailure::Shared,
-                construct: UNREADABLE_TEMPLATE,
-                detail,
-                at: Some((name.to_string(), None)),
+            Err(error) => {
+                let (construct, detail) = match error {
+                    LoadError::Unreadable(detail) => (UNREADABLE_TEMPLATE, detail),
+                    LoadError::NotUtf8(detail) => (UNDECODABLE_TEMPLATE, detail),
+                };
+                Err(LayerFailure {
+                    kind: TemplateFailure::Shared,
+                    construct,
+                    detail,
+                    at: Some((name.to_string(), None)),
+                }
+                .into())
             }
-            .into()),
         });
         CompatEnv { env, source, names }
     }
@@ -638,10 +655,13 @@ mod tests {
     }
 
     impl TemplateSource for Templates {
-        fn load(&self, name: &str) -> Result<Option<TemplateText>, String> {
+        fn load(&self, name: &str) -> Result<Option<TemplateText>, LoadError> {
             self.loads.lock().unwrap().push(name.to_string());
             if name == "bad" {
-                return Err("invalid utf-8".to_string());
+                return Err(LoadError::NotUtf8("invalid utf-8".to_string()));
+            }
+            if name == "locked" {
+                return Err(LoadError::Unreadable("permission denied".to_string()));
             }
             Ok(self.texts.get(name).map(|text| TemplateText {
                 text: text.clone(),
@@ -904,13 +924,21 @@ mod tests {
 
     #[test]
     fn unreadable_template_is_a_shared_failure() {
-        let env = CompatEnv::new(templates(&[("t", "\n{% include \"bad\" %}")]));
-        for entry in ["bad", "t"] {
-            let error = env.render(entry, minijinja::context! {}).unwrap_err();
-            assert_eq!(error.kind, TemplateFailure::Shared);
-            assert_eq!(error.construct, UNREADABLE_TEMPLATE);
-            assert_eq!(error.template, "bad");
-            assert_eq!(error.detail, "invalid utf-8");
+        let env = CompatEnv::new(templates(&[
+            ("t", "\n{% include \"bad\" %}"),
+            ("l", "\n{% include \"locked\" %}"),
+        ]));
+        for (entries, construct, detail) in [
+            (["bad", "t"], UNDECODABLE_TEMPLATE, "invalid utf-8"),
+            (["locked", "l"], UNREADABLE_TEMPLATE, "permission denied"),
+        ] {
+            for entry in entries {
+                let error = env.render(entry, minijinja::context! {}).unwrap_err();
+                assert_eq!(error.kind, TemplateFailure::Shared);
+                assert_eq!(error.construct, construct);
+                assert_eq!(error.template, entries[0]);
+                assert_eq!(error.detail, detail);
+            }
         }
 
         let error = env.render("absent", minijinja::context! {}).unwrap_err();
@@ -1095,6 +1123,48 @@ mod tests {
             assert_eq!(error.kind, TemplateFailure::LayerOnly, "{call}");
             assert_eq!(error.construct, JINJA2_ONLY, "{call}");
             assert_eq!(error.detail, detail, "{call}");
+        }
+    }
+
+    /// The columns are made at once, so an absurd number of them is refused;
+    /// Jinja2 makes them one at a time and need not end.
+    // oracle: `final2/fix-pages/p5_red.out`.
+    #[test]
+    fn an_absurd_number_of_columns_is_refused() {
+        const ENTRIES: &str = "[('a', [[], [], none]), ('b', [[], [('s', [])], none])]";
+        let env = CompatEnv::new(templates(&[]));
+        let render = |source: &str| env.render_string(source, ().into());
+        for (filter, items) in [("slice", "[1, 2]"), ("slice_index", ENTRIES)] {
+            for columns in ["1000001", "1000000000000000000"] {
+                let source =
+                    format!("{{% set x = {items} %}}{{{{ x|{filter}({columns})|first }}}}");
+                let error = render(&source).unwrap_err();
+                assert_eq!(error.kind, TemplateFailure::LayerOnly, "{source}");
+                assert_eq!(error.construct, RENDER_FAILURE, "{source}");
+                let detail = format!("{filter} filter: more than 1000000 columns");
+                assert_eq!(error.detail, detail);
+            }
+            let source = format!("{{% set x = {items} %}}{{{{ x|{filter}(200000)|list|length }}}}");
+            assert_eq!(render(&source).unwrap().text, "200000");
+        }
+        for (source, expected) in [
+            (
+                "{% for c in [1, 2]|slice(5) %}{{ c }}{% endfor %}".to_string(),
+                "[1][2][][][]",
+            ),
+            (
+                "{% for c in [1, 2]|slice(5, 'f') %}{{ c }}{% endfor %}".to_string(),
+                "[1][2]['f']['f']['f']",
+            ),
+            (
+                format!(
+                    "{{% set x = {ENTRIES} %}}{{% for c in x|slice_index(5) %}}{{{{ c|length }}}},\
+                     {{% endfor %}}"
+                ),
+                "1,1,0,0,0,",
+            ),
+        ] {
+            assert_eq!(render(&source).unwrap().text, expected, "{source}");
         }
     }
 

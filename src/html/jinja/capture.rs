@@ -195,7 +195,7 @@ mod tests {
     use crate::html::jinja::loader::SphinxLoader;
     use crate::html::jinja::preprocess::DO_STATEMENT;
     use crate::html::jinja::{
-        CompatEnv, Rendered, TemplateError, TemplateFailure, UNREADABLE_TEMPLATE,
+        CompatEnv, Rendered, TemplateError, TemplateFailure, UNDECODABLE_TEMPLATE,
     };
     use crate::html::theme::VENDORED_THEMES;
     use crate::vendored;
@@ -367,6 +367,6 @@ mod tests {
         assert_eq!(error.construct, DO_STATEMENT);
         assert_eq!(error.line, Some(1));
         let error = env.render("binary.html", ().into()).unwrap_err();
-        assert_eq!(error.construct, UNREADABLE_TEMPLATE);
+        assert_eq!(error.construct, UNDECODABLE_TEMPLATE);
     }
 }
