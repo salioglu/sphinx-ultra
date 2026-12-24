@@ -638,6 +638,9 @@ for name, template, *extra in APPENDED_CASES:
 # with the entry first.
 
 BLOCK_MACRO = '{% macro box() %}[{% block b %}x{% endblock %}]{% endmacro %}'
+BOX_AND_PLAIN = BLOCK_MACRO + '{% macro plain() %}P{% endmacro %}'
+KID = {'k': '{% extends "m" %}', 'm': BOX_AND_PLAIN}
+P_AND_Q = {'p': '{% macro f() %}<p>{% endmacro %}', 'q': '{% macro f() %}<q>{% endmacro %}'}
 PARENT = '<{% block y %}p{% endblock %}>'
 SAFE = Markup('<b>safe</b>')
 COPYRIGHT = ('2019, First', '2020, Second')
@@ -771,6 +774,58 @@ CONTROLLER_CASES = [
     ('err_include_itself', {'t': 'x{% include "t" %}'}),
     ('err_undefined_method', {'t': '{{ nope.x() }}'}),
     ('err_undefined_call_in_macro', {'t': '{% macro m() %}{{ nope() }}{% endmacro %}{{ m() }}'}),
+    # The import of a macro that holds a block.
+    ('e28_from_call', {'t': '{% from "m" import box %}<{{ box() }}>', 'm': BOX_AND_PLAIN}),
+    ('e28_from_alias', {'t': '{% from "m" import box as b %}<{{ b() }}>', 'm': BOX_AND_PLAIN}),
+    ('e28_from_with_context', {'t': '{% from "m" import box with context %}<{{ box() }}>', 'm': BOX_AND_PLAIN}),
+    ('e28_from_computed_name', {'t': '{% set t = "m" %}{% from t import box %}<{{ box() }}>', 'm': BOX_AND_PLAIN}),
+    ('e28_from_beside_plain', {'t': '{% from "m" import plain, box %}<{{ plain() }}>', 'm': BOX_AND_PLAIN}),
+    ('s28_from_plain_only', {'t': '{% from "m" import plain %}<{{ plain() }}>', 'm': BOX_AND_PLAIN}),
+    ('s28_from_dead_branch', {'t': '{% if false %}{% from "m" import box %}{% endif %}<ok>', 'm': BOX_AND_PLAIN}),
+    ('s28_from_missing_name', {'t': '{% from "m" import nosuch %}<{{ nosuch is defined }}>', 'm': BOX_AND_PLAIN}),
+    ('d28_import_truth', {'t': '{% import "m" as m %}<{% if m.box %}y{% else %}n{% endif %}>', 'm': BOX_AND_PLAIN}),
+    # The template of the tag is an expression with a state.
+    ('s28_from_stateful', {
+        't': '{% from ("p" if accesskey("a") else "q") import f with context %}{{ f() }}', **P_AND_Q,
+    }),
+    ('s28_import_stateful', {
+        't': '{% import ("p" if accesskey("a") else "q") as m with context %}{{ m.f() }}', **P_AND_Q,
+    }),
+    ('s28_from_loop_changed', {
+        't': '{% for i in [1, 1, 2] %}{% from ("p" if loop.changed(i) else "q") import f with context %}'
+             '{{ f() }}{% endfor %}', **P_AND_Q,
+    }),
+    # The macro is one of a template the imported one extends.
+    ('e28_from_inherited', {'t': '{% from "k" import box %}<{% if box %}y{% else %}n{% endif %}>', **KID}),
+    ('e28_from_inherited_twice', {'t': '{% from "k2" import box %}<{{ box() }}>', 'k2': '{% extends "k" %}', **KID}),
+    ('s28_from_inherited_plain', {'t': '{% from "k" import plain %}<{{ plain() }}>', **KID}),
+    ('d28_import_inherited', {'t': '{% import "k" as k %}<{% if k.box %}y{% else %}n{% endif %}>', **KID}),
+    ('x28_from_redefined', {
+        't': '{% from "k" import box %}<{{ box() }}>',
+        'k': '{% extends "m" %}{% macro box() %}plain{% endmacro %}', 'm': BOX_AND_PLAIN,
+    }),
+    # Only the import tag of a macro or call body names the outer variable.
+    ('s28_from_in_macro_or', {
+        't': '{% set n = "p" %}{% macro o() %}{% from n or "q" import f with context %}{{ f() }}{% endmacro %}{{ o() }}',
+        **P_AND_Q,
+    }),
+    ('s28_import_in_macro_ternary', {
+        't': '{% set n = 1 %}{% macro o() %}{% import ("p" if n else "q") as m with context %}{{ m.f() }}'
+             '{% endmacro %}{{ o() }}', **P_AND_Q,
+    }),
+    ('s28_from_in_macro', {
+        't': '{% set n = "p" %}{% macro o() %}{% from n import f with context %}{{ f() }}{% endmacro %}{{ o() }}',
+        **P_AND_Q,
+    }),
+    ('s28_from_in_call_body', {
+        't': '{% set n = "p" %}{% macro w() %}[{{ caller() }}]{% endmacro %}'
+             '{% call w() %}{% from n import f with context %}{{ f() }}{% endcall %}', **P_AND_Q,
+    }),
+    ('s28_from_caller', {
+        't': '{% macro o() %}{% from caller() import f with context %}{{ f() }}{% endmacro %}'
+             '{% call o() %}p{% endcall %}', **P_AND_Q,
+    }),
+    ('s28_from_markers', {'t': 'a \n {%- from "p" import f with context -%} \n b{{ f() }}', **P_AND_Q}),
 ]
 for name, templates, *context in CONTROLLER_CASES:
     add_case(name, templates, next(iter(templates)), *(context or [{}]))
@@ -793,7 +848,8 @@ EXPECT = [
     ("X:4", "macro named relbar or sidebar",
      "q2_dead_hoist_new q2_dead_hoist_old q2_dead_hoist_old_child x4_child_defines_sidebar"),
     ("X:4", "call to a block-holding macro inside a macro", "x4_call_inside_macro"),
-    ("X:4", "block-holding macro of an extended template defined again", "x4_block_macro_redefined"),
+    ("X:4", "block-holding macro of an extended template defined again",
+     "x4_block_macro_redefined x28_from_redefined"),
     ("X:4", "name of a block-holding macro used other than as a call without arguments",
      "x4_block_macro_name_used"),
     ("X:4", "call to a block outside the blocks of an extending template", "x4_block_call_outside_block"),
@@ -819,13 +875,16 @@ EXPECT = [
      D_test_callable D_global_lipsum D_global_cycler D_global_joiner e20_map_truncate
      e20_select_callable"""),
     ("E:20", PYTHON_METHOD_OR_OPERATOR, "B_super_super D_filter_int_bad"),
+    ("E:28", "import of a block-holding macro",
+     """d28_import_block_macro_truth e28_from_call e28_from_alias e28_from_with_context
+     e28_from_computed_name e28_from_beside_plain e28_from_inherited e28_from_inherited_twice"""),
     ("D:10", None, "D_filter_dictsort D_filter_items D_filter_groupby"),
     ("D:16", None, "g5_m2b_base g5_m2b_child B_block_unscoped_in_for B_block_sees_outer_set"),
     ("D:19", None, "D_filter_attr"),
     ("D:25", None, "F_tuple_literal F_tuple_single"),
     ("D:26", None, "d26_plural_count_twice"),
     ("D:27", None, "d27_block_in_toplevel_with d27_block_in_toplevel_filter"),
-    ("D:28", None, "d28_import_block_macro_truth"),
+    ("D:28", None, "d28_import_truth d28_import_inherited"),
     ("D:29", None, "d29_tilde_list d29_upper_list"),
     ("D:30", None, "d30_tuple_plus d30_tuple_times d30_tuple_slice d30_tuple_equals_list"),
     ("D:31", None,
@@ -855,6 +914,7 @@ AT = {
     "g5_self_child": ("base.html", 8),
     "g5_callblock_base": ("base.html", 3),
     "g5_orig_call_from_include": ("inc.html", 1),
+    "x28_from_redefined": ("k", 1),
 }
 # The rows of `X` that Jinja2 rejects as well.
 SHARED_ROWS = ("X:12", "X:13")

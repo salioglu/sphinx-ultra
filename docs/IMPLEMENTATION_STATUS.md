@@ -3,7 +3,8 @@
 **Audit-verified status as of 2026-10-27** (v0.6.0: M2 waves 1–4.5, plus the Sphinx-format `searchindex.js` / `objects.inv` / `.buildinfo` writers and the HTML differential oracle that 0.6.0 added — PRs #61, #62, #63, #68, #69). Re-audited for 0.6.0 by tracing the binary's call graph and running it against the fixture projects.
 **Updated 2026-11-24 for M2 wave 5a-1** (PR #83, read-side parity): docutils' and Sphinx's read transforms, the reporter channel with Sphinx's warning-record grammar, the citation and math domains, `only` evaluation and body toctree resolution in the resolve pass. The rows and the divergence list below say what changed; [the wave 5a-1 divergence list](#known-divergences-from-sphinx-910-m2-wave-5a-1) records that wave's state.
 **Updated 2026-12-15 for M2 wave 5a-2** (PR #89, real-project reads): smart quotes, Sphinx's roles and custom roles, `rst_prolog`/`rst_epilog`, `source_suffix` discovery with Sphinx's exclusions and root check, Python's formatting of the numbering and man-page formats, the structure directives and their transforms, Sphinx's extra directives, and every input that crashes Sphinx 9.1.0 failing the build with exit 2. [The wave 5a-2 divergence list](#known-divergences-from-sphinx-910-m2-wave-5a-2) collects what is still open, by owner.
-**Updated 2026-12-22 for M2 wave 5b-1** (PR #92, templates and static files): the M1 HTML stack is deleted; every build writes Sphinx's `_static/` tree for the `alabaster` and `basic` themes and copies the project's static and extra files; the template engine renders Sphinx's own templates, with no page using it yet; the HTML configuration follows Sphinx's defaults, checks and errors; the HTML oracle was regenerated and every output file is held to it by a strict gate. Document pages are still the placeholder. [The wave 5b-1 section](#known-divergences-from-sphinx-910-m2-wave-5b-1) says what a user notices and what is open.
+**Updated 2026-12-22 for M2 wave 5b-1** (PR #92, templates and static files): the M1 HTML stack is deleted; every build writes Sphinx's `_static/` tree for the `alabaster` and `basic` themes and copies the project's static and extra files; the template engine renders Sphinx's own templates, with no page using it yet; the HTML configuration follows Sphinx's defaults, checks and errors; the HTML oracle was regenerated and every output file is held to it by a strict gate. Document pages were still the placeholder at that point. [The wave 5b-1 section](#known-divergences-from-sphinx-910-m2-wave-5b-1) says what a user notices.
+**Updated 2026-12-24 for M2 wave 5b-2** (document pages): every build writes Sphinx's pages, `genindex.html`, `search.html`, the domain index pages, `_sources/`, `_images/` and `_downloads/` for the `alabaster` and `basic` themes, rendered from the resolved doctree; 1,595 of the 1,688 runnable core oracle cases are equal to Sphinx in every output file and in the warning stream. What still differs is highlighted code (89 pages, wave 5b-3) and five warning streams. `build --clean` can no longer delete a project's sources. [The wave 5b-2 section](#known-divergences-from-sphinx-910-m2-wave-5b-2) says what a user notices and what is open.
 Method: every status below was established by tracing call graphs from the binary's
 entry point (`src/main.rs` → `SphinxBuilder::build`), running the built binary
 against fixture projects, and — for compatibility claims — differential comparison
@@ -29,9 +30,9 @@ The plan to move everything to ✅ is [ROADMAP.md](ROADMAP.md).
 
 | Feature | Status | Evidence / gaps |
 |---|---|---|
-| File discovery w/ include/exclude patterns | ✅ (differentially verified) | `src/builder.rs` `discover_source_files`, `src/matching.rs`. `**` now translates to `.*` exactly like Sphinx 9.1 (wave 4); character-class emission is byte-identical to `sphinx.util.matching._translate_pattern` (incl. backslash doubling, `[]a]`/`[!]a]` edge cases). Verified by a committed 881-case differential fixture generated against sphinx 9.1.0 (`tools/gen_pattern_fixture.py`, `tests/pattern_differential.rs`) — zero divergence. Since M2 wave 5a-2 discovery is Sphinx's `Project.discover`: a document is a file whose name ends with a `source_suffix` (default `.rst`), and the walk excludes exactly what `find_files` excludes — `exclude_patterns`, `templates_path`, for the HTML builder `html_static_path` and `html_extra_path`, and `**/_sources`, `.#*`, `**/.#*`, `*.lproj/**` — so sphinx-build mode no longer skips `_build/`, hidden or VCS directories (the native subcommand keeps its own built-in exclusions on top). An empty include list matches nothing; character classes read as Python's `re` reads them, toctree `:glob:` included; docnames and pattern matching use the NFC form of a file name; an unreadable document or directory is skipped with Sphinx's `Ignored unreadable document` warning. Earlier 2026-08 fixes: `[!…]` → `[^/…]`, literal leading `^`, directory pruning. |
+| File discovery w/ include/exclude patterns | ✅ (differentially verified) | `src/builder.rs` `discover_source_files`, `src/matching.rs`. `**` now translates to `.*` exactly like Sphinx 9.1 (wave 4); character-class emission is byte-identical to `sphinx.util.matching._translate_pattern` (incl. backslash doubling, `[]a]`/`[!]a]` edge cases). Verified by a committed 881-case differential fixture generated against sphinx 9.1.0 (`tools/gen_pattern_fixture.py`, `tests/pattern_differential.rs`) — zero divergence. Since M2 wave 5a-2 discovery is Sphinx's `Project.discover`: a document is a file whose name ends with a `source_suffix` (default `.rst`), and the walk excludes exactly what `find_files` excludes — `exclude_patterns`, `templates_path`, for the HTML builder `html_static_path` and `html_extra_path`, and `**/_sources`, `.#*`, `**/.#*`, `*.lproj/**` — so sphinx-build mode no longer skips `_build/`, hidden or VCS directories (the native subcommand keeps its own built-in exclusions on top). One exception since M2 wave 5b-2: a link to a directory the walk is inside is not followed, with a notice. An empty include list matches nothing; character classes read as Python's `re` reads them, toctree `:glob:` included; docnames and pattern matching use the NFC form of a file name; an unreadable document or directory is skipped with Sphinx's `Ignored unreadable document` warning. Earlier 2026-08 fixes: `[!…]` → `[^/…]`, literal leading `^`, directory pruning. |
 | Parallel orchestration | ✅ | rayon pool sized by `-j`/config. Per-file failures become `BuildErrorReport`s and the build continues (2026-08). |
-| Incremental cache | ✅ | Fixed 2026-08: warm-cache rebuilds no longer deadlock (DashMap guard held across `alter` — found by the new E2E suite); hits write the rendered page; `--clean --incremental` produces a full tree (clean clears the cache); `max_cache_size_mb`/`cache_expiration_hours` plumbed; config changes invalidate via blake3 fingerprint; eviction honestly named least-accessed (LFU-style). M2 wave 4: staleness is now Sphinx's env-level computation, not mtime alone (below). **M2 wave 5a-1** bumped both persisted formats (`DOCTREE_FORMAT_VERSION` 2→5, `ENV_VERSION` 3→6) and the document-cache entry shape, so the first build after upgrading is a cold one. **M2 wave 5a-2** bumped `ENV_VERSION` to 7 (`env.dlfiles`) and adds thirteen keys to the configuration fingerprint, so its first build is cold too ([persisted formats](#persisted-formats)). A configuration change or `-E` empties the cache only once the set-up succeeded, only of the entries the cache wrote, and never the intersphinx inventory cache; a failed build removes `env.bin`. A document that is not re-read re-emits none of its read-phase records; one that is re-read emits all of them, in the cold build's order. Consistency and resolve-pass records are recomputed for every document on every build, and some warm builds re-read documents Sphinx keeps (decision 6, see the [divergence list](#known-divergences-from-sphinx-910-m2-wave-5a-1)). |
+| Incremental cache | ✅ | Fixed 2026-08: warm-cache rebuilds no longer deadlock (DashMap guard held across `alter` — found by the new E2E suite); hits write the rendered page; `--clean --incremental` produces a full tree (clean clears the cache); `max_cache_size_mb`/`cache_expiration_hours` plumbed; config changes invalidate via blake3 fingerprint; eviction honestly named least-accessed (LFU-style). M2 wave 4: staleness is now Sphinx's env-level computation, not mtime alone (below). **M2 wave 5a-1** bumped both persisted formats (`DOCTREE_FORMAT_VERSION` 2→5, `ENV_VERSION` 3→6) and the document-cache entry shape, so the first build after upgrading is a cold one. **M2 wave 5a-2** bumped `ENV_VERSION` to 7 (`env.dlfiles`) and adds thirteen keys to the configuration fingerprint, so its first build is cold too ([persisted formats](#persisted-formats)). M2 wave 5b-2 changes neither version; a cache entry no longer holds a rendered page, and every page is written on every build. A configuration change or `-E` empties the cache only once the set-up succeeded, only of the entries the cache wrote, and never the intersphinx inventory cache; a failed build removes `env.bin`. A document that is not re-read re-emits none of its read-phase records; one that is re-read emits all of them, in the cold build's order. Consistency and resolve-pass records are recomputed for every document on every build, and some warm builds re-read documents Sphinx keeps (decision 6, see the [divergence list](#known-divergences-from-sphinx-910-m2-wave-5a-1)). |
 | Dependency graph / outdated computation | ✅ (M2 wave 4) | `build_dependency_graph`'s empty-vec TODO is gone. `BuildEnvironment::get_outdated_files` (`src/env/mod.rs`) is a port of Sphinx's: added ∪ changed ∪ removed documents, where "changed" consults `env.dependencies[docname]` — a dependency that is missing or newer than the document's read time makes the document outdated. `src/env/dependencies.rs` ports `note_dependency` and `relfn2path`. **M2 wave 4.5 ended the images-only limitation**: `include` and `literalinclude` call `note_dependency` on every member file they read, and `env.included` records the inclusion graph, so touching an included fragment re-reads the documents that include it. `docutils.conf` and gettext catalogs are still unmodelled. One deliberate non-dependency: a docutils **standard include** (`.. include:: <isonum.txt>`) records nothing, because sphinx's `Include.run` bypasses the path rewrite entirely for `<…>` targets (`other.py:410-412`) — the files are vendored, so there is nothing on disk to watch. That is unit-tested; the env oracle cannot reach it. Fixture `tests/fixtures/deps_image/` + `tests/e2e_cli.rs` cover the touch-an-image-and-rebuild path. Config-class (`rebuild='env'`) narrowing is deliberately not done: the whole-config `.config-fingerprint` wipes the cache on *any* config change, a strict superset that cannot under-rebuild. |
 | RST parsing | ✅ (docutils-fidelity, wired) | **M2 wave 3 (2026-08-13): the binary runs the new parser** — `Parser::parse` → `src/rst/parse_rst_full` (sphinx mode); the M1 line-scanner is deleted. `src/doctree/` generic-node IR with byte-parity `pformat`; `src/rst/` block + inline grammar (waves 1–2) plus docutils-exact directive machinery (typed option converters with docutils-verbatim error texts, options-before-arguments evaluation order, rawsource literals, as-written names), the docutils built-in directive set (admonitions/topic/sidebar/rubric/quote-family/compound/container/parsed-literal/image/figure/code/math/raw/line-block/class/table/csv-table/list-table) and substitution definitions (replace/unicode/date, embedded directives, duplicate dupname semantics). Zero divergence on a committed 830-case fixture vs docutils 0.22.4 parse layer (`tests/doctree_differential.rs`). Sphinx-mode set (toctree, versionmodified family, seealso, code-block/sourcecode + highlight state, only, rst-class, math + equation targets, index, hlist, glossary, xref pending_xref anatomy, pep/rfc/cve/cwe) verified against a real sphinx-build 9.1.0 read-phase oracle (`tests/sphinx_doctree_differential.rs`). Document now derives title/toc (docutils `make_id` anchors)/labels/toctree entries/directive+role records from the doctree; the three builder raw-source re-scanners are gone. **M2 wave 4** added generic object-description anatomy (`desc`/`desc_signature`/`desc_name`/`desc_addname`/`desc_annotation`/`desc_content`, the `:no-index:`/`:no-index-entry:`/`:no-contents-entry:`/`:no-typesetting:` family, the `PropagateDescDomain` transform) and the std-domain directives on top of it — `program`, `option` (incl. `[=value]` and comma-separated multi-name forms), `envvar`, `confval` with `:type:`/`:default:`, `describe`/`object`, `default-domain`; plus glossary terms taking their ids from Sphinx's `make_id` (not docutils') and index entries following `process_index_entry` onto a list-valued attribute. **M2 wave 4.5** added the py domain's fourteen directives on that anatomy, the `include`/`literalinclude` family (see their own rows below), and a faithful port of `Glossary.run`'s line state machine — which fixed the entry split (terms separated by a blank line share one `definition_list_item`; a `.. ` comment does not split a multi-term entry) and made its three misformat diagnostics appear in the doctree (printed since M2 wave 5a-1). **M2 wave 5a-1** routed the bare object-description spellings through `primary_domain` (`.. function::` is `py:function`, `.. class::` the py domain's class), parses `only`, object-description and `py:module` content with titles allowed (`nested_parse_to_nodes(..., allow_section_headings=True)`), and makes the parse export its document state — ids, names, docutils' node registries, pending transforms and the reporter log with each message's creation-time text — for the read transforms (next row). **M2 wave 5a-2** added Sphinx's role functions, `.. role::`/`.. default-role::`/`default_role`, `rst_prolog`/`rst_epilog`, nested-parsed version-change content, the structure directives (`contents`, `sectnum`, `target-notes`, `header`, `footer`, `meta`, `title`, and docutils' `restructuredtext-test-directive`) and Sphinx's extra directives (`cssclass`, the `version-*` spellings, the author directives, `tabularcolumns`, `centered`, `acks`, `productionlist`). The sphinx oracle now stands at **791 cases, zero divergence**, compared on the post-read doctree; nothing of the read phase is deferred to a later wave. |
 | Read transforms | ✅ (M2 wave 5a-1) | `src/transforms/` applies docutils' and Sphinx's read transforms in Sphinx's `(priority, serial)` order over an arena of the doctree (`TxTree`): the document-local ones in the parallel read (stage R: `PropagateTargets`, the anonymous, indirect, external and internal target transforms, substitutions, footnotes and citations, `AutoNumbering`, `ClassAttribute`, `DocInfo`, transitions, `DoctestTransform`, `GlossarySorter`, the dangling-reference check, …) and the environment-touching ones sequentially in sorted docname order (stage M: the domains, the collectors including images, `FilterSystemMessages` with `keep_warnings`). The persisted doctree is Sphinx's post-read tree. Since M2 wave 5a-2 they include docutils' `SmartQuotes` (Sphinx's subclass, on by default), `SectNum`, `Contents` and `TargetNotes`. Evidence: the 791-case Sphinx read oracle and the 114-case smart-quotes variant of it; the 829 docutils snippets of the HTML oracle read under its own `conf.py`, post-read and dummy-resolved (`tests/sphinx_doctree_differential.rs`, both zero divergence, `KNOWN_POST_READ_GAPS` and `KNOWN_RESOLVED_STANDALONE_GAPS` empty); and a 100-case read-state oracle (`tests/read_state_differential.rs`, `tools/gen_read_state_fixture.py`) that pins every id `set_id` hands out with the transform that asked for it, the node registries after the parse, the final state-machine position and the warning stream — `KNOWN_READ_STATE_GAPS` is empty since M2 wave 5a-2. The resolve pass adds `OnlyNodeTransform` (tags: `-t`, the builder's `html`/`format_html`/`builder_html`), `HighlightLanguageTransform`, `TrimDoctestFlags` and body toctree resolution (the `html` builder's real URIs since M2 wave 5b-1). `RefOnlyBulletListTransform` runs when `html_compact_lists` is false (M2 wave 5b-1). |
@@ -39,23 +40,23 @@ The plan to move everything to ✅ is [ROADMAP.md](ROADMAP.md).
 | Object-signature config family | ✅ (M2 wave 4.5) | Nine keys, plumbed from `conf.py`/YAML/`-D` into the parser as `PySigConfig` (`src/py/mod.rs`): `maximum_signature_line_length`, `python_maximum_signature_line_length`, `python_trailing_comma_in_multi_line_signatures`, `python_display_short_literal_types`, `python_use_unqualified_type_names`, `toc_object_entries`, `toc_object_entries_show_parents`, `add_function_parentheses`, `add_module_names` (plus `strip_signature_backslash`). Pinned by 33 `pyconf` oracle cases carrying per-case `confoverrides`, and by `toc_object_entries_match_the_probe_for_all_five_config_variants` in the env suite. One deliberate divergence: an out-of-enum `toc_object_entries_show_parents` is accepted with a warning whose candidate list is in registration order, because sphinx's own list comes out of a hash-ordered set and is therefore not byte-reproducible. Panel fix round B added the `check_confval_types` check for the two `int \| None` keys (`maximum_signature_line_length`, `python_maximum_signature_line_length`): a `-D …=20` — a *string* under Sphinx, because `convert_overrides` never coerces a `None`-default key — or a mistyped `conf.py` literal warns ``The config value `…' has type `str'; expected `NoneType' or `int'.`` byte-exactly, in Sphinx's registration order, and leaves the key unset; Sphinx warns identically and then crashes on the first signature. |
 | `include` / `literalinclude` | ✅ (M2 wave 4.5) | Built on a new per-line provenance layer (`SourceTable` + `SpliceRequest`, `src/rst/block.rs` + `src/rst/lines.rs`): every line carries the source it came from, so a warning inside an included file points into that file. `include` covers the whole docutils option set (`:literal:`, `:code:`, `:number-lines:`, `:encoding:`, `:tab-width:`, `:start-line:`/`:end-line:`/`:start-after:`/`:end-before:`, `:class:`/`:name:`), the sphinx path rewrite (a leading `/` is srcdir-relative), circular-inclusion detection with sphinx's multi-line chain message, and the 35 vendored docutils standard include files (byte-identical to the pinned wheel). `literalinclude` ports sphinx's reader filter chain in order — `:lines:`, `:start-after:`/`:end-before:`/`:start-at:`/`:end-at:`, `:pyobject:`, `:prepend:`/`:append:`, `:dedent:`, `:diff:` (a difflib port), `:emphasize-lines:`, `:lineno-match:`/`:linenos:`/`:lineno-start:`, `:tab-width:`, `:encoding:`, `:caption:`/`:name:`/`:class:`/`:language:`/`:force:` — with every reader error funnelled into the single reporter warning sphinx emits. `:pyobject:` is a port of `sphinx.pycode`'s `DefinitionFinder` tokenizer, checked differentially against the real one over 1200 real modules (24,903 tags, 0 mismatches). `source_encoding` (default `utf-8-sig`) is a real key and the default `:encoding:` of both directives (panel fix round B) — and only that: this crate's own `.rst` sources are still decoded as UTF-8, where Sphinx passes the key to docutils as `settings.input_encoding` for the document read too. The diagnostics both directives raise — a missing or unreadable file, the refused `:parser:`, a circular inclusion — are docutils reporter messages, and since M2 wave 5a-1 they are printed on stderr and in the `-w` file like every other reporter record (a SEVERE prints as `CRITICAL`), so `-W` fails on a broken include path as `sphinx-build -W` does. `csv-table` and `raw` `:file:` arguments are recorded as dependencies too. |
 | Markdown parsing | ❌ | Since M2 wave 5a-2 a `.md` file is a document only when `source_suffix` names `.md`, and then, mapped to `markdown`, the build stops with a configuration error naming the first such document (exit 2; 1 in the native subcommand) before any document is read. The pulldown-cmark path behind it keeps only `Event::Text`. MyST's core is M2 wave 6. |
-| HTML rendering | 🔴 | `builder.rs` "Simple document rendering (placeholder)": each page is `<html><body>{escaped raw source}</body></html>`, produced in the read phase so the cache can store it; the resolved doctree, numbering and xref results never reach the page. No layout, title, ids, links, toctree expansion or highlighting. **The gap is measured** by the HTML differential oracle (`tests/html_differential.rs`, 1,691 core + 142 sphinx-needs reference builds by real Sphinx 9.1.0). Its exhaustive run is `#[ignore]`d and red by design: none of the 1,687 built core cases passes until the writer lands (M2 wave 5b-2; the one passing core case is the reference build error, compared on its exit class and warnings). Two strict gates run on every test run on Linux and macOS: `html_oracle_page_gate` (since M2 wave 5b-1) compares every output file with `tests/html_page_gaps.tsv` (6,751 rows: page body 1,687, page frame 1,687, index pages 1,687, `_sources/` 1,686, images and downloads 4; no row for a static or extra file), and `html_oracle_aux_gate` compares the warning stream, the exit class, `objects.inv` and `searchindex.js` with `KNOWN_AUX_GAPS` (16 rows; the 3 cases that crash Sphinx are held to exit status and stream). |
-| Templates and themes | 🟡 (M2 wave 5b-1) | `src/html/`: Sphinx 9.1.0's `basic` and alabaster 1.0.0 are vendored verbatim under `vendor/` (hash-checked, embedded) and rendered by minijinja through a compatibility layer (`src/html/jinja/`: blocks hoisted out of macros, the `{% trans %}` rewrite, markupsafe escaping, Sphinx's filters and globals, its template search order). Evidence: 464 small templates against Jinja2 3.1.6, and the pages and static files of 17 captured Sphinx builds rendered byte for byte from the contexts Sphinx passed. In a build only static templates go through it so far; no page does. `alabaster` and `basic` are the only themes: another `html_theme` is built with alabaster, with a notice. |
-| HTML configuration | ✅ (M2 wave 5b-1) | `HtmlConfig` (`src/html/config.rs`) holds Sphinx's default for each value the project does not set, pinned against Sphinx; Sphinx's `config-inited` rewrites, records and errors for the HTML keys run in its order; one NOTICE outside the warning stream for each value that is unsupported or cannot be evaluated. The general type check (`check_confval_types`) covers only some keys. |
+| HTML rendering | 🟡 (M2 wave 5b-2; code is not highlighted) | Pages come from the resolved doctree. `src/html/translator/` is a port of docutils' `html5_polyglot` writer and Sphinx's `HTML5Translator`: one row per node kind, a visitor for each kind a read can produce. `src/html/page.rs` and `src/html/context.rs` build Sphinx's page context (relations, sidebar toctree, local toc, source link) and render it through the theme's templates on a thread with a 16 MiB stack; `src/html/indices.rs` writes the index pages. **Missing: highlighting** (M2 wave 5b-3): a code block has Sphinx's wrapper and its text, without token spans, line numbers or emphasized lines. Pages are written one after another, all of them on every build. Evidence: the HTML differential oracle (`tests/html_differential.rs`, 1,691 core + 142 sphinx-needs reference builds by real Sphinx 9.1.0). Two strict gates run on every test run on Linux and macOS: `html_oracle_page_gate` compares every output file with `tests/html_page_gaps.tsv` (89 rows, all page bodies that differ only inside highlighted code), and `html_oracle_aux_gate` compares the warning stream, the exit status, `objects.inv` and `searchindex.js` with `KNOWN_AUX_GAPS` (5 rows). The exhaustive run, `#[ignore]`d, reports 1,595 of the 1,688 runnable core cases as equal in everything. |
+| Templates and themes | 🟡 (M2 waves 5b-1, 5b-2) | `src/html/`: Sphinx 9.1.0's `basic` and alabaster 1.0.0 are vendored verbatim under `vendor/` (hash-checked, embedded) and rendered by minijinja through a compatibility layer (`src/html/jinja/`: blocks hoisted out of macros, the `{% trans %}` rewrite, markupsafe escaping, Sphinx's filters and globals, its template search order). Evidence: 487 small templates against Jinja2 3.1.6, and the pages and static files of 17 captured Sphinx builds rendered byte for byte from the contexts Sphinx passed; since M2 wave 5b-2 every page of a build goes through it, a project's own `templates_path` included. A template with a construct the engine lacks ends the build with an error that names it. `alabaster` and `basic` are the only themes: another `html_theme` is built with alabaster, with a notice. |
+| HTML configuration | ✅ (M2 wave 5b-1) | `HtmlConfig` (`src/html/config.rs`) holds Sphinx's default for each value the project does not set, pinned against Sphinx; Sphinx's `config-inited` rewrites, records and errors for the HTML keys run in its order; one NOTICE outside the warning stream for each value that is unsupported or cannot be evaluated. Since M2 wave 5b-2 `src/confval_registry.rs` (generated) holds the 237 values Sphinx registers and those of the `sphinx.ext` modules; `-D` converts by it and Sphinx's type check runs over all of them, for the values `conf.py` binds by a top-level literal. |
 | BuildEnvironment (read → merge → resolve → write) | ✅ (M2 wave 4) | `src/env/` replaces the never-constructed `src/environment.rs`. The build is now four phases over a real environment: a parallel read producing per-document doctrees (persisted as bincode under the `-d` dir, behind a `SUDT`+version header so an older format is an honest miss, `src/builder.rs`), a merge into a serialized `BuildEnvironment` (bincode, `ENV_VERSION`-stamped, `env.save`/`load`), a resolve pass per document over a *copy* of its doctree in docname order (mirroring Sphinx's `get_and_resolve_doctree` and therefore its warning order), and the write phase. Modules: `toctree.rs` (graph, `tocs`, `toctree_includes`, `files_to_rebuild`, relations, consistency warnings), `numbers.rs` (`toc_secnumbers`/`toc_fignumbers`), `std_domain.rs`, `genindex.rs`, `metadata.rs`, `dependencies.rs`, `resolve.rs`. |
 | Environment differential oracle | ✅ (M2 wave 4; byte-exact since M2 wave 5a-1) | **Since M2 wave 5a-1 every exemption table is empty**: all 50 projects' warning streams and all 139 documents' resolved doctrees match byte-for-byte (31 and 89 at the end of wave 5a-1) (`DOCUMENTED_*` in `tests/env_differential.rs`; `KNOWN_HIGHLIGHT_STAMP_GAPS` was deleted with the transform it waited for). The history below describes the wave-4.5 state. `tools/gen_env_fixture.py` builds 29 projects (84 documents; 31 and 89 since wave 5a-1) with a real `SphinxTestApp` + `app.build()` on sphinx 9.1.0 and records the post-build environment; `tests/env_differential.rs` (63 tests since M2 wave 5a-2) replays each project through this crate and compares every key: `tocs`, `toc_num_entries`, `toctree_includes`, `files_to_rebuild`, `relations`, `toc_secnumbers`, `toc_fignumbers`, the std registries, index entries, genindex, the full warning stream, and each document's resolved-doctree pseudo-XML — **zero divergence**. Each corpus project is built exactly **once, cold** (`build_project` makes a fresh tempdir, never calls `enable_incremental`, and every corpus-wide assertion reads that single build); warm-equals-cold is a separate claim, asserted by hand-written tests in the same file over their own two- and three-document projects. Wave 4.5 added five compare keys (the py registries, `py_modindex`, `included`, and the file dependencies) and the py-domain and file-inclusion projects. Strict, self-cleaning exemption tables (`KNOWN_WARNING_GAPS`, `KNOWN_RESOLVED_GAPS`, `KNOWN_HIGHLIGHT_STAMP_GAPS`, `KNOWN_INERT_CONF`; `KNOWN_TOC_GAPS` and `KNOWN_STD_GAPS` are empty) name what is not yet compared and why: 24/29 projects' warning streams match byte-for-byte (3 differ only by `image file not readable`, 1 by the write-phase circular-toctree warning, 1 — `inc_basic` — because its whole oracle warning set is docutils *reporter* output that this crate keeps in-tree rather than streaming to stderr), and 35/84 resolved doctrees match byte-for-byte: 43 are skipped wholesale by `KNOWN_RESOLVED_GAPS` (an unresolved `toctree` node — wave 5's `_resolve_toctree` — an image without `candidates`, an unapplied `PropagateTargets`, or the `orphan` docinfo field list Sphinx removes) and 6 are compared in full except for the highlight stamp. Those figures are computed from the tables and the fixture by `exemption_arithmetic_matches_the_documented_numbers`, which first proves each table names a fixture document exactly once and the two document tables disjoint, so this sentence can no longer drift from the code (panel fix round B — the previous hand count was wrong in both directions). `KNOWN_HIGHLIGHT_STAMP_GAPS` is narrower than the others by construction: it still compares the entire tree and forgives nothing but the *presence* of a `HighlightLanguageTransform` attribute (`language`/`force`/`linenos` on a `literal_block`) that we do not emit at all — and never a `linenos="1"`, which in this corpus is directive-set by construction (the transform only ever stamps `"0"`; `inc_basic/b`'s `:lineno-match:` carries one). The `inc_highlight` project, in neither table, compares `language`/`force`/`linenos` set by `:language:`/`:linenos:`/`:lineno-start:`/`:force:` at full strength. Listing a project that has *stopped* diverging fails the test, so exemptions cannot outlive their cause; wave 4.5 also added the one-directional soundness rule that an exempted project's warnings must stay a SUBSET of the oracle's, so an exemption for a MISSING warning can never quietly cover an INVENTED one. |
-| Toctree graph, relations, consistency warnings | ✅ (M2 wave 4) | Sphinx docname resolution (document-relative, `/`-absolute, `.`/`..`), `Title <doc>`, captions, URLs, `self`, `:glob:` with the dead-pattern warning, `:numbered:`/`:maxdepth:`/`:titlesonly:`/`:hidden:`/`:includehidden:`/`:reversed:`. The graph feeds `relations` (parents/prev/next, incl. Sphinx's quirk that a first child's `prev` is its parent) and the consistency warnings: nonexisting vs excluded entries, self-reference, circular toctrees, multiple parents (an *information* notice, not a warning), and `document isn't included in any toctree`. **Behavior change vs M1:** a toctree warning is now located at the `.. toctree::` directive line, as Sphinx locates it, not at the offending entry's line, and carries Sphinx's category suffix (`[toc.not_readable]`). Both changes are pinned by the env oracle and by `tests/e2e_cli.rs`. **M2 wave 5a-1** ported Sphinx's `_resolve_toctree`/`_toctree_entry` for body toctrees (`src/env/toctree.rs`): the resolve pass replaces each `toctree` node as Sphinx's dummy builder does, with `circular toctree references detected`, the excluded/nonexisting entry warnings and `only` evaluation inside tocs, which closed the 2026-10-27 gaps (the circular-toctree warning and the self-reference wording) and emptied `KNOWN_WARNING_GAPS`. Real URIs landed with M2 wave 5b-1; the sidebar's global toctree and `collapse` are the page writer's (5b-2). |
-| Directive/role validation in the build | ✅ (native `build` only since M2 wave 5a-1) | **M2 wave 5a-1 turned it off in sphinx-build mode** (`validate_directives` is forced false there), because the reporter channel now prints docutils' and Sphinx's own diagnostics — `Unknown directive type`, `Unknown interpreted text role`, the option errors — and the M1 validators would add warnings `sphinx-build` never prints. The native `build` subcommand keeps them. Wired wave 4: runs on every native build (`validate_directives`, default on; `-D validate_directives=0` disables). Findings surface as warnings with file:line through the standard `-W`/`-w` pipeline. In native mode unknown directives/roles stay silent (10+10 validators cover a fraction of Sphinx). False-positive heuristics fixed/demoted: `.. note:: inline` is content not arguments; bare `code-block`, spaces/uppercase in `:ref:` labels, relative `:doc:` paths, kbd/menuselection styles all accepted. **M2 wave 4.5** audited all ten validators against the parser's own probe-verified `option_spec` tables, in both directions, after the env oracle caught one drift in the wild (`Unknown option 'lines'` on a `literalinclude`). Six more were found and fixed. Four invented warnings on markup `sphinx-build` accepts: `code-block`'s `force` and `class`, `figure`'s `figwidth`/`figclass` and `figname` (which warned under the *image* directive's name), and `image`/`figure`'s `loading`. One was latent — `include`'s `parser`/`class`/`name` were missing from a list nothing on the build path reads (`IncludeValidator::validate` checks only that an argument is present and non-empty — the file-extension heuristic beside it was itself a fabricated diagnostic, deleted in panel fix round B; the sole `valid_options()` consumer is the default `get_suggestions`, reached from `examples/` alone) — and one, `figure`'s `figname`, was a hole in the PARSER's own table that the audit compares against, closed in review round 1 (docutils `images.py:125`). Plus `literalinclude`'s `start-line`/`end-line`, which it advertised although sphinx's `LiteralInclude` has neither. Each list is now one shared const, and two mechanical tests keep the lists and the `validate` match in step for every validator. Panel fix round B removed four *fabricated* diagnostics on top of that (`Unusual file extension for include:`, the `… must be a positive integer` arms for `lineno-start`/`tab-width`/`dedent`, `Code-block directive has no content`, and `toctree`'s `maxdepth` range check — `-1` is the documented "unlimited"), widened the drift audit to negative and zero values, and pinned a probe-clean Sphinx project end-to-end to earn no validation warning. |
+| Toctree graph, relations, consistency warnings | ✅ (M2 wave 4) | Sphinx docname resolution (document-relative, `/`-absolute, `.`/`..`), `Title <doc>`, captions, URLs, `self`, `:glob:` with the dead-pattern warning, `:numbered:`/`:maxdepth:`/`:titlesonly:`/`:hidden:`/`:includehidden:`/`:reversed:`. The graph feeds `relations` (parents/prev/next, incl. Sphinx's quirk that a first child's `prev` is its parent) and the consistency warnings: nonexisting vs excluded entries, self-reference, circular toctrees, multiple parents (an *information* notice, not a warning), and `document isn't included in any toctree`. **Behavior change vs M1:** a toctree warning is now located at the `.. toctree::` directive line, as Sphinx locates it, not at the offending entry's line, and carries Sphinx's category suffix (`[toc.not_readable]`). Both changes are pinned by the env oracle and by `tests/e2e_cli.rs`. **M2 wave 5a-1** ported Sphinx's `_resolve_toctree`/`_toctree_entry` for body toctrees (`src/env/toctree.rs`): the resolve pass replaces each `toctree` node as Sphinx's dummy builder does, with `circular toctree references detected`, the excluded/nonexisting entry warnings and `only` evaluation inside tocs, which closed the 2026-10-27 gaps (the circular-toctree warning and the self-reference wording) and emptied `KNOWN_WARNING_GAPS`. Real URIs landed with M2 wave 5b-1; the sidebar's global toctree, `collapse` and the relations (previous, next, parents) with M2 wave 5b-2. |
+| Directive/role validation in the build | ✅ (native `build` only since M2 wave 5a-1) | **M2 wave 5a-1 turned it off in sphinx-build mode** (`validate_directives` is forced false there), because the reporter channel now prints docutils' and Sphinx's own diagnostics — `Unknown directive type`, `Unknown interpreted text role`, the option errors — and the M1 validators would add warnings `sphinx-build` never prints. The native `build` subcommand keeps them. Wired wave 4: runs on every native build (`validate_directives`, default on; a YAML or JSON file can turn it off. The native subcommand takes no `-D`, and in sphinx-build mode the name is unknown). Findings surface as warnings with file:line through the standard `-W`/`-w` pipeline. In native mode unknown directives/roles stay silent (10+10 validators cover a fraction of Sphinx). False-positive heuristics fixed/demoted: `.. note:: inline` is content not arguments; bare `code-block`, spaces/uppercase in `:ref:` labels, relative `:doc:` paths, kbd/menuselection styles all accepted. **M2 wave 4.5** audited all ten validators against the parser's own probe-verified `option_spec` tables, in both directions, after the env oracle caught one drift in the wild (`Unknown option 'lines'` on a `literalinclude`). Six more were found and fixed. Four invented warnings on markup `sphinx-build` accepts: `code-block`'s `force` and `class`, `figure`'s `figwidth`/`figclass` and `figname` (which warned under the *image* directive's name), and `image`/`figure`'s `loading`. One was latent — `include`'s `parser`/`class`/`name` were missing from a list nothing on the build path reads (`IncludeValidator::validate` checks only that an argument is present and non-empty — the file-extension heuristic beside it was itself a fabricated diagnostic, deleted in panel fix round B; the sole `valid_options()` consumer is the default `get_suggestions`, reached from `examples/` alone) — and one, `figure`'s `figname`, was a hole in the PARSER's own table that the audit compares against, closed in review round 1 (docutils `images.py:125`). Plus `literalinclude`'s `start-line`/`end-line`, which it advertised although sphinx's `LiteralInclude` has neither. Each list is now one shared const, and two mechanical tests keep the lists and the `validate` match in step for every validator. Panel fix round B removed four *fabricated* diagnostics on top of that (`Unusual file extension for include:`, the `… must be a positive integer` arms for `lineno-start`/`tab-width`/`dedent`, `Code-block directive has no content`, and `toctree`'s `maxdepth` range check — `-1` is the documented "unlimited"), widened the drift audit to negative and zero values, and pinned a probe-clean Sphinx project end-to-end to earn no validation warning. |
 | std domain + cross-reference resolution | ✅ (M2 wave 4) | `src/env/std_domain.rs` collects labels (explicit targets, section/figure/table/code-block anchors with their titles), glossary terms, `option`s with program scoping and unscoped fallback, `envvar`s, and `confval`s; `src/env/resolve.rs` is a port of `ReferencesResolver` + `StandardDomain.resolve_xref` for `:ref:`, `:numref:`, `:doc:`, `:term:`, `:option:`, `:envvar:`, `:keyword:`, `:token:`. Warnings are Sphinx's own texts and categories — `duplicate label …, other instance in …`, `undefined label:`, `unknown document:`, `term not in glossary:`, `unknown option:`, `numfig is disabled. :numref: is ignored.`, `no number is assigned for …`, `the link has no caption: …`. **Behavior change:** these follow Sphinx's `warn_dangling` flags, which are set on seven std reftypes — `ref`, `numref`, `doc`, `term`, `keyword`, `option`, `confval` (`domains/std/__init__.py:748-766`) — regardless of `-n`, so a broken reference of any of those seven now warns in a default build; `-n`/`nitpicky` widens the warning to the remaining reftypes. `nitpick_ignore`/`nitpick_ignore_regex` are honored. **M2 wave 4.5 re-scoped the "skipping python-domain references" notice**: its python-domain population is gone (py references now resolve and warn), and the notice survives as `N cross-domain reference(s) not validated (domain not implemented until M5)`, printed for `:c:`/`:cpp:`/`:js:`/`:rst:` references, which remain unvalidated until those domains land (see *Diagnostics* under the known divergences). The old wording said "python-domain" but always counted every non-std domain. **M2 wave 5a-1** added the **citation** and **math** domains (`src/env/citation.rs`, `src/env/math.rs`: duplicate citations and equations, `:eq:` resolution, `Citation [X] is not referenced.`) and removed the M1 carve-out that exempted a URL-shaped `:doc:` target from `unknown document:`, which Sphinx does not have. |
 | Section & figure numbering (`numfig`) | ✅ (M2 wave 4) | `src/env/numbers.rs`: section numbers from `:numbered:` toctrees respecting `numfig_secnum_depth`, then figure/table/code-block/`displaymath` numbering scoped by them, in Sphinx's order and with its alphabetical-domain `get_figtype` dispatch. `:numref:` renders through `numfig_format` and an explicit title as Python's `str.format`/`%` render them (conversions, specs, `%` flags; since M2 wave 5a-2), and a format Python rejects fails the build with exit 2 where Sphinx crashes; `math_eqref_format` likewise. Pinned by the env oracle's `toc_secnumbers`/`toc_fignumbers` keys and by the corpus's numfig projects. |
-| Warning pipeline (`-W`, `-w`) | ✅ | Toctree, directive/role, environment and resolution warnings all flow through it; `-W` exits 1 with sphinx-build 9.1's exact behavior (collect-all; keep-going is the default since Sphinx 8.1). M2 wave 4 added Sphinx's warning **categories**: a warning logged with a `type` renders a ` [type.subtype]` suffix (`show_warning_types`, on by default since Sphinx 8.3); a `subtype`-only warning prints bare, like Sphinx's. **M2 wave 5a-1** made it one diagnostics stream with Sphinx's record grammar (`src/diagnostics.rs`): docutils reporter records print as Sphinx's `WarningStream` logs them (`source:line: LEVEL: text [docutils]`, a SEVERE as `CRITICAL`), with the creation-time text and docutils' own location for the node; each document's records are ordered by `(priority, serial, seq)` and documents in sorted docname order, the same at `-j 1` and `-j N`. In sphinx-build mode stderr carries the bytes of the `-w` file (no log prefix, no progress lines without `-v`), plus notices of this crate's own that are not records — not in `-w`, not counted by `-W`: the `conf.py` evaluator's dropped-construct warnings (with a log prefix) and the `NOTICE:` lines (a `docutils.conf`, and since M2 wave 5b-1 unsupported or unevaluable HTML values, themes and directories the copy leaves out); `suppress_warnings` drops a record before it is printed or counted, and `show_warning_types` gates the suffix. |
+| Warning pipeline (`-W`, `-w`) | ✅ | Toctree, directive/role, environment and resolution warnings all flow through it; `-W` exits 1 with sphinx-build 9.1's exact behavior (collect-all; keep-going is the default since Sphinx 8.1). M2 wave 4 added Sphinx's warning **categories**: a warning logged with a `type` renders a ` [type.subtype]` suffix (`show_warning_types`, on by default since Sphinx 8.3); a `subtype`-only warning prints bare, like Sphinx's. **M2 wave 5a-1** made it one diagnostics stream with Sphinx's record grammar (`src/diagnostics.rs`): docutils reporter records print as Sphinx's `WarningStream` logs them (`source:line: LEVEL: text [docutils]`, a SEVERE as `CRITICAL`), with the creation-time text and docutils' own location for the node; each document's records are ordered by `(priority, serial, seq)` and documents in sorted docname order, the same at `-j 1` and `-j N`. In sphinx-build mode stderr carries the bytes of the `-w` file (no log prefix, no progress lines without `-v`), plus notices of this crate's own that are not records — not in `-w`, not counted by `-W`: the `NOTICE:` lines (a construct the `conf.py` reader dropped, a `docutils.conf`, and since M2 wave 5b-1 unsupported or unevaluable HTML values, themes and directories the copy leaves out); `suppress_warnings` drops a record before it is printed or counted, and `show_warning_types` gates the suffix. |
 | Error pipeline | ✅ | Per-file failures are collected as `BuildErrorReport`s while the build continues; `-W`+warnings exits 1, usage errors exit 2 via clap (2026-08). Since M2 wave 5a-2 an unreadable document is skipped with Sphinx's `Ignored unreadable document` warning (exit 0, as in Sphinx); an undecodable one (a byte that is not UTF-8) prints `ERROR: stream did not contain valid UTF-8` and exits 1, where Sphinx 9.1.0 crashes (`Encoding error!`, exit 2): a [documented divergence](#known-divergences-from-sphinx-910-m2-wave-5a-2). Every input that crashes Sphinx 9.1.0 exits 2 after the records Sphinx prints first. **Since M2 wave 5a-1 docutils reporter records never change the exit status**, as in Sphinx: an ERROR or CRITICAL record exits 0 without `-W` and 1 with it (it counts as a warning there). |
-| Static asset copying | ✅ (M2 wave 5b-1) | `src/html/static_files.rs`: `_static/` holds the theme's files (templated ones rendered, `pygments.css` for the chosen style, the English search language data), then the files of `html_static_path` (with `.jinja`/`_t` templates rendered), `html_logo` and `html_favicon`; `html_extra_path` goes to the output root. Validation, exclusion rules, order and warnings are Sphinx's; a `_static` directory no key names is not copied, `_templates` never. Evidence: the page gate has no row for a static or extra file. Not copied yet: images and downloads. Deliberate differences: the four places the copy does not enter ([wave 5b-1](#known-divergences-from-sphinx-910-m2-wave-5b-1)). |
-| genindex data | ✅ (M2 wave 4) | `src/env/genindex.rs` ports `IndexDomain.process_doc` (5-tuple entries, `split_index_msg` validation with Sphinx's `invalid {type} index entry {value!r}` warning and node removal) and `IndexEntries.create_index` (single/pair/triple/see/seealso, `!main` promotion, Symbols and `_` grouping, insertion-ordered sub-entries, the dropped-entry notice). Compared against the oracle's `genindex` key for every corpus project. M2 wave 4.5 added the **py-modindex** data (`PythonModuleIndex.generate`: first-letter grouping after `modindex_common_prefix` stripping, the collapse flag, and the synopsis/platform/deprecated columns), compared against the oracle's `py_modindex` key. Neither has a page until M2 wave 5b-2. |
-| `searchindex.js` | ✅ (0.6.0) | Every build writes a Sphinx 9.1-format `Search.setIndex(...)` payload: `SphinxIndexBuilder` (`src/search.rs`) is a port of `IndexBuilder`, fed from each *resolved* doctree with the toctree expanded as Sphinx expands it (`resolve_toctree` in `src/env/toctree.rs`: maxdepth, titlesonly, tocdepth, hidden, URL/`self` entries), every `title` node, `:nosearch:`, comments and raw blocks, `split_index_msg` index entries, the `get_objects()` rows, and `json.dumps(sort_keys=True, ensure_ascii=True)` byte layout. English terms go through a port of Snowball's English stemmer with Sphinx's stopword and "stemmer must not remove words" rules, pinned by a 25,000-word fixture generated from the locked oracle profile (`tests/fixtures/search_english.tsv`). Since M2 wave 5a-1 it is fed the post-read trees with `only` evaluated, and it matches `sphinx-build` for all 1,688 runnable core HTML-oracle cases (`html_oracle_aux_gate`). `_static/searchtools.js` and `language_data.js` are Sphinx's since M2 wave 5b-1. Still missing: `search.html` (so the index is not usable in a browser yet), non-English languages. PRs #61, #62, #68 (@johnml1135). |
-| `objects.inv` in the output tree | ✅ (0.6.0) | `generate_indices` writes a v2 inventory through `InventoryFile::dump` from the one `get_objects()` port (`src/env/objects.rs`) the search index also reads: every document as `std:doc`, the virtual `genindex`/`modindex`/`py-modindex`/`search` labels, std objects (labels, terms, options, envvars, confvals) and py objects, with Sphinx's `searchprio` table, glossary terms at priority `-1`, and percent-encoded `docname.html#anchor` targets. Records match real `sphinx-build` for every HTML fixture; the anchors point into pages that have no ids yet. A project without a name is `Project name not set`, as in Sphinx (M2 wave 5b-1). |
-| `.buildinfo` | ✅ (0.6.0) | Sphinx's layout with `config:` and `tags:` hashes from a port of `sphinx.util._serialise.stable_hash` over every html-category key — as the `conf.py` literal (`BuildConfig::conf_values`) or Sphinx's default — and `builder_html`/`format_html`/`html` plus `-t` tags. conf.py numbers enter the hash as Python reads and prints them, and `-A` values that `int()` reads as numbers (M2 wave 5a-2). Byte-identical to `sphinx-build` for every HTML fixture incl. `-t custom`; fifteen single-setting `conf.py` variants pinned by a unit test. Nothing reads it back; the incremental decision uses `.config-fingerprint` and `env.bin`. The 87 built sphinx-needs oracle cases still differ on the `config:` line, because the extension's config-time contributions are not modelled. |
-| `genindex.html` / `py-modindex.html` / `search.html` | 🔴 | The data behind all three is computed at Sphinx parity (rows above and below); no page is rendered. They land with the HTML writer. |
+| Static asset copying | ✅ (M2 wave 5b-1) | `src/html/static_files.rs`: `_static/` holds the theme's files (templated ones rendered, `pygments.css` for the chosen style, the English search language data), then the files of `html_static_path` (with `.jinja`/`_t` templates rendered), `html_logo` and `html_favicon`; `html_extra_path` goes to the output root. Validation, exclusion rules, order and warnings are Sphinx's; a `_static` directory no key names is not copied, `_templates` never. Evidence: the page gate has no row for a static or extra file. Since M2 wave 5b-2 the images a page shows are copied to `_images/`, the targets of the `download` role to `_downloads/`, and the sources to `_sources/`; a name that would lead out of the output directory ends the build, and a named pipe or a device is not copied. Deliberate differences: the four places the copy does not enter ([wave 5b-1](#known-divergences-from-sphinx-910-m2-wave-5b-1)). |
+| genindex data | ✅ (M2 wave 4) | `src/env/genindex.rs` ports `IndexDomain.process_doc` (5-tuple entries, `split_index_msg` validation with Sphinx's `invalid {type} index entry {value!r}` warning and node removal) and `IndexEntries.create_index` (single/pair/triple/see/seealso, `!main` promotion, Symbols and `_` grouping, insertion-ordered sub-entries, the dropped-entry notice). Compared against the oracle's `genindex` key for every corpus project. M2 wave 4.5 added the **py-modindex** data (`PythonModuleIndex.generate`: first-letter grouping after `modindex_common_prefix` stripping, the collapse flag, and the synopsis/platform/deprecated columns), compared against the oracle's `py_modindex` key. Both have their pages since M2 wave 5b-2. |
+| `searchindex.js` | ✅ (0.6.0) | Every build writes a Sphinx 9.1-format `Search.setIndex(...)` payload: `SphinxIndexBuilder` (`src/search.rs`) is a port of `IndexBuilder`, fed from each *resolved* doctree with the toctree expanded as Sphinx expands it (`resolve_toctree` in `src/env/toctree.rs`: maxdepth, titlesonly, tocdepth, hidden, URL/`self` entries), every `title` node, `:nosearch:`, comments and raw blocks, `split_index_msg` index entries, the `get_objects()` rows, and `json.dumps(sort_keys=True, ensure_ascii=True)` byte layout. English terms go through a port of Snowball's English stemmer with Sphinx's stopword and "stemmer must not remove words" rules, pinned by a 25,000-word fixture generated from the locked oracle profile (`tests/fixtures/search_english.tsv`). Since M2 wave 5a-1 it is fed the post-read trees with `only` evaluated, and it matches `sphinx-build` for all 1,688 runnable core HTML-oracle cases (`html_oracle_aux_gate`). `_static/searchtools.js` and `language_data.js` are Sphinx's since M2 wave 5b-1, `search.html` since M2 wave 5b-2, which also names the loaded ones of Sphinx's three extensions with an `env_version` (`intersphinx`, `todo`, `viewcode`) in `envversion`. Still missing: non-English languages. PRs #61, #62, #68 (@johnml1135). |
+| `objects.inv` in the output tree | ✅ (0.6.0) | `generate_indices` writes a v2 inventory through `InventoryFile::dump` from the one `get_objects()` port (`src/env/objects.rs`) the search index also reads: every document as `std:doc`, the virtual `genindex`/`modindex`/`py-modindex`/`search` labels, std objects (labels, terms, options, envvars, confvals) and py objects, with Sphinx's `searchprio` table, glossary terms at priority `-1`, and percent-encoded `docname.html#anchor` targets. Records match real `sphinx-build` for every HTML fixture. A project without a name is `Project name not set`, as in Sphinx (M2 wave 5b-1). |
+| `.buildinfo` | ✅ (0.6.0) | Sphinx's layout with `config:` and `tags:` hashes from a port of `sphinx.util._serialise.stable_hash` over every html-category key — as the `conf.py` literal (`BuildConfig::conf_values`) or Sphinx's default — and `builder_html`/`format_html`/`html` plus `-t` tags. conf.py numbers enter the hash as Python reads and prints them, and `-A` values that `int()` reads as numbers (M2 wave 5a-2). Byte-identical to `sphinx-build` for every HTML fixture incl. `-t custom`; fifteen single-setting `conf.py` variants pinned by a unit test. Nothing reads it back (Sphinx keeps the old one as `.buildinfo.bak` after a configuration change and warns about a broken one; neither happens here); the incremental decision uses `.config-fingerprint` and `env.bin`. The hash does not cover the `html` values `sphinx.ext.imgmath`, `todo`, `autosummary`, `graphviz` and `inheritance_diagram` register, so it differs for a project that loads one of them. The 87 built sphinx-needs oracle cases still differ on the `config:` line, because the extension's config-time contributions are not modelled. |
+| `genindex.html` / `py-modindex.html` / `search.html` | ✅ (M2 wave 5b-2) | `src/html/indices.rs`; `html_use_index` and `html_domain_indices` select them. The page gate has no row for them. Not supported, with a notice: `html_split_index`, `html_use_opensearch`, `html_additional_pages`. |
 | Extension loading | 🔴 | Loading any extension fabricates a stub record and logs one line (at debug level since M2 wave 5a-1, so sphinx-build mode's stdout stays Sphinx's). Zero behavioral effect: an extension's directives and roles print docutils' `Unknown directive type`/`Unknown interpreted text role` ERRORs. (The never-used pyo3 dependency was removed 2026-08; Python interop arrives as a sidecar in ROADMAP M5.) |
 | Build stats | 🟡 | `files_skipped` hardcoded 0; cache hits only counted under `--incremental` (default-on in sphinx-build mode). |
 | `clean` / `stats` commands | ✅ | `stats` cross-ref count is naive substring counting. |
@@ -91,12 +92,12 @@ superseded by `src/env/`, `template.rs` and `html_builder.rs` by `src/html/`;
 
 | Feature | Status | Evidence / gaps |
 |---|---|---|
-| conf.py parsing | ✅ (declarative subset) | Rewritten 2026-08: logical-statement scanner + Python literal parser handles multi-line lists/dicts/tuples, nesting, string concatenation, triple-quoted strings, comments. **Every dropped construct warns** with `conf.py:line` — on stderr, outside the warning stream: not in `-w`, not counted by `-W`. Dynamic values (env vars, calls) still require the M5 sidecar. M2 wave 5a-2: string literals follow CPython 3.12's escapes (bytes and raw prefixes included) and numbers its decimal grammar; annotated assignments and `;`-joined statements are read; a `def` or `class` body binds locally unless it declares the name `global`; a leading byte order mark is skipped; literals nest to 200 levels. `rst_prolog`, `rst_epilog` and `source_suffix` must evaluate: a value the reader cannot evaluate stops the build with a configuration error naming the key, the line and the `-D` rescue (exit 2; 1 in the native subcommand). A file that raises or does not parse builds with what the reader understands, exit 0, where Sphinx exits 2. M2 wave 5b-1: a chained assignment of a literal sets every name, and a value the HTML build follows that cannot be evaluated prints a NOTICE saying what is used instead. Two blind spots a real conf.py meets: assignments in a top-level `if`/`try`/`else` block are read as unconditional (the last wins), and `+=`/`.append()`/`del` on other keys are dropped ([wave 5a-2 divergences](#known-divergences-from-sphinx-910-m2-wave-5a-2)). Keys with no consumer (`latex_*`, `epub_*`, …) are still declared but not populated. |
+| conf.py parsing | ✅ (declarative subset) | Rewritten 2026-08: logical-statement scanner + Python literal parser handles multi-line lists/dicts/tuples, nesting, string concatenation, triple-quoted strings, comments. **Every dropped construct warns** with `conf.py:line` — on stderr, outside the warning stream: not in `-w`, not counted by `-W`. Dynamic values (env vars, calls) still require the M5 sidecar. M2 wave 5a-2: string literals follow CPython 3.12's escapes (bytes and raw prefixes included) and numbers its decimal grammar; annotated assignments and `;`-joined statements are read; a `def` or `class` body binds locally unless it declares the name `global`; a leading byte order mark is skipped; literals nest to 200 levels. `rst_prolog`, `rst_epilog` and `source_suffix` must evaluate: a value the reader cannot evaluate stops the build with a configuration error naming the key, the line and the `-D` rescue (exit 2; 1 in the native subcommand). A file that raises or does not parse builds with what the reader understands, exit 0, where Sphinx exits 2; since M2 wave 5b-2 a notice says so in nine recognized shapes ([what is recognized](configuration.md#confpy-parsed-not-executed)). M2 wave 5b-1: a chained assignment of a literal sets every name, and a value the HTML build follows that cannot be evaluated prints a NOTICE saying what is used instead. Two blind spots a real conf.py meets: assignments in a top-level `if`/`try`/`else` block are read as unconditional (the last wins), and `+=`/`.append()`/`del` on other keys are dropped ([wave 5a-2 divergences](#known-divergences-from-sphinx-910-m2-wave-5a-2)). Keys with no consumer (`latex_*`, `epub_*`, …) are still declared but not populated. |
 | YAML/JSON config | ✅ | Serde defaults across all config structs (2026-08): partial configs load; both shipped YAML examples verified by a unit test. Since M2 wave 5b-1 a top-level key with the name of a Sphinx value is read as conf.py's (it configures the HTML build and enters the `.buildinfo` hash); each key of the `output`, `theme` and `optimization` tables prints a NOTICE that it is not read; a repeated key in a YAML file is an error; a dict in a JSON file is read in sorted order. |
 | Config auto-detection order | ✅ | conf.py → yaml → yml → json → default. |
 | `--config` flag | ✅ | Routes `conf.py`/`.py` to the Python config parser (2026-08); YAML/JSON as before. |
-| Config knobs actually consumed | 🟡 | Consumed now: `max_cache_size_mb`, `cache_expiration_hours` (M1 wave 3); `nitpicky`, `validate_directives`, `doctree_dir`, `fail_on_warning`, `include/exclude_patterns`, `parallel_jobs` (M1 wave 4); `root_doc`/`master_doc`, `numfig`, `numfig_format`, `numfig_secnum_depth`, `nitpick_ignore`, `nitpick_ignore_regex`, `intersphinx_mapping`, `intersphinx_disabled_reftypes`, `intersphinx_resolve_self`, `intersphinx_cache_limit`, `intersphinx_timeout`, `tls_verify`, `tls_cacerts`, `user_agent` (M2 wave 4 — each with the same conf.py/YAML/`-D` plumbing and, for the intersphinx ones, Sphinx's own `ConfigError` texts on malformed input); `suppress_warnings`, `show_warning_types`, `keep_warnings`, `primary_domain`, `highlight_language`, `trim_doctest_flags`, `today`, `today_fmt` and `language` (image variants, `\|today\|`) (M2 wave 5a-1); `smartquotes`, `smartquotes_action`, `smartquotes_excludes`, `default_role`, `manpages_url`, `math_number_all`, `math_eqref_format`, `math_numfig`, `math_numsep`, `rst_prolog`, `rst_epilog`, `source_suffix` and `html_extra_path`, and `html_static_path`/`templates_path` as discovery exclusions (M2 wave 5a-2); `html_theme`, `html_theme_options`, `html_static_path`, `html_extra_path`, `html_logo`, `html_favicon`, `pygments_style`, `templates_path` and `html_context` (for static templates) (M2 wave 5b-1). A `docutils.conf` beside `conf.py` is not read; its presence prints one NOTICE line on stderr. Read and checked, but without effect until pages are rendered (M2 wave 5b-2): the other page keys, listed in [configuration.md](configuration.md#keys-the-build-consumes). Not read at all, with a NOTICE per key: `theme.*`, `output.*`, `optimization.*`. |
-| `-D key=value` overrides | ✅ | Wave 4: typed coercion against the field's existing type, unknown keys warn with sphinx-build's message and count toward `-W`/the `-w` file. M2 wave 5a-2 follows Sphinx's `convert_overrides`: a dotted key reaches an item of a dict setting only (`-D html_context.name=value` keeps the text; `-D output.html_theme=furo` is ignored, as in Sphinx), a dict setting given whole warns `cannot override dictionary config setting`, a list value splits on `,` untrimmed, a bool key takes `0`/`1` only (every one but `nitpicky`, `show_warning_types`, `tls_verify` and this crate's own, since M2 wave 5b-1), and an `-A` value `int()` reads is a number. `-D rst_prolog=…`, `-D rst_epilog=…` and `-D source_suffix=…` (one suffix) replace a conf.py value the reader cannot evaluate. Remaining differences (an integer `-D` value, read by Rust's parser rather than Python's `int()`, repeated names) are in the [wave 5a-2 list](#known-divergences-from-sphinx-910-m2-wave-5a-2). conf.py *reader* notices bypass the `-W` totals. |
+| Config knobs actually consumed | 🟡 | Consumed now: `max_cache_size_mb`, `cache_expiration_hours` (M1 wave 3); `nitpicky`, `validate_directives`, `doctree_dir`, `fail_on_warning`, `include/exclude_patterns`, `parallel_jobs` (M1 wave 4); `root_doc`/`master_doc`, `numfig`, `numfig_format`, `numfig_secnum_depth`, `nitpick_ignore`, `nitpick_ignore_regex`, `intersphinx_mapping`, `intersphinx_disabled_reftypes`, `intersphinx_resolve_self`, `intersphinx_cache_limit`, `intersphinx_timeout`, `tls_verify`, `tls_cacerts`, `user_agent` (M2 wave 4 — each with the same conf.py/YAML/`-D` plumbing and, for the intersphinx ones, Sphinx's own `ConfigError` texts on malformed input); `suppress_warnings`, `show_warning_types`, `keep_warnings`, `primary_domain`, `highlight_language`, `trim_doctest_flags`, `today`, `today_fmt` and `language` (image variants, `\|today\|`) (M2 wave 5a-1); `smartquotes`, `smartquotes_action`, `smartquotes_excludes`, `default_role`, `manpages_url`, `math_number_all`, `math_eqref_format`, `math_numfig`, `math_numsep`, `rst_prolog`, `rst_epilog`, `source_suffix` and `html_extra_path`, and `html_static_path`/`templates_path` as discovery exclusions (M2 wave 5a-2); `html_theme`, `html_theme_options`, `html_static_path`, `html_extra_path`, `html_logo`, `html_favicon`, `pygments_style`, `templates_path` and `html_context` (for static templates) (M2 wave 5b-1); the keys that shape a page, listed in [configuration.md](configuration.md#keys-that-shape-a-page) (M2 wave 5b-2). A `docutils.conf` beside `conf.py` is not read; its presence prints one NOTICE line on stderr. Not read at all, with a NOTICE per key: `theme.*`, `output.*`, `optimization.*`. |
+| `-D key=value` overrides | ✅ | Wave 4: typed coercion against the field's existing type, unknown keys warn with sphinx-build's message and count toward `-W`/the `-w` file. M2 wave 5a-2 follows Sphinx's `convert_overrides`: a dotted key reaches an item of a dict setting only (`-D html_context.name=value` keeps the text; `-D output.html_theme=furo` is ignored, as in Sphinx), a dict setting given whole warns `cannot override dictionary config setting`, a list value splits on `,` untrimmed, a bool key takes `0`/`1` only, and an `-A` value `int()` reads is a number. `-D rst_prolog=…`, `-D rst_epilog=…` and `-D source_suffix=…` (one suffix) replace a conf.py value the reader cannot evaluate. Since M2 wave 5b-2 every name goes through the registry of Sphinx's values and its conversion: the names of Sphinx's other builders are accepted, and this crate's own (`fail_on_warning`, `tags`, `parallel_jobs`, `doctree_dir`, …) are unknown names, ignored with Sphinx's warning. Remaining differences are in the [wave 5b-2](#known-divergences-from-sphinx-910-m2-wave-5b-2) and [wave 5a-2](#known-divergences-from-sphinx-910-m2-wave-5a-2) lists. conf.py *reader* notices bypass the `-W` totals. |
 
 ## CLI vs sphinx-build
 
@@ -104,7 +105,8 @@ superseded by `src/env/`, `template.rs` and `html_builder.rs` by `src/html/`;
 |---|---|
 | `build --source/--output`, `-j`, `--clean`, `--incremental`, `-W`, `-w` | ✅ (relative `--source` crash fixed 2026-08) |
 | Positional `SOURCEDIR OUTPUTDIR`, `-b html`, `-M html/clean`, `-D`, `-A`, `-n`, `-q`, `-E`, `-a`, `-c`, `-t`, `-T`, `--keep-going`, `-j auto`, repeatable `-v` | ✅ (wave 4) — sphinx-build compatible argument mode; parity measured against real sphinx-build 9.1.0 (exit codes, `-M` output layout, message shapes). Non-html builders and make-mode targets exit 2 with an honest message. Trailing FILENAMES accepted with a not-supported-yet warning. A source dir literally named `build`/`clean`/`stats` needs `./`-prefixing (documented). |
-| Non-zero exit on build errors | ✅ exit 1 on build errors and `-W`+warnings (all warnings collected first, sphinx 9.1 behavior), 2 on usage/config/unsupported-builder errors. Since M2 wave 5a-1 a docutils reporter record — ERROR or CRITICAL included — never changes the exit status, as in Sphinx: 0 without `-W`, 1 with it. Since M2 wave 5a-2 exit 2 also for every input that crashes Sphinx 9.1.0 (in both CLI modes) and for an `rst_prolog`, `rst_epilog` or `source_suffix` the reader cannot evaluate (exit 1 in the native subcommand, which reports configuration errors with 1); an unreadable document is skipped with Sphinx's warning, exit 0. One difference remains: an undecodable source exits 1, where Sphinx crashes with exit 2. sphinx-build mode also refuses an output dir that equals/contains the source dir (exit 1) and requires a config (exit 2), like sphinx-build. |
+| Non-zero exit on build errors | ✅ exit 1 on build errors and `-W`+warnings (all warnings collected first, sphinx 9.1 behavior), 2 on usage/config/unsupported-builder errors. Since M2 wave 5a-1 a docutils reporter record — ERROR or CRITICAL included — never changes the exit status, as in Sphinx: 0 without `-W`, 1 with it. Since M2 wave 5a-2 exit 2 also for every input that crashes Sphinx 9.1.0 (in both CLI modes) and for an `rst_prolog`, `rst_epilog` or `source_suffix` the reader cannot evaluate (exit 1 in the native subcommand, which reports configuration errors with 1); an unreadable document is skipped with Sphinx's warning, exit 0. One difference remains: an undecodable source exits 1, where Sphinx crashes with exit 2. Both modes refuse an output directory that equals the source directory (exit 2, as in Sphinx; exit 1 under `-M`, as Sphinx's `-M clean`) or contains it (exit 1; Sphinx builds). sphinx-build mode requires a config (exit 2) and names a missing source directory, like sphinx-build. |
+| `clean`, `build --clean` | ✅ since M2 wave 5b-2 they remove only an empty directory or one a build wrote, and refuse one that holds a `.git`, a `conf.py` or a source file ([the rule](getting-started.md#cleaning)). Before, `build --clean` removed whatever `--output` named, the sources included. |
 | `RUST_LOG` | ✅ pre-set `RUST_LOG` wins over `-v`/`-q` defaults (wave 4; was clobbered at startup) |
 | `serve` | ⬜ does not exist (ROADMAP M3) |
 
@@ -112,7 +114,7 @@ superseded by `src/env/`, `template.rs` and `html_builder.rs` by `src/html/`;
 
 | Area | Status | Notes |
 |---|---|---|
-| CI (fmt, clippy -D warnings, tests, audit, coverage, 3-OS) | ✅ | The MSRV and beta legs test what they name since PR #54 (2026-09-01: `RUSTUP_TOOLCHAIN` outranks `rust-toolchain.toml`). 2026-10-27: every third-party action pinned to a commit SHA, `Swatinem/rust-cache`, `cargo deny check` (licenses/bans/sources/advisories, exceptions with reasons in `deny.toml`) beside `cargo audit` in the required `Security Audit` job, a dependency-review gate on pull requests, a weekly scheduled audit (`audit.yml`) and an OpenSSF Scorecard run (`scorecard.yml`). The four required status checks keep their names. |
+| CI (fmt, clippy -D warnings, tests, audit, coverage, 3-OS) | ✅ | The MSRV and beta legs test what they name since PR #54 (2026-09-01: `RUSTUP_TOOLCHAIN` outranks `rust-toolchain.toml`). 2026-10-27: every third-party action pinned to a commit SHA, `Swatinem/rust-cache`, `cargo deny check` (licenses/bans/sources/advisories, exceptions with reasons in `deny.toml`) beside `cargo audit` in the required `Security Audit` job, a dependency-review gate on pull requests, a weekly scheduled audit (`audit.yml`) and an OpenSSF Scorecard run (`scorecard.yml`). The four required status checks keep their names. M2 wave 5b-2 added the job `Generators and licences`: it runs every check of `tools/generators.list` through `tools/check_generators.py` and hashes the licence texts. |
 | E2E tests of the binary | ✅ | `tests/e2e_cli.rs` (2026-08): runs the real binary against fixture projects; asserts exit codes, warning text, output tree, `--config` routing. |
 | Cargo.lock | ✅ | Committed (2026-08); CI/release/publish all run `--locked`. |
 | Release workflow | ✅ | release-please (`release-please.yml`, manifest mode, `release-type: rust`) maintains the release PR from Conventional Commits, bumps `Cargo.toml`/`Cargo.lock`, writes `CHANGELOG.md` and creates the tag and GitHub release; it then calls `release.yml` (`workflow_call`), which validates tag vs `Cargo.toml` and the lockfile, builds six platform archives with `--locked` (musl via `cross`, aarch64 on `ubuntu-24.04-arm`), attaches SHA-256 checksums and a build-provenance attestation to the release, and publishes the crate. Attaching the archives and publishing the crate wait for approval in the `release` environment; a release made by hand runs `release.yml` through `workflow_dispatch`. `scripts/install.sh` verifies the checksum. Process: `docs/RELEASING.md`. |
@@ -122,8 +124,8 @@ superseded by `src/env/`, `template.rs` and `html_builder.rs` by `src/html/`;
 
 ## Testing status
 
-**1,961 tests, all passing** (M2 wave 5b-1, 2026-12-22; wave 5a-2 had 1,719, wave 5a-1
-1,371, v0.6.0 1,125): 1,485 lib + 7 bin + 469 integration across fifteen targets, plus 7 `#[ignore]`d (the exhaustive
+**2,281 tests, all passing** (M2 wave 5b-2, 2026-12-24; wave 5b-1 had 1,961, wave 5a-2 1,719, wave 5a-1
+1,371, v0.6.0 1,125): 1,714 lib + 7 bin + 560 integration across fifteen targets, plus 7 `#[ignore]`d (the exhaustive
 HTML oracle run and its diagnostics helper, the censuses of the two HTML gates, the post-read and
 resolved censuses, the read-state census); **0 of them are doc-tests**.
 Every generator below is pinned to sphinx 9.1.0 / docutils 0.22.4 (the HTML oracle's
@@ -140,7 +142,7 @@ also need a `cargo fmt --all` after a regen, which their docstrings now say.
 
 | Suite | Status |
 |---|---|
-| Unit tests (lib + bin) | ✅ 1,492 passing (1,485 lib + 7 bin) |
+| Unit tests (lib + bin) | ✅ 1,721 passing (1,714 lib + 7 bin) |
 | Pattern compatibility tests | ✅ 10 passing — assertions encode Sphinx 9.1 semantics (M1 wave 4) |
 | Pattern differential suite | ✅ 881 generated cases vs `sphinx.util.matching` 9.1.0, zero divergence; regenerate with `PYTHONNOUSERSITE=1 uv run --locked --python 3.12 --project tools/oracle_profiles/core python tools/gen_pattern_fixture.py` |
 | Doctree differential suite (docutils parse layer) | ✅ 830 generated cases vs docutils 0.22.4, zero divergence; regenerate with `PYTHONNOUSERSITE=1 uv run --locked --python 3.12 --project tools/oracle_profiles/core python tools/gen_doctree_fixture.py` (the generator hides Pygments from docutils, so no `code` case is recorded as Pygments tokens, from the profile's Pygments or a user-site one) |
@@ -148,23 +150,215 @@ also need a `cargo fmt --all` after a regen, which their docstrings now say.
 | Read-state differential suite | ✅ (M2 wave 5a-1) 100 cases: the ids `set_id` hands out with the transform that asked, the node registries after the parse, the final state-machine position, the warning stream and the post-read pseudo-XML; `KNOWN_READ_STATE_GAPS` empty since M2 wave 5a-2. `tools/gen_read_state_fixture.py`, same locked-profile command |
 | Smart-quotes differential suites (M2 wave 5a-2) | ✅ `tests/sphinx_smartquotes_differential.rs` (1 test): 114 cases of the Sphinx read oracle re-read with smart quotes on (`tests/fixtures/sphinx_smartquotes_differential.json`), zero divergence; lib tests over `tests/fixtures/smartquotes_units.json` (docutils 0.22.4's `educate_quotes` 1,023 rows, `educate_tokens` 1,066, the quote sets of 115 languages, tag normalization, actions, escapes) and the generated `src/transforms/smartquotes/tables.rs`. `tools/gen_smartquotes_fixture.py --units`, `--tables` (then `cargo fmt --all`) and `--variant`, same locked-profile command; rerun `--variant` after appending Sphinx cases |
 | Python formatting units (M2 wave 5a-2) | ✅ lib tests over `tests/fixtures/pyformat_units.json`, generated from CPython 3.12.2 by `tools/gen_pyformat_fixture.py` (same locked-profile command): `str.format` 1,729 rows, `format_map` 183, `%` 686, float `repr` 2,077, `float()` 72, `int()` 61, `chr` 38, and seeded random sweeps; the port is `src/pyformat.rs` |
-| HTML layer differentials (M2 wave 5b-1) | ✅ lib tests: 464 templates against Jinja2 3.1.6 (`jinja_compat.json`), the pages and static files of 17 captured Sphinx builds (`html_context_capture.json`), Sphinx's defaults, config-time rewrites and asset tags (`html_config_units.json`), Python's text functions (`pytext_units.json`, 138 rows), and the hashes of the 57 files `vendor/PROVENANCE.json` lists. Generators and their `--check` modes: `docs/testing.md` |
+| HTML layer differentials (M2 waves 5b-1, 5b-2) | ✅ lib tests: 487 templates against Jinja2 3.1.6 (`jinja_compat.json`), the pages and static files of 17 captured Sphinx builds (`html_context_capture.json`), Sphinx's defaults, config-time rewrites and asset tags (`html_config_units.json`), Python's text functions and `json.dumps` (`pytext_units.json`, 238 rows), Sphinx's type check and `-D` conversion over its registry (`confval_units.json`, 3,575 and 1,422 rows), the toctree calls of a page (`toctree_adapters.json`), imagesize's readers and docutils' size arithmetic (`imagesize_units.json`, `image_attrs.json`), page fragments of the HTML oracle rendered by the translator, and the hashes of the 57 files `vendor/PROVENANCE.json` lists. Generators and their `--check` modes: `docs/testing.md` |
 | Environment differential suite | ✅ 64 tests over 50 projects / 139 documents vs a real `SphinxTestApp` build, zero divergence on every compared key, every exemption table empty since M2 wave 5a-1: 139/139 resolved doctrees and 50/50 warning streams byte-for-byte. The corpus comparison is over one **cold** build per project; warm-equals-cold is asserted by hand-written tests over their own two- and three-document projects. Regenerate with `PYTHONNOUSERSITE=1 uv run --locked --python 3.12 --project tools/oracle_profiles/core python tools/gen_env_fixture.py` |
 | Inventory round-trip suite | ✅ 5 tests (3 `#[test]` + 2 `#[tokio::test]`, so a bare `#[test]` grep undercounts it) over 12 committed `.inv` files (4 sphinx-written, 3 handcrafted-valid, 5 handcrafted-malformed), expectations taken from Sphinx's own `InventoryFile.loads`; same locked-profile command with `tools/gen_inventory_fixture.py` |
 | English search-term oracle | ✅ 3 lib tests over `tests/fixtures/search_english.tsv` (25,000 words: Snowball stem + the term Sphinx finally indexes, or `-` if dropped), generated from the locked `tools/oracle_profiles/core` profile (sphinx 9.1.0, snowballstemmer 3.1.1) by `tools/gen_search_english_fixture.py`; `rust-stemmers` was rejected because it disagrees with snowballstemmer on 39 of 123,962 words |
-| HTML differential oracle (`tests/html_differential.rs` + `tests/support/html_oracle.rs`) | ✅ 96 passing + 4 ignored. Each test run on Linux and macOS runs every runnable core case through the binary once and holds it to two strict gates: `html_oracle_aux_gate` (warning stream, exit class, `objects.inv`, `searchindex.js`; `KNOWN_AUX_GAPS`, 16 rows: 13 owned by the 5b writer, 3 by the c/cpp domains of M5) and, since M2 wave 5b-1, `html_oracle_page_gate` (every other output file; `tests/html_page_gaps.tsv`, 6,751 rows). Each has an ignored census that prints the current set. The other non-ignored tests validate both committed ledgers (`tests/fixtures/html_oracle/{core,local_needs}/index.json`: schema, hashes, pins, discovery, an Ultra-to-Ultra smoke run) and the comparators; `html_oracle_exhaustive` (`#[ignore]`, red by design) runs every runnable case through the real binary and writes `target/html-oracle/report.{md,json}`. Corpus, regenerated in M2 wave 5b-1: 1,691 core cases (830 docutils + 791 sphinx snippets as one-document projects, 50 env projects, 16 HTML projects, 4 inventory projects; 1,687 built, 3 reference crashes, 1 build error) and 142 sphinx-needs `doc_test` projects (87 built, 49 excluded for PlantUML, 3 for network, 2 build errors, 1 reference crash), generated on Linux by the manual `html-oracle.yml` workflow. See `docs/testing.md` |
+| HTML differential oracle (`tests/html_differential.rs` + `tests/support/html_oracle.rs`) | ✅ 102 passing + 4 ignored. Each test run on Linux and macOS runs every runnable core case through the binary once and holds it to two strict gates: `html_oracle_aux_gate` (warning stream, exit status, `objects.inv`, `searchindex.js`; `KNOWN_AUX_GAPS`, 5 rows: 2 of the C highlighter and an unknown lexer name, wave 5b-3, 3 of the c/cpp domains, M5) and `html_oracle_page_gate` (every other output file; `tests/html_page_gaps.tsv`, 89 rows: 88 wait for wave 5b-3, 1 for a Ruby lexer). A row excuses the content of highlighted code only: the rest of its pages is compared too. Each gate has an ignored census that prints the current set. The other non-ignored tests validate both committed ledgers (`tests/fixtures/html_oracle/{core,local_needs}/index.json`: schema, hashes, pins, discovery, an Ultra-to-Ultra smoke run) and the comparators; `html_oracle_exhaustive` (`#[ignore]`, red by design) runs every runnable case through the real binary and writes `target/html-oracle/report.{md,json}` (core profile at the end of wave 5b-2: 1,595 of 1,688 pass). Corpus, regenerated in M2 wave 5b-1: 1,691 core cases (830 docutils + 791 sphinx snippets as one-document projects, 50 env projects, 16 HTML projects, 4 inventory projects; 1,687 built, 3 reference crashes, 1 build error) and 142 sphinx-needs `doc_test` projects (87 built, 49 excluded for PlantUML, 3 for network, 2 build errors, 1 reference crash), generated on Linux by the manual `html-oracle.yml` workflow. See `docs/testing.md` |
 | Doctree serde / interner-cap suites | ✅ 4 passing — bincode round-trips of both doctree fixtures and (M2 wave 5a-1) of the node side-car, which keeps `rawsource` and `pending` and drops the read-stage `uid` and an escaped Text's `raw` data; and the interner's bound |
 | Property tests (`tests/rst_proptest.rs`) | ✅ 17 passing (M2 wave 5a-2 added the conf.py reader, the smart-quotes read and the Python-formatting sweeps) — the parser never panics on arbitrary, multiline, multibyte or deeply nested input, and (wave 4.5) on arbitrary py and std object signatures, arbitrary annotations through `parse_annotation`, and arbitrary `include`/`literalinclude` option blocks and file arguments against a real scratch srcdir (the file-argument sweep draws control characters, newlines, absolute and `..` paths since panel fix round B, and pins totality only — sphinx reads whatever path `relfn2path` yields, so "never reads outside the project" is not a property either side has). Round 1 widened the std sweep's body generator, whose fixed ASCII lines at three fixed indents could not reach the `glossary` dedent branch that broke totality: it now draws an arbitrary indent over text carrying 2-, 3- and 4-byte characters. Green at `PROPTEST_CASES=2048` in wave 4.5 (14/14, 15.9s) |
-| `tests/e2e_cli.rs` | ✅ 261 passing — the real binary against fixture projects: exit codes, warning text, output trees, `--config` routing, sphinx-build mode, incremental/dependency rebuilds, and (0.6.0) the `searchindex.js`/`objects.inv`/`.buildinfo` artifacts incl. `-D`/`-t` effects on the hashes; (M2 wave 5a-1) stderr equal to `-w`, record order at `-j 1` and `-j 4`, `-W` counting reporter and transform records, `suppress_warnings`, a touched document re-emitting its read records, CRLF sources; (M2 wave 5a-2) every input that crashes Sphinx 9.1.0 in both CLI modes, the conf.py reader, `-D`/`-A`, `source_suffix` discovery, the root check and the `contents` fallback, `rst_prolog`/`rst_epilog`, the cache's configuration commit; (M2 wave 5b-1) the theme's and the project's static files, the HTML configuration's records, errors and notices |
-| Benchmarks | ❌ `benches/builder_benchmark.rs` panics at line 69 (`No such file or directory`) — it hands the parser a `test.rst` path that does not exist, so `cargo test --all-targets` and `cargo bench` fail. Pre-existing and outside plain `cargo test`, which is why no wave caught it. The rest exercise the placeholder write path (numbers measure escaped-text copying) and the cache benchmark is `black_box(42)`. The rewrite, with regression gates, is M2 wave 5c's (roadmap decision U7). |
+| `tests/e2e_cli.rs` | ✅ 346 passing — the real binary against fixture projects: exit codes, warning text, output trees, `--config` routing, sphinx-build mode, incremental/dependency rebuilds, and (0.6.0) the `searchindex.js`/`objects.inv`/`.buildinfo` artifacts incl. `-D`/`-t` effects on the hashes; (M2 wave 5a-1) stderr equal to `-w`, record order at `-j 1` and `-j 4`, `-W` counting reporter and transform records, `suppress_warnings`, a touched document re-emitting its read records, CRLF sources; (M2 wave 5a-2) every input that crashes Sphinx 9.1.0 in both CLI modes, the conf.py reader, `-D`/`-A`, `source_suffix` discovery, the root check and the `contents` fallback, `rst_prolog`/`rst_epilog`, the cache's configuration commit; (M2 wave 5b-1) the theme's and the project's static files, the HTML configuration's records, errors and notices; (M2 wave 5b-2) pages, index pages, images and downloads, the crashes of the page writer, a second build into one directory, what `clean` removes and refuses |
+| Benchmarks | ❌ `benches/builder_benchmark.rs` panics at line 69 (`No such file or directory`) — it hands the parser a `test.rst` path that does not exist, so `cargo test --all-targets` and `cargo bench` fail. Pre-existing and outside plain `cargo test`, which is why no wave caught it. The rest were written for the M1 pipeline, and the cache benchmark is `black_box(42)`. The rewrite, with regression gates, is M2 wave 5c's (roadmap decision U7). |
+
+## Known divergences from Sphinx 9.1.0 (M2 wave 5b-2)
+
+Wave 5b-2 is the second of three pull requests of the HTML writer: the
+document pages, the index pages, `_sources/`, `_images/` and `_downloads/`.
+This section says what a user of the CLI notices, then what still differs.
+Each entry was found by probing Sphinx 9.1.0 from the locked oracle profile.
+The sections below stay valid where they do not say otherwise.
+
+### What a user notices
+
+- **`build --clean` and `clean` no longer delete what a build did not write.**
+  Every release up to 0.8.0 removed the directory `--output` named, whatever
+  it held: `build --clean` with an output directory equal to the source
+  directory, or above it, deleted the sources. Now only an empty directory or
+  one with the marks of a build is removed, and never one that holds a `.git`,
+  a `conf.py` or a source file
+  ([the rule](getting-started.md#cleaning)). The rule is stricter than that of
+  Sphinx's `-M clean`, which has none.
+- **Pages are Sphinx's.** Each document has its page, rendered from the
+  resolved doctree through the templates of `alabaster` or `basic` and the
+  project's `templates_path`, with the sidebar's toctree, the local table of
+  contents and the links to the next, previous and parent documents.
+  `genindex.html`, `search.html` and `py-modindex.html` are written.
+  `_sources/` holds the sources, `_images/` the images the pages show,
+  `_downloads/` the targets of the `download` role.
+- **Code is not highlighted yet** (wave 5b-3). A code block has Sphinx's
+  wrapper and its plain text; the same holds for the inline `code` role.
+  `:linenos:` and `:emphasize-lines:` have no effect, in a `text` block too.
+- **New warnings, all Sphinx's**: `a suitable image for html builder not
+  found`, `Could not obtain image size. :scale: option is ignored.`, `Cannot
+  scale image!`, `Cannot embed image`, `cannot copy image file`, `cannot copy
+  downloadable file`, `numfig_format is not defined for <type>`, a page
+  that cannot be written, two patterns of `html_sidebars` that match one page.
+  A toctree warning that depends on the resolved tree prints once more for
+  every page whose sidebar shows the entry. With `keep_warnings`, docutils'
+  messages stand in the page.
+- **Type warnings for every setting Sphinx registers** (`html_title = 5`), so
+  a `-W` build with a wrongly typed value fails, as in Sphinx. The check sees
+  the values `conf.py` binds by a top-level literal. A value that was set
+  before a statement that uses `exec`, `eval`, `compile`, `__import__`,
+  `globals` or the like as code (`re.compile(...)` counts) is not checked.
+- **`-D` follows Sphinx's registry for every name.** The names of other
+  builders (`epub_*`, `latex_*`, `man_*`) are accepted. `nitpicky`,
+  `show_warning_types` and `tls_verify` take `0` or `1` only.
+  **sphinx-ultra's own names (`fail_on_warning`, `tags`, `parallel_jobs`,
+  `doctree_dir`, `validate_directives`, …) used to work under `-D`; they are
+  now ignored with Sphinx's `unknown config value` warning**: use `-W`, `-t`,
+  `-j` and `-d`.
+- **Builds that now end with exit 2, as Sphinx's do**: a toctree cycle the
+  root document reaches (`Recursion error!`); a `download` role in a section
+  title; an `html_secnumber_suffix` with a `%` conversion under `:numbered:`;
+  a `numfig_format` entry `%` cannot apply to a caption's number; a table
+  column of width zero whose width is written; a size option of an image
+  Python cannot compute with; an empty `mathjax_path`, `mathjax_inline` or
+  `mathjax_display` with fewer than two items, a `mathjax_options` value that
+  is no string; an empty name in `html_css_files`; a link inside `:type:` or
+  `:default:` of `confval`; an `author` that is no string, and a `project`,
+  `version` or `release` given as bytes. The pages before the failing one stay
+  on disk.
+- **Templates that cannot be rendered end the build** (exit 2; exit 1 in the
+  native subcommand) with an error
+  that names the template, the line and the construct
+  ([page templates](configuration.md#page-templates)).
+- **Under a theme that is not built in**, a sidebar only that theme has is
+  left out with a notice, and a project template that extends or includes a
+  template of it ends the build.
+- **New notices**: a `conf.py` Sphinx cannot load; a link to a directory the
+  discovery is inside; a scaled image in a format whose size is not read; an
+  `html_output_encoding` other than UTF-8; the two about themes above; a `-D`
+  of a name an extension may register. The lines about constructs the
+  `conf.py` reader dropped are `NOTICE:` lines of one line each, which
+  `RUST_LOG` no longer hides.
+- **A UTF-8 byte order mark** at the start of a document is dropped, as in
+  Sphinx. It used to hide a label or a field list on the first line.
+- **No output name leads outside the output directory** (a link that already
+  exists inside it is written through, as in Sphinx), and a named pipe or a
+  device given as an image, a download or a static file is not copied
+  ([SECURITY.md](SECURITY.md#file-system)).
+- **Command line**: sphinx-build mode refuses `-j 0` (the native `build` takes
+  it) and names a missing source directory as Sphinx does; an I/O error on `searchindex.js` or `objects.inv` names the
+  file, after the build's warnings; a `.buildinfo` that cannot be written is a
+  warning.
+- **Caches.** No format version changes in this wave. The first build after an
+  upgrade from 0.8.0 or older reads every document again, because wave 5b-1
+  changed the configuration fingerprint.
+
+### Library API
+
+Removed: `Document::html` and `Document::set_html` (a page is rendered when it
+is written and is no longer part of a read); `BuildConfig::confval_type_mismatches`,
+`BuildConfig::note_confval_type_mismatch` and
+`ConfPyConfig::confval_type_mismatches`, replaced by `BuildConfig::conf_types`
+and `BuildConfig::check_confval_types`, which returns a `config::ConfvalCheck`.
+
+Added: those three; the fields `BuildConfig::override_notices`,
+`BuildConfig::extensions_uncertain` and `ConfPyConfig::raw_types` (the last two
+hidden from the docs); `SphinxBuilder::refuse_to_remove`, `refuse_to_clean` and
+`clean_before_build`. The new fields break a struct literal that names every
+field of `BuildConfig` or `ConfPyConfig`.
+
+Changed: `SphinxBuilder::clean` refuses as the command line does.
+`BuildConfig::from_conf_py`, and `from_file` and `auto_detect` for a
+`conf.py`, print the reader's dropped lines as `NOTICE:` lines on stderr and
+no longer through `log`. `PythonConfigParser::parse_conf_py` followed by
+`to_build_config` leaves `unevaluated_html_keys`, `epub_copyright_set` and
+`epub_css_files_setting` at their defaults: use `from_conf_py`.
+`rst::SphinxCrash::category` can hold `Recursion error`.
+`matching::get_matching_files` does not follow a link to a directory it is
+inside. `utils::calculate_directory_size` follows no link and never fails.
+`BuilderKind::Dummy` writes no page.
+
+### Deliberate differences
+
+- **`clean` and `build --clean` refuse** (above).
+- **An output directory that contains the source directory** is refused;
+  Sphinx builds.
+- **An output name with `..`, a root or a drive** (`html_sourcelink_suffix =
+  '/../x.txt'`) ends the build, also when it would stay inside the output
+  directory; Sphinx writes there.
+- **A link in the source tree to a directory around it** is not followed.
+  Sphinx follows it until the path is too long, or without end for two such
+  links, so its document set is larger.
+- **A `conf.py` Sphinx cannot load** builds with a notice; Sphinx exits 2.
+- **Template failures** are reported as a `Configuration error!` in this
+  crate's words, where Sphinx prints `Theme error!` with Jinja2's.
+- **`:loading: embed`** never embeds an image; the page links it, with
+  docutils' ERROR.
+- **Math** is written for MathJax whatever the math renderer, with a notice.
+
+### Open divergences, by owner
+
+**Wave 5b-3** (highlighting):
+
+- The 88 rows of `tests/html_page_gaps.tsv` it owns, and two rows of
+  `KNOWN_AUX_GAPS`: the records of an unknown lexer name and of the C lexer.
+- `include` with `:code: LANGUAGE` lacks the token markup docutils puts in the
+  tree.
+- An empty `language` builds; Sphinx ends with an exception.
+
+**One Ruby block** (`environment_projects/highlight_language_project`) waits
+for a lexer that no wave plans yet.
+
+**The read side** (one change after this wave, with a new doctree format):
+
+- A toctree entry with more than one `<` (`My <b> <a>`) is split at the first
+  one, Sphinx splits at the last: the document drops out of the toctree with
+  two false warnings.
+- A target or an `.. index::` directly before a labelled equation loses its
+  anchor, and a `:ref:` to it warns `undefined label`, so a `-W` build fails
+  where Sphinx's passes.
+- The toctree option `:class:` has no effect.
+- No `Mismatch: both interpreted text role prefix and reference suffix`
+  warning for a role with a trailing underscore.
+- `Unknown directive type` in a table cell is located one line early.
+
+**Wave 5c** (the write set):
+
+- Every page is written on every build. Records printed while pages are
+  resolved and written so repeat on a warm build, and `-W` exits 1 where
+  Sphinx's second build exits 0. `.buildinfo.bak` is not written.
+
+**M5** (the C and C++ domains): `Unparseable C cross-reference` and
+`Unparseable C++ cross-reference` are not printed (three rows of
+`KNOWN_AUX_GAPS`).
+
+**No owner yet**:
+
+- A wrongly typed value on which Sphinx fails after its type warning builds
+  here with the default. `numfig = 1` reads as off.
+- `needs_sphinx`, `needs_extensions` and an extension that cannot be imported
+  are not checked.
+- The size of a JPEG 2000, HEIF, AVIF, TIFF, Netpbm, WebP or BMP file is not
+  read: with `:scale:` the page has no size from the file, and a notice says
+  so. The files `/etc/mime.types` and the like are not read either.
+- A toctree chain of 479 documents or more ends Sphinx's build and not this
+  one; from about 2,000 documents the debug binary overflows its stack.
+- A project template that is not UTF-8 ends the build; Sphinx warns once per
+  page and writes none.
+- `batch`, `indent` and `format` with absurd counts in a template end the
+  process.
+- Copied files do not keep the modification time of their source.
+- `sphinx-ultra stats` follows links and does not end on a cycle.
+- A named pipe that an `include`, a `literalinclude` or a `:file:` option
+  names, or that is itself a document, blocks the build, as in Sphinx.
+- `clean` does not see a bare git repository (`x.git/`) inside a build output,
+  nor, under the `clean` subcommand, documents with a suffix other than `.rst`
+  and `.md`.
+- With a link from the sources into the output directory and an `.rst` file
+  offered as a download, the second `build --clean` exits 1; no source is
+  lost.
 
 ## Known divergences from Sphinx 9.1.0 (M2 wave 5b-1)
 
 Wave 5b-1 (PR #92) is the first of three pull requests of the HTML writer:
 the template engine, the vendored themes, the HTML configuration and the
-static files. **Document pages are still the placeholder**; wave 5b-2 renders
-them. This section says what a user of the CLI notices, then what still
-differs. Each entry was found by probing Sphinx 9.1.0 from the locked oracle
+static files. It left document pages as the placeholder; wave 5b-2
+([above](#known-divergences-from-sphinx-910-m2-wave-5b-2)) renders them. This
+section says what a user of the CLI noticed, then what still differs,
+corrected where wave 5b-2 changed a fact. Each entry was found by probing Sphinx 9.1.0 from the locked oracle
 profile. The wave 5a sections below stay valid where they do not say
 otherwise.
 
@@ -184,7 +378,7 @@ otherwise.
   `pygments.css`, `documentation_options.js`, `language_data.js`,
   `searchtools.js`. The five files earlier versions wrote are replaced;
   `jquery.js` and `theme.css` are no longer written, and an old copy stays in
-  an output directory that is not cleaned. An empty `_sources/` exists.
+  an output directory that is not cleaned.
 - **A project's own files are copied as Sphinx copies them**:
   `html_static_path` (its `.jinja` and `_t` files rendered), `html_extra_path`,
   `html_logo` and `html_favicon`. A `_static` directory is copied only when
@@ -192,11 +386,10 @@ otherwise.
   configuration, and `_templates` is not copied. A missing entry warns, so a
   `-W` build exits 1.
 - **`-D` takes `0` or `1` for a yes/no setting**: `-D numfig=true` is an error
-  (exit 2). `nitpicky`, `show_warning_types` and `tls_verify` still take
-  `true` and `false`.
+  (exit 2).
 - **New warnings and errors, all Sphinx's**: `language = None`; an entry of
   `html_css_files` or `html_js_files` of the wrong shape; type warnings for
-  some HTML keys. Exit 2: a `project`, `version`, `release` or `copyright`
+  HTML keys. Exit 2: a `project`, `version`, `release` or `copyright`
   that is a number; a `language` that is a true value and no string;
   `html_static_path` or `html_extra_path` as `None`, an int or bytes; a
   string in `html_sidebars`; `html4_writer = True`; an unknown
@@ -279,53 +472,36 @@ caller sets them with `apply_override`, not through the typed fields.
 
 ### Open divergences, by owner
 
-**Wave 5b-2 and 5b-3** (the page writer):
+**The page writer**: closed by wave 5b-2, but for highlighted code; its
+section holds what is left.
 
-- Pages, `genindex.html`, `search.html`, `py-modindex.html`, `_sources/`
-  files, images and downloads: every one is a row of
-  `tests/html_page_gaps.tsv`.
-- The records and crashes the page writer raises, in `KNOWN_AUX_GAPS`: three
-  image-scale warnings, two records of the C highlighter, the warnings of
-  the sidebar's toctree (three projects), a template warning, and Sphinx's
-  crashes on a `numfig_format` it cannot apply and on a circular toctree.
-- `html_css_files = ['']` and `-D html_style=` crash Sphinx while it renders
-  a page; sphinx-ultra builds.
-- `.buildinfo` differs for a project that loads both `sphinx.ext.imgmath` and
-  `sphinx.ext.mathjax`.
+**Seven proposals for wave 5b-2**, all accepted on 2026-12-22 and done in that
+wave:
 
-**Proposed for wave 5b-2, not decided**:
-
-- **Types of HTML keys.** Sphinx warns for most keys whose value has the
-  wrong type (`html_title = 5`, `html_show_sphinx = 'yes'`) and mostly uses
-  the value; sphinx-ultra checks some keys only and reads the others as the
-  default. A `-W` build can so pass here and fail in Sphinx. A string for
-  `html_css_files` or `html_js_files` in `conf.py` is read by Sphinx as one
-  file per character, without a type warning, and a name with a dot
-  (`'a.css'`) then ends the build with a `Theme error!`; here it is read as
-  the default. (In a YAML file it is an error here.)
-- **`-D` of a name Sphinx registers for another builder** (`epub_*`,
-  `latex_*`, `man_*`) warns `unknown config value`, which fails a `-W` build
-  that passes in Sphinx.
-- **A `conf.py` that raises or does not parse** builds here with exit 0;
-  Sphinx exits 2.
-- **Link cycles in the source tree**: discovery follows them without a check
-  (one link `self -> .` gave 33 copies of a page; two such links do not end).
-- **A link cycle inside the output directory** ends the build after the copy
-  with exit 2, while the size of the output is added up; Sphinx exits 0.
+1. Sphinx's type check over every value it registers, and `-D` of the names of
+   its other builders (`epub_*`, `latex_*`, `man_*`).
+2. Discovery does not follow a link to a directory it is inside.
+3. A CI job, `Generators and licences`, runs every generator check and hashes
+   the licence texts.
+4. Pages and templates render on a thread with a 16 MiB stack.
+5. A `conf.py` that Sphinx cannot load gets a notice (nine recognized shapes).
+6. `{% from 'x.html' import m %}` of a macro that holds a `{% block %}` is an
+   error that names it.
+7. The size of the output is added up without following links, and never ends a
+   build.
 
 **M5** (the C and C++ domains):
 
 - `Unparseable C cross-reference` and `Unparseable C++ cross-reference`
   warnings are not printed (three rows of `KNOWN_AUX_GAPS`).
 
-**Template engine** (static templates today, pages later). Most of these have
+**Template engine** (static templates and pages). Most of these have
 a case in `tests/fixtures/jinja_compat.json` and are listed with their output
 in `DOCUMENTED_DIVERGENCES` (`src/html/jinja/mod.rs`); some rarer shapes are
 recorded without a case:
 
 - A literal joined to an escaped value (`"<h1>" + title|e`) is not escaped
-  again; Jinja2 escapes the literal. A template that prints
-  `{{ titlesuffix|e }}` meets this.
+  again; Jinja2 escapes the literal.
 - Scope: a variable set in an included template is visible to the template
   that includes it, and one set in a child's block to the parent's block that
   `super()` runs; a macro's default cannot name an earlier parameter;
@@ -333,8 +509,8 @@ recorded without a case:
 - A tuple behaves and prints as a list in some expressions; `//` and `%` by a
   negative number round differently; `loop.last` over a string is never true.
 - A macro that holds a `{% block %}` is not usable through `{% import %}` or
-  `{% from %}`: its name is unset, and the notice about the import does not
-  say so.
+  `{% from %}`: with `{% from %}` the build stops with an error that names the
+  macro; with `{% import %}` its name is unset, and a notice says so.
 - A template that extends or includes one of a Sphinx theme that is not built
   in (`classic/layout.html`) does not find it.
 - Some templates Jinja2 rejects are rendered.
@@ -346,8 +522,8 @@ recorded without a case:
   Without it, two output directories in one source tree copy each other.
 - conf.py: `ctx['a'] = 2` after `html_context = ctx = {...}`, or a list
   changed through its other name, keeps the first value; `bytes` values in
-  HTML keys, and values such as `html_additional_pages = None` that crash
-  Sphinx, build here; `release = 5` stops the build before the documents are
+  HTML keys (read as text, with Sphinx's type warning), and values such as
+  `html_additional_pages = None` that crash Sphinx, build here; `release = 5` stops the build before the documents are
   read, where Sphinx prints their records first.
 - A `null` in a YAML or JSON file is an unset value for some keys and an
   error for others (`html_static_path`, `html_css_files`, `html_context`):
@@ -593,7 +769,7 @@ is a scope decision of the wave's plan.
   `-D output.html_theme=furo` is ignored with no record, as in Sphinx; a dict
   setting given whole warns `cannot override dictionary config setting`; a
   list value splits on `,` without trimming; the bool keys added in wave 5a
-  take `0` or `1` only (since wave 5b-1 the others too, see its section); an `-A` value that `int()` reads is a number.
+  take `0` or `1` only, and since wave 5b-2 every other bool key too; an `-A` value that `int()` reads is a number.
 - **Caches.** The intersphinx inventory cache outlives a configuration change
   and `-E`, as Sphinx's does, so a remote inventory younger than
   `intersphinx_cache_limit` is not fetched again. A configuration change or
@@ -642,32 +818,14 @@ first):
   does not discover them, and a toctree entry naming one warns `nonexisting
   document` (Salt lists `myst_parser`). Not probed: the locked profile ships
   neither extension. Owner: M2 wave 6 (MyST core) and M5 (nbsphinx).
-- **Write-phase records under `-b html`**: Sphinx's HTML builder prints
-  further copies of some records from the sidebar toctrees (an `only`
-  expression that does not evaluate in a toc: 2 more, without a location; a
-  toctree entry without a title, `doesn't have a title`: 4 more, at the
-  toctree's line); sphinx-ultra prints the dummy builder's stream. The
-  byte-parity claim is for the read and resolve phases. Owner: wave 5b.
 
-**Wave 5b** (HTML writer, alabaster, the search index; wave 5b-1 closed the
-entries on `language = None` and on an `html_static_path` or
-`html_extra_path` of `None`, an int or bytes):
+**Wave 5b** closed its entries: the further copies of a record that each page's
+sidebar prints, the loaded extensions in `searchindex.js`, the pages written
+before a crash, and the inputs that crash Sphinx's HTML writer (a `:download:`
+in a section title, a `numfig_format` that `%` cannot apply, a toctree cycle
+the root document reaches). One is left:
 
-- `searchindex.js` lacks Sphinx's `"sphinx.ext.intersphinx":1` entry in its
-  `envversion` map for a project that loads intersphinx.
-- At a resolve-time crash Sphinx has already written the pages of the
-  documents before the crashing one; sphinx-ultra writes none.
-- A `:download:` in a section title crashes Sphinx's HTML builder
-  (`KeyError: 'anchorname'`, exit 2); sphinx-ultra builds.
-- A `numfig_format` entry that `%` cannot apply to the figure number (a
-  new-style `'Fig. {number}'`, or one with no `%s`) on a numbered figure,
-  table or code block: Sphinx's HTML writer crashes (`TypeError: not all
-  arguments converted during string formatting`, exit 2); sphinx-ultra builds.
-  A circular toctree likewise ends Sphinx's HTML build with `Recursion error!`
-  (exit 2); sphinx-ultra prints the `circular toctree references detected`
-  warnings and builds.
-- `:widths:` values past i64 give `invalid literal` where docutils reads them
-  (big-int widths need the writer's arithmetic).
+- `:widths:` values past i64 give `invalid literal` where docutils reads them.
 
 **Wave 5c** (builders, performance): see the 5a-1 section's decision 6 and
 `:external:` placement, which stand.
@@ -723,14 +881,15 @@ entries on `language = None` and on an `html_static_path` or
   (`0x1F`, `0o17`, `0b101`), imaginary literals, a unary sign spelled apart
   or repeated (`- 5`, `--5`), `1.5e5.real`. An integer past i64 is read as a
   float (the `.buildinfo` hash and the type-warning text differ), except in
-  the ten HTML keys whose values wave 5b-1 keeps as Python has them; a float
+  the values Sphinx registers, which are kept as Python has them; a float
   past the float range is dropped where Sphinx keeps `inf`.
 - A `bytes` value for a key other than the must-evaluate and discovery keys
-  is read as a string (no type warning; a bytes `project` crashes Sphinx).
+  is read as a string, after Sphinx's type warning; a bytes `project`,
+  `version` or `release` ends the build with exit 2, as it crashes Sphinx.
 - Python's `SyntaxWarning` (an invalid escape) and `FutureWarning` lines on
   stderr are not printed.
 - A conf.py in another encoding with a PEP 263 coding cookie: Sphinx builds;
-  sphinx-ultra exits 2 with `stream did not contain valid UTF-8`.
+  sphinx-ultra exits 2 and says that it reads conf.py as UTF-8.
 - A conf.py of many rejected f-string lines takes time quadratic in the file
   size before it is read (about 25 s for 400 KB).
 - An annotation that is itself a nested-quote f-string misleads the
@@ -743,25 +902,12 @@ entries on `language = None` and on an `html_static_path` or
   `can't concat str to bytes`. A bytes `source_suffix` exits 2 in both, with
   other wording.
 - `-D` handling: a rejected override prints the `unknown config value`
-  records before it, but not every record Sphinx prints first; a repeated unknown `-D` name warns
-  once per repeat (Sphinx once); a repeated known key is applied once per
-  repeat, so `-D smartquotes=x -D smartquotes=1` stops with `'smartquotes'
-  must be '0' or '1', got 'x'` (exit 2) where Sphinx takes the last value and
-  builds; `-D numfig_secnum_depth=abc` stops with `invalid number for -D
-  numfig_secnum_depth=abc`, exit 2, where Sphinx warns `invalid number 'abc'
-  for config value 'numfig_secnum_depth', ignoring` and builds; an integer
-  Python's `int()` reads and Rust's parser does not (`-D
-  numfig_secnum_depth=1_0`, surrounding spaces) stops the same way where
-  Sphinx builds; `-D <bool>=true` builds for `nitpicky`,
-  `show_warning_types` and `tls_verify` where Sphinx exits
-  2 (`'nitpicky' must be '0' or '1', got 'true'`); a whole-dict `-D` whose
-  setting `setup()` reads prints the unknown-override warning first and the
-  dict warning without Sphinx's `while setting up extension conf.py:` prefix;
-  a dotted `-D` over a conf.py tuple names a list; a dotted `-D` for a key
-  conf.py does not set and whose type is no dict builds with no record where
-  Sphinx warns, stops or crashes; `-D` of a sphinx-ultra-only key
-  (`cache_expiration_hours`) is applied with no record where Sphinx warns
-  `unknown config value ... in override, ignoring`.
+  records before it, but not every record Sphinx prints first; a whole-dict
+  `-D` whose setting `setup()` reads prints the unknown-override warning first
+  and the dict warning without Sphinx's `while setting up extension conf.py:`
+  prefix. (Wave 5b-2 closed the entries on repeated names, on numbers
+  Python reads and Rust does not, on `true` for a bool and on this crate's own
+  names.)
 - Report order when two configuration failures meet: a rejected `-D` (or a
   conf.py syntax error, or a crashing dotted `-D`) together with an
   unreadable `SOURCE_DATE_EPOCH`: Sphinx reports one, sphinx-ultra the other;
@@ -834,9 +980,8 @@ entries on `language = None` and on an `html_static_path` or
 - `.. option:: -a, [=x]` (an empty spelling after a comma): Sphinx prints
   `invalid pair index entry` at the nearest ancestor's line, or with no
   line; sphinx-ultra at the directive's line.
-- A `:download:` whose target is a directory (`` :download:`sub` ``, or ``
-  :download:`\ ` ``, the source directory): Sphinx warns `cannot copy
-  downloadable file ... Is a directory`; sphinx-ultra prints nothing.
+- A `:download:` of the source directory itself (`` :download:`\ ` ``) gives a
+  dead link in both, under another name.
 - A format field that reaches an attribute of a value (`{number.upper}`) in
   `math_eqref_format`, `numfig_format`, a `:numref:` title or
   `manpages_url`: Sphinx renders a bound-method repr; sphinx-ultra warns a
@@ -858,10 +1003,8 @@ entries on `language = None` and on an `html_static_path` or
 - `hlist :columns: 0` (or negative): Sphinx divides by zero (exit 2) or builds
   no column; sphinx-ultra builds two columns. A `rst-class` whose content is
   only a `target-notes` with nothing to note crashes Sphinx; sphinx-ultra
-  builds. A `smartquotes_action` that is not a string: Sphinx warns ``The
-  config value `smartquotes_action' has type `list'; expected `str'.`` (and
-  crashes for an int, exit 2); sphinx-ultra prints nothing and treats it as
-  unset. A `nitpick_ignore_regex` entry Python's `re` cannot compile crashes
+  builds. A `smartquotes_action` that is not a string warns as in Sphinx and
+  is then treated as unset; for an int Sphinx crashes (exit 2). A `nitpick_ignore_regex` entry Python's `re` cannot compile crashes
   Sphinx (`re.error`); an entry the `regex` crate rejects but Python accepts
   (look-around) ignores nothing here, with the notice above.
 - Pending transforms of one priority sort by number, docutils by the text
@@ -995,8 +1138,8 @@ the open-divergence list of the whole wave is in the 5a-2 section. "Decision
   footnote and citation errors — on stderr and in the `-w` file, as bare
   Sphinx record lines (`path:line: LEVEL: text [docutils]`, a SEVERE as
   `CRITICAL`). stderr equals the `-w` file except for this crate's own
-  notices: the `conf.py` evaluator's dropped-construct warnings, the
-  `docutils.conf` notice and, since wave 5b-1, the other `NOTICE:` lines.
+  notices: the `NOTICE:` lines, among them the `conf.py` reader's lines about
+  dropped constructs and the `docutils.conf` notice.
   Progress lines need `-v`.
 - **Reporter ERRORs no longer change the exit status** (decision 4): exit 0
   without `-W`, 1 with it (every record counts), 2 on a fatal error. Since
@@ -1045,33 +1188,18 @@ the open-divergence list of the whole wave is in the 5a-2 section. "Decision
 
 ### Open divergences, by owner
 
-**Wave 5b** (HTML writer and alabaster):
+**Wave 5b** (HTML writer and alabaster) closed its entries: the image-scale
+warnings, the line of a `system_message` without one, the source text of the
+literal blocks, the date in a page and the toctree paths only the sidebar
+uses. One is left:
 
-- Three `KNOWN_AUX_GAPS` rows: image-scale warnings the writer prints
-  (`docutils-0447`, `-0449`, `-0450`).
-- A `system_message` with an explicit `line=None` pretty-prints
-  `line="True"`; the writer must print `, line None`.
-- `ApplySourceWorkaround` (010) gives paragraphs, titles, terms and images
-  their `astext()` as `rawsource` where docutils records the markup source; no
-  5a transform reads it, but the highlighter does. The `rawsource` of quoted
-  literal blocks, doctest blocks, `literalinclude`, `code-block` and `include
-  :literal:` is not pinned yet.
 - `include :code:` keeps the code as one text node: Pygments' token
-  `inline`s wait for the Pygments port (U3).
-- The date formatter behind `|today|` (`format_date`, a `babel` `en` port)
-  lives in `src/pydate.rs` since wave 5b-1 and formats UTC and local dates;
-  `html_last_updated_fmt` uses it, but no page shows the date yet.
-- `resolve_toctree`'s `collapse=True`, `prune=False` and `titles_only` paths
-  are ported but unexercised: the sidebar must pin them. Its 8-parameter
-  signature with `ToctreeLocations` is the interface 5b and 5c reuse.
-- Done in wave 5b-1: the HTML oracle's core profile was regenerated on Linux
-  (U8), with the cases 5a appended.
+  `inline`s wait for the Pygments port (U3, wave 5b-3).
 
 **Wave 5c** (builders, multi-document chrome, performance, golden corpus):
 decision 6's write set and re-read policy, and decision 17's read-phase
 placement of `:external:` diagnostics (both above); `dirhtml`/`dummy`
-builder cases. (Real URIs landed with wave 5b-1; the sidebar toctree is wave
-5b-2's.)
+builder cases.
 
 **Later milestones**: the `c`, `cpp`, `js` and `rst` domains (M5; their 38
 prefixed directives stay `Unknown directive type`); extensions such as
@@ -1167,9 +1295,7 @@ instead of `part.inc:1` for the glossary term), and the difference stays:
   directory order) and the glob branch's `OSError` text is rebuilt
   best-effort; `env.metadata` omits the authors list and keeps `tocdepth` as
   text; tags with non-ASCII identifier classes and `\N{}` escapes are
-  approximated; an invalid bool given with `-D show_warning_types` prints this
-  crate's `invalid boolean for -D show_warning_types=no`, not Sphinx's
-  `'show_warning_types' must be '0' or '1', got 'no'` (exit 2 in both);
+  approximated;
   `suppress_warnings` entries `''`, `.` and `.*` do not drop
   `validate_intersphinx_mapping`'s type-less ERRORs; the closing line prints
   the output directory as given where Sphinx prints it relative (stdout only).

@@ -3,7 +3,7 @@ use clap::{ArgAction, Parser, Subcommand};
 use log::{info, warn};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use sphinx_ultra::diagnostics::{Category, Diagnostic, Location, Severity, WarningFilter};
 use sphinx_ultra::error::ConfigError;
@@ -11,7 +11,15 @@ use sphinx_ultra::rst::SphinxCrash;
 use sphinx_ultra::{analyze_project, BuildConfig, SphinxBuilder};
 
 #[derive(Parser)]
-#[command(author, version, about, long_about = None)]
+#[command(
+    author,
+    version,
+    about,
+    long_about = None,
+    after_help = "In place of sphinx-build:\n  \
+                  sphinx-ultra [OPTIONS] SOURCEDIR OUTPUTDIR\n\n\
+                  `sphinx-ultra SOURCEDIR OUTPUTDIR --help` lists the options of this form."
+)]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -133,7 +141,8 @@ struct SphinxBuildCli {
     #[arg(short = 'E', long = "fresh-env")]
     fresh_env: bool,
 
-    /// Write all files (default: only write new and changed files)
+    /// Read every document again instead of taking the unchanged ones from
+    /// the cache (all pages are written on every build, with or without -a)
     #[arg(short = 'a', long = "write-all")]
     write_all: bool,
 
@@ -141,8 +150,9 @@ struct SphinxBuildCli {
     #[arg(short = 'T', long = "show-traceback")]
     traceback: bool,
 
-    /// Run in parallel with N processes, or 'auto' for all cores
-    #[arg(short = 'j', long = "jobs", value_name = "N", value_parser = parse_jobs)]
+    /// Read the documents in parallel with N threads, or 'auto' for all
+    /// cores (the pages are written one after another)
+    #[arg(short = 'j', long = "jobs", value_name = "N", value_parser = parse_jobs, allow_negative_numbers = true)]
     jobs: Option<usize>,
 
     /// Turn warnings into errors
@@ -175,6 +185,9 @@ fn parse_jobs(s: &str) -> Result<usize, String> {
         Ok(std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(1))
+    } else if s.parse::<i64>().is_ok_and(|jobs| jobs <= 0) {
+        // `jobs_argument` (`SP/sphinx/cmd/build.py:52-67`).
+        Err("job number should be a positive number".to_string())
     } else {
         s.parse::<usize>()
             .map_err(|_| format!("expected a number or 'auto', got '{s}'"))
@@ -418,12 +431,28 @@ fn config_record(message: String) -> Diagnostic {
     }
 }
 
-/// `path` the way Sphinx spells a directory in an error message:
-/// `Path.resolve()`, absolute with symlinks resolved.
+/// `path` as Python's `Path.resolve()` gives it, which is how Sphinx compares
+/// directories and spells one in an error message: absolute, with the links of
+/// the part that exists followed, and `..` taken from the resolved path. The
+/// part that does not exist yet is kept as it is spelled.
 fn resolved(path: &Path) -> PathBuf {
-    sphinx_ultra::utils::canonicalize_simplified(path)
-        .or_else(|_| std::path::absolute(path))
-        .unwrap_or_else(|_| path.to_path_buf())
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut real = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::ParentDir => {
+                real.pop();
+            }
+            Component::Normal(name) => {
+                real.push(name);
+                if let Ok(existing) = sphinx_ultra::utils::canonicalize_simplified(&real) {
+                    real = existing;
+                }
+            }
+            other => real.push(other),
+        }
+    }
+    real
 }
 
 /// Sphinx's report of a `ConfigError` (`handle_exception`,
@@ -435,10 +464,25 @@ fn config_error_report(error: &anyhow::Error) -> String {
     format!("\nConfiguration error!\n\n    sphinx.errors.ConfigError: {error:#}\n")
 }
 
+/// The `-D` options as the dict Sphinx collects them in
+/// (`_parse_confoverrides`, `SP/sphinx/cmd/build.py:370-377`): of a name
+/// given more than once, the last value, at the first one's place.
+fn last_of_each_name(overrides: &[(String, String)]) -> Vec<(String, String)> {
+    let mut kept: Vec<(String, String)> = Vec::new();
+    for (name, value) in overrides {
+        match kept.iter_mut().find(|(held, _)| held == name) {
+            Some((_, held)) => held.clone_from(value),
+            None => kept.push((name.clone(), value.clone())),
+        }
+    }
+    kept
+}
+
 /// Load the configuration and apply the command line to it. A failure here
 /// is a configuration error, which sphinx-build mode reports the way Sphinx
 /// reports its `ConfigError`: `Configuration error!`, exit 2.
 fn configure(args: &RunArgs) -> Result<Configured> {
+    let defines = last_of_each_name(&args.overrides);
     let mut config = if let Some(ref config_path) = args.config_file {
         BuildConfig::from_file(config_path)?
     } else if let Some(ref confdir) = args.confdir {
@@ -502,7 +546,7 @@ fn configure(args: &RunArgs) -> Result<Configured> {
         .html_defines
         .iter()
         .map(|(name, value)| (format!("html_context.{name}"), value.clone()));
-    let overrides: Vec<_> = args.overrides.iter().cloned().chain(html_defines).collect();
+    let overrides: Vec<_> = defines.iter().cloned().chain(html_defines).collect();
     // Before all that comes the record of a `language = None`, which Sphinx
     // logs as it reads conf.py: it opens the records, however the
     // configuration ends.
@@ -516,7 +560,7 @@ fn configure(args: &RunArgs) -> Result<Configured> {
     // for in the `locale_dirs` one leaves.
     let language_crash = || {
         let mut read = config.clone();
-        for (key, value) in &args.overrides {
+        for (key, value) in &defines {
             if let Some("language" | "locale_dirs") = key.split('.').next() {
                 // Neither has a value `-D` cannot give it.
                 let _ = read.apply_override(key, value);
@@ -542,11 +586,7 @@ fn configure(args: &RunArgs) -> Result<Configured> {
     // that crashes Sphinx, unless an override sets the key it adds to, ends
     // the configuration there. Asked before the overrides, whose
     // `ConfigError` yields to it.
-    let overridden = |key: &str| {
-        args.overrides
-            .iter()
-            .any(|(overridden, _)| overridden == key)
-    };
+    let overridden = |key: &str| defines.iter().any(|(overridden, _)| overridden == key);
     let inited_crash = config.config_inited_crash(overridden);
 
     // Override config with CLI arguments (config file < -D < dedicated flags).
@@ -555,35 +595,46 @@ fn configure(args: &RunArgs) -> Result<Configured> {
     // `ConfigError` fails the configuration, but only once Sphinx reads
     // the value, after the `config-inited` handler that crashes it first
     // (S/t19b8a/specs/pair_inited_bad_bool.json).
-    // A whole-dict override's warning Sphinx logs where `config-inited` is
-    // emitted, after the unknown-override warnings, in the settings'
-    // registration order, once per setting
-    // (`BuildConfig::whole_dict_override_rank`).
-    let mut dict_records = std::collections::BTreeMap::new();
-    let mut override_error = None;
-    for (key, value) in &args.overrides {
+    // The warning about an override Sphinx cannot convert it logs where
+    // `config-inited` is emitted, after the unknown-override warnings, in
+    // the settings' registration order, once per setting
+    // (`BuildConfig::whole_dict_override_rank`), and of two `ConfigError`s
+    // it raises the one of the setting it registers first
+    // (S5b/t43/order.after.out). The exception, which is not followed here,
+    // is `html4_writer`: `error_on_html_4` reads it before the others, so
+    // its error comes first in Sphinx (S5b/t43/repeat.after.out).
+    // Sphinx takes an override of `extensions` before any other: which
+    // names it knows depends on it.
+    let (extensions, others): (Vec<_>, Vec<_>) =
+        (defines.iter()).partition(|(key, _)| key == "extensions");
+    let mut refused_records = std::collections::BTreeMap::new();
+    let mut override_error: Option<(Option<usize>, anyhow::Error)> = None;
+    for (key, value) in extensions.into_iter().chain(others) {
         match config.apply_override(key, value) {
             Ok(Some(message)) => match config.whole_dict_override_rank(key) {
                 Some(rank) => {
-                    dict_records.insert(rank, message);
+                    refused_records.insert(rank, message);
                 }
                 None => records.push(config_record(message)),
             },
             Ok(None) => {}
             Err(_) if inited_crash.is_some() => {}
             Err(error) => {
-                override_error.get_or_insert(error);
+                let rank = config.whole_dict_override_rank(key);
+                if !matches!(&override_error, Some((held, _)) if *held <= rank) {
+                    override_error = Some((rank, error));
+                }
             }
         }
     }
-    records.extend(dict_records.into_values().map(config_record));
-    if override_error.is_some() {
+    records.extend(refused_records.into_values().map(config_record));
+    if let Some((_, error)) = override_error {
         return Ok(Configured {
             config,
             confdir,
             records,
             crash: None,
-            error: override_error,
+            error: Some(error),
         });
     }
     if let Some(crash) = inited_crash {
@@ -663,9 +714,11 @@ fn configure(args: &RunArgs) -> Result<Configured> {
             .as_deref()
             .and_then(sphinx_ultra::source_date_epoch::source_date_epoch_config_crash)
     });
-    // ... and otherwise rewrites the copyright's year, then the type checks,
-    // which a `project` that is no string crashes, and
-    // `check_primary_domain`.
+    // ... and otherwise rewrites the copyright's year, then the type check
+    // of every value, which may crash on one (a `project`, an `author` or a
+    // `language` that is no string, a number given to an enum), and
+    // otherwise `check_primary_domain`. `project_type_crash` is the check's
+    // crash, whatever value raised it.
     let crash = crash.or_else(|| {
         config.correct_copyright_year();
         records.extend(
@@ -835,6 +888,12 @@ async fn run_build(args: RunArgs) -> Result<i32> {
     // Save the fail_on_warning flag before moving config
     let should_fail_on_warning = config.fail_on_warning;
 
+    // Asked again as the build removes it, and here before the builder makes
+    // anything in the output directory: a refused run leaves nothing there.
+    if args.clean_first {
+        SphinxBuilder::refuse_to_clean(&config, &args.output).map_err(not_built)?;
+    }
+
     let mut builder = SphinxBuilder::new(config, args.source, args.output.clone())?;
     builder.set_confdir(confdir);
 
@@ -843,7 +902,7 @@ async fn run_build(args: RunArgs) -> Result<i32> {
     }
 
     if args.clean_first {
-        builder.clean().await?;
+        builder.clean_before_build();
     }
 
     if args.fresh_env {
@@ -887,12 +946,10 @@ async fn run_build(args: RunArgs) -> Result<i32> {
         // The `SphinxError` Sphinx raises on purpose when its read did not
         // find the root document ends the build the same way, with a report
         // that says no crash (`SphinxCrash::deliberate`). The native
-        // subcommand's `ConfigError` comes after the same records, and
-        // `main` prints it.
-        Err(error)
-            if error.downcast_ref::<SphinxCrash>().is_some()
-                || error.downcast_ref::<ConfigError>().is_some() =>
-        {
+        // subcommand's `ConfigError` comes after the same records, as does
+        // any other error, a file that cannot be written, and the caller
+        // prints it.
+        Err(error) => {
             if !sphinx_mode {
                 stream.open(args.warning_file.as_deref())?;
                 for record in &config_records {
@@ -908,7 +965,6 @@ async fn run_build(args: RunArgs) -> Result<i32> {
             stream.raw(&crash.report())?;
             return Ok(2);
         }
-        Err(error) => return Err(error),
     };
 
     if !sphinx_mode {
@@ -1024,11 +1080,30 @@ async fn run_sphinx_build_mode(sb: SphinxBuildCli) -> i32 {
     };
     init_logging(default_level);
 
-    // Refuse to build or clean into the source tree (sphinx-build parity:
-    // make-mode errors "is same as source directory!" / "directory contains
-    // source directory!" with exit 1).
-    if let Some(reason) = output_overlaps_source(&sb.sourcedir, &sb.outputdir) {
-        to_stderr(&format!("Error: {reason}\n"));
+    // Sphinx looks at the source directory before anything else
+    // (`SP/sphinx/application.py:215-219`), but for the make-mode clean,
+    // which does not need it.
+    if !sb.sourcedir.is_dir() && sb.make_mode.as_deref() != Some("clean") {
+        let source = resolved(&sb.sourcedir);
+        return application_error(
+            sb.warning_file.as_deref(),
+            &format!("Cannot find source directory ({})", source.display()),
+        );
+    }
+
+    // Refuse to build or clean into the source tree. Sphinx's make-mode
+    // clean ends with exit 1 for both overlaps, and a build into the source
+    // directory itself is its `ApplicationError`, exit 2
+    // (`SP/sphinx/application.py:226-229`). A build into a directory that
+    // contains the source is refused by this crate alone: Sphinx builds.
+    if let Some(overlap) = output_overlaps_source(&sb.sourcedir, &sb.outputdir) {
+        if overlap.same && sb.make_mode.is_none() {
+            return application_error(
+                sb.warning_file.as_deref(),
+                "Source directory and destination directory cannot be identical",
+            );
+        }
+        to_stderr(&format!("Error: {}\n", overlap.reason));
         return 1;
     }
 
@@ -1127,26 +1202,51 @@ async fn run_sphinx_build_mode(sb: SphinxBuildCli) -> i32 {
     }
 }
 
+/// End a sphinx-build mode run that never reached the configuration:
+/// Sphinx's report of an `ApplicationError`, to both halves of the warning
+/// stream. Returns the exit status, 2.
+fn application_error(warning_file: Option<&Path>, message: &str) -> i32 {
+    let mut stream = WarningStream::new(true);
+    let report = format!("\nApplication error!\n\n    sphinx.errors.ApplicationError: {message}\n");
+    if let Err(error) = stream.open(warning_file).and_then(|()| stream.raw(&report)) {
+        to_stderr(&format!("Error: {error:#}\n"));
+    }
+    2
+}
+
+/// The refusal of a clean, as `build --clean` reports it.
+fn not_built(refusal: anyhow::Error) -> anyhow::Error {
+    anyhow::anyhow!("{refusal:#}. The build did not run")
+}
+
+/// An output directory that is the source directory or contains it.
+struct OutputOverlap {
+    /// The two are one directory; otherwise the output contains the source.
+    same: bool,
+    reason: String,
+}
+
 /// Refuse output locations that would clobber the sources: equal dirs, or an
-/// output dir that is an ancestor of the source dir. Compared canonicalized
-/// so `docs` vs `./docs/` still match; a nonexistent output dir cannot
-/// overlap an existing source.
-fn output_overlaps_source(source: &std::path::Path, output: &std::path::Path) -> Option<String> {
-    let source = sphinx_ultra::utils::canonicalize_simplified(source).ok()?;
-    let output = sphinx_ultra::utils::canonicalize_simplified(output).ok()?;
-    if source == output {
-        Some(format!(
-            "'{}' is same as source directory!",
-            output.display()
-        ))
-    } else if source.starts_with(&output) {
-        Some(format!(
+/// output dir that is an ancestor of the source dir. An output dir inside
+/// the source dir (`docs/_build`) is the usual layout and no overlap.
+/// Compared as [`resolved`], so `docs` matches `./docs/`, a link to
+/// it, and `docs/new/..`, which exists once a build has created `docs/new`.
+fn output_overlaps_source(source: &Path, output: &Path) -> Option<OutputOverlap> {
+    let source = resolved(source);
+    let output = resolved(output);
+    let same = source == output;
+    if !same && !source.starts_with(&output) {
+        return None;
+    }
+    let reason = if same {
+        format!("'{}' is same as source directory!", output.display())
+    } else {
+        format!(
             "'{}' directory contains source directory!",
             output.display()
-        ))
-    } else {
-        None
-    }
+        )
+    };
+    Some(OutputOverlap { same, reason })
 }
 
 /// Remove the contents of `dir` but keep the directory itself
@@ -1190,6 +1290,22 @@ async fn main() -> Result<()> {
             fail_on_warning,
             warning_file,
         } => {
+            // Before anything is removed or written: `--clean` would delete
+            // the sources with the output directory. The same exit statuses
+            // as a build in sphinx-build mode.
+            if let Some(overlap) = output_overlaps_source(&source, &output) {
+                to_stderr(&format!("Error: {}\n", overlap.reason));
+                std::process::exit(if overlap.same { 2 } else { 1 });
+            }
+            // A run that cannot find its sources keeps the last build's
+            // output.
+            if clean && !source.is_dir() {
+                to_stderr(&format!(
+                    "Error: Cannot find source directory ({}). Nothing was removed\n",
+                    resolved(&source).display()
+                ));
+                std::process::exit(2);
+            }
             let code = run_build(RunArgs {
                 config_file: cli.config,
                 jobs,
@@ -1208,6 +1324,9 @@ async fn main() -> Result<()> {
         Commands::Clean { output } => {
             info!("Cleaning output directory: {}", output.display());
             if output.exists() {
+                // No project is known here: the two suffixes sources
+                // commonly have.
+                SphinxBuilder::refuse_to_remove(&output, &[".rst", ".md"])?;
                 std::fs::remove_dir_all(&output)?;
                 info!("Clean completed");
             } else {
@@ -1299,6 +1418,12 @@ mod tests {
         assert!(parse_jobs("auto").unwrap() >= 1);
         assert_eq!(parse_jobs("4").unwrap(), 4);
         assert!(parse_jobs("many").is_err());
+        for none in ["0", "-1"] {
+            assert_eq!(
+                parse_jobs(none).unwrap_err(),
+                "job number should be a positive number"
+            );
+        }
     }
 
     #[test]

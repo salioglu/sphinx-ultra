@@ -1,5 +1,3 @@
-#![allow(dead_code)] // 5b-T16b removes this: pathto and content_root have no caller before the page renderer.
-
 //! How a document's URI and a URI relative to a page are spelled under
 //! each builder kind, as Sphinx's builders spell them: the HTML builder's
 //! `<quoted docname>.html`, the dummy builder's `''`.

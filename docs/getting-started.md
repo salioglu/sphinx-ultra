@@ -9,10 +9,9 @@ today. For the status of every subsystem see
 > **Before you start:** the project is pre-1.0. The build environment,
 > cross-references, Sphinx's warnings and docutils' diagnostics, and the
 > `searchindex.js` / `objects.inv` / `.buildinfo` artifacts are real and
-> verified against Sphinx 9.1.0, but each
-> HTML page is still a placeholder (the escaped source text). Use sphinx-ultra
-> today to validate a documentation tree the way `sphinx-build -W` does, not to
-> publish a site.
+> verified against Sphinx 9.1.0, and so are the HTML pages of the two built-in
+> themes, with one gap: code blocks are not highlighted yet and show plain
+> text.
 >
 > Only the themes `alabaster` (Sphinx's default) and `basic` are built in. A
 > project with another `html_theme`, such as furo or the Read the Docs theme,
@@ -80,10 +79,15 @@ output tree that today contains:
 _build/html/
 ├── .buildinfo            # Sphinx's config + tags hash, byte-identical to sphinx-build's
 ├── .sphinx-ultra-cache/  # the persisted environment and per-document doctrees
-├── _sources/             # empty until pages are rendered
+├── _downloads/           # targets of the download role, if there are any
+├── _images/              # the images the pages show, if there are any
+├── _sources/             # the sources, for the "Page source" links
 ├── _static/              # Sphinx's files for the theme, and your html_static_path files
-├── index.html            # placeholder page: <html><body>escaped source</body></html>
+├── genindex.html         # the general index
+├── index.html
 ├── …one .html per source document
+├── py-modindex.html      # if the project documents Python modules
+├── search.html           # the search page
 ├── objects.inv           # Sphinx 9.1 inventory of every label, document and py object
 └── searchindex.js        # Sphinx 9.1 search index (IndexBuilder port, Snowball English)
 ```
@@ -91,7 +95,8 @@ _build/html/
 The files of `html_static_path` go to `_static/` and those of
 `html_extra_path` next to `index.html`, as with `sphinx-build`. A `_static`
 directory in your sources that `html_static_path` does not name is not
-copied. No page links the style sheets yet.
+copied. Pages link the style sheets of the theme and those of
+`html_css_files`.
 
 Everything a project's *references* depend on is computed for real: a
 `:ref:` to a missing label, a toctree entry that does not exist, a duplicate
@@ -123,14 +128,14 @@ sphinx-ultra -M clean SOURCEDIR OUTPUTDIR     # empties OUTPUTDIR
 | `-c PATH` | Directory containing `conf.py` (a file path also works) |
 | `-d PATH` | Cache ("doctree") directory. Default: `OUTPUTDIR/.sphinx-ultra-cache` |
 | `-D key=value` | Override a configuration value. Repeatable. See [configuration.md](configuration.md#overrides-on-the-command-line) |
-| `-A name=value` | Set an `html_context` value. Repeatable. Only [static templates](configuration.md#static-templates) see it until pages are rendered |
+| `-A name=value` | Set an `html_context` value. Repeatable. [Page templates](configuration.md#page-templates) and static templates see it |
 | `-t TAG` | Define a tag (hashed into `.buildinfo`); `.. only::` expressions are evaluated against it and the builder's `html`, `format_html` and `builder_html` |
 | `-n` | Nitpicky: warn about every unresolved reference |
 | `-q` | Quiet: nothing on stdout (the closing summary goes) |
 | `-E` | Discard the saved environment and re-read every document |
-| `-a` | Write all files (here: re-read everything, so every document's read-phase warnings print again, where Sphinx re-reads only outdated documents) |
+| `-a` | Read every document again, so its read-phase warnings print again. Pages are written on every build, with or without `-a` |
 | `-T` | Show a traceback on an unhandled error |
-| `-j N` / `-j auto` | Parallel jobs for the read phase |
+| `-j N` / `-j auto` | Parallel jobs for reading the documents (a positive number); pages are written one after another |
 | `-W` | Turn warnings into errors: exit 1 after the build if any warning was logged |
 | `--keep-going` | Accepted; collect-all is already the default, as in Sphinx 8.1+ |
 | `-w FILE` | Also write warnings and errors to FILE |
@@ -152,12 +157,11 @@ and says so). A document that cannot be read is skipped with Sphinx's
 not valid UTF-8 is a build error here and exits 1, where Sphinx 9.1.0 crashes
 with exit 2.
 
-Two kinds of stderr lines are not warnings and never reach `-w` or `-W`: the
-`conf.py` parser's log lines about constructs it dropped, and lines that start
-with `NOTICE:`. A notice says what sphinx-ultra does differently from Sphinx
-for this project: a setting it cannot evaluate or does not support, a theme it
-does not have, a `docutils.conf` it does not read, a directory it does not
-copy.
+Lines on stderr that start with `NOTICE:` are not warnings and never reach
+`-w` or `-W`. A notice says what sphinx-ultra does differently from Sphinx for
+this project: a `conf.py` statement it dropped, a setting it cannot evaluate
+or does not support, a theme or a sidebar it does not have, a `docutils.conf`
+it does not read, a directory it does not copy or follow.
 `suppress_warnings` and `show_warning_types` in `conf.py` work as in Sphinx.
 
 Two caveats. A source directory literally named `build`, `clean` or `stats`
@@ -175,13 +179,51 @@ sphinx-ultra --config my-config.yaml build --source docs --output _build
 ```
 
 `build` is a full read every time unless `--incremental` is given. `--clean`
-empties the output directory first (safe together with `--incremental`: the
-cache is cleared too). `--config` routes a `.py` file to the `conf.py`
-parser and anything else to the YAML/JSON loader. `--verbose` and `--config`
-are global options and go before the subcommand.
+removes the output of the last build first (safe together with
+`--incremental`: the cache goes too); see [Cleaning](#cleaning). `--config`
+routes a `.py` file to the `conf.py` parser and anything else to the YAML/JSON
+loader. `--verbose` and `--config` work before and after the subcommand.
 
 `stats` prints the number of source files, total lines, average and largest
 file size, directory depth and a naive cross-reference count.
+
+### Cleaning
+
+`sphinx-ultra clean --output DIR` and `sphinx-ultra build --clean` remove the
+output directory if it is empty or a build wrote it: it then holds
+`.buildinfo`, `.doctrees`, a `.sphinx-ultra-cache` that is not empty,
+`_sources`, `objects.inv` or `searchindex.js` at its top. They refuse, and remove nothing, if there is a
+`.git`, a `conf.py` or a source file in it. Source files are `.rst` files,
+with `--clean` also those with the project's own suffixes, and with `clean`
+also `.md` files. The error names the file. If you do not need the directory,
+delete it yourself, for example with `rm -r DIR`.
+
+`build` also refuses an output directory that is the source directory or
+contains it, with and without `--clean`. `build --clean` keeps the old output
+when the configuration stops the build before it starts. An error that shows
+only while the build runs (a template that fails, a toctree cycle) comes after
+the old output is gone.
+
+What a build puts in the `_sources` and `_downloads` at the top of its output
+does not count as a source, but a file a project copies elsewhere does:
+
+- a `conf.py` or a `README.rst` that `html_static_path` or `html_extra_path`
+  copies;
+- with `.txt` in `source_suffix`, any `.txt` file they copy, such as
+  `robots.txt` or `_static/LICENSE.txt`. The second `build --clean` of such a
+  project is refused; `sphinx-ultra clean` followed by `build` works, and so
+  does deleting the directory.
+
+The check does not see everything: a bare git repository (`x.git/`) below the
+directory is removed with it. So is, under `clean`, a document with another
+suffix than `.rst` and `.md`, and, under `build --clean`, a file whose suffix
+is neither `.rst` nor in `source_suffix`: a `.md` file, unless `source_suffix`
+names `.md`.
+
+`sphinx-ultra -M clean SOURCEDIR OUTPUTDIR` has none of these checks but one:
+like Sphinx's, it empties `OUTPUTDIR` whatever it holds, unless that is the
+source directory or contains it. It is also the way to empty a make-mode
+`_build` that `sphinx-build` wrote, which has no mark at its top.
 
 ## Configuration discovery
 
@@ -206,12 +248,14 @@ set-up succeeded, and keeps the intersphinx inventory cache and every file the
 cache did not write, so a remote inventory is not fetched again before
 `intersphinx_cache_limit` runs out and a shared `-d` directory keeps other
 files; `-W`, `-n` and the order of `html_context` entries are deliberately
-excluded from the fingerprint. Cached documents still write their page on
-every build, so a warm build always produces a complete output tree.
+excluded from the fingerprint. Every page is written on every build, from the
+cache or not, so a warm build always produces a complete output tree. The page
+of a document you deleted stays, as in Sphinx.
 
 A document that is not re-read prints none of its read-phase warnings again;
-a re-read one prints all of them. Consistency and cross-reference warnings,
-though, are recomputed for every document on every build, where
+a re-read one prints all of them. Consistency and cross-reference warnings and
+those of the page writer (an image that cannot be scaled), though, print for
+every document on every build, where
 `sphinx-build -b html` prints them only for the documents it rewrites, so a
 warm `-W` build with a dangling reference fails where Sphinx's passes. A
 `-t` tag, a configuration change Sphinx does not rebuild the environment for,
@@ -224,23 +268,33 @@ one, and so do the first build with M2 wave 5a-2 and the first with wave
 ## Troubleshooting
 
 **More detail.** `sphinx-ultra docs _build -vv`, or `RUST_LOG=debug
-sphinx-ultra docs _build`. In native mode `--verbose` goes before the
-subcommand.
+sphinx-ultra docs _build`. In native mode use `--verbose`.
 
-**`Error: config directory doesn't contain a conf.py file`** (exit 2). In
+**`config directory doesn't contain a conf.py file (…)`** (exit 2). In
 sphinx-build mode a configuration is required; pass `-c` or create one. Native
 `build` falls back to defaults instead.
 
-**`Error: '…' is same as source directory!`** (exit 1). The output directory
-may not equal or contain the source directory, as in sphinx-build.
+**`Source directory and destination directory cannot be identical`** (exit 2),
+**`'…' directory contains source directory!`** (exit 1). The output directory
+may be neither the source directory, as in Sphinx, nor a directory above it,
+which Sphinx accepts.
 
-**`unknown config value 'x' in override, ignoring`.** `-D` keys are checked
-against the configuration schema; this warning counts toward `-W`.
+**`'…' is same as source directory!`**. The same mistake in the other forms:
+`sphinx-ultra build` (exit 2), and `-M html` and `-M clean` given one directory
+twice (exit 1).
+
+**`sphinx-ultra does not remove '…'`** (exit 1). `clean` or `build --clean` found
+a directory no build wrote, or one that holds a repository or sources; see
+[Cleaning](#cleaning).
+
+**`unknown config value 'x' in override, ignoring`.** `-D` takes the settings
+Sphinx registers, those of its other builders included. sphinx-ultra's own keys
+(`fail_on_warning`, `tags`, `parallel_jobs`, `doctree_dir`,
+`validate_directives`, …) are not among them: use `-W`, `-t`, `-j` and `-d`.
+The warning counts toward `-W`.
 
 **`'numfig' must be '0' or '1', got 'true'`** (exit 2). `-D` takes `0` or `1`
-for a yes/no setting, as `sphinx-build` does. `nitpicky`, `show_warning_types`,
-`tls_verify` and sphinx-ultra's own `validate_directives` and `fail_on_warning`
-also take `true` and `false`.
+for a yes/no setting, as `sphinx-build` does.
 
 **`NOTICE: html_theme 'furo' is not built into sphinx-ultra, which has alabaster
 and basic: the build uses alabaster`.** Your theme is not rendered: themes
@@ -249,8 +303,9 @@ loaded. The build goes on with alabaster and its default options. If the project
 sets `html_theme_options`, the notice ends with `and ignores
 html_theme_options`, because they were written for the other theme. The notice
 is not a warning: it is not in the `-w` file and `-W` does not count it. There
-is nothing to change in the configuration. For now the theme shows in the files
-of `_static/` only, because the HTML pages are placeholders that use no theme.
+is nothing to change in the configuration, unless the project has templates
+that extend or include a template of its theme: those stop the build. A
+sidebar only that theme has is left out, with a notice.
 
 **`unsupported theme option '...' given`.** `html_theme` is `alabaster` or
 `basic`, and `html_theme_options` holds an option that theme does not have. The
@@ -269,9 +324,21 @@ a directory the project does not have. Sphinx prints the same warning, which
 counts toward `-W`: create the directory or remove the entry.
 
 **`sphinx-ultra cannot render template '...'`** (exit 2; exit 1 in the native
-subcommand). A template in `html_static_path` uses a Jinja2 construct that
-sphinx-ultra's template engine does not have. The message names the line and
-the construct; see [static templates](configuration.md#static-templates).
+subcommand). A template of the project uses a Jinja2 construct that
+sphinx-ultra's template engine does not have, or names a template that does
+not exist. The message names the line and the construct; see [page
+templates](configuration.md#page-templates).
+
+**Code is not highlighted.** That is M2 wave 5b-3. Until then a code block shows
+its plain text, and `:linenos:` and `:emphasize-lines:` have no effect. The
+lexers' warnings are missing too: `.. code-block:: nosuchlang` prints
+`Pygments lexer name 'nosuchlang' is not known` in Sphinx and nothing here, so
+a build with `-W` can pass here and fail in Sphinx.
+
+**`Sphinx cannot load this conf.py (…)`.** The file has a syntax error or a
+top-level `raise`. sphinx-ultra does not run the file and builds with what it
+can read; `sphinx-build` would stop. See
+[configuration.md](configuration.md#confpy-parsed-not-executed).
 
 **`Unknown directive type` / `Unknown interpreted text role` errors.**
 Listing an extension has no effect until the extension ABI (M4), so the
@@ -304,7 +371,7 @@ source_suffix=.rst` in sphinx-build mode.
 `source_suffix` are documents, `.rst` by default, as in Sphinx.
 
 The open divergences are listed in
-[IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md#known-divergences-from-sphinx-910-m2-wave-5b-1).
+[IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md#known-divergences-from-sphinx-910-m2-wave-5b-2).
 
 ## Next steps
 

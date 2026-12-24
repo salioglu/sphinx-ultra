@@ -26,6 +26,7 @@
 pub mod builder;
 pub mod cache;
 pub mod config;
+mod confval_registry;
 pub mod diagnostics;
 pub mod directives;
 pub mod doctree;
@@ -33,6 +34,7 @@ pub mod document;
 pub mod env;
 pub mod error;
 pub mod extensions;
+pub(crate) mod highlight;
 pub(crate) mod html;
 pub mod intersphinx;
 pub mod inventory;

@@ -34,11 +34,13 @@ Parity is verified against real Sphinx 9.1 output, one oracle at a time.
 > printed as `sphinx-build` prints them. Since 0.6.0 the build also writes
 > `searchindex.js`, `objects.inv` and `.buildinfo` in Sphinx 9.1's formats.
 > The `_static/` directory is Sphinx's too, for the `alabaster` and `basic`
-> themes. **The HTML page itself is still a placeholder**
-> (the escaped source text) that uses no theme, and there is no
-> `genindex.html`, `search.html`, Markdown, extensions or sphinx-needs yet. A
-> project with any other `html_theme` is built with `alabaster` in its place,
-> and a notice says so. See
+> themes, and so are the pages: each document's page, `genindex.html`,
+> `search.html` and the domain index pages come from the resolved doctree and
+> equal Sphinx's in 1,595 of 1,688 oracle projects. **Code blocks are not
+> highlighted yet**: they hold plain text in Sphinx's wrapper, and the lexers'
+> warnings are missing (an unknown language prints none), so a `-W` build can
+> pass here and fail in Sphinx. There is no Markdown, extension support or sphinx-needs yet. A project with any other
+> `html_theme` is built with `alabaster` in its place, and a notice says so. See
 > [What works today](#what-works-today) and
 > [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md), which is
 > audited file-and-line against the binary.
@@ -121,6 +123,10 @@ sphinx-ultra clean --output _build
 sphinx-ultra stats --source docs
 ```
 
+`clean` and `build --clean` remove only a directory a build wrote, and refuse
+one that holds a repository or sources
+([the rule](docs/getting-started.md#cleaning)).
+
 Configuration is auto-detected in this order: `conf.py` (a declarative subset
 is parsed, not executed), `sphinx-ultra.yaml`, `.yml`, `.json`, then defaults.
 Details are in [docs/configuration.md](docs/configuration.md); a tour of the
@@ -128,7 +134,7 @@ CLI is in [docs/getting-started.md](docs/getting-started.md).
 
 ## What works today
 
-Status after M2 wave 5b-1 (PR #92, unreleased), established by tracing the
+Status after M2 wave 5b-2 (unreleased), established by tracing the
 binary's call graph and running it. Every row marked *verified* has a committed
 differential fixture generated from the pinned upstream toolchain.
 
@@ -143,23 +149,30 @@ differential fixture generated from the pinned upstream toolchain.
 | **intersphinx** — `intersphinx_mapping` validation, local and HTTPS inventories with TLS options and an on-disk cache, `:external:` roles | ✅ Working | 12-file `objects.inv` oracle |
 | **`searchindex.js`, `objects.inv`, `.buildinfo`** — Sphinx 9.1 formats: a port of `IndexBuilder` with the Snowball English stemmer, the inventory writer, `stable_hash` config/tag hashes | ✅ Working (0.6.0) | 25k-word stemming fixture; artifacts compared against `sphinx-build` for every HTML fixture |
 | **Incremental builds** — blake3 config fingerprint, per-document doctrees, dependency-driven invalidation | ✅ Working | end-to-end CLI suite |
-| **Warnings and exit codes** — Sphinx's texts and `[type.subtype]` categories, docutils' reporter records in Sphinx's record grammar and order, `suppress_warnings`, `show_warning_types`, `-W`, `-w`, `--keep-going` | ✅ Working (records since wave 5a-1) | environment oracle (full warning stream), the warning stream and exit class of the 1,688 runnable core HTML-oracle cases and of the 3 that crash Sphinx (14 warning streams and 2 exit classes open, each with an owner), CLI suite |
+| **Warnings and exit codes** — Sphinx's texts and `[type.subtype]` categories, docutils' reporter records in Sphinx's record grammar and order, `suppress_warnings`, `show_warning_types`, `-W`, `-w`, `--keep-going` | ✅ Working (records since wave 5a-1) | environment oracle (full warning stream), the warning stream and exit class of the 1,688 runnable core HTML-oracle cases and of the 3 that crash Sphinx (5 warning streams open, each with an owner), CLI suite |
 | **Directive and role validation** — 10 + 10 built-in validators | ⚠️ Native `build` only | off in sphinx-build mode, which prints docutils' and Sphinx's own diagnostics instead |
-| **General index** — `genindex` data at Sphinx parity | ⚠️ Partial | environment oracle; no `genindex.html` page yet |
+| **Index pages** — `genindex.html`, `search.html`, `py-modindex.html` | ✅ Working (wave 5b-2) | environment oracle for the data, the core HTML oracle for the pages, no difference; no split index, no OpenSearch file |
 | **`conf.py`** — read, not run: strings and numbers as CPython 3.12 reads them, booleans, nested lists/dicts/tuples, string concatenation, annotated and `;`-joined assignments; an unsupported construct is dropped with a notice naming its line, except for `rst_prolog`, `rst_epilog` and `source_suffix`, where it is a configuration error (exit 2; 1 in the native subcommand) that `-D` rescues in sphinx-build mode | ⚠️ Partial | CLI suite; dynamic values need the Python sidecar (M5) |
-| **HTML pages** | 🔴 Placeholder | each page is `<html><body>` + the escaped source. Every difference from Sphinx's pages is pinned in a strict table that each test run checks; pages arrive with M2 wave 5b-2 |
+| **HTML pages** — Sphinx's body markup, page frame, sidebar toctree, relations, `_sources/`, `_images/`, `_downloads/` | ⚠️ All but highlighting (wave 5b-2) | every page of the 1,688 runnable core HTML-oracle cases is compared in each test run; 89 differ, inside highlighted code only. Code is plain text in Sphinx's wrapper, without line numbers or emphasized lines, until wave 5b-3 |
 | **Static files** — `_static/` of the `alabaster` and `basic` themes, `html_static_path` (templates included), `html_extra_path`, logo and favicon | ✅ Working (wave 5b-1) | the static files of every runnable core HTML-oracle case, no difference |
-| **Themes and templates** | ⚠️ Partial | Sphinx's own `basic` and alabaster templates are built in and render 17 captured Sphinx builds byte for byte, but no page uses them yet; any other `html_theme` is built with alabaster, with a notice |
-| **`search.html`, `genindex.html`** | 🔴 Not yet | M2 wave 5b-2 |
+| **Themes and templates** | ⚠️ Partial | Sphinx's own `basic` and alabaster templates are built in and render every page, with the project's own `templates_path`; any other `html_theme` is built with alabaster, with a notice; Jinja2 constructs the engine lacks stop the build with an error that names them |
 | **Markdown / MyST** | 🔴 Not yet | a `.md` file is a document only if `source_suffix` names `.md`, and then the build stops with a configuration error naming it |
 | **Extensions, autodoc, sphinx-needs** | 🔴 Not yet | listing an extension has no effect; a constraint engine exists as a library |
 | **Other builders (`dirhtml`, `latex`, …), live-reload server** | 🔴 Not yet | roadmap M3 and M7 |
 
-Five gaps are worth knowing before you point `-W` at a real project:
+Seven gaps are worth knowing before you point sphinx-ultra at a real project:
 
 - **Only the themes `alabaster` and `basic` exist.** Any other `html_theme`
   is built with alabaster in its place and `html_theme_options` is ignored. A
-  `NOTICE:` line on stderr says so; it does not fail `-W`.
+  `NOTICE:` line on stderr says so; it does not fail `-W`. A sidebar only the
+  other theme has is left out, with a notice; a project template that extends
+  a template of that theme stops the build.
+- **Some HTML settings are ignored, with a notice**: `html_additional_pages`,
+  `html_split_index`, `html_use_opensearch`, `html_file_suffix` and
+  [a few more](docs/configuration.md#keys-the-build-consumes). A `language`
+  other than `en` keeps English interface strings and search.
+- **Images** scaled with `:scale:` get their size from PNG, GIF, JPEG and SVG
+  files only, and `:loading: embed` links the image instead of embedding it.
 - **`rst_prolog`, `rst_epilog` and `source_suffix` must be literals.**
   `conf.py` is read, not run, so a value it computes (an f-string, a call,
   `.format()`, a change in `setup()`) stops the build with a configuration
@@ -175,15 +188,16 @@ Five gaps are worth knowing before you point `-W` at a real project:
 - **Extensions are not loaded**, so their directives and roles print
   docutils' `Unknown directive type` / `Unknown interpreted text role`
   errors.
-- **A warm build re-checks every document**: consistency and cross-reference
-  warnings print on every build, where `sphinx-build -b html` prints them only
-  for the documents it rewrites, so a warm `-W` build with a dangling
-  reference fails where Sphinx's passes (M2 wave 5c).
+- **A warm build writes every page again**, one after another: consistency,
+  cross-reference and image warnings print on every build, where
+  `sphinx-build -b html` prints them only for the documents it rewrites, so a
+  warm `-W` build with a dangling reference fails where Sphinx's passes (M2
+  wave 5c).
 - **References into the `c`, `cpp`, `js` and `rst` domains are counted, not
   resolved**, until those domains land (M5).
 
 Every known difference from Sphinx 9.1.0 is listed, by owner, in
-[docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md#known-divergences-from-sphinx-910-m2-wave-5b-1).
+[docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md#known-divergences-from-sphinx-910-m2-wave-5b-2).
 
 ## How parity is verified
 
@@ -206,21 +220,21 @@ are committed; CI needs no Python.
 | Pattern matching | 881 | `sphinx.util.matching` verdicts for `include_patterns` / `exclude_patterns` |
 | `objects.inv` | 12 inventories | header bytes and decoded records, both directions |
 | English search terms | 25,000 words | Snowball stem and final indexed term |
-| Template engine | 464 templates, 17 captured builds | Jinja2 3.1.6's output for Sphinx's template environment; Sphinx's own pages and static files from the contexts it passed |
-| **HTML output** | 1,691 core + 142 sphinx-needs projects | the whole output tree, `searchindex.js`, `objects.inv`, `needs.json`, warnings, exit class. Every test run on Linux and macOS builds the 1,688 runnable core cases and compares each output file, the warning stream and the exit class; what still differs, the pages above all, is listed in two strict tables (6,751 and 16 rows) |
+| Template engine | 487 templates, 17 captured builds | Jinja2 3.1.6's output for Sphinx's template environment; Sphinx's own pages and static files from the contexts it passed |
+| **HTML output** | 1,691 core + 142 sphinx-needs projects | the whole output tree, `searchindex.js`, `objects.inv`, `needs.json`, warnings, exit class. Every test run on Linux and macOS builds the 1,688 runnable core cases and compares each output file, the warning stream and the exit status; what still differs is listed in two strict tables (89 and 5 rows). 1,595 cases are equal in everything |
 
-The test suite is 1,961 tests across 15 targets, all green on Linux, macOS and
-Windows. Regeneration commands and the exemption tables (every known gap is
+The test suite is 2,281 tests across 15 targets, green in CI on Linux and
+Windows, and on a macOS machine; the macOS CI job runs when a hosted runner is
+available. Regeneration commands and the exemption tables (every known gap is
 pinned so that fixing it fails a test until the entry is removed) are in
 [docs/testing.md](docs/testing.md).
 
 ## Performance
 
-No end-to-end numbers are published yet. The parallel read phase, the
-incremental environment and the search/inventory writers are real, but a
-benchmark that stops at a placeholder page would measure the wrong thing.
-Corpus-based benchmarks with regression gates arrive after the HTML writer
-(roadmap M2 wave 5c and M7).
+No end-to-end numbers are published yet. Documents are read in parallel;
+pages are written one after another, all of them on every build. Corpus-based
+benchmarks with regression gates arrive after the HTML writer (roadmap M2 wave
+5c and M7).
 
 ## Architecture
 
@@ -240,8 +254,9 @@ flowchart LR
     end
     subgraph write["write"]
         E --> G[searchindex.js · objects.inv · .buildinfo]
-        E --> H[HTML pages<br/><i>placeholder today</i>]
+        E --> H[HTML pages<br/>index pages · images · downloads]
         V[vendored themes<br/>project static files] --> S[_static/]
+        V --> H
     end
     O1[(docutils oracle)] -.pins.-> B
     O4[(Sphinx read oracles)] -.pin.-> R
@@ -249,7 +264,7 @@ flowchart LR
     O3[(HTML oracle)] -.pins.-> F
     O3 -.pins.-> G
     O3 -.pins.-> S
-    O3 -.will pin.-> H
+    O3 -.pins.-> H
 ```
 
 The crate is one binary plus a library (`sphinx_ultra`) whose modules mirror
@@ -258,7 +273,8 @@ the subsystems above: `rst/` and `doctree/` (parser and IR), `transforms/`
 environment, toctree, numbering, std, py, citation and math domains,
 genindex, objects),
 `py/` (signature grammar), `intersphinx/`, `search.rs`, `inventory.rs`,
-`html/` (themes, the template engine, static files; the page writer to come),
+`html/` (the page writer, themes, the template engine, static files),
+`highlight/` (the seam for code highlighting; plain text today),
 `builder.rs` (the pipeline) and `config.rs` / `python_config.rs`. `vendor/`
 holds the theme files of Sphinx and alabaster, unmodified and embedded in the
 binary. API docs are on [docs.rs](https://docs.rs/sphinx-ultra).
@@ -268,8 +284,8 @@ binary. API docs are on [docs.rs](https://docs.rs/sphinx-ultra).
 | Milestone | Theme | Status |
 |---|---|---|
 | M1 | Honest, solid core: trustworthy CLI, exit codes, cache, patterns | ✅ shipped in 0.4.0 |
-| M2 | A real doctree: parser, environment, domains, `include`, search/inventory artifacts, the HTML writer | 🟡 waves 1–4.5 shipped (0.4.1–0.6.0); wave 5 in three stages: 5a read-side parity (done), **5b the HTML writer and alabaster** (5b-1, templates and static files, in PR #92; pages next), 5c builders and the golden corpus |
-| M3 | Themes and search: sphinx-rtd-theme, furo, pydata, book; `search.html` (alabaster moved into M2 wave 5b) | ⬜ |
+| M2 | A real doctree: parser, environment, domains, `include`, search/inventory artifacts, the HTML writer | 🟡 waves 1–4.5 shipped (0.4.1–0.6.0); wave 5 in three stages: 5a read-side parity (done), **5b the HTML writer and alabaster** (5b-1, templates and static files, and 5b-2, the pages, done; highlighted code next), 5c builders and the golden corpus |
+| M3 | Themes and search: sphinx-rtd-theme, furo, pydata, book (alabaster and `search.html` moved into M2 wave 5b) | ⬜ |
 | M4 | Extensions wave 1, native: mathjax, copybutton, extlinks, autosectionlabel, todo, graphviz, mermaid, sphinx-design, napoleon, … | ⬜ |
 | M5 | Python bridge: dynamic `conf.py`, autodoc, autosummary, myst-parser | ⬜ |
 | M6 | sphinx-needs, first-class | ⬜ |

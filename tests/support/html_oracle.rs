@@ -292,12 +292,19 @@ impl IndexDocument {
 
     pub fn validate_files(&self, profile_root: &Path) -> Result<(), String> {
         let mut expected = BTreeSet::new();
+        // One theme file is a record of every case: it is read and hashed once.
+        let mut hashed = BTreeMap::new();
         for case in &self.cases {
             let input_entries = case
                 .input_files
                 .iter()
                 .map(|record| {
-                    self.validate_file_record(profile_root, record, &[FileStorage::Input])
+                    self.validate_file_record(
+                        profile_root,
+                        record,
+                        &[FileStorage::Input],
+                        &mut hashed,
+                    )
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             let output_entries = case
@@ -308,6 +315,7 @@ impl IndexDocument {
                         profile_root,
                         record,
                         &[FileStorage::Ref, FileStorage::Blob],
+                        &mut hashed,
                     )
                 })
                 .collect::<Result<Vec<_>, _>>()?;
@@ -332,18 +340,22 @@ impl IndexDocument {
                 expected.insert(record.storage_path.clone());
             }
             if let Some(record) = &case.needs_json {
-                self.validate_file_record(profile_root, record, &[FileStorage::Ref])?;
+                self.validate_file_record(profile_root, record, &[FileStorage::Ref], &mut hashed)?;
                 expected.insert(record.storage_path.clone());
             }
         }
         validate_reverse_artifacts(profile_root, &expected)
     }
 
+    /// Checks one record against its file and returns its logical path and
+    /// hash. `hashed` holds the size and the hash of every file read so far,
+    /// by storage path; each record is compared with them all the same.
     fn validate_file_record(
         &self,
         profile_root: &Path,
         record: &FileRecord,
         allowed_storages: &[FileStorage],
+        hashed: &mut BTreeMap<String, (u64, String)>,
     ) -> Result<(String, String), String> {
         if !allowed_storages.contains(&record.storage) {
             return Err(format!(
@@ -365,34 +377,37 @@ impl IndexDocument {
                 record.logical_path
             ));
         }
-        let path = profile_root.join(
-            record
-                .storage_path
-                .replace('/', std::path::MAIN_SEPARATOR_STR),
-        );
-        reject_symlink_components(profile_root, &path)?;
-        let metadata = fs::metadata(&path)
-            .map_err(|error| format!("read metadata {}: {error}", path.display()))?;
-        if !metadata.is_file() {
-            return Err(format!("{} is not a regular file", path.display()));
+        if !hashed.contains_key(&record.storage_path) {
+            let path = profile_root.join(
+                record
+                    .storage_path
+                    .replace('/', std::path::MAIN_SEPARATOR_STR),
+            );
+            reject_symlink_components(profile_root, &path)?;
+            let metadata = fs::metadata(&path)
+                .map_err(|error| format!("read metadata {}: {error}", path.display()))?;
+            if !metadata.is_file() {
+                return Err(format!("{} is not a regular file", path.display()));
+            }
+            let bytes =
+                fs::read(&path).map_err(|error| format!("read {}: {error}", path.display()))?;
+            let size = u64::try_from(bytes.len()).map_err(|error| error.to_string())?;
+            hashed.insert(record.storage_path.clone(), (size, sha256_hex(&bytes)));
         }
-        if metadata.len() != record.size {
+        let (size, actual_hash) = &hashed[&record.storage_path];
+        if *size != record.size {
             return Err(format!(
-                "size mismatch for {}: ledger {}, file {}",
-                record.logical_path,
-                record.size,
-                metadata.len()
+                "size mismatch for {}: ledger {}, file {size}",
+                record.logical_path, record.size
             ));
         }
-        let bytes = fs::read(&path).map_err(|error| format!("read {}: {error}", path.display()))?;
-        let actual_hash = sha256_hex(&bytes);
-        if actual_hash != record.sha256 {
+        if *actual_hash != record.sha256 {
             return Err(format!(
                 "hash mismatch for {}: ledger {}, file {}",
                 record.logical_path, record.sha256, actual_hash
             ));
         }
-        Ok((record.logical_path.clone(), actual_hash))
+        Ok((record.logical_path.clone(), actual_hash.clone()))
     }
 }
 
@@ -785,6 +800,9 @@ pub fn compare_file(
         Policy::TextCrlf | Policy::NeedsSchemaReport => {
             let mut expected = normalize_crlf(expected);
             let mut actual = replace_source_root_token(&normalize_crlf(actual), source_root, true);
+            if logical_path.ends_with(".html") {
+                actual = replace_escaped_source_root(&actual, source_root);
+            }
             if policy_for_path(logical_path) == Policy::NeedsSchemaReport {
                 expected = zero_schema_timings(&expected);
                 actual = zero_schema_timings(&actual);
@@ -1037,7 +1055,7 @@ fn compare_inventory_file(logical_path: &str, expected: &[u8], actual: &[u8]) ->
 
 /// Parses a version-2 `objects.inv` as Sphinx 9.1.0's own loader reads its
 /// records (`SP/sphinx/util/inventory.py:113-128`), returning the four header
-/// lines and the records, sorted.
+/// lines and the records, in the order of the file.
 ///
 /// Only a bad header or an undecodable payload (zlib or UTF-8) makes an
 /// inventory invalid. Every payload line becomes a record. The parsed records
@@ -1084,11 +1102,7 @@ pub fn parse_inventory(bytes: &[u8]) -> Result<(Vec<u8>, Vec<InventoryRecord>), 
     if lines.last() == Some(&"") {
         lines.pop();
     }
-    let mut records = lines
-        .into_iter()
-        .map(parse_inventory_record)
-        .collect::<Vec<_>>();
-    records.sort();
+    let records = lines.into_iter().map(parse_inventory_record).collect();
     Ok((header, records))
 }
 
@@ -1373,6 +1387,26 @@ fn replace_source_root_token(
         return bytes.to_vec();
     };
     replace_path_token(bytes, source_root, b"<SRCDIR>", json_escaped)
+}
+
+/// Replaces the source directory as a page spells it: HTML-escaped as
+/// docutils' `encode` escapes text, which the title of a system message holds.
+/// A root without a character to escape has no second spelling.
+fn replace_escaped_source_root(bytes: &[u8], source_root: Option<&Path>) -> Vec<u8> {
+    let Some(source_root) = source_root else {
+        return bytes.to_vec();
+    };
+    let printed = source_root.to_string_lossy();
+    let escaped = printed
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('"', "&quot;")
+        .replace('>', "&gt;")
+        .replace('@', "&#64;");
+    if escaped == printed {
+        return bytes.to_vec();
+    }
+    replace_path_token(bytes, Path::new(&escaped), b"<SRCDIR>", false)
 }
 
 fn replace_path_token(bytes: &[u8], root: &Path, token: &[u8], json_escaped: bool) -> Vec<u8> {
@@ -2135,8 +2169,7 @@ fn common_mismatches(results: &[CaseResult]) -> (Vec<CommonMismatch>, BTreeSet<M
 pub enum AuxComponent {
     /// The `-w` warning stream.
     Warnings,
-    /// The build-status class (built or build error), and any failure to run
-    /// the build at all.
+    /// The build's exit status, and any failure to run the build at all.
     ExitClass,
     /// `objects.inv`.
     ObjectsInv,
@@ -2148,9 +2181,9 @@ pub enum AuxComponent {
 /// any other output (pages, `genindex.html`, `search.html`, `_static`,
 /// `_sources`, `_images`, `.buildinfo`).
 ///
-/// A status-class difference and the process failures (`timeout`, `spawn`,
-/// `io`, `process`), which carry no logical path, are `ExitClass`, so a case
-/// that hangs or fails to spawn can never pass silently.
+/// A difference of the exit status and the process failures (`timeout`,
+/// `spawn`, `io`, `process`), which carry no logical path, are `ExitClass`, so
+/// a case that hangs or fails to spawn can never pass silently.
 pub fn aux_component_of(diagnostic: &Diagnostic) -> Option<AuxComponent> {
     match (
         diagnostic.category.as_str(),
@@ -2164,7 +2197,7 @@ pub fn aux_component_of(diagnostic: &Diagnostic) -> Option<AuxComponent> {
     }
 }
 
-/// The parts of a built case's output tree `html_oracle_page_gate` holds to
+/// The parts of a case's output tree `html_oracle_page_gate` holds to
 /// the oracle: every output path `aux_component_of` does not claim (C9). The
 /// order is the page table's row order within a case.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -2764,6 +2797,58 @@ pub fn reference_html_regions(page: &str) -> Option<(String, String)> {
     split_html_regions(&page).map(|regions| (regions.body, regions.chrome))
 }
 
+/// A page's body element as text whose highlighted blocks are blanked: what a
+/// `Body` row of the page table does not excuse. A page without Sphinx's body
+/// element (a missing page, another writer's) is taken whole.
+///
+/// Two forms are a highlighted block, each written on one side as Pygments'
+/// `HtmlFormatter` and Sphinx's writer write it, and the text between its
+/// outer tags becomes `[highlighted]`:
+///
+/// - `<div class="highlight">`, then either one `<pre>` or one
+///   `<table class="highlighttable">` with its line-number and its code cell,
+///   then the `</div>` right after it;
+/// - `<code class="… highlight … highlight-<language>">` up to its `</code>`.
+///
+/// Inside a `<pre>`, a line-number cell or the `<code>`, only text and
+/// `<span>` tags count: any other tag, or a missing end tag, and the text is
+/// no highlighted block. It then stays as it is, so blanking never reaches
+/// past the block, and a block one side leaves open is a difference. Every
+/// tag around a block stays compared: the `highlight-<language>` wrapper with
+/// its classes and attributes, a caption, and the opening tags above.
+pub fn body_outside_highlighting(page: &str) -> String {
+    static BLOCK: LazyLock<Regex> = LazyLock::new(|| {
+        const TOKENS: &str = r"(?:[^<]|<span(?: [^<>]*)?>|</span>)*";
+        Regex::new(&format!(
+            concat!(
+                r#"(?P<div><div class="highlight">)(?:<pre>{tokens}</pre>"#,
+                r#"|<table class="highlighttable"><tr>"#,
+                r#"<td class="linenos"><div class="linenodiv"><pre>{tokens}</pre></div></td>"#,
+                r#"<td class="code"><div><pre>{tokens}</pre></div></td>"#,
+                r#"</tr></table>)</div>"#,
+                r#"|(?P<code><code class="(?:[^"<>]* )?highlight (?:[^"<>]* )?highlight-[^"<>]*">)"#,
+                r#"{tokens}</code>"#,
+            ),
+            tokens = TOKENS
+        ))
+        .expect("valid pattern")
+    });
+    let body = match reference_html_regions(page) {
+        Some((body, _)) => body,
+        None => String::from_utf8_lossy(&normalize_crlf(page.as_bytes())).into_owned(),
+    };
+    BLOCK
+        .replace_all(&body, |block: &regex::Captures<'_>| {
+            let (open, close) = match (block.name("div"), block.name("code")) {
+                (Some(open), _) => (open, "</div>"),
+                (None, Some(open)) => (open, "</code>"),
+                (None, None) => unreachable!("one of the two forms matched"),
+            };
+            format!("{}[highlighted]{close}", open.as_str())
+        })
+        .into_owned()
+}
+
 fn split_actual_html_regions(value: &str) -> Option<HtmlRegions> {
     if let Some(regions) = split_html_regions(value) {
         return Some(regions);
@@ -3067,6 +3152,7 @@ pub fn mismatch_diagnostics_with_source_root(
     let mut diagnostics = if logical_path.ends_with(".html") {
         let expected = normalize_crlf(expected);
         let actual = replace_source_root_token(&normalize_crlf(actual), source_root, false);
+        let actual = replace_escaped_source_root(&actual, source_root);
         match (std::str::from_utf8(&expected), std::str::from_utf8(&actual)) {
             (Ok(expected), Ok(actual)) => vec![diagnose_html(expected, actual)],
             _ => compare_file(
@@ -3103,9 +3189,10 @@ pub fn mismatch_diagnostics_with_source_root(
             {
                 let diagnostics = diagnose_inventory(&expected_records, &actual_records);
                 if diagnostics.is_empty() {
-                    // A difference `diagnose_inventory` cannot show (two
-                    // records it keys alike, the last kept): the whole
-                    // inventories' `objects-inventory-value`.
+                    // A difference `diagnose_inventory` cannot show (the
+                    // order of the records, or two records it keys alike,
+                    // the last kept): the whole inventories'
+                    // `objects-inventory-value`.
                     compare_file(logical_path, expected, actual, source_root)
                 } else {
                     diagnostics
@@ -3172,9 +3259,25 @@ pub fn reference_crash_stream_matches(reference: &str, actual: &str) -> bool {
             .is_some_and(|location| !location.is_empty() && !location.contains('\n'))
 }
 
+/// The `status` diagnostic of an exit code that is not the ledger's.
+pub fn exit_code_diagnostic(expected: Option<i32>, actual: Option<i32>) -> Option<Diagnostic> {
+    let exit = |code: Option<i32>| {
+        code.map(|code| format!("exit {code}"))
+            .unwrap_or_else(|| "exit none".to_string())
+    };
+    (expected != actual).then(|| Diagnostic {
+        category: "status".to_string(),
+        logical_path: String::new(),
+        first_expected_line: None,
+        expected: exit(expected),
+        actual: exit(actual),
+        detail: "exit status differs from the reference's".to_string(),
+    })
+}
+
 /// The aux diagnostics of a reference-crash case (O4): its exit status must be
 /// the ledger's `exit_code` and its normalized `-w` stream must pass
-/// [`reference_crash_stream_matches`]. The output tree is never compared.
+/// [`reference_crash_stream_matches`]. The caller compares the output tree.
 /// `reference` is the ledger's `warnings`, already normalized by the
 /// generator.
 pub fn reference_crash_diagnostics(
@@ -3184,21 +3287,8 @@ pub fn reference_crash_diagnostics(
     actual_warnings: &[u8],
     actual_roots: Option<WarningRoots<'_>>,
 ) -> Vec<Diagnostic> {
-    let exit = |code: Option<i32>| {
-        code.map(|code| format!("exit {code}"))
-            .unwrap_or_else(|| "exit none".to_string())
-    };
-    let mut diagnostics = Vec::new();
-    if expected_exit_code != actual_exit_code {
-        diagnostics.push(Diagnostic {
-            category: "status".to_string(),
-            logical_path: String::new(),
-            first_expected_line: None,
-            expected: exit(expected_exit_code),
-            actual: exit(actual_exit_code),
-            detail: "exit status differs from the reference crash's".to_string(),
-        });
-    }
+    let mut diagnostics =
+        Vec::from_iter(exit_code_diagnostic(expected_exit_code, actual_exit_code));
     let actual = normalize_warning_bytes_with_roots(actual_warnings, actual_roots);
     if !reference_crash_stream_matches(reference, &actual) {
         let expected = format!("{reference}\n{CRASH_SENTENCE}");

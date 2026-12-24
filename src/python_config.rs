@@ -1,9 +1,11 @@
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-use crate::config::{BuildConfig, Setting};
+use crate::config::{config_type, registered_name, BuildConfig, Setting};
+use crate::confval_registry::REGISTRY;
 use crate::html::pytext::PyLiteral;
 // Python 3.12's keywords (`keyword.kwlist`), which no assignment binds:
 // before a colon, one starts a compound statement's one-line body
@@ -35,9 +37,8 @@ pub struct PythonConfigParser {
     /// key, does not keep: `source_suffix`'s first key is data
     /// ([`crate::config::SourceSuffix`]).
     dict_key_orders: HashMap<String, Vec<String>>,
-    /// For a key of [`ORDERED_KEYS`] or
-    /// [`crate::config::HTML_TYPE_CHECKED_KEYS`], and `project_copyright`,
-    /// that the namespace holds: the literal with its order and its types, unless
+    /// For a value Sphinx registers ([`registered_name`]) that the namespace
+    /// holds: the literal with its order and its types, unless
     /// [`parse_python_literal_ordered`] rejects it.
     ordered_literals: BTreeMap<String, PyLiteral>,
     /// The names whose latest binding is a top-level dict literal this
@@ -51,27 +52,25 @@ pub struct PythonConfigParser {
     /// than by name (`globals()`, `exec`, a star import, ...): no name is
     /// then known to hold a plain dict ([`Self::plain_dict_item`]).
     namespace_reached: bool,
-    /// The keys of [`WATCHED_KEYS`] whose value at the end of `conf.py` is
+    /// The values Sphinx registers whose value at the end of `conf.py` is
     /// not known, each with whether no later assignment makes it known
     /// ([`Self::watch`]).
     uncertain: HashMap<&'static str, bool>,
+    /// The names a statement so far has bound to what reaches the module's
+    /// namespace ([`names_bound_to_a_reach`]): a statement that holds one
+    /// reaches it too ([`Self::watch`]).
+    tainted: HashSet<String>,
+    /// The names in the code of a `def`, a `class` or a `lambda` so far,
+    /// which may run at any later point.
+    deferred: HashSet<String>,
+    /// What [`unloadable`] says of the file last read, kept here because
+    /// the caller prints it when the parse fails too.
+    unloadable: Option<Unloadable>,
 }
-
-/// The keys this reader must be sure of before it says what Sphinx makes of
-/// their value, or of their absence: the three names a value of another
-/// type crashes it on, and `epub_copyright` and `epub_css_files`, whose
-/// defaults it reports.
-const WATCHED_KEYS: [&str; 5] = [
-    "project",
-    "version",
-    "release",
-    "epub_copyright",
-    "epub_css_files",
-];
 
 /// The names a statement that reaches the module's namespace otherwise
 /// than by a name it binds holds ([`PythonConfigParser::plain_dict_item`]).
-const NAMESPACE_REACHES: [&str; 12] = [
+const NAMESPACE_REACHES: [&str; 14] = [
     "globals",
     "vars",
     "locals",
@@ -84,6 +83,23 @@ const NAMESPACE_REACHES: [&str; 12] = [
     "__import__",
     "modules",
     "builtins",
+    "__builtins__",
+    "__globals__",
+];
+
+/// The names a statement that looks an attribute, an item or a module up by
+/// a name in a string holds: `getattr(b, 'exec')`.
+const ATTRIBUTE_LOOKUPS: [&str; 10] = [
+    "getattr",
+    "__getattribute__",
+    "attrgetter",
+    "methodcaller",
+    "itemgetter",
+    "import_module",
+    "import_object",
+    "locate",
+    "resolve_name",
+    "f_globals",
 ];
 
 /// An [`Unevaluable`] binding while the parse goes on.
@@ -122,22 +138,6 @@ pub const DISCOVERY_KEYS: [&str; 5] = [
     "templates_path",
     "html_static_path",
     "html_extra_path",
-];
-
-/// The keys whose value the HTML builder reads with its dict order and its
-/// Python types, which [`BuildConfig::conf_values`] does not keep
-/// ([`BuildConfig::conf_literals`]).
-pub(crate) const ORDERED_KEYS: [&str; 10] = [
-    "html_theme_options",
-    "html_sidebars",
-    "html_context",
-    "copyright",
-    "html_css_files",
-    "html_js_files",
-    "highlight_options",
-    "mathjax_options",
-    "mathjax3_config",
-    "mathjax4_config",
 ];
 
 /// A conf.py construct that could not be parsed and was dropped.
@@ -496,13 +496,6 @@ pub struct ConfPyConfig {
     pub toc_object_entries_show_parents: Option<String>,
     /// `source_encoding` as written, `None` when conf.py said nothing.
     pub source_encoding: Option<String>,
-    /// `(key, python type name)` for the `int | None` keys whose conf.py
-    /// value is neither an int nor `None`, for a `smartquotes` that is
-    /// neither a bool nor an int, and for a discovery key's literal of a
-    /// type Sphinx reports — what sphinx's `check_confval_types`
-    /// warns about (see
-    /// [`crate::config::BuildConfig::confval_type_mismatches`]).
-    pub confval_type_mismatches: Vec<(String, String)>,
     pub add_function_parentheses: Option<bool>,
     pub add_module_names: Option<bool>,
     pub strip_signature_backslash: Option<bool>,
@@ -533,13 +526,17 @@ pub struct ConfPyConfig {
     /// [`BuildConfig::conf_values`].
     pub raw_values: BTreeMap<String, serde_json::Value>,
 
-    /// The ordered literal of each key of `ORDERED_KEYS`, and of
-    /// `project_copyright`, that `raw_values` holds, where the ordered
-    /// reader reads it. Carried into [`BuildConfig::conf_literals`], which
-    /// has no place for the others here, the literals whose type
-    /// `check_confval_types` checks.
+    /// The ordered literal of each value Sphinx registers that `raw_values`
+    /// holds, where the ordered reader reads it. Carried into
+    /// [`BuildConfig::conf_literals`].
     #[doc(hidden)]
     pub raw_literals: BTreeMap<String, PyLiteral>,
+
+    /// The Python type of each value Sphinx registers that conf.py is known
+    /// to give it. Carried into [`BuildConfig::conf_types`].
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub raw_types: BTreeMap<String, &'static str>,
 }
 
 impl PythonConfigParser {
@@ -556,10 +553,14 @@ impl PythonConfigParser {
             rebindable: HashSet::new(),
             namespace_reached: false,
             uncertain: HashMap::new(),
+            tainted: HashSet::new(),
+            deferred: HashSet::new(),
+            unloadable: None,
         })
     }
 
-    /// What `conf.py` tells of `key`, one of [`WATCHED_KEYS`].
+    /// What `conf.py` tells of `key`, a value Sphinx registers, or
+    /// `extensions`.
     pub(crate) fn setting(&self, key: &str) -> Setting {
         if self.uncertain.contains_key(key) {
             Setting::Unknown
@@ -570,29 +571,36 @@ impl PythonConfigParser {
         }
     }
 
-    /// Notes what `stmt`, at `indent` in `scopes`, tells of the keys of
-    /// [`WATCHED_KEYS`]. One it may bind is uncertain until a literal is
+    /// Notes what `stmt`, at `indent` in `scopes`, tells of the values
+    /// Sphinx registers and of `extensions` ([`watched_name`]). One it may bind is uncertain until a literal is
     /// assigned to it at the top level, unconditionally: an assignment
     /// binds its targets, when all are names ([`name_targets`]), any other
     /// statement may bind every name in it (an import too, whose names the
     /// parse warns about), and one that reaches the module's namespace
-    /// otherwise than by name ([`reaches_namespace`]) every key. What a
+    /// otherwise than by name ([`reaches_namespace`]), or by one bound to
+    /// such a reach ([`Self::tainted`]), every key. What a
     /// `def` or a `class` body may bind stays uncertain, as a call may bind
     /// it at any later point.
     fn watch(&mut self, stmt: &str, indent: usize, scopes: &[Scope]) {
-        let words = words_of(stmt);
-        let reached = reaches_namespace(stmt, &words);
+        let (reached, in_a_body) = self.reach(stmt, !scopes.is_empty());
         // An `=` in a value that is no literal may be a walrus's.
         let target = name_targets(stmt)
             .filter(|(_, value)| !value.contains('=') || parse_python_literal_typed(value).is_ok());
-        for key in WATCHED_KEYS {
-            let bound = match &target {
-                Some((names, _)) => names.contains(&key) && binds_module_name(scopes, key),
-                None => words.contains(key),
-            };
-            if bound || reached {
-                *self.uncertain.entry(key).or_default() |= !scopes.is_empty();
-            }
+        let bound: Vec<&'static str> = match &target {
+            _ if reached => (REGISTRY.iter().map(|row| row.name))
+                .chain(["extensions"])
+                .collect(),
+            Some((names, _)) => (names.iter())
+                .filter(|name| binds_module_name(scopes, name))
+                .filter_map(|name| watched_name(name))
+                .collect(),
+            None => (words_of(stmt).into_iter())
+                .filter(|name| *name != "extensions" || may_change_extensions(stmt))
+                .filter_map(watched_name)
+                .collect(),
+        };
+        for name in bound {
+            *self.uncertain.entry(name).or_default() |= in_a_body;
         }
         let Some((mut names, value)) = target.filter(|_| indent == 0 && scopes.is_empty()) else {
             return;
@@ -614,6 +622,33 @@ impl PythonConfigParser {
         }
     }
 
+    /// Whether `stmt` reaches the module's namespace, by itself
+    /// ([`reaches_namespace`]) or by a tainted name its code holds, and
+    /// whether what it binds may be bound at any later point: it is in a
+    /// body (`in_a_body`), or it taints a name that a body before it holds.
+    fn reach(&mut self, stmt: &str, in_a_body: bool) -> (bool, bool) {
+        let code = code_of(stmt);
+        let words = words_of(&code);
+        let holds_a_reach = |text: &str| {
+            words_of(text)
+                .iter()
+                .any(|word| NAMESPACE_REACHES.contains(word) || self.tainted.contains(*word))
+        };
+        let reached = reaches_namespace(stmt) || holds_a_reach(&code);
+        let bound = match reached {
+            true => names_bound_to_a_reach(&code, holds_a_reach),
+            false => Vec::new(),
+        };
+        let deferred = bound.iter().any(|name| self.deferred.contains(*name));
+        self.tainted.extend(bound.into_iter().map(str::to_string));
+        let holds_a_body = ["def", "class", "lambda"].iter().any(|k| words.contains(k));
+        if in_a_body || holds_a_body {
+            let words = words.into_iter().map(str::to_string);
+            self.deferred.extend(words);
+        }
+        (reached, in_a_body || deferred)
+    }
+
     /// Whether `stmt`, at `indent` in `scopes`, assigns only items of a
     /// plain dict, named like a key of [`MUST_EVALUATE`] or not, which
     /// binds none of the keys however it names them: the statement is at
@@ -631,7 +666,7 @@ impl PythonConfigParser {
     /// forgets every name.
     fn plain_dict_item(&mut self, stmt: &str, indent: usize, scopes: &[Scope]) -> bool {
         let words = words_of(stmt);
-        if reaches_namespace(stmt, &words) {
+        if reaches_namespace(stmt) {
             self.namespace_reached = true;
         }
         if !scopes.is_empty() {
@@ -654,6 +689,12 @@ impl PythonConfigParser {
     /// Constructs dropped during the last parse (never silently discarded).
     pub fn warnings(&self) -> &[ConfigWarning] {
         &self.warnings
+    }
+
+    /// Why Sphinx cannot load the file the last parse read, when its text
+    /// shows it.
+    pub(crate) fn unloadable(&self) -> Option<&Unloadable> {
+        self.unloadable.as_ref()
     }
 
     /// The Python type (`type(value).__name__`: `str`, `bytes`, `int`,
@@ -715,15 +756,17 @@ impl PythonConfigParser {
             .parent()
             .ok_or_else(|| anyhow!("Invalid conf.py path"))?;
 
-        // Read the conf.py file. Python's tokenizer drops one UTF-8 byte
-        // order mark at the start of the file, and reads `\r\n` and `\r` as
-        // `\n`, inside string literals too.
-        let conf_py_content = std::fs::read_to_string(conf_py_path)?;
-        let conf_py_content = conf_py_content
-            .strip_prefix('\u{feff}')
-            .unwrap_or(&conf_py_content)
-            .replace("\r\n", "\n")
-            .replace('\r', "\n");
+        let conf_py_content =
+            std::fs::read_to_string(conf_py_path).map_err(|error| match error.kind() {
+                std::io::ErrorKind::InvalidData => anyhow!(
+                    "cannot read {}: sphinx-ultra reads conf.py as UTF-8, and this file is not \
+                     (Sphinx reads it by its coding line)",
+                    conf_py_path.display()
+                ),
+                _ => error.into(),
+            })?;
+        let conf_py_content = normalised(&conf_py_content);
+        self.unloadable = unloadable(&conf_py_content);
 
         self.parse_statements(&conf_py_content)?;
 
@@ -844,6 +887,10 @@ impl PythonConfigParser {
                 }
                 continue;
             }
+            // A docstring, or any string on its own, does nothing in Python.
+            if matches!(parse_python_literal_typed(stmt), Ok((_, "str" | "bytes"))) {
+                continue;
+            }
             // Any other statement: a chained assignment with a target that is
             // no name among them, whose line is for the names in that target.
             self.warnings.push(ConfigWarning {
@@ -870,17 +917,18 @@ impl PythonConfigParser {
             Some(order) => self.dict_key_orders.insert(name.to_string(), order),
             None => self.dict_key_orders.remove(name),
         };
-        if name == "project_copyright"
-            || crate::config::HTML_TYPE_CHECKED_KEYS.contains(&name)
-            || ORDERED_KEYS.contains(&name)
-        {
-            match parse_python_literal_ordered(value_src) {
-                Ok(literal) => self.ordered_literals.insert(name.to_string(), literal),
-                Err(_) => self.ordered_literals.remove(name),
-            };
-        }
+        self.hold_literal(name, parse_python_literal_ordered(value_src).ok());
         self.conf_namespace.insert(name.to_string(), value);
         self.literal_types.insert(name.to_string(), type_name);
+    }
+
+    /// `literal` is what the ordered reader makes of the value `name` now
+    /// holds, `None` for one it rejects.
+    fn hold_literal(&mut self, name: &str, literal: Option<PyLiteral>) {
+        match literal.filter(|_| registered_name(name).is_some()) {
+            Some(literal) => self.ordered_literals.insert(name.to_string(), literal),
+            None => self.ordered_literals.remove(name),
+        };
     }
 
     /// Warns that the value `source` gives `name` on `line` is dropped. The
@@ -948,6 +996,7 @@ impl PythonConfigParser {
                         Some(order) => self.dict_key_orders.insert(key.to_string(), order),
                         None => self.dict_key_orders.remove(key),
                     };
+                    self.hold_literal(key, parse_python_literal_ordered(value_src).ok());
                     self.evaluated(key, value, type_name);
                 }
                 Err(reason) => self.opaque(key, line, reason, true, false, true),
@@ -985,6 +1034,7 @@ impl PythonConfigParser {
                 match joined {
                     Some((value, type_name)) => {
                         self.dict_key_orders.remove(key);
+                        self.hold_literal(key, None);
                         self.evaluated(key, value, type_name);
                     }
                     None => self.opaque(
@@ -1008,6 +1058,7 @@ impl PythonConfigParser {
                     self.conf_namespace.remove(key);
                     self.literal_types.remove(key);
                     self.dict_key_orders.remove(key);
+                    self.hold_literal(key, None);
                     self.unevaluable
                         .retain(|pending| pending.binding.key != key || pending.deferred);
                 } else {
@@ -1440,49 +1491,8 @@ impl PythonConfigParser {
         };
         config.math_numsep = extract_string("math_numsep");
 
-        // The values `check_confval_types` reports
-        // (`crate::config::BuildConfig::confval_type_mismatches`).
-        // `smartquotes` is a `bool` (`config.py:289`): Sphinx keeps any
-        // other value, which leaves smart quotes on
-        // (`ConfPyConfig::smartquotes`), and reports one whose type shares
-        // no base with `bool`, which is every type but `int`, `bool`'s base
-        // (`The config value `smartquotes' has type `NoneType'; expected
-        // `bool'.`).
-        //
-        // Each reports the literal's Python type ([`Self::literal_type`]),
-        // which the JSON form cannot always tell (a tuple's is an array).
-        let type_of = |key: &str, value: &serde_json::Value| {
-            self.literal_type(key)
-                .unwrap_or_else(|| python_type_name(value))
-        };
-        let mut mismatches: Vec<(String, String)> = Vec::new();
-        if let Some(value) = self.conf_namespace.get("smartquotes") {
-            let type_name = type_of("smartquotes", value);
-            if !matches!(type_name, "bool" | "int") {
-                mismatches.push(("smartquotes".to_string(), type_name.to_string()));
-            }
-        }
-        // `exclude_patterns` and `include_patterns` take a `str` beside
-        // their default's list (`config.py:245-246`), `templates_path` a
-        // list alone (`:259`): any other type shares no base with `list`,
-        // and is reported (S/t19b8a/specs/types/). The HTML builder's
-        // `html_static_path` and `html_extra_path` (a list or a tuple) never
-        // are: its `validate_html_static_path` and `validate_html_extra_path`
-        // (800, before `check_confval_types`) leave a list of a `str`'s or a
-        // dict's entries, and crash on any other type
-        // ([`BuildConfig::html_config_inited`]). Discovery reads every one's
-        // type ([`ConfPyConfig::discovery_types`]).
-        for (key, valid) in [
-            ("exclude_patterns", &["list", "str"][..]),
-            ("include_patterns", &["list", "str"][..]),
-            ("templates_path", &["list"][..]),
-        ] {
-            if let Some(type_name) = self.literal_type(key) {
-                if !valid.contains(&type_name) {
-                    mismatches.push((key.to_string(), type_name.to_string()));
-                }
-            }
-        }
+        // Discovery reads the type of each of these values
+        // ([`ConfPyConfig::discovery_types`]).
         for key in DISCOVERY_KEYS {
             if let Some(type_name) = self.literal_type(key) {
                 config.discovery_types.insert(key, type_name);
@@ -1490,8 +1500,7 @@ impl PythonConfigParser {
         }
         // `rst_prolog` and `rst_epilog` are `str` (`config.py:265-266`):
         // any other value but `None` is what `check_confval_types`
-        // reports, under its Python type ([`Self::literal_types`]: a
-        // tuple, an empty `bytes`), and Sphinx's reader adds nothing for a
+        // reports, and Sphinx's reader adds nothing for a
         // false one (`if not prologue: return`,
         // `SP/sphinx/util/rst.py:82-83`). On a true one it raises
         // `AttributeError` (`splitlines`), where it reads the first
@@ -1503,16 +1512,11 @@ impl PythonConfigParser {
         ] {
             let type_name = self.literal_types.get(key).copied();
             *slot = match (self.conf_namespace.get(key), type_name) {
-                (_, Some("bytes")) => {
-                    mismatches.push((key.to_string(), "bytes".to_string()));
-                    None
-                }
-                (None | Some(serde_json::Value::Null), _) => None,
+                (_, Some("bytes")) | (None | Some(serde_json::Value::Null), _) => None,
                 (Some(serde_json::Value::String(text)), _) => Some(text.clone()),
                 (Some(value), _) => {
-                    let type_name = type_of(key, value);
-                    mismatches.push((key.to_string(), type_name.to_string()));
                     if is_true(value) {
+                        let type_name = type_name.unwrap_or_else(|| python_type_name(value));
                         config
                             .decoration_crashes
                             .push((key.to_string(), type_name.to_string()));
@@ -1527,41 +1531,16 @@ impl PythonConfigParser {
         // `int | None`, so they read through `as_i64` rather than
         // `extract_int`: `x = None` in conf.py is a JSON null, which lands
         // as `None` exactly like an absent key, and `x = 0` stays `Some(0)`.
-        // Any other type is what sphinx's `check_confval_types` warns about
-        // (`The config value ... has type `str'; expected `NoneType' or
-        // `int'.`) — recorded with the python type name and left unset.
-        let mut extract_none_default_int = |key: &str| -> Option<i64> {
-            match self.conf_namespace.get(key) {
-                None | Some(serde_json::Value::Null) => None,
-                Some(value) => match value.as_i64() {
-                    Some(int) => Some(int),
-                    None => {
-                        mismatches.push((key.to_string(), type_of(key, value).to_string()));
-                        None
-                    }
-                },
-            }
+        // A value of any other type is left unset.
+        let extract_none_default_int = |key: &str| -> Option<i64> {
+            self.conf_namespace
+                .get(key)
+                .and_then(serde_json::Value::as_i64)
         };
         config.maximum_signature_line_length =
             extract_none_default_int("maximum_signature_line_length");
         config.python_maximum_signature_line_length =
             extract_none_default_int("python_maximum_signature_line_length");
-        for key in crate::config::HTML_TYPE_CHECKED_KEYS {
-            // The value this reader holds may not be the last one.
-            if self.uncertain.contains_key(key) {
-                continue;
-            }
-            if let Some(value) = self.conf_namespace.get(key) {
-                // The ordered reader gives every type but `bytes`.
-                let (literal, type_name) = match self.ordered_literals.get(key) {
-                    Some(literal) => (literal.clone(), literal.type_name()),
-                    None => (crate::config::literal_of_json(value), type_of(key, value)),
-                };
-                let found = crate::config::html_type_mismatch(key, &literal, type_name);
-                mismatches.extend(found.map(|found| (key.to_string(), found)));
-            }
-        }
-        config.confval_type_mismatches = mismatches;
         config.source_encoding = extract_string("source_encoding");
         config.python_trailing_comma_in_multi_line_signatures =
             extract_bool("python_trailing_comma_in_multi_line_signatures");
@@ -1616,6 +1595,22 @@ impl PythonConfigParser {
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect();
         config.raw_literals = self.ordered_literals.clone();
+        // The value the namespace holds for an uncertain name may not be the
+        // last one.
+        config.raw_types = self
+            .literal_types
+            .iter()
+            .filter(|(name, _)| {
+                registered_name(name).is_some() && !self.uncertain.contains_key(name.as_str())
+            })
+            .map(|(name, type_name)| {
+                // An int outside `i64` is a float in the JSON form, whose
+                // type `literal_types` has.
+                let literal = self.ordered_literals.get(name);
+                let type_name = literal.map_or(*type_name, PyLiteral::type_name);
+                (name.clone(), config_type(name, type_name))
+            })
+            .collect();
 
         Ok(config)
     }
@@ -1741,13 +1736,331 @@ pub(crate) fn python_type_name(value: &serde_json::Value) -> &'static str {
     }
 }
 
-/// First ~60 chars of a construct, for warning messages.
+/// `name` when it is a value Sphinx registers, or `extensions`, which it
+/// reads from the namespace without registering it.
+fn watched_name(name: &str) -> Option<&'static str> {
+    match name {
+        "extensions" => Some("extensions"),
+        name => registered_name(name),
+    }
+}
+
+/// Whether `stmt` names `extensions` otherwise than as an attribute
+/// (`app.extensions`) or as what an `in` reads (`for e in extensions:`, `'x'
+/// in extensions`), neither of which changes the list. A call or an item
+/// after the name may (`in extensions.pop():`).
+fn may_change_extensions(stmt: &str) -> bool {
+    let code = code_of(stmt);
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    code.match_indices("extensions").any(|(start, name)| {
+        let (before, after) = (&code[..start], &code[start + name.len()..]);
+        if before.ends_with(is_word) || after.starts_with(is_word) {
+            return false;
+        }
+        let before = before.trim_end();
+        let read = before
+            .strip_suffix("in")
+            .is_some_and(|rest| !rest.ends_with(is_word))
+            && !after.trim_start().starts_with(['.', '[']);
+        !(read || before.ends_with('.'))
+    })
+}
+
+/// First ~60 chars of a construct's first line, for warning messages, which
+/// are one line each: ` …` stands for the lines after it.
 fn snippet(s: &str) -> String {
     let s = s.trim();
-    match s.char_indices().nth(60) {
-        Some((idx, _)) => format!("{}…", &s[..idx]),
-        None => s.to_string(),
+    let (first, more) = match s.split_once('\n') {
+        Some((first, _)) => (first.trim_end(), " …"),
+        None => (s, ""),
+    };
+    match first.char_indices().nth(60) {
+        Some((idx, _)) => format!("{}…", &first[..idx]),
+        None => format!("{first}{more}"),
     }
+}
+
+/// The text of a `conf.py` as Python's tokenizer reads it: without one
+/// UTF-8 byte order mark at the start of the file, and with `\r\n` and `\r`
+/// as `\n`, inside string literals too.
+fn normalised(text: &str) -> String {
+    text.strip_prefix('\u{feff}')
+        .unwrap_or(text)
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+}
+
+/// Why Sphinx 9.1.0 on CPython 3.12 cannot load a `conf.py`, when its text
+/// alone shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Unloadable {
+    pub(crate) line: usize,
+    pub(crate) reason: &'static str,
+}
+
+/// Whether the text of a `conf.py` shows that Sphinx cannot load it:
+/// CPython 3.12 does not compile it, or a `raise` at its top level ends it.
+/// `content` is the file's text as [`PythonConfigParser::parse_conf_py`]
+/// reads it (the byte order mark dropped, `\r\n` and `\r` made `\n`).
+///
+/// It is `Some` for no file Sphinx loads, and `None` for many it does not:
+/// what needs a parser (`x = = 1`) or a run (a `NameError`, a failing
+/// import, `sys.exit()`) is not looked for. One shape is told: a NUL, then
+/// the first string or bracket that is wrong, then the first indentation
+/// that is, then the first `raise`.
+pub(crate) fn unloadable(content: &str) -> Option<Unloadable> {
+    if let Some(nul) = content.find('\0') {
+        let line = content[..nul].matches('\n').count() + 1;
+        let reason = "a NUL byte";
+        return Some(Unloadable { line, reason });
+    }
+    if declares_other_encoding(content) {
+        return None;
+    }
+    match logical_lines(content) {
+        Ok(lines) => wrong_indentation(&lines).or_else(|| top_level_raise(content)),
+        Err(found) => Some(found),
+    }
+}
+
+/// Whether a coding line, a comment in one of the first two lines, names an
+/// encoding other than the ones listed here, which read ASCII bytes as the
+/// characters they are in UTF-8. Another may not (`utf-7`, `gbk`,
+/// `unicode_escape`): the text Python compiles is then not this one.
+fn declares_other_encoding(content: &str) -> bool {
+    const ASCII_AS_IS: [&str; 8] = [
+        "utf-8",
+        "utf8",
+        "ascii",
+        "us-ascii",
+        "latin-1",
+        "latin1",
+        "iso-8859-1",
+        "iso-latin-1",
+    ];
+    for line in content.split('\n').take(2) {
+        let text = line.trim_start_matches(BLANKS);
+        let Some(comment) = text.strip_prefix('#') else {
+            if text.is_empty() {
+                continue;
+            }
+            return false;
+        };
+        if let Some(name) = coding_name(comment) {
+            let name = name.to_ascii_lowercase().replace('_', "-");
+            // CPython reads `utf-8-unix` as `utf-8`, and `latin-1`,
+            // `iso-8859-1` and `iso-latin-1` so too (`get_normal_name`). It
+            // looks the other names up whole, with what follows a `-`: one
+            // it does not know (`ascii-unix`) fails the load, and one it
+            // does (`utf8-ucs2`) reads ASCII bytes as they are.
+            return !ASCII_AS_IS.iter().any(|known| {
+                name.strip_prefix(known)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+            });
+        }
+    }
+    false
+}
+
+/// The encoding `comment` names, as CPython's `get_coding_spec` finds it:
+/// the word after the first `coding:` or `coding=` that one follows.
+fn coding_name(comment: &str) -> Option<&str> {
+    comment.split("coding").skip(1).find_map(|rest| {
+        let rest = rest.strip_prefix([':', '='])?;
+        let rest = rest.trim_start_matches([' ', '\t']);
+        let end = rest
+            .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
+            .unwrap_or(rest.len());
+        (end > 0).then(|| &rest[..end])
+    })
+}
+
+/// The blanks CPython's tokenizer skips between tokens.
+const BLANKS: [char; 3] = [' ', '\t', '\x0c'];
+
+/// A logical line, as CPython's tokenizer ends it.
+struct LogicalLine {
+    /// The physical lines it starts and ends on.
+    first: usize,
+    last: usize,
+    /// Its indentation, when that is spaces only: a tab, a form feed and a
+    /// backslash that continues the line in its indentation each have rules
+    /// of their own, which are not followed here.
+    column: Option<usize>,
+    /// Whether its last character outside comments and blanks is a colon
+    /// outside brackets and strings: a block must follow.
+    opens_block: bool,
+}
+
+/// The logical lines of `content` that hold more than blanks and a comment,
+/// or the first string or bracket CPython cannot read them past.
+fn logical_lines(content: &str) -> std::result::Result<Vec<LogicalLine>, Unloadable> {
+    let bytes = content.as_bytes();
+    let wrong = |line, reason| Err(Unloadable { line, reason });
+    let mut lines = Vec::new();
+    let mut current: Option<LogicalLine> = None;
+    let mut brackets: Vec<(u8, usize)> = Vec::new();
+    let mut line_starts = true;
+    let (mut i, mut line) = (0, 1);
+    while i < bytes.len() {
+        if std::mem::take(&mut line_starts) {
+            let text = content[i..].trim_start_matches(BLANKS);
+            let indent = &content[i..content.len() - text.len()];
+            if !text.is_empty() && !text.starts_with(['\n', '#']) {
+                let spaces = indent.bytes().all(|byte| byte == b' ') && !text.starts_with("\\\n");
+                current = Some(LogicalLine {
+                    first: line,
+                    last: line,
+                    column: spaces.then_some(indent.len()),
+                    opens_block: false,
+                });
+            }
+            i += indent.len();
+            continue;
+        }
+        let start = i;
+        i += 1;
+        match bytes[start] {
+            b' ' | b'\t' | b'\x0c' => continue,
+            b'#' => {
+                let rest = &bytes[start..];
+                i = start + rest.iter().position(|&b| b == b'\n').unwrap_or(rest.len());
+                continue;
+            }
+            b'\\' if bytes.get(i) == Some(&b'\n') => {
+                line += 1;
+                i += 1;
+                continue;
+            }
+            b'\n' => {
+                if brackets.is_empty() {
+                    if let Some(ended) = current.take() {
+                        lines.push(LogicalLine {
+                            last: line,
+                            ..ended
+                        });
+                    }
+                    line_starts = true;
+                }
+                line += 1;
+                continue;
+            }
+            quote @ (b'\'' | b'"') => {
+                let Some(end) = closed_literal(bytes, start, quote) else {
+                    return wrong(line, "a string literal that is not closed");
+                };
+                line += content[start..end].matches('\n').count();
+                i = end;
+            }
+            open @ (b'(' | b'[' | b'{') => brackets.push((open, line)),
+            close @ (b')' | b']' | b'}') => match (brackets.pop(), close) {
+                (Some((b'(', _)), b')') | (Some((b'[', _)), b']') | (Some((b'{', _)), b'}') => {}
+                (None, _) => return wrong(line, "a closing bracket without an opening one"),
+                _ => {
+                    return wrong(
+                        line,
+                        "a closing bracket that does not match its opening one",
+                    )
+                }
+            },
+            _ => {}
+        }
+        if let Some(current) = &mut current {
+            current.opens_block = bytes[start] == b':';
+        }
+    }
+    if let Some((_, line)) = brackets.pop() {
+        return wrong(line, "a bracket that is never closed");
+    }
+    lines.extend(current.map(|ended| LogicalLine {
+        last: line,
+        ..ended
+    }));
+    Ok(lines)
+}
+
+/// The index just past the string literal whose opening quote, `quote`, is
+/// at `start`, or `None` where Python finds no end to it: an f-string as
+/// [`skip_literal`] reads it, any other at a line end in a single-quoted
+/// one that no backslash is before, and at the end of the text.
+fn closed_literal(bytes: &[u8], start: usize, quote: u8) -> Option<usize> {
+    if is_fstring(bytes, start) {
+        return skip_literal(bytes, start, quote);
+    }
+    let triple = bytes[start..].starts_with(&[quote; 3]);
+    let width = if triple { 3 } else { 1 };
+    let mut i = start + width;
+    loop {
+        match *bytes.get(i)? {
+            b'\\' => i += 2,
+            b'\n' if !triple => return None,
+            byte if byte == quote && (!triple || bytes[i..].starts_with(&[quote; 3])) => {
+                return Some(i + width);
+            }
+            _ => i += 1,
+        }
+    }
+}
+
+/// The first line whose indentation Python rejects. Nothing is judged when
+/// the column of one is not known ([`LogicalLine::column`]).
+fn wrong_indentation(lines: &[LogicalLine]) -> Option<Unloadable> {
+    if lines.iter().any(|line| line.column.is_none()) {
+        return None;
+    }
+    let no_body = |line| {
+        let reason = "a block without an indented body";
+        Some(Unloadable { line, reason })
+    };
+    // The columns of the blocks around the line, outermost first.
+    let mut blocks = vec![0];
+    let mut body_due = false;
+    for line in lines {
+        let column = line.column?;
+        let deeper = blocks.last().is_none_or(|&block| column > block);
+        if deeper && !body_due {
+            let (line, reason) = (line.first, "an unexpected indent");
+            return Some(Unloadable { line, reason });
+        }
+        if body_due && !deeper {
+            return no_body(line.first);
+        }
+        if deeper {
+            blocks.push(column);
+        }
+        blocks.retain(|&block| block <= column);
+        if blocks.last() != Some(&column) {
+            let (line, reason) = (line.first, "an unindent that matches no outer level");
+            return Some(Unloadable { line, reason });
+        }
+        body_due = line.opens_block;
+    }
+    match lines.last() {
+        Some(last) if body_due => no_body(last.last + 1),
+        _ => None,
+    }
+}
+
+/// The first `raise` that is a statement of a line at column 0, not the
+/// body of a compound statement on one line: whatever runs before it, the
+/// file does not load.
+fn top_level_raise(content: &str) -> Option<Unloadable> {
+    let raises = |stmt: &&str| {
+        // A character past ASCII may continue a name (`raise` and U+0301).
+        keyword_rest(stmt, "raise").is_some_and(|rest| !rest.starts_with(|c: char| !c.is_ascii()))
+    };
+    logical_statements(content)
+        .into_iter()
+        .find(|(_, raw)| {
+            // A form feed starts the column again, but not past a
+            // backslash in the indentation, which leaves a space here.
+            !raw.trim_start_matches('\x0c').starts_with(BLANKS)
+                && simple_statements(raw.trim()).iter().any(raises)
+        })
+        .map(|(line, _)| Unloadable {
+            line,
+            reason: "a raise statement at the top level",
+        })
 }
 
 /// Split Python source into logical statements where CPython 3.12's
@@ -2194,12 +2507,130 @@ fn words_of(stmt: &str) -> HashSet<&str> {
         .collect()
 }
 
-/// Whether `stmt`, whose words are `words`, reaches the module's namespace
-/// otherwise than by a name it binds ([`NAMESPACE_REACHES`], a star
-/// import).
-fn reaches_namespace(stmt: &str, words: &HashSet<&str>) -> bool {
-    imported_names(stmt).is_some() && stmt.contains('*')
-        || NAMESPACE_REACHES.iter().any(|word| words.contains(word))
+/// Whether `stmt` reaches the module's namespace otherwise than by a name it
+/// binds ([`NAMESPACE_REACHES`], a star import). What its string literals
+/// say is data ([`code_of`]), unless the statement looks an attribute up by
+/// such a name ([`ATTRIBUTE_LOOKUPS`]).
+fn reaches_namespace(stmt: &str) -> bool {
+    let code = code_of(stmt);
+    let words = words_of(&code);
+    let holds = |words: &HashSet<&str>, names: &[&str]| names.iter().any(|n| words.contains(n));
+    imported_names(stmt).is_some() && code.contains('*')
+        || holds(&words, &NAMESPACE_REACHES)
+        || holds(&words, &ATTRIBUTE_LOOKUPS) && holds(&words_of(stmt), &NAMESPACE_REACHES)
+}
+
+/// The names that a statement which reaches the module's namespace, whose
+/// code is `code` ([`code_of`]), may bind to what it reaches: those an
+/// import binds from an item, or a module, that `holds_a_reach`; the names a
+/// `for`, an `as`, a `:=`, a `def` and a `class` bind; and every name in an
+/// assignment's targets when its value holds a reach or one of those names
+/// (`for h in [globals]: g = h`), or when only a string of `code` names the
+/// reach. `sys.modules['x'] = None` binds none. (A `def` or a `class` with a
+/// reach on the lines of its body needs none: that leaves every value
+/// uncertain for good.)
+fn names_bound_to_a_reach(code: &str, holds_a_reach: impl Fn(&str) -> bool) -> Vec<&str> {
+    if let Some((module, items)) = import_items(code) {
+        let whole = holds_a_reach(module);
+        return (items.split(','))
+            .filter(|item| whole || holds_a_reach(item))
+            .filter_map(|item| imported_name(item, !module.is_empty()))
+            .collect();
+    }
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut bound: Vec<&str> = Vec::new();
+    // The keyword whose names the scan is in, and whether they are in
+    // brackets (`as (a, b)`).
+    let mut binder: Option<(&str, bool)> = None;
+    let mut rest = code;
+    while let Some(start) = rest.find(is_word) {
+        let (between, text) = rest.split_at(start);
+        let (word, after) = text.split_at(text.find(|c| !is_word(c)).unwrap_or(text.len()));
+        rest = after;
+        if matches!(word, "for" | "as" | "def" | "class") {
+            binder = Some((word, false));
+            continue;
+        }
+        binder = match binder {
+            Some(("for", _)) if word == "in" => None,
+            Some(("as", true)) if between.contains(')') => None,
+            Some((keyword, bracketed)) => {
+                bound.push(word);
+                let bracketed = bracketed || between.contains('(');
+                (keyword == "for" || keyword == "as" && bracketed).then_some((keyword, bracketed))
+            }
+            None => None,
+        };
+        if after.trim_start().starts_with(":=") {
+            bound.push(word);
+        }
+    }
+    // The body of a header may hold what the header binds.
+    let body = compound_header(code).map_or(code, |header| header.body);
+    let by_a_string = !holds_a_reach(code);
+    for stmt in simple_statements(body) {
+        let Assignment { targets, value, .. } = assignment(stmt);
+        let in_value =
+            holds_a_reach(value) || bound.iter().any(|name| words_of(value).contains(name));
+        if in_value || by_a_string {
+            bound.extend(targets.into_iter().flat_map(words_of));
+        }
+    }
+    bound
+        .retain(|word| !word.starts_with(|c: char| c.is_ascii_digit()) && !KEYWORDS.contains(word));
+    bound
+}
+
+/// `stmt` with a blank for each string literal, its prefix too, and for an
+/// f-string the text of its replacement fields, each in parentheses and
+/// whole, the strings they nest among it. The
+/// whole of a statement that holds a literal [`skip_literal`] cannot end.
+fn code_of(stmt: &str) -> Cow<'_, str> {
+    let bytes = stmt.as_bytes();
+    let mut code = String::new();
+    // Where the code not yet copied starts.
+    let (mut from, mut i) = (0, 0);
+    while i < bytes.len() {
+        let quote @ (b'\'' | b'"') = bytes[i] else {
+            i += 1;
+            continue;
+        };
+        let Some(end) = skip_literal(bytes, i, quote) else {
+            return Cow::Borrowed(stmt);
+        };
+        let before = &stmt[from..i];
+        let bare = before.trim_end_matches(|c: char| c.is_alphanumeric() || c == '_');
+        let prefix = &before[bare.len()..];
+        let prefixes = ["r", "u", "b", "f", "br", "rb", "fr", "rf"];
+        let is_prefix = prefixes.iter().any(|p| prefix.eq_ignore_ascii_case(p));
+        code.push_str(if is_prefix { bare } else { before });
+        code.push(' ');
+        if is_fstring(bytes, i) {
+            let triple = bytes[i..].starts_with(&[quote; 3]);
+            let fstring = FStringQuote { quote, triple };
+            let mut at = i + fstring.width();
+            while at < end {
+                match bytes[at] {
+                    b'\\' => at = skip_escape(bytes, at),
+                    brace @ (b'{' | b'}') if bytes.get(at + 1) == Some(&brace) => at += 2,
+                    b'{' => {
+                        let Some(past) = skip_field(bytes, at + 1, fstring, 0) else {
+                            return Cow::Borrowed(stmt);
+                        };
+                        code.push('(');
+                        code.push_str(&stmt[at + 1..past - 1]);
+                        code.push(')');
+                        at = past;
+                    }
+                    _ => at += 1,
+                }
+            }
+        }
+        from = end;
+        i = end;
+    }
+    code.push_str(&stmt[from..]);
+    Cow::Owned(code)
 }
 
 /// Whether a binding of `name` in `scopes`, innermost last, binds the
@@ -3296,36 +3727,47 @@ fn has_lambda(text: &str) -> bool {
 /// the alias) of each module of `import a.b, d as e`. A star import binds
 /// nothing this reader can name.
 fn imported_names(stmt: &str) -> Option<Vec<&str>> {
-    let (items, from) = match keyword_rest(stmt, "from") {
+    let (module, items) = import_items(stmt)?;
+    let from = !module.is_empty();
+    let names = items
+        .split(',')
+        .filter_map(|item| imported_name(item, from));
+    Some(names.collect())
+}
+
+/// The module `m` of `from m import a, b` (empty for `import a, b`) and the
+/// text of the items, without the parentheses around them; `None` when
+/// `stmt` is no import.
+fn import_items(stmt: &str) -> Option<(&str, &str)> {
+    let (module, items) = match keyword_rest(stmt, "from") {
         Some(rest) => {
             // `from <module> import ...`: the module is a dotted name or dots.
             let rest = rest.trim_start();
             let module = rest
                 .find(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
                 .unwrap_or(rest.len());
-            (keyword_rest(rest[module..].trim_start(), "import")?, true)
+            let (module, items) = rest.split_at(module);
+            (module, keyword_rest(items.trim_start(), "import")?)
         }
-        None => (keyword_rest(stmt, "import")?, false),
+        None => ("", keyword_rest(stmt, "import")?),
     };
     let items = items.trim();
     let items = items
         .strip_prefix('(')
         .and_then(|inner| inner.strip_suffix(')'))
         .unwrap_or(items);
-    Some(
-        items
-            .split(',')
-            .filter_map(|item| {
-                let mut words = item.split_whitespace();
-                let name = words.next()?;
-                match (words.next(), words.next()) {
-                    (Some("as"), Some(alias)) => Some(alias),
-                    _ if from => Some(name),
-                    _ => name.split('.').next(),
-                }
-            })
-            .collect(),
-    )
+    Some((module, items))
+}
+
+/// The name an item of an import binds, one of a `from` import or not.
+fn imported_name(item: &str, from: bool) -> Option<&str> {
+    let mut words = item.split_whitespace();
+    let name = words.next()?;
+    match (words.next(), words.next()) {
+        (Some("as"), Some(alias)) => Some(alias),
+        _ if from => Some(name),
+        _ => name.split('.').next(),
+    }
 }
 
 /// The index just past the Python string literal whose opening quote,
@@ -4408,7 +4850,6 @@ impl Default for ConfPyConfig {
             toc_object_entries: None,
             toc_object_entries_show_parents: None,
             source_encoding: None,
-            confval_type_mismatches: Vec::new(),
             add_function_parentheses: None,
             add_module_names: None,
             strip_signature_backslash: None,
@@ -4425,6 +4866,7 @@ impl Default for ConfPyConfig {
             custom_configs: HashMap::new(),
             raw_values: BTreeMap::new(),
             raw_literals: BTreeMap::new(),
+            raw_types: BTreeMap::new(),
         }
     }
 }
@@ -4563,7 +5005,6 @@ impl ConfPyConfig {
         // them "unset" and "set to None" are the same thing in sphinx too.
         config.maximum_signature_line_length = self.maximum_signature_line_length;
         config.python_maximum_signature_line_length = self.python_maximum_signature_line_length;
-        config.confval_type_mismatches = self.confval_type_mismatches.clone();
         if let Some(source_encoding) = &self.source_encoding {
             config.source_encoding = source_encoding.clone();
         }
@@ -4670,6 +5111,7 @@ impl ConfPyConfig {
             config.smartquotes_excludes = excludes.clone();
         }
 
+        config.conf_types = self.raw_types.clone();
         config.conf_values = self.raw_values.clone();
         for (name, literal) in &self.raw_literals {
             if let Some(key) = config.literal_key(name) {
@@ -4704,6 +5146,20 @@ mod tests {
         let mut parser = PythonConfigParser::new().unwrap();
         parser.parse_statements(content).unwrap();
         parser
+    }
+
+    /// The name and the type of each record of the type check, after the
+    /// handlers Sphinx runs before it.
+    fn mistyped(config: &ConfPyConfig) -> Vec<(String, String)> {
+        let mut config = config.to_build_config().unwrap();
+        let dir = Path::new("no-such-directory");
+        config.html_config_inited(dir, dir);
+        let records = config.check_confval_types().records;
+        let named = |record: &String| {
+            let words: Vec<&str> = record.split(['`', '\'']).collect();
+            (words[1].to_string(), words[3].to_string())
+        };
+        records.iter().map(named).collect()
     }
 
     /// Sphinx turns `language = None` into `'en'`, with a record: the null
@@ -4774,6 +5230,49 @@ mod tests {
         assert_eq!(
             p.conf_namespace.get("version").and_then(|v| v.as_str()),
             Some("1.0")
+        );
+    }
+
+    /// The notices of a table that spells each dropped construct whole: as
+    /// printed, one of several lines is its first line and ` …`.
+    fn one_line_each(notices: &[(usize, &str)]) -> Vec<(usize, String)> {
+        let one_line = |text: &str| match text.split_once('\n') {
+            Some((first, _)) => format!("{} …", first.trim_end()),
+            None => text.to_string(),
+        };
+        (notices.iter())
+            .map(|(line, text)| (*line, one_line(text)))
+            .collect()
+    }
+
+    /// A dropped construct is named by its first line, and a string on its
+    /// own, which does nothing, not at all.
+    #[test]
+    fn a_dropped_construct_is_named_on_one_line() {
+        let long = "x".repeat(70);
+        let content = format!(
+            "\"\"\"The docstring.\n\nMore of it.\n\"\"\"\n\
+             r'raw' 'joined'\n\
+             b'bytes'\n\
+             latex_documents = [\n    (root_doc, 'a.tex'),\n]\n\
+             app.connect(\n    'x',\n)\n\
+             f({long}\n)\n\
+             def f():\n    '''Its\n    docstring.'''\n\
+             f'{{x}}'\n"
+        );
+        let p = parse(&content);
+        let got: Vec<&str> = (p.warnings().iter())
+            .map(|warning| warning.message.as_str())
+            .collect();
+        assert_eq!(
+            got,
+            [
+                "unsupported value for 'latex_documents' dropped (unsupported expression): [ …",
+                "unsupported statement dropped: app.connect( …",
+                &format!("unsupported statement dropped: f({}…", &long[..58]),
+                "unsupported statement dropped: def f():",
+                "unsupported statement dropped: f'{x}'",
+            ]
         );
     }
 
@@ -4866,7 +5365,7 @@ mod tests {
             assert_eq!(warnings, expected, "{content}");
             // What is warned about is not known to `watch` either.
             for (_, key, _) in warnings {
-                if let Some(key) = key.filter(|key| WATCHED_KEYS.contains(key)) {
+                if let Some(key) = key {
                     assert_eq!(p.setting(key), Setting::Unknown, "{content}");
                 }
             }
@@ -6240,7 +6739,7 @@ e = 'esc\n'
             ),
             (
                 "rst_prolog = ['p']\nrst_epilog = {'a': 1}\n",
-                vec![("rst_prolog", "list"), ("rst_epilog", "dict")],
+                vec![("rst_epilog", "dict"), ("rst_prolog", "list")],
                 vec![("rst_prolog", "list"), ("rst_epilog", "dict")],
             ),
             (
@@ -6250,7 +6749,7 @@ e = 'esc\n'
             ),
             (
                 "rst_prolog = 0.0\nrst_epilog = ()\n",
-                vec![("rst_prolog", "float"), ("rst_epilog", "tuple")],
+                vec![("rst_epilog", "tuple"), ("rst_prolog", "float")],
                 vec![],
             ),
             ("rst_prolog = b''\n", vec![("rst_prolog", "bytes")], vec![]),
@@ -6273,11 +6772,7 @@ e = 'esc\n'
                     .map(|(key, type_name)| (key.to_string(), type_name.to_string()))
                     .collect::<Vec<_>>()
             };
-            assert_eq!(
-                pairs(&config.confval_type_mismatches),
-                owned(mismatches),
-                "{content}"
-            );
+            assert_eq!(mistyped(&config), owned(mismatches), "{content}");
             assert_eq!(
                 pairs(&config.decoration_crashes),
                 owned(crashes),
@@ -7623,14 +8118,11 @@ e = 'esc\n'
                 "x = f\"{\"'\"}\"; rst_prolog = '.. |a| replace:: A\\n'\n'.. |b| replace:: B\\n'\n",
                 &[("x", None), ("rst_prolog", PROLOG)],
                 None,
-                &[
-                    (
-                        1,
-                        "unsupported value for 'x' dropped (unsupported expression): \
+                &[(
+                    1,
+                    "unsupported value for 'x' dropped (unsupported expression): \
                          f\"{\"'\"}\"",
-                    ),
-                    (2, "unsupported statement dropped: '.. |b| replace:: B\\n'"),
-                ],
+                )],
             ),
         ];
         for (label, content, names, unevaluable, notices) in rows {
@@ -7643,12 +8135,12 @@ e = 'esc\n'
                 .unevaluable()
                 .map(|binding| (binding.key, binding.line, binding.reason.as_str()));
             assert_eq!(binding, unevaluable, "{label}");
-            let got: Vec<(usize, &str)> = p
+            let got: Vec<(usize, String)> = p
                 .warnings()
                 .iter()
-                .map(|warning| (warning.line, warning.message.as_str()))
+                .map(|warning| (warning.line, warning.message.clone()))
                 .collect();
-            assert_eq!(got, notices, "{label}");
+            assert_eq!(got, one_line_each(notices), "{label}");
         }
     }
 
@@ -7906,10 +8398,7 @@ e = 'esc\n'
                  '.. |b| replace:: B\\n'\n",
                 &[("x", None), ("rst_prolog", PROLOG)],
                 None,
-                &[
-                    X_NESTED_QUOTE,
-                    (3, "unsupported statement dropped: '.. |b| replace:: B\\n'"),
-                ],
+                &[X_NESTED_QUOTE],
             ),
             (
                 "fstring_misjoined_generic",
@@ -8255,12 +8744,12 @@ e = 'esc\n'
                 .unevaluable()
                 .map(|binding| (binding.key, binding.line, binding.reason.as_str()));
             assert_eq!(binding, unevaluable, "{label}");
-            let got: Vec<(usize, &str)> = p
+            let got: Vec<(usize, String)> = p
                 .warnings()
                 .iter()
-                .map(|warning| (warning.line, warning.message.as_str()))
+                .map(|warning| (warning.line, warning.message.clone()))
                 .collect();
-            assert_eq!(got, notices, "{label}");
+            assert_eq!(got, one_line_each(notices), "{label}");
         }
     }
 
@@ -8643,12 +9132,12 @@ e = 'esc\n'
                 .unevaluable()
                 .map(|binding| (binding.key, binding.line, binding.reason.as_str()));
             assert_eq!(binding, unevaluable, "{label}");
-            let got: Vec<(usize, &str)> = p
+            let got: Vec<(usize, String)> = p
                 .warnings()
                 .iter()
-                .map(|warning| (warning.line, warning.message.as_str()))
+                .map(|warning| (warning.line, warning.message.clone()))
                 .collect();
-            assert_eq!(got, notices, "{label}");
+            assert_eq!(got, one_line_each(notices), "{label}");
         }
 
         // Nesting past the bound, before and after the key, and for
@@ -8795,13 +9284,6 @@ e = 'esc\n'
         let config = p.extract_configuration().unwrap();
         assert_eq!(config.maximum_signature_line_length, None);
         assert_eq!(config.python_maximum_signature_line_length, Some(42));
-        assert_eq!(
-            config.confval_type_mismatches,
-            vec![(
-                "maximum_signature_line_length".to_string(),
-                "str".to_string()
-            )]
-        );
         let build = config.to_build_config().unwrap();
         assert_eq!(build.maximum_signature_line_length, None);
         assert_eq!(
@@ -8828,7 +9310,7 @@ e = 'esc\n'
                 "{literal}"
             );
             assert_eq!(
-                config.confval_type_mismatches,
+                mistyped(&config),
                 vec![(
                     "python_maximum_signature_line_length".to_string(),
                     type_name.to_string()
@@ -8842,7 +9324,7 @@ e = 'esc\n'
         let p = parse("maximum_signature_line_length = None\n");
         let config = p.extract_configuration().unwrap();
         assert_eq!(config.maximum_signature_line_length, None);
-        assert!(config.confval_type_mismatches.is_empty());
+        assert_eq!(mistyped(&config), []);
     }
 
     /// `source_encoding` is a standard key: read from conf.py, handed to
@@ -9540,12 +10022,11 @@ e = 'esc\n'
         ];
         for (content, expected) in rows {
             let config = parse(content).extract_configuration().unwrap();
-            let mut mismatches: Vec<(&str, &str)> = config
-                .confval_type_mismatches
+            let mismatches = mistyped(&config);
+            let mismatches: Vec<(&str, &str)> = mismatches
                 .iter()
                 .map(|(key, type_name)| (key.as_str(), type_name.as_str()))
                 .collect();
-            mismatches.sort();
             assert_eq!(mismatches, expected, "{content}");
         }
         let config = parse(
@@ -9690,18 +10171,35 @@ e = 'esc\n'
              mathjax_options = {'defer': 'defer'}\n\
              mathjax3_config = {'tex': {'b': 1, 'a': 2}}\n\
              mathjax4_config = {'z': 1, 'a': 2}\n\
-             html_title = 'not ordered'\n",
+             html_title = 'T'\nautodoc_mock_imports = ('m',)\nnot_registered = 1\n\
+             rst_prolog = 'p'\nsource_suffix = ('.txt',)\n",
         );
-        let mut ordered = ORDERED_KEYS;
-        ordered.sort_unstable();
+        let registered = [
+            "autodoc_mock_imports",
+            "copyright",
+            "highlight_options",
+            "html_context",
+            "html_css_files",
+            "html_js_files",
+            "html_sidebars",
+            "html_theme_options",
+            "html_title",
+            "mathjax3_config",
+            "mathjax4_config",
+            "mathjax_options",
+            "rst_prolog",
+            "source_suffix",
+        ];
         assert_eq!(
             config
                 .conf_literals
                 .keys()
                 .map(String::as_str)
                 .collect::<Vec<_>>(),
-            ordered
+            registered
         );
+        assert_eq!(config.conf_literals["source_suffix"], t([s(".txt")]));
+        assert!(config.conf_types.keys().eq(registered));
         assert_eq!(
             config.conf_literals["copyright"],
             t([s("2019, A"), s("2020, B")])
@@ -9760,5 +10258,243 @@ e = 'esc\n'
         let config = build("html_context = {'b': 1}\nhtml_context = f()\n");
         assert_eq!(config.conf_literals["html_context"], d([("b", i(1))]));
         assert_in_step(&config);
+    }
+
+    const NUL: &str = "a NUL byte";
+    const OPEN_STRING: &str = "a string literal that is not closed";
+    const NEVER_CLOSED: &str = "a bracket that is never closed";
+    const UNOPENED: &str = "a closing bracket without an opening one";
+    const MISMATCHED: &str = "a closing bracket that does not match its opening one";
+    const INDENT: &str = "an unexpected indent";
+    const NO_BODY: &str = "a block without an indented body";
+    const UNINDENT: &str = "an unindent that matches no outer level";
+    const RAISE: &str = "a raise statement at the top level";
+
+    /// Asserts what [`unloadable`] says of each text: a line and a reason,
+    /// or nothing.
+    fn assert_unloadable(rows: &[(&str, Option<(usize, &'static str)>)]) {
+        for (text, expected) in rows {
+            let expected = expected.map(|(line, reason)| Unloadable { line, reason });
+            assert_eq!(unloadable(text), expected, "{text:?}");
+        }
+    }
+
+    /// The files of scratch `plan5b2/probes/p01_conf_load.py` that are
+    /// UTF-8, under their numbers there, as [`PythonConfigParser::parse_conf_py`]
+    /// normalises them. Sphinx 9.1.0 ends the build with exit status 2 on
+    /// each that is flagged, and on some that are not (`p01_conf_load.out`).
+    #[test]
+    fn unloadable_follows_cpython() {
+        assert_unloadable(&[
+            // 01 bracket never closed
+            (
+                "project = 'p'\nextensions = [\n    'a',\n",
+                Some((2, NEVER_CLOSED)),
+            ),
+            // 02 closing bracket with none open
+            ("project = 'p'\nx = 1)\n", Some((2, UNOPENED))),
+            // 03 closing bracket of another kind
+            ("x = (1, 2]\n", Some((1, MISMATCHED))),
+            // 04 unterminated string
+            ("project = 'p\nrelease = '1'\n", Some((1, OPEN_STRING))),
+            // 05 unterminated triple-quoted string
+            (
+                "project = 'p'\ndoc = '''abc\nrelease = '1'\n",
+                Some((2, OPEN_STRING)),
+            ),
+            // 06 unterminated f-string field
+            ("x = 1\ny = f'{x'\n", Some((2, OPEN_STRING))),
+            // 07 unexpected indent on the first statement
+            ("  project = 'p'\n", Some((1, INDENT))),
+            // 08 unexpected indent after a simple statement
+            ("project = 'p'\n    release = '1'\n", Some((2, INDENT))),
+            // 09 expected an indented block
+            ("if True:\nproject = 'p'\n", Some((2, NO_BODY))),
+            // 10 unindent matches no outer level
+            (
+                "if True:\n    project = 'p'\n  release = '1'\n",
+                Some((3, UNINDENT)),
+            ),
+            // 11 top-level raise
+            (
+                "project = 'p'\nraise ValueError('boom')\n",
+                Some((2, RAISE)),
+            ),
+            // 12 top-level bare raise
+            ("raise\n", Some((1, RAISE))),
+            // 13 top-level raise SystemExit
+            ("raise SystemExit(3)\n", Some((1, RAISE))),
+            // 14 top-level raise of a ConfigError
+            (
+                "from sphinx.errors import ConfigError\nraise ConfigError('my own')\n",
+                Some((2, RAISE)),
+            ),
+            // 15 NameError
+            ("project = undefined_name\n", None),
+            // 16 failing import
+            ("import nosuchmodule_p01\n", None),
+            // 17 sys.exit()
+            ("import sys\nsys.exit()\n", None),
+            // 18 sys.exit(0) after values
+            ("import sys\nproject = 'p'\nsys.exit(0)\n", None),
+            // 19 invalid syntax (x = = 1)
+            ("x = = 1\n", None),
+            // 20 Python 2 print
+            ("print 'x'\n", None),
+            // 21 ZeroDivisionError
+            ("x = 1/0\n", None),
+            // 22 assert False
+            ("assert False, 'no'\n", None),
+            // 26 NUL byte
+            ("project = 'p'\n\0\n", Some((2, NUL))),
+            // 27 NUL byte in a string
+            ("project = 'p\0q'\n", Some((1, NUL))),
+            // 28 raise in a branch not taken (loads)
+            (
+                "if False:\n    raise ValueError('no')\nproject = 'p'\n",
+                None,
+            ),
+            // 29 raise caught (loads)
+            (
+                "try:\n    raise ValueError('no')\nexcept ValueError:\n    project = 'p'\n",
+                None,
+            ),
+            // 30 backslash at the end of the file
+            ("x = 1 + \\", None),
+            // 31 stray character after a continuation
+            ("x = 1 + \\ 2\n", None),
+            // 32 tabs and spaces mixed inconsistently
+            ("if True:\n        x = 1\n\ty = 2\n", None),
+            // 33 a bracket in a comment and in a string (loads)
+            ("x = '('  # [\nproject = 'p'\n", None),
+            // 34 a def body that raises, never called (loads)
+            ("def f():\n    raise ValueError\nproject = 'p'\n", None),
+            // 35 setup that is no callable
+            ("setup = 5\n", None),
+            // 36 empty file (loads)
+            ("", None),
+            // 37 form feed before a statement (loads)
+            ("\x0cproject = 'p'\n", None),
+            // 38 indented comment and blank lines only at the top (loads)
+            ("    # comment\n\n   \nproject = 'p'\n", None),
+            // 39 continuation lines inside brackets at any indent (loads)
+            ("x = [\n1,\n        2,\n]\nif True:\n    y = (\n1)\n", None),
+            // 40 line joined by a backslash, next line at another indent (loads)
+            ("x = 1 + \\\n        2\nproject = 'p'\n", None),
+            // 41 UTF-8 BOM (loads)
+            ("project = 'p'\n", None),
+            // 42 UTF-8 BOM and a latin-1 cookie
+            ("# coding: latin-1\nproject = 'p'\n", None),
+            // 43 cookie of an unknown encoding
+            ("# coding: nosuchcodec\nproject = 'p'\n", None),
+            // 44 raise at the top level after a block
+            (
+                "if True:\n    x = 1\nraise RuntimeError('late')\n",
+                Some((3, RAISE)),
+            ),
+            // 45 one-line compound with raise (if False: raise) (loads)
+            ("if False: raise ValueError('x')\nproject = 'p'\n", None),
+            // 46 a string prefix Python 3.12 lacks (t-string)
+            ("x = t'a'\n", None),
+            // 47 CR-only line ends (loads)
+            ("project = 'p'\nrelease = '1'\n", None),
+            // 48 single-quoted string continued by a backslash (loads)
+            ("x = 'a\\\nb'\nproject = 'p'\n", None),
+        ]);
+    }
+
+    /// One shape is told, by the order of the rules, not of the lines.
+    #[test]
+    fn unloadable_reports_one_shape_in_its_order() {
+        assert_unloadable(&[
+            ("x = (\n\x00", Some((2, NUL))),
+            ("  x = 1\nraise E\n", Some((1, INDENT))),
+            ("if a:\n    x = [\n", Some((2, NEVER_CLOSED))),
+            ("x = 1; raise E\n", Some((1, RAISE))),
+            (
+                "def f():\n    return 1\n\n\nraise E # c\n",
+                Some((5, RAISE)),
+            ),
+            ("x = '''a\nraise\n'''\n", None),
+            ("if a:\n\tx = 1\n  y = 2\n", None),
+            ("class A:\n    pass\n", None),
+            ("x = {\n'a': 1}\n", None),
+            ("@d\ndef f(): pass\n", None),
+            ("x = f'{d[\"(\"]}'\n", None),
+        ]);
+    }
+
+    /// Texts CPython 3.12.2 loads that a plainer reading of the rules
+    /// would flag, and their neighbours it does not (scratch
+    /// `t45/edge_cpython.out`).
+    #[test]
+    fn unloadable_flags_no_text_cpython_loads() {
+        assert_unloadable(&[
+            // A backslash in a line's indentation: the column is that of
+            // the first one, or of the text where that is 0.
+            ("if 1:\n\\\n    x = 1\n", None),
+            ("if 1:\n    \\\nx = 1\n", None),
+            ("x = 1\n    \\\n# c\ny = 2\n", None),
+            ("x = 1\n    \\\n\ny = 2\n", None),
+            ("if 0:\n    \\\n\x0craise E\n", None),
+            ("if 0:\n    x = 1\n\\\n    raise E\n", None),
+            // Blanks, a comment or a joined empty line after the colon.
+            ("if 1:\x0c\n    x = 1\n", None),
+            ("if 1: \\\n\n    x = 1\n", None),
+            ("if 1:  # c:\n    x = 1\n", None),
+            // Names that go on past `raise`, and bodies on one line.
+            ("raise\u{301} = 1\n", None),
+            ("raise\u{b7}x = 1\n", None),
+            ("raise_x = 1\n", None),
+            ("if 0: x = 1; raise E\n", None),
+            ("def f(): x = 1; raise E\n", None),
+            ("f = lambda: 0; raise E\n", Some((1, RAISE))),
+            ("if 0:\n    pass\n\x0craise E\n", Some((3, RAISE))),
+            // A coding line that makes other characters of ASCII bytes.
+            ("# coding: utf-7\nx = (1 +ACk-\n", None),
+            (
+                "#!/x\n# vim: set fileencoding=utf-7 :\nx = (1 +ACk-\n",
+                None,
+            ),
+            ("# coding: gbk\nx = '\u{3042}\\'\n", None),
+            ("# coding: unicode_escape\nx = (1\\x29\n", None),
+            ("# coding: utf-7\nx = '\0'\n", Some((2, NUL))),
+            (
+                "x = 1\n# coding: utf-7\ny = (1 +ACk-\n",
+                Some((3, NEVER_CLOSED)),
+            ),
+            ("# coding: latin-1\nx = (\n", Some((2, NEVER_CLOSED))),
+            (
+                "# -*- coding: UTF_8-unix -*-\nx = (\n",
+                Some((2, NEVER_CLOSED)),
+            ),
+            // The end of the file is the line past the last statement's.
+            ("if 1:", Some((2, NO_BODY))),
+            ("if (1 and\n 2):\n\n\n", Some((3, NO_BODY))),
+        ]);
+    }
+
+    /// No `conf.py` of the fixtures is flagged: CPython 3.12.2 compiles
+    /// each, and Sphinx loads the oracle's.
+    #[test]
+    fn no_fixture_conf_py_is_unloadable() {
+        let mut directories = vec![Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")];
+        let mut read = 0;
+        while let Some(directory) = directories.pop() {
+            for entry in std::fs::read_dir(directory).unwrap() {
+                let entry = entry.unwrap();
+                if entry.file_type().unwrap().is_dir() {
+                    directories.push(entry.path());
+                } else if entry.file_name() == "conf.py" {
+                    let content = std::fs::read_to_string(entry.path()).unwrap();
+                    let content = normalised(&content);
+                    assert_eq!(unloadable(&content), None, "{}", entry.path().display());
+                    read += 1;
+                }
+            }
+        }
+        assert!(read > 1000, "{read} files read");
     }
 }

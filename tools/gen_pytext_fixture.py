@@ -25,6 +25,7 @@ row. The fixture's sections:
   `{"__py__": "dict", "items": [[key, value], ...]}` and
   `{"__py__": "float", "repr": "..."}`, and an integer outside the 64-bit
   signed range is `{"__py__": "int", "digits": "..."}`.
+- `json_dumps`: `json.dumps(value)` of a value in PY-JSON.
 
 Two kinds of input are refused, because the port knowingly differs there: a
 decimal character reference of more than 4,300 digits, for which CPython's
@@ -36,6 +37,7 @@ Rows are only appended.
 
 import argparse
 import html
+import json
 import re
 import sys
 import unicodedata
@@ -91,6 +93,22 @@ VALUES = [
     2**63, -(2**63) - 1, [2**63], (123456789012345678901234567890,), {"n": -(2**63) - 1},
 ]
 
+# Further values of the section `json_dumps`, after `VALUES`.
+JSON_VALUES = [
+    # strings: what ensure_ascii escapes and what it leaves
+    "plain ascii ~ !", "quote \" backslash \\ slash /", "\b\f\n\r\t", "\x00\x01\x1f", "\x7f", "\x80\u00a0\u00e9\u00ff",
+    "\u2028\u2029", "\ufffd", "\U0001f600", "a\U00020000b", "</script><!-- & ' >", "caf\u00e9 \u2603",
+    # numbers
+    0, -1, 10**18, 2**63, -(2**63) - 1, 10**40, 0.0, -0.0, 1.5, 0.1, 1e16, 1e-05, 1.5e300, 123456789.12345679, 5e-324,
+    1.7976931348623157e308, float("inf"), float("-inf"), float("nan"), True, False, None,
+    # containers
+    [], {}, (), [[]], [{}], {"a": []}, [1, 2, 3], (1, "a", None), {"a": 1, "b": [True, False, None]},
+    {"b": 1, "a": 2}, {"": ""}, {"k": {"k": {"k": "v"}}}, {"tex": {"inlineMath": [["$", "$"], ["\\(", "\\)"]]}},
+    {"loader": {"load": ["[tex]/ams"]}, "tex": {"packages": {"[+]": ["ams"]}, "tags": "ams"}},
+    {"\u00e9": "\u00e9", "k\"q": "v\\w"}, {"n": 2**70, "t": (1.0, -0.0), "f": [float("inf"), float("nan")]},
+    [0.1, [0.2, (0.3,)]], {"a": {"b": 1}, "c": [{"d": 2}, {"e": 3}]},
+]
+
 
 def text_rows(inputs, call):
     rows = []
@@ -137,6 +155,9 @@ def generated():
         "values": [
             {"value": py_json(value), "str": str(value), "repr": repr(value), "truthy": bool(value)}
             for value in VALUES
+        ],
+        "json_dumps": [
+            {"value": py_json(value), "json": json.dumps(value)} for value in VALUES + JSON_VALUES
         ],
     }
     return fixture, (dump(fixture) + "\n").encode("utf-8")

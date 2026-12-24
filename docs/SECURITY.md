@@ -41,9 +41,9 @@ can decide how much to trust an untrusted documentation tree.
   the build: paths, patterns and, below, which hosts are contacted.
 - **YAML and JSON configuration** is deserialized with serde; malformed input
   is rejected with an error.
-- **Static templates.** A project file that ends in `.jinja` or `_t`, in a
-  directory `html_static_path` names or named there itself, is run as a
-  template. It can use variables, conditions, loops, macros and the template
+- **Templates.** The files of `templates_path` that a page uses, and a project
+  file that ends in `.jinja` or `_t`, in a directory `html_static_path` names
+  or named there itself, are run as templates. A template can use variables, conditions, loops, macros and the template
   functions Sphinx offers, print build warnings, and include other templates.
   It cannot run Python or a shell command, read environment variables, open
   a network connection or write a file other than its own output. Two things
@@ -56,6 +56,11 @@ can decide how much to trust an untrusted documentation tree.
   files into the output and may name paths outside the source tree, as in
   Sphinx. A file-system root is never copied, and links back into the output
   directory are not followed.
+- **`image`, `figure` and the `download` role** copy the files they name into
+  the output, which may be any file the build user can read. A named pipe or a
+  device given as an image, a download or a static file is not copied; one
+  that an `include` or a `:file:` option names, or that is itself a document,
+  is opened, and can block the build.
 - **`include` and `literalinclude`** read files named by the documents. Paths
   resolve relative to the source directory (or to the document), and like
   Sphinx they may point outside the source tree, including through symbolic
@@ -80,13 +85,28 @@ opens no socket. There is no telemetry and no update check.
 
 ### File system
 
-- Output is written only under the output directory, which must not equal or
-  contain the source directory (the build refuses, exit 1).
+- Output is written only under the output directory, which must not equal
+  the source directory (exit 2; exit 1 under `-M`) or contain it (exit 1).
+  This covers pages,
+  `_sources/`, `_images/`, `_downloads/` and `_static/`: a name that could lead
+  out of the directory, such as an `html_sourcelink_suffix` with `..`, ends the
+  build, where Sphinx writes to it. Links that already exist inside the output
+  directory are written through, as in Sphinx. The `-d` directory and the `-w`
+  file are written where you put them.
+- `build --clean` and `clean` delete the output directory, but only if it is
+  empty or holds the marks of a build, and not if it holds a `.git`, a
+  `conf.py` or a source file outside its `_sources/` and `_downloads/`. They
+  do not recognize a bare git repository (`x.git/`), and `clean` recognizes
+  `.rst` and `.md` sources only. `-M clean` empties the directory it is given
+  without these checks, as Sphinx's does; it refuses only the source directory
+  and a directory above it. Releases up to 0.8.0 checked nothing under
+  `build --clean` and `clean`. [The full rule](getting-started.md#cleaning).
 - The cache directory (default `OUTPUTDIR/.sphinx-ultra-cache`, or `-d`)
   holds serialized environment state; it is rebuilt from scratch when its
   format version changes and should be treated as build output, not as input
   to trust.
-- Symbolic links in the source tree are followed.
+- Symbolic links in the source tree are followed, except one to a directory
+  the search for documents is inside.
 - Large inputs are read into memory; there is no size limit.
 
 ### Not present
@@ -94,7 +114,7 @@ opens no socket. There is no telemetry and no update check.
 There is no development server, no WebSocket live reload and no extension or
 theme loading: listing an extension has no effect, a theme installed as a
 Python package is not loaded, and no third-party code runs during a build
-(static templates, above, are the project's own). This section will change
+(templates, above, are the project's own). This section will change
 when those subsystems ship (roadmap M3 to M5).
 
 ## Installing safely

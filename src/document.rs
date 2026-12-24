@@ -44,9 +44,6 @@ pub struct Document {
     /// Document metadata
     pub metadata: DocumentMetadata,
 
-    /// Rendered HTML content
-    pub html: String,
-
     /// Source file modification time
     pub source_mtime: DateTime<Utc>,
 
@@ -275,7 +272,6 @@ impl Document {
             title: String::new(),
             content: DocumentContent::PlainText(String::new()),
             metadata: DocumentMetadata::default(),
-            html: String::new(),
             source_mtime: Utc::now(),
             build_time: Utc::now(),
             cross_refs: Vec::new(),
@@ -301,12 +297,6 @@ impl Document {
     #[allow(dead_code)]
     pub fn add_toc_entry(&mut self, entry: TocEntry) {
         self.toc.push(entry);
-    }
-
-    #[allow(dead_code)]
-    pub fn set_html(&mut self, html: String) {
-        self.html = html;
-        self.build_time = Utc::now();
     }
 }
 

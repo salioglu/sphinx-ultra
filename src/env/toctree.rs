@@ -28,6 +28,9 @@
 //!    Sphinx writes in its place, which [`resolve_body_toctrees`] does for
 //!    every toctree of a document the resolve pass writes
 //!    (`get_and_resolve_doctree`).
+//! 6. `document_toc` and `global_toctree_for_doc`
+//!    (`adapters/toctree.py:50-116`): the two tables of contents the HTML
+//!    builder gives a page, its own sections and the project's.
 //!
 //! [`document_title`] is the neighbouring `TitleCollector.process_doc`
 //! (`collectors/title.py:27`), which shares this module's
@@ -46,6 +49,7 @@ use crate::env::numbers::clean_astext;
 use crate::env::resolve::{take_basic_atts, update_basic_atts};
 use crate::env::BuildEnvironment;
 use crate::matching;
+use crate::pyformat;
 use crate::rst::LogLocation;
 use crate::transforms::tags::Tags;
 use crate::utils::py_repr_str;
@@ -1096,7 +1100,7 @@ fn parse_entry_repr(item: &str) -> Option<(Option<String>, String)> {
 
 /// Inverse of [`py_repr_str`]: the CPython string literal `s` starts with,
 /// decoded, plus whatever follows it.
-fn parse_py_str(s: &str) -> Option<(String, &str)> {
+pub(crate) fn parse_py_str(s: &str) -> Option<(String, &str)> {
     let mut chars = s.char_indices();
     let (_, quote) = chars.next()?;
     if quote != '\'' && quote != '"' {
@@ -1465,6 +1469,136 @@ fn set_relative_uris(node: &mut Node, docname: &str, relative_uri: &dyn Fn(&str,
     }
 }
 
+/// `env.metadata[docname].get('tocdepth', 0)`: the `:tocdepth:` field as
+/// `MetadataCollector.process_doc` coerces it
+/// (`SP/sphinx/environment/collectors/metadata.py:60-66`), Python's `int()`
+/// of its text, or 0 where that raises `ValueError`. A value beyond `i64` is
+/// held as the nearest `i64`: it cuts nothing, but its sign still counts.
+pub(crate) fn tocdepth(env: &BuildEnvironment, docname: &str) -> i64 {
+    let field = env
+        .metadata
+        .get(docname)
+        .and_then(|metadata| metadata.get("tocdepth"));
+    match field.map(|text| pyformat::int(text)) {
+        Some(Ok((false, digits))) => digits.parse().unwrap_or(i64::MAX),
+        Some(Ok((true, digits))) => format!("-{digits}").parse().unwrap_or(i64::MIN),
+        Some(Err(_)) | None => 0,
+    }
+}
+
+/// The local table of contents of `docname`: `document_toc`
+/// (`SP/sphinx/environment/adapters/toctree.py:50-67`). A copy of
+/// `env.tocs[docname]` cut at the document's `:tocdepth:`, its `only` nodes
+/// evaluated against `tags` (their records go to `sink`), with every
+/// reference pointing at its `anchorname`, or at `#` when that is empty. A
+/// docname without a toc gives an empty `paragraph`.
+pub(crate) fn document_toc(
+    env: &BuildEnvironment,
+    docname: &str,
+    tags: &Tags,
+    sink: &mut DiagnosticSink,
+) -> Node {
+    fn set_anchor_uris(node: &mut Node) {
+        if node.kind == kinds::REFERENCE {
+            let anchorname = str_attr(node, "anchorname").unwrap_or_default();
+            let refuri = if anchorname.is_empty() {
+                "#"
+            } else {
+                anchorname
+            };
+            let refuri = AttrValue::Str(refuri.to_string());
+            node.set("refuri", refuri);
+        }
+        for child in &mut node.children {
+            set_anchor_uris(child);
+        }
+    }
+
+    let Some(toc) = env.tocs.get(docname) else {
+        return Node::elem(kinds::PARAGRAPH, Span::ZERO);
+    };
+    let copier = Copier {
+        maxdepth: tocdepth(env, docname),
+        collapse: false,
+        tags,
+    };
+    let mut toc = copier.copy(toc, 2, sink);
+    set_anchor_uris(&mut toc);
+    toc
+}
+
+/// The keyword arguments of `global_toctree_for_doc`
+/// (`adapters/toctree.py:70-80`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct GlobalToctreeOptions {
+    /// Drop every sub-list off the way to the page.
+    pub(crate) collapse: bool,
+    /// Include the hidden toctrees.
+    pub(crate) includehidden: bool,
+    /// The depth to cut at; `0` takes each root toctree's own `:maxdepth:`.
+    pub(crate) maxdepth: i64,
+    /// Keep only each entry's title and its sub-toctrees.
+    pub(crate) titles_only: bool,
+}
+
+impl GlobalToctreeOptions {
+    /// The defaults of the Python function. The `toctree()` of a template
+    /// has others.
+    pub(crate) const PYTHON_DEFAULTS: GlobalToctreeOptions = GlobalToctreeOptions {
+        collapse: false,
+        includehidden: true,
+        maxdepth: 0,
+        titles_only: false,
+    };
+}
+
+/// The project's table of contents as the page `docname` shows it:
+/// `global_toctree_for_doc` (`adapters/toctree.py:70-116`). `docname` is a
+/// document or a page without one (`genindex`, `search`, a domain index).
+///
+/// Every toctree of the root document is resolved with `prune=True`
+/// ([`resolve_toctree`], whose arguments and warnings these are); the result
+/// is the first resolution with the children of the later ones appended, or
+/// `None` when none of them resolves to anything. Sphinx takes the toctrees
+/// from `env.master_doctree`; the root's toc holds a copy of each, in the
+/// same order ([`toctree_copies`]).
+pub(crate) fn global_toctree_for_doc(
+    env: &BuildEnvironment,
+    docname: &str,
+    opts: &GlobalToctreeOptions,
+    relative_uri: &dyn Fn(&str, &str) -> String,
+    tags: &Tags,
+    locations: &ToctreeLocations<'_>,
+    sink: &mut DiagnosticSink,
+) -> Option<Node> {
+    let opts = ToctreeResolveOptions {
+        prune: true,
+        maxdepth: opts.maxdepth,
+        titles_only: opts.titles_only,
+        collapse: opts.collapse,
+        includehidden: opts.includehidden,
+    };
+    let mut result: Option<Node> = None;
+    for toctree in toctree_copies(env.tocs.get(&env.root_doc)?) {
+        let resolved = resolve_toctree(
+            env,
+            docname,
+            toctree,
+            &opts,
+            relative_uri,
+            tags,
+            locations,
+            sink,
+        );
+        match (&mut result, resolved) {
+            (Some(first), Some(resolved)) => first.children.extend(resolved.children),
+            (None, Some(resolved)) => result = Some(resolved),
+            (_, None) => {}
+        }
+    }
+    result
+}
+
 /// The per-resolution context `_entries_from_toctree` threads through its
 /// recursion.
 struct ToctreeWalk<'a, 'l> {
@@ -1586,13 +1720,7 @@ impl ToctreeWalk<'_, '_> {
             let Some(toc) = self.env.tocs.get(reference) else {
                 return self.missing_entry(reference, toctreenode, sink);
             };
-            let tocdepth = self
-                .env
-                .metadata
-                .get(reference)
-                .and_then(|metadata| metadata.get("tocdepth"))
-                .and_then(|depth| depth.trim().parse::<i64>().ok())
-                .unwrap_or(0);
+            let tocdepth = tocdepth(self.env, reference);
             (
                 self.standard_entry(title, reference, tocdepth, toc, sink),
                 reference.to_string(),
@@ -1964,6 +2092,7 @@ fn push_warning(
 mod tests {
     use super::*;
     use crate::builder::BuilderKind;
+    use crate::html::uri::UriPolicy;
     use crate::rst;
     use crate::transforms::test_support::{merge_project, Project, DOC};
 
@@ -2933,8 +3062,12 @@ mod tests {
             .strip_prefix(&document)
             .unwrap_or_else(|| panic!("unexpected document line:\n{pformat}"))
             .to_string();
-        let warnings = sink
-            .into_ordered()
+        (body, stream_lines(sink))
+    }
+
+    /// The warning stream's lines for the records of `sink`.
+    fn stream_lines(sink: DiagnosticSink) -> Vec<String> {
+        sink.into_ordered()
             .iter()
             .flat_map(|diagnostic| {
                 diagnostic
@@ -2943,8 +3076,7 @@ mod tests {
                     .map(str::to_string)
                     .collect::<Vec<_>>()
             })
-            .collect();
-        (body, warnings)
+            .collect()
     }
 
     /// A document's own toctrees resolve to Sphinx's entry tree
@@ -3412,5 +3544,394 @@ mod tests {
                 .collect();
             assert_eq!(rendered, warnings, "{expr:?}");
         }
+    }
+
+    /// `tests/fixtures/toctree_adapters.json`: calls of the toctree adapters
+    /// the HTML builder reads and what Sphinx 9.1.0 returned
+    /// (`tools/gen_toctree_adapter_fixture.py`).
+    #[derive(serde::Deserialize)]
+    struct AdapterFixture {
+        projects: Vec<AdapterProject>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct AdapterProject {
+        name: String,
+        documents: Vec<(String, String)>,
+        global_toctree: Vec<GlobalRow>,
+        resolve: Vec<ResolveRow>,
+        document_toc: Vec<DocumentTocRow>,
+    }
+
+    /// A call of `global_toctree_for_doc`.
+    #[derive(serde::Deserialize)]
+    struct GlobalRow {
+        docname: String,
+        collapse: bool,
+        includehidden: bool,
+        maxdepth: i64,
+        titles_only: bool,
+        pformat: Option<String>,
+        warnings: Vec<String>,
+    }
+
+    /// A call of `_resolve_toctree` over the root document's toctree number
+    /// `toctree`.
+    #[derive(serde::Deserialize)]
+    struct ResolveRow {
+        docname: String,
+        toctree: usize,
+        prune: bool,
+        maxdepth: i64,
+        titles_only: bool,
+        collapse: bool,
+        includehidden: bool,
+        pformat: Option<String>,
+        warnings: Vec<String>,
+    }
+
+    /// A call of `document_toc`.
+    #[derive(serde::Deserialize)]
+    struct DocumentTocRow {
+        docname: String,
+        pformat: String,
+        warnings: Vec<String>,
+    }
+
+    fn adapter_projects() -> Vec<AdapterProject> {
+        let fixture: AdapterFixture =
+            serde_json::from_str(include_str!("../../tests/fixtures/toctree_adapters.json"))
+                .expect("the toctree adapters' fixture");
+        fixture.projects
+    }
+
+    impl AdapterProject {
+        /// The project read and merged, `index` its root document.
+        fn read(&self) -> Project {
+            let documents: Vec<(&str, &str)> = self
+                .documents
+                .iter()
+                .map(|(docname, source)| (docname.as_str(), source.as_str()))
+                .collect();
+            let mut project = project(&documents);
+            project.env.root_doc = "index".to_string();
+            project
+        }
+    }
+
+    /// `call` with the `html` builder's `get_relative_uri` and tags and the
+    /// locations of `project` under Sphinx's default patterns: its result,
+    /// and the warning stream's lines.
+    fn with_html_builder<T>(
+        project: &Project,
+        call: impl FnOnce(
+            &dyn Fn(&str, &str) -> String,
+            &Tags,
+            &ToctreeLocations<'_>,
+            &mut DiagnosticSink,
+        ) -> T,
+    ) -> (T, Vec<String>) {
+        let include_patterns = ["**".to_string()];
+        let doc2path = |docname: &str| PathBuf::from(format!("<SRCDIR>/{docname}.rst"));
+        let sources = |docname: &str| {
+            project
+                .doctrees
+                .iter()
+                .find(|(name, _)| name == docname)
+                .map(|(_, doctree)| doctree.sources.as_slice())
+        };
+        let locations = ToctreeLocations {
+            source_dir: Path::new("<SRCDIR>"),
+            doc2path: &doc2path,
+            sources: &sources,
+            include_patterns: &include_patterns,
+            exclude_patterns: &[],
+        };
+        let tags = Tags::new(BuilderKind::Html.tags().iter().map(|tag| tag.to_string()));
+        let uris = UriPolicy::new(BuilderKind::Html);
+        let mut sink = DiagnosticSink::default();
+        let result = call(
+            &|from, to| uris.relative_uri(from, to),
+            &tags,
+            &locations,
+            &mut sink,
+        );
+        (result, stream_lines(sink))
+    }
+
+    /// `_resolve_toctree` for the `html` builder. Without `prune` the toc of
+    /// an ancestor of the page is copied whole, whatever its `:tocdepth:`:
+    /// `deep` has `:tocdepth: 2` and four levels, and for its child
+    /// `deepchild` the tree has 33 lines unpruned and 13 pruned.
+    #[test]
+    fn resolve_toctree_without_prune_matches_sphinx() {
+        let mut rows = 0;
+        let mut deepchild = Vec::new();
+        for case in adapter_projects() {
+            let project = case.read();
+            let toctrees = toctree_copies(&project.env.tocs["index"]);
+            for row in &case.resolve {
+                let opts = ToctreeResolveOptions {
+                    prune: row.prune,
+                    maxdepth: row.maxdepth,
+                    titles_only: row.titles_only,
+                    collapse: row.collapse,
+                    includehidden: row.includehidden,
+                };
+                let what = format!("{} {} {opts:?}", case.name, row.docname);
+                let (resolved, warnings) =
+                    with_html_builder(&project, |relative_uri, tags, locations, sink| {
+                        resolve_toctree(
+                            &project.env,
+                            &row.docname,
+                            toctrees[row.toctree],
+                            &opts,
+                            relative_uri,
+                            tags,
+                            locations,
+                            sink,
+                        )
+                    });
+                let pformat = resolved.map(|node| node.pformat());
+                assert_eq!(pformat, row.pformat, "{what}");
+                assert_eq!(warnings, row.warnings, "{what}");
+                if case.name == "edgeprobe" && row.docname == "deepchild" && !row.collapse {
+                    let lines = pformat.map(|text| text.lines().count());
+                    deepchild.push((row.prune, lines));
+                }
+                rows += 1;
+            }
+        }
+        assert_eq!(rows, 7);
+        assert_eq!(deepchild, [(false, Some(33)), (true, Some(13))]);
+    }
+
+    /// `env.master_doctree.findall(addnodes.toctree)`, which
+    /// `global_toctree_for_doc` reads, and the toctrees of the root's toc
+    /// are the same nodes in the same order, one below an `only` node whose
+    /// tags do not hold included (`edgeprobe`).
+    #[test]
+    fn the_root_toc_holds_every_toctree_of_the_root_doctree() {
+        fn collect<'a>(node: &'a Node, found: &mut Vec<&'a Node>) {
+            if node.kind == kinds::TOCTREE {
+                found.push(node);
+            }
+            for child in &node.children {
+                collect(child, found);
+            }
+        }
+        let mut counts = BTreeMap::new();
+        for case in adapter_projects() {
+            let project = case.read();
+            let (_, doctree) = project
+                .doctrees
+                .iter()
+                .find(|(docname, _)| docname == "index")
+                .expect("the root document");
+            let mut in_doctree = Vec::new();
+            collect(&doctree.root, &mut in_doctree);
+            let described = |toctrees: &[&Node]| -> Vec<(String, Span)> {
+                toctrees
+                    .iter()
+                    .map(|toctree| (toctree.pformat(), toctree.span))
+                    .collect()
+            };
+            let in_toc = toctree_copies(&project.env.tocs["index"]);
+            assert_eq!(described(&in_toc), described(&in_doctree), "{}", case.name);
+            counts.insert(case.name, in_doctree.len());
+        }
+        assert_eq!(counts["edgeprobe"], 2);
+        assert_eq!(counts["tocprobe"], 3);
+        assert_eq!(counts["p1"], 0);
+    }
+
+    /// Every page's global toctree is Sphinx's, the pages without a document
+    /// (`genindex`, `search`, `py-modindex`) included.
+    #[test]
+    fn global_toctree_matches_sphinx() {
+        let mut results = BTreeMap::new();
+        let mut rows = 0;
+        for case in adapter_projects() {
+            let project = case.read();
+            for row in &case.global_toctree {
+                let opts = GlobalToctreeOptions {
+                    collapse: row.collapse,
+                    includehidden: row.includehidden,
+                    maxdepth: row.maxdepth,
+                    titles_only: row.titles_only,
+                };
+                let what = format!("{} {} {opts:?}", case.name, row.docname);
+                let (toctree, warnings) =
+                    with_html_builder(&project, |relative_uri, tags, locations, sink| {
+                        global_toctree_for_doc(
+                            &project.env,
+                            &row.docname,
+                            &opts,
+                            relative_uri,
+                            tags,
+                            locations,
+                            sink,
+                        )
+                    });
+                let pformat = toctree.map(|node| node.pformat());
+                assert_eq!(pformat, row.pformat, "{what}");
+                assert_eq!(warnings, row.warnings, "{what}");
+                results.insert(what, pformat);
+                rows += 1;
+            }
+        }
+        assert_eq!(rows, 37);
+
+        let result = |name: &str, docname: &str, opts: GlobalToctreeOptions| {
+            results[&format!("{name} {docname} {opts:?}")].as_deref()
+        };
+        let collapsed = GlobalToctreeOptions {
+            collapse: true,
+            ..GlobalToctreeOptions::PYTHON_DEFAULTS
+        };
+        let a1 = result("tocprobe", "a1", collapsed).expect("a toctree");
+        assert_eq!(a1.lines().count(), 49);
+        assert!(a1.contains("<list_item classes=\"toctree-l2 current\" iscurrent=\"1\">"));
+        let titles_only = GlobalToctreeOptions {
+            titles_only: true,
+            ..collapsed
+        };
+        let a1 = result("tocprobe", "a1", titles_only).expect("a toctree");
+        assert_eq!(a1.lines().count(), 45);
+        let without_hidden = GlobalToctreeOptions {
+            includehidden: false,
+            ..collapsed
+        };
+        assert_eq!(result("p3", "index", without_hidden), None);
+    }
+
+    /// Every document's local toc is Sphinx's; a document the environment
+    /// does not have (`ghost`) has an empty paragraph.
+    #[test]
+    fn document_toc_matches_sphinx() {
+        let mut results = BTreeMap::new();
+        for case in adapter_projects() {
+            let project = case.read();
+            for row in &case.document_toc {
+                let what = format!("{} {}", case.name, row.docname);
+                let (toc, warnings) = with_html_builder(&project, |_, tags, _, sink| {
+                    document_toc(&project.env, &row.docname, tags, sink)
+                });
+                let pformat = toc.pformat();
+                assert_eq!(pformat, row.pformat, "{what}");
+                assert_eq!(warnings, row.warnings, "{what}");
+                results.insert(what, (pformat, warnings));
+            }
+        }
+        assert_eq!(results.len(), 13);
+        assert_eq!(results["tocprobe ghost"].0, "<paragraph>\n");
+        // Cut at `:tocdepth: 2`.
+        assert_eq!(results["edgeprobe deep"].0.lines().count(), 12);
+        assert_eq!(
+            results["only index"].1,
+            [
+                "WARNING: exception while evaluating only directive expression: \
+                 unexpected token 'end of template'",
+                "  line 1",
+            ]
+        );
+    }
+
+    /// A project `index` -> `doc` -> `child`, `doc` with `field` as its
+    /// `:tocdepth:` and a section that holds its toctree.
+    fn project_with_tocdepth(field: &str) -> Project {
+        let doc =
+            format!(":tocdepth: {field}\n\nDoc\n===\n\nSec\n---\n\n.. toctree::\n\n   child\n");
+        project(&[
+            ("index", "Root\n====\n\n.. toctree::\n\n   doc\n"),
+            ("doc", &doc),
+            ("child", "Child\n=====\n"),
+        ])
+    }
+
+    /// The `:tocdepth:` field is Python's `int()` of its text, 0 where that
+    /// raises (more than 4,300 digits included). Every row probed on Sphinx
+    /// 9.1.0; a value beyond `i64` is held as the nearest `i64`.
+    #[test]
+    fn tocdepth_is_read_as_python_int_reads_it() {
+        let (longest, too_long) = ("1".repeat(4300), "1".repeat(4301));
+        for (field, depth) in [
+            ("0_1", 1),
+            (" 2 ", 2),
+            ("+2", 2),
+            ("-1", -1),
+            ("\u{662}", 2),
+            ("2.0", 0),
+            ("1_", 0),
+            ("_1", 0),
+            ("0x2", 0),
+            ("", 0),
+            ("two levels", 0),
+            ("99999999999999999999", i64::MAX),
+            ("-99999999999999999999", i64::MIN),
+            (&longest, i64::MAX),
+            (&too_long, 0),
+        ] {
+            let project = project_with_tocdepth(field);
+            assert_eq!(tocdepth(&project.env, "doc"), depth, "{field:?}");
+        }
+        assert_eq!(tocdepth(&project_with_tocdepth("1").env, "child"), 0);
+    }
+
+    /// The document's own toc and its entry in another document's toctree
+    /// are cut at the same depth. A depth beyond `i64` is not the 0 of an
+    /// invalid field: the toc of an ancestor of the page is then collapsed
+    /// like any other and not copied whole. Probed on Sphinx 9.1.0.
+    #[test]
+    fn a_document_and_its_toctree_entry_read_one_tocdepth() {
+        let resolved = |project: &Project, docname: &str, collapse: bool| {
+            let opts = ToctreeResolveOptions {
+                collapse,
+                ..ToctreeResolveOptions::BODY
+            };
+            let toctree = toctree_copies(&project.env.tocs["index"])[0];
+            let (node, warnings) =
+                with_html_builder(project, |relative_uri, tags, locations, sink| {
+                    resolve_toctree(
+                        &project.env,
+                        docname,
+                        toctree,
+                        &opts,
+                        relative_uri,
+                        tags,
+                        locations,
+                        sink,
+                    )
+                });
+            assert_eq!(warnings, Vec::<String>::new());
+            node.expect("a resolved toctree").pformat()
+        };
+        let only_doc = concat!(
+            "<compact_paragraph toctree=\"1\">\n",
+            "    <bullet_list>\n",
+            "        <list_item classes=\"toctree-l1\">\n",
+            "            <compact_paragraph classes=\"toctree-l1\">\n",
+            "                <reference anchorname=\"\" internal=\"1\" refuri=\"doc.html\">\n",
+            "                    Doc\n",
+        );
+
+        let project = project_with_tocdepth("0_1");
+        let (toc, _) = with_html_builder(&project, |_, tags, _, sink| {
+            document_toc(&project.env, "doc", tags, sink)
+        });
+        assert_eq!(
+            toc.pformat(),
+            concat!(
+                "<bullet_list>\n",
+                "    <list_item>\n",
+                "        <compact_paragraph>\n",
+                "            <reference anchorname=\"\" internal=\"1\" refuri=\"#\">\n",
+                "                Doc\n",
+            )
+        );
+        assert_eq!(resolved(&project, "index", false), only_doc);
+
+        let project = project_with_tocdepth("99999999999999999999");
+        assert_eq!(resolved(&project, "child", true), only_doc);
     }
 }

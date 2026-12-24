@@ -825,9 +825,8 @@ pub struct IgnoreRegex {
 /// The `nitpick_ignore_regex` entries compiled for the build, each
 /// pattern anchored as `re.fullmatch` reads it. An entry the `regex` crate
 /// rejects (look-around, a back-reference) ignores nothing: it is left
-/// out, and the build says so once, through the channel of the conf.py
-/// reader's notices (`log::warn!` under `sphinx_ultra::config`, outside
-/// the warning stream).
+/// out, and the build says so once, in a logger line (`log::warn!` under
+/// `sphinx_ultra::config`), outside the warning stream.
 pub fn compile_ignore_regex(entries: &[(String, String)]) -> Vec<IgnoreRegex> {
     let full = |pattern: &str| regex::Regex::new(&format!("^(?:{pattern})$"));
     entries
@@ -935,7 +934,7 @@ type Location = Option<(u16, u32)>;
 /// calls `set_source_info` on the signature only), so those three are
 /// skipped regardless of the span they carry. A zero line is "unstamped"
 /// for any kind.
-fn contributes_location(node: &Node) -> bool {
+pub(crate) fn contributes_location(node: &Node) -> bool {
     node.span.line != 0 && !matches!(node.kind, kinds::DOCUMENT | "desc" | "desc_content")
 }
 

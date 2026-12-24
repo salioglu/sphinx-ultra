@@ -485,27 +485,29 @@ pub fn get_file_mtime(path: &Path) -> Result<DateTime<Utc>> {
     Ok(DateTime::from(mtime))
 }
 
+/// [`directory_size`], as a result that is always `Ok`.
 pub async fn calculate_directory_size(dir: &Path) -> Result<u64> {
-    // Use synchronous approach
-    calculate_directory_size_sync(dir)
+    Ok(directory_size(dir))
 }
 
-fn calculate_directory_size_sync(dir: &Path) -> Result<u64> {
-    let mut total_size = 0;
-
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
-        let path = entry.path();
-
-        if path.is_dir() {
-            total_size += calculate_directory_size_sync(&path)?;
-        } else {
-            let metadata = std::fs::metadata(&path)?;
-            total_size += metadata.len();
-        }
-    }
-
-    Ok(total_size)
+/// The lengths of the regular files below `dir`, added. A symbolic link, to
+/// a file or to a directory, adds nothing and is not entered. An entry that
+/// cannot be read adds nothing.
+pub(crate) fn directory_size(dir: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|entry| {
+            let path = entry.path();
+            match std::fs::symlink_metadata(&path) {
+                Ok(metadata) if metadata.is_dir() => directory_size(&path),
+                Ok(metadata) if metadata.is_file() => metadata.len(),
+                _ => 0,
+            }
+        })
+        .sum()
 }
 
 #[allow(dead_code)]
@@ -793,5 +795,61 @@ mod path_tests {
             relfn2path_io("/sibling.txt", "sub/page", &srcdir),
             srcdir.join("sibling.txt")
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The sum counts regular files only, and what it cannot read is
+    /// nothing: no entry makes it fail.
+    //
+    // probe: `p01_size_sum.out` S1 to S5, the layouts that ended a build or
+    // added the size of a link's target.
+    #[tokio::test]
+    async fn the_size_sum_follows_no_link() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let out = temp_dir.path();
+        std::fs::write(out.join("a.txt"), [b'x'; 10]).unwrap();
+        std::fs::create_dir(out.join("sub")).unwrap();
+        std::fs::write(out.join("sub").join("b.txt"), [b'x'; 5]).unwrap();
+        assert_eq!(directory_size(out), 15);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{symlink, PermissionsExt};
+
+            std::fs::create_dir(out.join("keep")).unwrap();
+            symlink(".", out.join("keep").join("loop")).unwrap();
+            assert_eq!(directory_size(out), 15, "a link cycle");
+            symlink("nowhere", out.join("gone")).unwrap();
+            assert_eq!(directory_size(out), 15, "a broken link");
+            let other = tempfile::TempDir::new().unwrap();
+            let file = other.path().join("f.bin");
+            std::fs::write(&file, [b'x'; 1000]).unwrap();
+            symlink(other.path(), out.join("big")).unwrap();
+            assert_eq!(directory_size(out), 15, "a link to a directory");
+            symlink(&file, out.join("f-link")).unwrap();
+            assert_eq!(directory_size(out), 15, "a link to a file");
+
+            let locked = out.join("locked");
+            std::fs::create_dir(&locked).unwrap();
+            std::fs::write(locked.join("f"), "x").unwrap();
+            let set_mode = |mode| {
+                std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(mode)).unwrap()
+            };
+            set_mode(0o000);
+            // Root reads it all the same.
+            let readable = std::fs::read_dir(&locked).is_ok();
+            let size = directory_size(out);
+            set_mode(0o755);
+            if !readable {
+                assert_eq!(size, 15, "a directory that cannot be read");
+            }
+            std::fs::remove_dir_all(&locked).unwrap();
+        }
+
+        assert_eq!(calculate_directory_size(out).await.unwrap(), 15);
     }
 }

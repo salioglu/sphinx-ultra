@@ -1,0 +1,40 @@
+# The generator checks: tools/check_generators.py runs them, and so does the CI
+# job "Generators and licences". One check per line, three TAB-separated fields:
+#
+#   <name><TAB><command><TAB><paths it may rewrite>
+#
+# The command runs with `sh -c` from the repository root; $LP is the locked
+# core-profile Python. The paths are space-separated files or directories: a
+# check fails if the command fails or changes any of them. Blank lines and
+# lines starting with # are skipped.
+#
+# Two orders matter: pygments-styles before vendor-theme (PROVENANCE.json
+# hashes the four generated style files), and sphinx before
+# smartquotes-variant (which reads its fixture).
+pygments-styles	$LP tools/gen_pygments_styles.py --check	vendor/pygments-2.21.0
+vendor-theme	$LP tools/vendor_theme_files.py --check	vendor/
+html-entities	$LP tools/gen_html_entities.py --check	src/html/entities.rs
+pytext-fixture	$LP tools/gen_pytext_fixture.py --check	tests/fixtures/pytext_units.json
+jinja-compat	$LP tools/gen_jinja_compat_fixture.py --check	tests/fixtures/jinja_compat.json
+html-context	$LP tools/gen_html_context_fixture.py --check	tests/fixtures/html_context_capture.json
+html-config	$LP tools/gen_html_config_fixture.py --check tests/fixtures/html_config_units.json	tests/fixtures/html_config_units.json
+html-oracle-core	$LP tools/gen_html_oracle.py --config tools/html_oracle_cases.toml --out tests/fixtures/html_oracle --verify --profile core	tests/fixtures/html_oracle/core
+doctree	$LP tools/gen_doctree_fixture.py	tests/fixtures/doctree_differential.json
+sphinx	$LP tools/gen_sphinx_fixture.py	tests/fixtures/sphinx_doctree_differential.json
+sphinx-docutils	$LP tools/gen_sphinx_fixture.py --corpus html-oracle-docutils	tests/fixtures/sphinx_docutils_doctree_differential.json
+env	$LP tools/gen_env_fixture.py	tests/fixtures/env_differential.json
+smartquotes-variant	$LP tools/gen_smartquotes_fixture.py --variant	tests/fixtures/sphinx_smartquotes_differential.json
+smartquotes-units	$LP tools/gen_smartquotes_fixture.py --units	tests/fixtures/smartquotes_units.json
+smartquotes-tables	$LP tools/gen_smartquotes_fixture.py --tables && rustfmt --edition 2021 src/transforms/smartquotes/tables.rs	src/transforms/smartquotes/tables.rs
+punctuation	$LP tools/gen_punctuation_tables.py && rustfmt --edition 2021 src/rst/punctuation.rs	src/rst/punctuation.rs
+digit-tables	$LP tools/gen_digit_tables.py && rustfmt --edition 2021 src/rst/digits.rs	src/rst/digits.rs
+pygments-aliases	$LP tools/gen_pygments_aliases.py && rustfmt --edition 2021 src/rst/pygments_aliases.rs	src/rst/pygments_aliases.rs
+inventory	$LP tools/gen_inventory_fixture.py	tests/fixtures/inventories
+pattern	$LP tools/gen_pattern_fixture.py	tests/fixtures/pattern_differential.json
+pyformat	$LP tools/gen_pyformat_fixture.py	tests/fixtures/pyformat_units.json
+read-state	$LP tools/gen_read_state_fixture.py	tests/fixtures/read_state_differential.json
+confval-registry	$LP tools/gen_confval_registry.py --check	src/confval_registry.rs tests/fixtures/confval_units.json
+toctree-adapters	$LP tools/gen_toctree_adapter_fixture.py --check	tests/fixtures/toctree_adapters.json
+imagesize-fixture	$LP tools/gen_imagesize_fixture.py --check	tests/fixtures/imagesize_units.json tests/fixtures/image_attrs.json
+# Left out: tools/gen_search_english_fixture.py, whose sample is drawn from README.md, CHANGELOG.md, docs/ and tests/fixtures, so it does not reproduce tests/fixtures/search_english.tsv.
+# Left out: gen_html_oracle.py --verify --profile local_needs, whose ledger records another lock hash than the profile's uv.lock has.

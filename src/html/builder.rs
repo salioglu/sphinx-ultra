@@ -2,30 +2,47 @@
 //! its `init`, before it writes the first page, for each page and after the
 //! last (`SP/sphinx/builders/html/__init__.py`).
 
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use super::assets::{asset_lists, Checksums};
-use super::config::{math_renderer, pygments_style, DomainIndices, HtmlConfig, StyleChoice};
-use super::context::{global_context, last_updated, DateCrash, DomainIndexLink, GlobalInputs};
+use super::config::{
+    math_renderer, pygments_style, DomainIndices, HtmlConfig, StyleChoice, WriterConfig,
+};
+use super::context::{
+    default_failing_mathjax_values, document_context, global_context, last_updated, DateCrash,
+    DomainIndexLink, GlobalInputs,
+};
+use super::indices::write_index_pages;
 use super::jinja::loader::SphinxLoader;
 use super::jinja::CompatEnv;
+use super::page::{encoding_notice, render_page, PageCx};
 use super::pytext::PyLiteral;
-use super::static_files::{copy_extra_files, copy_project_static, copy_theme_static};
+use super::static_files::{
+    below_output, copy_extra_files, copy_output, copy_project_static, copy_theme_static,
+    output_path, read,
+};
 use super::theme::{load_theme, theme_notices, Theme, EMPTY_NAME_MESSAGE, FALLBACK_THEME};
-use super::uri::UriPolicy;
-use super::{notice, theme_error, HtmlBuild, HtmlError};
+use super::translator::media::{post_process_images, BuilderImages, ImagePlans, PageImages};
+use super::translator::{translate, WriteCx};
+use super::uri::{relative_uri, UriPolicy};
+use super::{notice, on_render_stack, theme_error, HtmlBuild, HtmlError};
 use crate::builder::BuilderKind;
 use crate::config::{literal_of_json, BuildConfig};
 use crate::diagnostics::{Category, Diagnostic, DiagnosticSink, Location, Severity};
 use crate::doctree::Doctree;
 use crate::env::genindex::IndexGroup;
 use crate::env::py_domain::{generate_modindex, PyModindex};
-use crate::env::BuildEnvironment;
+use crate::env::toctree::collect_relations;
+use crate::env::{BuildEnvironment, DocPaths};
 use crate::error::ConfigError;
 use crate::pydate::Clock;
 use crate::read::ReadSettings;
-use crate::utils::py_repr_str;
+use crate::rst::SphinxCrash;
+use crate::search::SphinxIndexBuilder;
+use crate::transforms::tags::Tags;
+use crate::utils::{canonicalize_simplified, py_repr_str};
 
 pub(crate) struct BuildDirs {
     pub(crate) srcdir: PathBuf,
@@ -35,17 +52,24 @@ pub(crate) struct BuildDirs {
 }
 
 /// A document to write.
-#[allow(dead_code)] // 5b-T16b
 pub(crate) struct PageInput<'a> {
     pub(crate) docname: &'a str,
+    /// The absolute path of the document's source.
     pub(crate) source_path: &'a Path,
-    /// Resolved for this builder.
+    /// Resolved for this builder: what `get_and_resolve_doctree` returns.
     pub(crate) doctree: &'a Doctree,
     pub(crate) env: &'a BuildEnvironment,
+    /// The document's long title as plain text, `""` without one
+    /// (`:670-672`).
+    pub(crate) title: &'a str,
+    /// The source file below the source directory, as the search index
+    /// names it (`env.doc2path(docname, base=False)`, `:1015`).
+    pub(crate) filename: &'a str,
+    /// The build's search index, which the write of a document feeds.
+    pub(crate) search_index: &'a Mutex<SphinxIndexBuilder>,
 }
 
 /// What the pages after the documents are made of.
-#[allow(dead_code)] // 5b-T17
 pub(crate) struct FinishInput<'a> {
     pub(crate) env: &'a BuildEnvironment,
     pub(crate) genindex: &'a [IndexGroup],
@@ -55,10 +79,21 @@ pub(crate) struct FinishInput<'a> {
 /// The entry points of one HTML build, called in the order they stand here.
 pub(crate) struct HtmlWriteStep {
     config: HtmlConfig,
+    writer: WriterConfig,
     dirs: BuildDirs,
     theme: Theme,
+    unbuilt_theme: Option<String>,
+    other_math_renderer: bool,
     modindex_common_prefix: Vec<String>,
-    build: OnceLock<HtmlBuild>,
+    /// The `-t` tags and those of the HTML builder.
+    tags: Tags,
+    include_patterns: Vec<String>,
+    /// `source_suffix[0]`.
+    first_suffix: String,
+    build: OnceLock<Arc<HtmlBuild>>,
+    paths: OnceLock<Arc<DocPaths>>,
+    /// `builder.images`, which the image pass of each page fills.
+    images: Mutex<BuilderImages>,
 }
 
 impl HtmlWriteStep {
@@ -82,6 +117,7 @@ impl HtmlWriteStep {
         if name.is_empty() {
             return Err(theme_error(EMPTY_NAME_MESSAGE.to_string()).into());
         }
+        let unbuilt_theme = built_in.is_none().then(|| name.clone());
         let theme = built_in.unwrap_or_else(|| {
             // They are another theme's. `config`, which `.buildinfo` hashes,
             // keeps them.
@@ -104,15 +140,41 @@ impl HtmlWriteStep {
             StyleChoice::Crash(crash) => return Err(crash.into()),
         }
         let renderer = math_renderer(view.html_math_renderer.as_deref(), &config.extensions);
-        if let Some(text) = renderer.map_err(ConfigError)? {
+        let other_renderer = renderer.map_err(ConfigError)?;
+        if let Some(text) = &other_renderer {
+            notice(text);
+            // `config`, which `.buildinfo` hashes, keeps the values.
+            default_failing_mathjax_values(&mut view);
+        }
+        if let Some(text) = encoding_notice(&view.html_output_encoding) {
             notice(&text);
         }
+        // Asked before the first write; the copy of a source would fail too.
+        if view.html_copy_source {
+            let suffix = &view.html_sourcelink_suffix;
+            below_output(&format!("_sources/<page>{suffix}")).map_err(|error| {
+                ConfigError(format!(
+                    "html_sourcelink_suffix is set to {}, and the copies of the sources cannot \
+                     be written: {error}",
+                    py_repr_str(suffix)
+                ))
+            })?;
+        }
+        let own_tags = BuilderKind::Html.tags().iter().map(|tag| tag.to_string());
         Ok(HtmlWriteStep {
+            writer: WriterConfig::new(&view, config),
             config: view,
             dirs,
             theme,
+            unbuilt_theme,
+            other_math_renderer: other_renderer.is_some(),
             modindex_common_prefix: config.modindex_common_prefix.clone(),
+            tags: Tags::new(config.tags.iter().cloned().chain(own_tags)),
+            include_patterns: config.include_patterns.clone(),
+            first_suffix: config.source_suffix.first().to_string(),
             build: OnceLock::new(),
+            paths: OnceLock::new(),
+            images: Mutex::default(),
         })
     }
 
@@ -146,6 +208,11 @@ impl HtmlWriteStep {
             }
         };
 
+        if toctree_cycle(&env.toctree_includes, &env.root_doc) {
+            return Err(SphinxCrash::recursion_error().into());
+        }
+        let relations = collect_relations(env);
+
         let (theme_options, unsupported) = self.theme.get_options(&config.html_theme_options);
         for message in unsupported {
             sink.push_next(Diagnostic {
@@ -173,20 +240,26 @@ impl HtmlWriteStep {
         let templates_path = templates_path.map(|path| confdir.join(path)).collect();
         let loader = SphinxLoader::new(templates_path, self.theme.dirs.clone());
         let build = HtmlBuild {
+            writer: self.writer.clone(),
             theme: self.theme.clone(),
-            theme_options,
+            unbuilt_theme: self.unbuilt_theme.clone(),
             templates: CompatEnv::new(Arc::new(loader)),
             uris: UriPolicy::new(BuilderKind::Html),
             assets,
+            other_math_renderer: self.other_math_renderer,
             global,
             checksums: Checksums::new(outdir),
             srcdir: srcdir.clone(),
             confdir: confdir.clone(),
             outdir: outdir.clone(),
+            tags: self.tags.clone(),
+            include_patterns: self.include_patterns.clone(),
+            toc_env: toctree_side(env),
+            relations,
             notices: Mutex::default(),
             config,
         };
-        assert!(self.build.set(build).is_ok(), "prepare runs once");
+        assert!(self.build.set(Arc::new(build)).is_ok(), "prepare runs once");
 
         // Whatever `html_copy_source` says.
         let sources = outdir.join("_sources");
@@ -228,6 +301,14 @@ impl HtmlWriteStep {
         env: &BuildEnvironment,
         sink: &mut DiagnosticSink,
     ) -> Result<(), HtmlError> {
+        on_render_stack(|| self.copy_assets_here(env, sink))
+    }
+
+    fn copy_assets_here(
+        &self,
+        env: &BuildEnvironment,
+        sink: &mut DiagnosticSink,
+    ) -> Result<(), HtmlError> {
         let build = self.build();
         copy_download_files(build, env, sink)?;
         copy_theme_static(build, sink)?;
@@ -235,24 +316,106 @@ impl HtmlWriteStep {
         copy_extra_files(build, sink, &notice)
     }
 
-    /// `write_doc` (`:650-665`).
+    /// `write_doc_serialized` (`:667-673`), then `write_doc` (`:650-665`),
+    /// the order of `_write_docname`
+    /// (`SP/sphinx/builders/__init__.py:877-890`).
     pub(crate) fn write_doc(
         &self,
-        _page: &PageInput<'_>,
-        _sink: &mut DiagnosticSink,
+        page: &PageInput<'_>,
+        sink: &mut DiagnosticSink,
     ) -> Result<(), HtmlError> {
-        // 5b-T18b
-        Ok(())
+        on_render_stack(|| self.write_doc_here(page, sink))
+    }
+
+    fn write_doc_here(
+        &self,
+        page: &PageInput<'_>,
+        sink: &mut DiagnosticSink,
+    ) -> Result<(), HtmlError> {
+        let (build, paths) = (self.shared(), self.paths());
+        let page_uri = build.uris.target_uri(page.docname);
+        let imgpath = relative_uri(&page_uri, "_images");
+        let dlpath = dlpath(build.uris, page.docname);
+
+        // Held to the end: the pages are written one after another.
+        let mut copied = self.images();
+        let plans = self.image_pass(page, &imgpath, &mut copied, sink);
+        page.search_index.lock().unwrap().feed(
+            page.docname,
+            page.filename,
+            page.title,
+            page.doctree,
+            page.env,
+        );
+
+        let write = WriteCx {
+            config: &build.writer,
+            docname: page.docname,
+            doctree: page.doctree,
+            source_path: page.source_path,
+            srcdir: &build.srcdir,
+            env: page.env,
+            imgpath: &imgpath,
+            images: &PageImages::new(&copied, plans),
+            dlpath: &dlpath,
+        };
+        let mut output = translate(&write, sink)?;
+        for text in std::mem::take(&mut output.notices) {
+            build.notice_once(text, &notice);
+        }
+        let cx = PageCx {
+            build,
+            paths,
+            pagename: page.docname,
+            source: Some(page.source_path),
+        };
+        let addctx = document_context(&cx, &write, &output, sink)?;
+        render_page(&cx, "page.html", &addctx, sink)
+    }
+
+    /// `post_process_images` (`:667-669`).
+    fn image_pass(
+        &self,
+        page: &PageInput<'_>,
+        imgpath: &str,
+        copied: &mut BuilderImages,
+        sink: &mut DiagnosticSink,
+    ) -> ImagePlans {
+        let build = self.build();
+        post_process_images(
+            page.doctree,
+            &build.srcdir,
+            &page.env.images,
+            copied,
+            imgpath,
+            build.writer.html_scaled_image_link,
+            sink,
+        )
+    }
+
+    fn images(&self) -> MutexGuard<'_, BuilderImages> {
+        self.images.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// `finish` (`:675-683`).
     pub(crate) fn finish(
         &self,
-        _input: &FinishInput<'_>,
-        _sink: &mut DiagnosticSink,
+        input: &FinishInput<'_>,
+        sink: &mut DiagnosticSink,
     ) -> Result<(), HtmlError> {
-        // 5b-T17
-        Ok(())
+        on_render_stack(|| self.finish_here(input, sink))
+    }
+
+    fn finish_here(
+        &self,
+        input: &FinishInput<'_>,
+        sink: &mut DiagnosticSink,
+    ) -> Result<(), HtmlError> {
+        let links = self.domain_indices(input.env).into_iter();
+        let domain_indices: Vec<_> = links.map(|link| (link, input.py_modindex)).collect();
+        let (build, paths) = (self.shared(), self.paths());
+        write_index_pages(build, paths, input.genindex, &domain_indices, sink)?;
+        copy_image_files(build, &self.images(), sink)
     }
 
     /// What [`Self::prepare`] made.
@@ -261,17 +424,186 @@ impl HtmlWriteStep {
     ///
     /// Before `prepare` has run to its end.
     pub(crate) fn build(&self) -> &HtmlBuild {
+        self.shared()
+    }
+
+    /// [`Self::build`], to be shared with the functions of a page's context.
+    pub(crate) fn shared(&self) -> &Arc<HtmlBuild> {
         self.build.get().expect("prepare has run")
+    }
+
+    /// The documents' files as [`Self::note_sources`] noted them. A call
+    /// before it fixes a table without a file for the whole build.
+    pub(crate) fn paths(&self) -> &Arc<DocPaths> {
+        self.paths.get_or_init(|| Arc::new(self.no_paths()))
+    }
+
+    fn no_paths(&self) -> DocPaths {
+        DocPaths::new(&self.dirs.srcdir, &self.first_suffix)
+    }
+
+    /// Notes every document of the build, once and before the first page:
+    /// its docname, the absolute path of its source and the source table of
+    /// its doctree.
+    pub(crate) fn note_sources<'d>(
+        &self,
+        documents: impl Iterator<Item = (&'d str, &'d Path, &'d [String])>,
+    ) {
+        let mut paths = self.no_paths();
+        for (docname, source_path, sources) in documents {
+            paths.note(docname, source_path, sources);
+        }
+        assert!(
+            self.paths.set(Arc::new(paths)).is_ok(),
+            "note_sources runs once, before paths"
+        );
     }
 }
 
-/// `copy_download_files` (`:786-810`).
+/// Whether `_traverse_toctree` (`SP/sphinx/environment/__init__.py:914-939`)
+/// never returns from `root`: whether a depth-first walk of
+/// `toctree_includes`, which skips an entry that names its own document,
+/// meets a document that is on the walk's current path. The path is a stack
+/// of its own: a chain of documents may be of any length. Sphinx itself ends
+/// on a long chain without a cycle, at Python's recursion limit (a whole
+/// build first fails at 479 documents), which is not modelled here.
+fn toctree_cycle(toctree_includes: &BTreeMap<String, Vec<String>>, root: &str) -> bool {
+    let entries_of = |docname: &str| toctree_includes.get(docname).into_iter().flatten();
+    // The documents seen so far: whether each is on the current path.
+    let mut on_path = HashMap::from([(root, true)]);
+    // Each document of the current path with the entries still to walk.
+    let mut path = vec![(root, entries_of(root))];
+    while let Some((docname, entries)) = path.last_mut() {
+        let docname = *docname;
+        let Some(entry) = entries.next() else {
+            on_path.insert(docname, false);
+            path.pop();
+            continue;
+        };
+        if entry == docname {
+            continue;
+        }
+        match on_path.get(entry.as_str()) {
+            Some(true) => return true,
+            Some(false) => {}
+            None => {
+                on_path.insert(entry, true);
+                path.push((entry, entries_of(entry)));
+            }
+        }
+    }
+    false
+}
+
+/// The fields of the environment [`HtmlBuild::toc_env`] holds.
+fn toctree_side(env: &BuildEnvironment) -> BuildEnvironment {
+    BuildEnvironment {
+        root_doc: env.root_doc.clone(),
+        all_docs: env.all_docs.clone(),
+        metadata: env.metadata.clone(),
+        titles: env.titles.clone(),
+        longtitles: env.longtitles.clone(),
+        tocs: env.tocs.clone(),
+        toc_num_entries: env.toc_num_entries.clone(),
+        toc_secnumbers: env.toc_secnumbers.clone(),
+        toc_fignumbers: env.toc_fignumbers.clone(),
+        toctree_includes: env.toctree_includes.clone(),
+        files_to_rebuild: env.files_to_rebuild.clone(),
+        glob_toctrees: env.glob_toctrees.clone(),
+        numbered_toctrees: env.numbered_toctrees.clone(),
+        ..BuildEnvironment::default()
+    }
+}
+
+/// The URI of `_downloads` relative to the page of `docname` (`:656`).
+pub(crate) fn dlpath(uris: UriPolicy, docname: &str) -> String {
+    relative_uri(&uris.target_uri(docname), "_downloads")
+}
+
+/// `copy_download_files` (`:786-810`), in the order of the files' paths. A
+/// file that cannot be copied is recorded with the text of this platform's
+/// error, not Python's.
 fn copy_download_files(
-    _build: &HtmlBuild,
-    _env: &BuildEnvironment,
-    _sink: &mut DiagnosticSink,
+    build: &HtmlBuild,
+    env: &BuildEnvironment,
+    sink: &mut DiagnosticSink,
 ) -> Result<(), HtmlError> {
-    // 5b-T26
+    if env.dlfiles.is_empty() {
+        return Ok(());
+    }
+    let dir = build.outdir.join("_downloads");
+    std::fs::create_dir_all(&dir).map_err(|error| {
+        HtmlError::Config(ConfigError(format!(
+            "sphinx-ultra cannot create {}: {error}",
+            dir.display()
+        )))
+    })?;
+    for (path, (_, destination)) in env.dlfiles.iter() {
+        let relpath = format!("_downloads/{destination}");
+        // The directory of the digest is there also when the copy fails.
+        let digest = destination.split('/').next().unwrap_or_default();
+        let copied = output_path(build, &format!("_downloads/{digest}"))
+            .and_then(std::fs::create_dir_all)
+            .and_then(|()| read(&build.srcdir.join(path)))
+            .and_then(|bytes| copy_output(build, &relpath, &bytes));
+        if let Err(error) = copied {
+            let source = py_repr_str(&resolved_source(&build.srcdir, path));
+            sink.push_next(Diagnostic {
+                location: Location::None,
+                severity: Severity::Warning,
+                message: format!("cannot copy downloadable file _StrPath({source}): {error}"),
+                category: Category::None,
+            });
+        }
+    }
+    Ok(())
+}
+
+/// The text of `builder.srcdir / path` in a Python repr. Sphinx resolves
+/// `srcdir` at its start; a `Path` prints with `/` on every platform.
+fn resolved_source(srcdir: &Path, path: &str) -> String {
+    let srcdir = canonicalize_simplified(srcdir).unwrap_or_else(|_| srcdir.to_path_buf());
+    // As `pathlib` joins them.
+    let source: PathBuf = srcdir.join(path).components().collect();
+    let source = source.display().to_string();
+    if cfg!(windows) {
+        source.replace('\\', "/")
+    } else {
+        source
+    }
+}
+
+/// `copy_image_files` (`:762-784`). A file that cannot be copied is recorded
+/// with the text of this platform's error, not Python's.
+fn copy_image_files(
+    build: &HtmlBuild,
+    images: &BuilderImages,
+    sink: &mut DiagnosticSink,
+) -> Result<(), HtmlError> {
+    if images.is_empty() {
+        return Ok(());
+    }
+    let dir = build.outdir.join("_images");
+    std::fs::create_dir_all(&dir).map_err(|error| {
+        HtmlError::Config(ConfigError(format!(
+            "sphinx-ultra cannot create {}: {error}",
+            dir.display()
+        )))
+    })?;
+    for (path, name) in images.iter() {
+        // As `pathlib` joins them.
+        let source: PathBuf = build.srcdir.join(path).components().collect();
+        let copied =
+            read(&source).and_then(|bytes| copy_output(build, &format!("_images/{name}"), &bytes));
+        if let Err(error) = copied {
+            sink.push_next(Diagnostic {
+                location: Location::None,
+                severity: Severity::Warning,
+                message: format!("cannot copy image file '{}': {error}", source.display()),
+                category: Category::None,
+            });
+        }
+    }
     Ok(())
 }
 
@@ -281,21 +613,31 @@ fn clock() -> crate::pydate::FixedClock {
     crate::pydate::FixedClock(now.unwrap())
 }
 
-/// `init`, `prepare` over an empty environment and `copy_assets`, the first
-/// two of which must succeed: the step, what `copy_assets` returned and the
-/// records of the two in order.
+/// [`prepared_with`] over an empty environment.
 #[cfg(test)]
 pub(crate) fn prepared(
     config: &BuildConfig,
     dirs: BuildDirs,
 ) -> (HtmlWriteStep, Result<(), HtmlError>, Vec<Diagnostic>) {
+    prepared_with(config, dirs, &BuildEnvironment::default(), &clock())
+}
+
+/// `init`, `prepare` and `copy_assets`, the first two of which must succeed:
+/// the step, what `copy_assets` returned and the records of the two in
+/// order.
+#[cfg(test)]
+pub(crate) fn prepared_with(
+    config: &BuildConfig,
+    dirs: BuildDirs,
+    env: &BuildEnvironment,
+    clock: &dyn Clock,
+) -> (HtmlWriteStep, Result<(), HtmlError>, Vec<Diagnostic>) {
     let step = HtmlWriteStep::init(config, dirs).unwrap();
-    let env = BuildEnvironment::default();
     let mut sink = DiagnosticSink::default();
-    step.prepare(&env, &clock(), &mut sink).unwrap();
+    step.prepare(env, clock, &mut sink).unwrap();
     let mut records = sink.into_ordered();
     let mut sink = DiagnosticSink::default();
-    let result = step.copy_assets(&env, &mut sink);
+    let result = step.copy_assets(env, &mut sink);
     records.extend(sink.into_ordered());
     (step, result, records)
 }
@@ -307,7 +649,21 @@ mod tests {
     use crate::html::context::{captured_case_config, test_config};
     use crate::html::jinja::capture::{capture, reference_file};
     use crate::html::jinja::globals::py_str_value;
-    use crate::utils::canonicalize_simplified;
+    use crate::html::page::testing::{project_build, ProjectBuild, INDEXED};
+    use crate::transforms::test_support::merge_project;
+
+    /// What the entry points lend to the thread they render on.
+    #[test]
+    fn write_step_inputs_cross_threads() {
+        fn sync<T: Sync>() {}
+        fn send<T: Send>() {}
+        sync::<HtmlWriteStep>();
+        sync::<PageInput<'static>>();
+        sync::<FinishInput<'static>>();
+        sync::<BuildEnvironment>();
+        send::<DiagnosticSink>();
+        send::<HtmlError>();
+    }
 
     /// A project with this `conf.py`: its directory, the configuration and
     /// the directories of its build, the output directory an empty one.
@@ -323,11 +679,37 @@ mod tests {
         (dir, config, dirs)
     }
 
-    /// `prepare` over an empty environment, with the records it leaves.
+    /// [`prepare_over`] an empty environment.
     fn prepare(step: &HtmlWriteStep) -> (Result<(), HtmlError>, Vec<Diagnostic>) {
+        prepare_over(step, &BuildEnvironment::default())
+    }
+
+    /// `prepare` over `env`, with the records it leaves.
+    fn prepare_over(
+        step: &HtmlWriteStep,
+        env: &BuildEnvironment,
+    ) -> (Result<(), HtmlError>, Vec<Diagnostic>) {
         let mut sink = DiagnosticSink::default();
-        let result = step.prepare(&BuildEnvironment::default(), &clock(), &mut sink);
+        let result = step.prepare(env, &clock(), &mut sink);
         (result, sink.into_ordered())
+    }
+
+    /// A `toctree_includes` with these entries.
+    fn includes(entries: &[(&str, &[&str])]) -> BTreeMap<String, Vec<String>> {
+        let owned = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
+        (entries.iter())
+            .map(|(docname, names)| (docname.to_string(), owned(names)))
+            .collect()
+    }
+
+    /// An environment that holds a root document and toctrees, and nothing
+    /// else.
+    fn env_of(root: &str, entries: &[(&str, &[&str])]) -> BuildEnvironment {
+        BuildEnvironment {
+            root_doc: root.to_string(),
+            toctree_includes: includes(entries),
+            ..BuildEnvironment::default()
+        }
     }
 
     fn entries(dir: &Path) -> Vec<String> {
@@ -366,6 +748,365 @@ mod tests {
         let messages: Vec<&str> = records.iter().map(|r| r.message.as_str()).collect();
         assert_eq!(messages, ["Invalid Babel locale: 'en'."]);
         assert!(entries(&outdir).is_empty());
+    }
+
+    // oracle: `S5b/t18a/traverse.out`; the chains hold more documents than
+    // Python's recursion limit lets Sphinx walk.
+    #[test]
+    fn the_root_reaches_a_toctree_cycle() {
+        type Entries<'a> = &'a [(&'a str, &'a [&'a str])];
+        let rows: &[(Entries, &str, bool)] = &[
+            (
+                &[("index", &["a"]), ("a", &["b"]), ("b", &["a"])],
+                "index",
+                true,
+            ),
+            (&[("index", &["a"]), ("a", &["index"])], "index", true),
+            (
+                &[
+                    ("index", &["a"]),
+                    ("a", &["b"]),
+                    ("b", &["c"]),
+                    ("c", &["a"]),
+                ],
+                "index",
+                true,
+            ),
+            (
+                &[
+                    ("index", &["a"]),
+                    ("a", &["b"]),
+                    ("b", &["c"]),
+                    ("c", &["b"]),
+                ],
+                "index",
+                true,
+            ),
+            (
+                &[("contents", &["a"]), ("a", &["contents"])],
+                "contents",
+                true,
+            ),
+            // Behind a second entry.
+            (
+                &[("index", &["a"]), ("a", &["o", "b"]), ("b", &["index"])],
+                "index",
+                true,
+            ),
+            // A document that lists itself.
+            (&[("index", &["index", "a"]), ("a", &["a"])], "index", false),
+            // Out of the root's reach.
+            (
+                &[("index", &[]), ("a", &["b"]), ("b", &["a"])],
+                "index",
+                false,
+            ),
+            // A document with two parents.
+            (
+                &[
+                    ("index", &["a", "b"]),
+                    ("a", &["c"]),
+                    ("b", &["c"]),
+                    ("c", &["d"]),
+                ],
+                "index",
+                false,
+            ),
+            (&[], "index", false),
+            // The root of an environment no build has read.
+            (&[("a", &["b"]), ("b", &["a"])], "", false),
+        ];
+        for (entries, root, expected) in rows {
+            let found = toctree_cycle(&includes(entries), root);
+            assert_eq!(found, *expected, "{root}: {entries:?}");
+        }
+
+        let mut chain: BTreeMap<String, Vec<String>> = (0..99_999)
+            .map(|n| (format!("d{n}"), vec![format!("d{}", n + 1)]))
+            .collect();
+        assert!(!toctree_cycle(&chain, "d0"));
+        chain.insert("d99999".to_string(), vec!["d50000".to_string()]);
+        assert!(toctree_cycle(&chain, "d0"));
+    }
+
+    // oracle: `S5b/plan5b2/probes/p04_cycles.out`, 8 and 9.
+    #[test]
+    fn prepare_ends_a_cyclic_project_before_the_theme_record() {
+        let env = env_of("index", &[("index", &["a"]), ("a", &["b"]), ("b", &["a"])]);
+        let options = "html_theme_options = {'nosuch': 1}\n";
+        let (_dir, config, dirs) = project(options);
+        let outdir = dirs.outdir.clone();
+        let step = HtmlWriteStep::init(&config, dirs).unwrap();
+        let (result, records) = prepare_over(&step, &env);
+        let Err(HtmlError::Crash(crash)) = result else {
+            panic!("no crash: {result:?}");
+        };
+        assert_eq!(crash, SphinxCrash::recursion_error());
+        assert!(records.is_empty(), "{records:?}");
+        assert!(entries(&outdir).is_empty());
+
+        assert_eq!(crash.exception, "RecursionError");
+        assert_eq!(crash.category, Some("Recursion error"));
+        assert_eq!(crash.message, "maximum recursion depth exceeded");
+        assert_eq!(crash.rendered_location, None);
+        assert!(!crash.deliberate);
+        assert_eq!(
+            crash.report(),
+            "\nRecursion error!\n\n    RecursionError: maximum recursion depth exceeded\n\n\
+             Sphinx 9.1.0 crashes on this input; sphinx-ultra stops the build as it does.\n"
+        );
+
+        // The date crash comes first.
+        let (_dir, config, dirs) = project(&format!("{options}html_last_updated_fmt = '%W'\n"));
+        let step = HtmlWriteStep::init(&config, dirs).unwrap();
+        let (result, records) = prepare_over(&step, &env);
+        let Err(HtmlError::Crash(crash)) = result else {
+            panic!("no crash: {result:?}");
+        };
+        assert_eq!(crash.message, "Invalid length for field: 'WW'");
+        let messages: Vec<&str> = records.iter().map(|r| r.message.as_str()).collect();
+        assert_eq!(messages, ["Invalid Babel locale: 'en'."]);
+    }
+
+    // oracle: `S5b/t18a/traverse.out`, the last row.
+    #[test]
+    fn prepare_collects_the_relations() {
+        let (_dir, config, dirs) = project("");
+        let step = HtmlWriteStep::init(&config, dirs).unwrap();
+        let env = env_of("index", &[("index", &["a", "b"]), ("a", &["c"])]);
+        prepare_over(&step, &env).0.unwrap();
+        let relations = &step.build().relations;
+
+        let relation = |parent: Option<&str>, prev: Option<&str>, next: Option<&str>| {
+            let owned = |name: Option<&str>| name.map(str::to_string);
+            (owned(parent), owned(prev), owned(next))
+        };
+        let expected = BTreeMap::from([
+            ("index".to_string(), relation(None, None, Some("a"))),
+            (
+                "a".to_string(),
+                relation(Some("index"), Some("index"), Some("c")),
+            ),
+            ("c".to_string(), relation(Some("a"), Some("a"), Some("b"))),
+            ("b".to_string(), relation(Some("index"), Some("c"), None)),
+        ]);
+        assert_eq!(*relations, expected);
+        assert_eq!(*relations, collect_relations(&env));
+    }
+
+    // oracle: `S5b/plan5b2/probes/p07_e2e.out`, E4; the text after the last
+    // colon is this platform's.
+    #[test]
+    fn image_files_are_copied_in_the_order_the_pages_met_them() {
+        let (dir, config, dirs) = project("");
+        let (srcdir, outdir) = (dir.path().to_path_buf(), dirs.outdir.clone());
+        std::fs::write(srcdir.join("zeta.png"), "zeta").unwrap();
+        std::fs::create_dir(srcdir.join("a")).unwrap();
+        std::fs::write(srcdir.join("a").join("pic.png"), "pic").unwrap();
+        let (step, copied, _) = prepared(&config, dirs);
+        copied.unwrap();
+        let copy = |images: &BuilderImages| {
+            let mut sink = DiagnosticSink::default();
+            copy_image_files(step.build(), images, &mut sink).unwrap();
+            sink.into_ordered()
+        };
+
+        assert_eq!(copy(&BuilderImages::default()), []);
+        assert!(!outdir.join("_images").exists());
+
+        std::fs::create_dir_all(outdir.join("_images").join("zeta.png")).unwrap();
+        let mut images = BuilderImages::default();
+        images.insert("zeta.png", "zeta.png");
+        images.insert("a/pic.png", "pic.png");
+        images.insert("gone.png", "gone.png");
+        let records = copy(&images);
+        assert_eq!(records.len(), 2, "{records:?}");
+        for (record, file) in records.iter().zip(["zeta.png", "gone.png"]) {
+            let start = format!("cannot copy image file '{}': ", srcdir.join(file).display());
+            assert!(record.message.starts_with(&start), "{}", record.message);
+            assert_eq!(record.severity, Severity::Warning);
+            assert_eq!(record.location, Location::None);
+            assert_eq!(record.category, Category::None);
+        }
+        let pic = std::fs::read_to_string(outdir.join("_images").join("pic.png"));
+        assert_eq!(pic.unwrap(), "pic");
+    }
+
+    // oracle: `S5b/t25a/cx.out`, "directory": `pathlib` drops a `.` and writes the
+    // platform's separator.
+    #[test]
+    fn an_image_that_cannot_be_copied_is_named_as_a_path() {
+        let (dir, config, dirs) = project("");
+        let srcdir = dir.path().to_path_buf();
+        let (step, copied, _) = prepared(&config, dirs);
+        copied.unwrap();
+        let mut images = BuilderImages::default();
+        images.insert(".", "");
+        images.insert("sub/gone.png", "gone.png");
+        let mut sink = DiagnosticSink::default();
+        copy_image_files(step.build(), &images, &mut sink).unwrap();
+        let records = sink.into_ordered();
+        assert_eq!(records.len(), 2, "{records:?}");
+        let gone = srcdir.join("sub").join("gone.png");
+        for (record, path) in records.iter().zip([srcdir, gone]) {
+            let start = format!("cannot copy image file '{}': ", path.display());
+            assert!(record.message.starts_with(&start), "{}", record.message);
+        }
+    }
+
+    // oracle: `S5b/plan5b2/probes/p08_downloads.out`, A.
+    #[test]
+    fn dlpath_counts_the_directories() {
+        let uris = UriPolicy::new(BuilderKind::Html);
+        for (docname, expected) in [
+            ("index", "_downloads"),
+            ("sp ace", "_downloads"),
+            ("sub/deep", "../_downloads"),
+            ("a/b/c", "../../_downloads"),
+        ] {
+            assert_eq!(dlpath(uris, docname), expected, "{docname}");
+        }
+    }
+
+    // oracle: `S5b/plan5b2/probes/p08_downloads.out`, B and D. Sphinx copies
+    // in the order the documents name the files; the text after the last
+    // colon is this platform's.
+    #[test]
+    fn downloads_are_copied_by_their_digest() {
+        const F: &str = "_downloads/8a7cbf1fec08be06692c97095048ab68/f.txt";
+        const G: &str = "_downloads/feae585b0a17a20e9e41978e85bfc62f/g.txt";
+        let (dir, config, dirs) = project("");
+        let (srcdir, outdir) = (dir.path().to_path_buf(), dirs.outdir.clone());
+        write_files(&srcdir, &[("f.txt", b"f\n"), ("sub/g.txt", b"g\n")]);
+        for name in ["adir", "zdir"] {
+            std::fs::create_dir(srcdir.join(name)).unwrap();
+        }
+        let mut env = BuildEnvironment::default();
+        for file in ["zdir", "f.txt", "sub/g.txt", "adir"] {
+            env.dlfiles.add_file("index", file);
+        }
+        let assert_copied = |records: &[Diagnostic]| {
+            let source = canonicalize_simplified(&srcdir).unwrap();
+            let source = source.display().to_string().replace('\\', "/");
+            assert_eq!(records.len(), 2, "{records:?}");
+            for (record, name) in records.iter().zip(["adir", "zdir"]) {
+                let start = format!("cannot copy downloadable file _StrPath('{source}/{name}'): ");
+                assert!(record.message.starts_with(&start), "{}", record.message);
+                assert_eq!(record.severity, Severity::Warning);
+                assert_eq!(record.location, Location::None);
+                assert_eq!(record.category, Category::None);
+            }
+            let mut files = Vec::new();
+            list_files(&outdir.join("_downloads"), "_downloads/", &mut files);
+            assert_eq!(entries(&outdir.join("_downloads")).len(), 4);
+            files.sort();
+            let expected = [(F, b"f\n"), (G, b"g\n")];
+            assert_eq!(
+                files,
+                expected.map(|(name, bytes)| (name.to_string(), bytes.to_vec()))
+            );
+        };
+        let (step, result, records) = prepared_with(&config, dirs, &env, &clock());
+        result.unwrap();
+        assert_copied(&records);
+
+        let copy = |env: &BuildEnvironment| {
+            let mut sink = DiagnosticSink::default();
+            let result = step.copy_assets(env, &mut sink);
+            (result, sink.into_ordered())
+        };
+        let (result, records) = copy(&env);
+        result.unwrap();
+        assert_copied(&records);
+
+        // A file where a directory of the copy goes is a record, one at
+        // `_downloads` ends the build.
+        let downloads = outdir.join("_downloads");
+        std::fs::remove_dir_all(&downloads).unwrap();
+        std::fs::create_dir(&downloads).unwrap();
+        std::fs::write(at(&outdir, F).parent().unwrap(), "in the way").unwrap();
+        let mut only_f = BuildEnvironment::default();
+        only_f.dlfiles.add_file("index", "f.txt");
+        let (result, records) = copy(&only_f);
+        result.unwrap();
+        assert_eq!(records.len(), 1, "{records:?}");
+        let message = &records[0].message;
+        assert!(message.contains("/f.txt'): "), "{message}");
+
+        std::fs::remove_dir_all(&downloads).unwrap();
+        std::fs::write(&downloads, "in the way").unwrap();
+        let (result, records) = copy(&env);
+        let Err(HtmlError::Config(ConfigError(message))) = result else {
+            panic!("no error: {result:?}");
+        };
+        let start = format!("sphinx-ultra cannot create {}: ", downloads.display());
+        assert!(message.starts_with(&start), "{message}");
+        assert_eq!(records, []);
+
+        std::fs::remove_file(&downloads).unwrap();
+        copy(&BuildEnvironment::default()).0.unwrap();
+        assert!(!downloads.exists());
+    }
+
+    /// The functions of a page's context read the documents and the toctrees
+    /// from the copy, and nothing else.
+    #[test]
+    fn prepare_keeps_the_toctree_side_of_the_environment() {
+        let read = merge_project(&[
+            ("a", ":orphan:\n\nA\n=\n\n.. _label:\n\n.. index:: x\n"),
+            (
+                "index",
+                "T\n=\n\n.. toctree::\n   :numbered:\n   :glob:\n\n   a*\n",
+            ),
+        ]);
+        let mut env = read.env;
+        env.root_doc = "index".to_string();
+        let (_dir, mut config, dirs) = project("");
+        config.tags = vec!["mine".to_string()];
+        let step = HtmlWriteStep::init(&config, dirs).unwrap();
+        step.prepare(&env, &clock(), &mut DiagnosticSink::default())
+            .unwrap();
+        let build = step.build();
+
+        let mut expected = env.snapshot();
+        for (key, value) in BuildEnvironment::default().snapshot().as_object().unwrap() {
+            if [
+                "version",
+                "dependencies",
+                "included",
+                "reread_always",
+                "std",
+                "py_objects",
+                "py_modules",
+                "index_entries",
+            ]
+            .contains(&key.as_str())
+            {
+                expected[key] = value.clone();
+            }
+        }
+        assert_eq!(build.toc_env.snapshot(), expected);
+        assert_ne!(expected, env.snapshot());
+        for tag in ["mine", "html", "format_html", "builder_html"] {
+            assert_eq!(build.tags.eval_condition(tag), Ok(true), "{tag}");
+        }
+        assert_eq!(build.include_patterns, ["**"]);
+    }
+
+    #[test]
+    fn note_sources_makes_the_table_of_the_documents() {
+        let (dir, config, dirs) = project("source_suffix = ['.txt', '.rst']\n");
+        let step = HtmlWriteStep::init(&config, dirs).unwrap();
+        assert_eq!(step.paths().doc2path("a"), dir.path().join("a.txt"));
+
+        let (dir, config, dirs) = project("source_suffix = ['.txt', '.rst']\n");
+        let step = HtmlWriteStep::init(&config, dirs).unwrap();
+        let file = dir.path().join("a.rst");
+        let sources = ["one".to_string()];
+        step.note_sources([("a", file.as_path(), &sources[..])].into_iter());
+        assert_eq!(step.paths().doc2path("a"), file);
+        assert_eq!(step.paths().sources("a"), Some(&sources[..]));
+        assert_eq!(step.paths().doc2path("b"), dir.path().join("b.txt"));
     }
 
     /// `last_updated` takes the clock's date. With `SOURCE_DATE_EPOCH` in the
@@ -1252,5 +1993,182 @@ mod tests {
             assert!(records[0].starts_with(start), "{}", records[0]);
             assert_eq!(project_files(&outdir), expected);
         }
+    }
+
+    /// The project with this `conf.py`, these files and one document.
+    fn indexed(conf_py: &str, files: &[(&str, &[u8])], document: &str) -> ProjectBuild {
+        project_build(conf_py, files, &[("index", document)])
+    }
+
+    /// `finish`, with the records it leaves.
+    fn finish(build: &ProjectBuild) -> (Result<(), HtmlError>, Vec<Diagnostic>) {
+        let (genindex, py_modindex) = build.indices(&[]);
+        let input = FinishInput {
+            env: &build.project.env,
+            genindex: &genindex,
+            py_modindex: &py_modindex,
+        };
+        let mut sink = DiagnosticSink::default();
+        let result = build.step.finish(&input, &mut sink);
+        (result, sink.into_ordered())
+    }
+
+    const INDEX_PAGES: [&str; 3] = ["genindex.html", "py-modindex.html", "search.html"];
+
+    fn is_page(path: &Path) -> bool {
+        let text = std::fs::read_to_string(path).unwrap();
+        text.starts_with("<!DOCTYPE html>")
+    }
+
+    // oracle: `S5b/plan5b2/probes/p03_index_pages.out`, 2 and 3. Sphinx
+    // writes more pages under the last two options.
+    #[test]
+    fn finish_writes_the_pages_sphinx_writes() {
+        let no_genindex = &INDEX_PAGES[1..];
+        let no_modindex = &["genindex.html", "search.html"][..];
+        let plain = "Root\n====\n\ntext\n";
+        for (conf_py, document, expected) in [
+            ("", INDEXED, &INDEX_PAGES[..]),
+            ("html_use_index = False\n", INDEXED, no_genindex),
+            ("html_domain_indices = False\n", INDEXED, no_modindex),
+            ("html_domain_indices = []\n", INDEXED, no_modindex),
+            (
+                "html_domain_indices = ['nosuch-index']\n",
+                INDEXED,
+                no_modindex,
+            ),
+            (
+                "html_domain_indices = ['py-modindex']\n",
+                INDEXED,
+                &INDEX_PAGES,
+            ),
+            (
+                "html_domain_indices = ('py-modindex',)\n",
+                INDEXED,
+                &INDEX_PAGES,
+            ),
+            ("", plain, no_modindex),
+            (
+                "html_split_index = True\nhtml_use_opensearch = 'https://e.org'\n",
+                INDEXED,
+                &INDEX_PAGES,
+            ),
+        ] {
+            let build = indexed(conf_py, &[], document);
+            let (result, records) = finish(&build);
+            result.unwrap();
+            assert_eq!(records, [], "{conf_py}");
+            let out = build.outdir();
+            let mut pages = entries(&out);
+            pages.retain(|name| name.ends_with(".html"));
+            pages.sort();
+            assert_eq!(pages, expected, "{conf_py}");
+            for name in pages {
+                assert!(is_page(&out.join(&name)), "{conf_py}{name}");
+            }
+            assert!(!out.join("_static").join("opensearch.xml").exists());
+            if document == plain {
+                let genindex = std::fs::read_to_string(out.join("genindex.html")).unwrap();
+                assert!(genindex.contains("<div class=\"genindex-jumpbox\">"));
+                assert!(!genindex.contains("<h2"), "{genindex}");
+            }
+        }
+    }
+
+    // oracle: `S5b/plan5b2/probes/p03_index_pages.out`, 6.
+    #[test]
+    fn index_pages_raise_their_records_in_page_order() {
+        let layout = b"{% extends \"!layout.html\" %}\n\
+            {% block footer %}{{ warning(\"tpl \" + pagename) }}{{ super() }}{% endblock %}\n";
+        let build = indexed(
+            "html_sidebars = {'**': ['searchbox.html'], '*': ['localtoc.html']}\n\
+             templates_path = ['_templates']\n",
+            &[("_templates/layout.html", layout)],
+            INDEXED,
+        );
+        let (result, records) = finish(&build);
+        result.unwrap();
+        let expected = ["genindex", "py-modindex", "search"].map(|page| {
+            [
+                format!("page {page} matches two patterns in html_sidebars: '**' and '*'"),
+                format!("in rendering {page}.html: tpl {page}"),
+            ]
+        });
+        let messages: Vec<String> = records.into_iter().map(|record| record.message).collect();
+        assert_eq!(messages, expected.concat());
+    }
+
+    // oracle: `S5b/plan5b2/probes/p03_index_pages.out`, 4.
+    #[test]
+    fn index_pages_replace_copied_files() {
+        const EXTRA: &[u8] = b"EXTRA\n";
+        for (option, kept) in [
+            ("", None),
+            ("html_use_index = False\n", Some("genindex.html")),
+            ("html_domain_indices = False\n", Some("py-modindex.html")),
+        ] {
+            let build = indexed(
+                &format!("html_extra_path = ['extra']\n{option}"),
+                &[
+                    ("extra/genindex.html", EXTRA),
+                    ("extra/search.html", EXTRA),
+                    ("extra/py-modindex.html", EXTRA),
+                ],
+                INDEXED,
+            );
+            let out = build.outdir();
+            let read = || INDEX_PAGES.map(|name| std::fs::read(out.join(name)).unwrap());
+            assert!(read().iter().all(|bytes| bytes == EXTRA));
+
+            finish(&build).0.unwrap();
+            let written = read();
+            for (name, bytes) in INDEX_PAGES.iter().zip(&written) {
+                if kept == Some(*name) {
+                    assert_eq!(bytes, EXTRA, "{option}{name}");
+                } else {
+                    assert!(is_page(&out.join(name)), "{option}{name}");
+                }
+            }
+            finish(&build).0.unwrap();
+            assert!(read() == written, "{option}");
+        }
+    }
+
+    // oracle: `S5b/plan5b2/probes/p03_write_failures.out`, 2.
+    #[test]
+    fn an_index_page_that_cannot_be_written_is_a_record() {
+        let build = indexed("", &[], INDEXED);
+        let out = build.outdir();
+        let blocked = ["genindex.html", "search.html"].map(|name| out.join(name));
+        for path in &blocked {
+            std::fs::create_dir(path).unwrap();
+        }
+        let (result, records) = finish(&build);
+        result.unwrap();
+        assert_eq!(records.len(), 2, "{records:?}");
+        for (record, path) in records.iter().zip(&blocked) {
+            let path = canonicalize_simplified(path).unwrap();
+            let expected = format!("error writing file {}: ", path.display());
+            assert!(record.message.starts_with(&expected), "{}", record.message);
+        }
+        assert!(is_page(&out.join("py-modindex.html")));
+    }
+
+    // oracle: `S5b/plan5b2/probes/p03_tag_errors.out`.
+    #[test]
+    fn a_failed_index_page_ends_finish() {
+        let build = indexed("html_css_files = ['']\n", &[], INDEXED);
+        let (result, records) = finish(&build);
+        let Err(HtmlError::Crash(crash)) = result else {
+            panic!("no crash: {result:?}");
+        };
+        assert_eq!(
+            crash.message,
+            "An error happened in rendering the page genindex.\n    \
+             Reason: IsADirectoryError(21, 'Is a directory')"
+        );
+        assert_eq!(crash.rendered_location, None);
+        assert_eq!(records, []);
+        assert!(!build.outdir().join("search.html").exists());
     }
 }

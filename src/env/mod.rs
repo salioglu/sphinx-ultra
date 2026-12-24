@@ -42,6 +42,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map as JsonMap, Value as JsonValue};
 
 use crate::doctree::Node;
+use crate::utils::join_posix;
 
 // Seed data harvested from M1 create_standard_domains (deleted): the std/py
 // object-type -> role tables, kept here verbatim for Task 8 to fold into the
@@ -546,6 +547,74 @@ impl BuildEnvironment {
             "py_modules": py_modules,
             "index_entries": JsonValue::Object(index_entries),
         })
+    }
+}
+
+/// Sphinx's `Project` as the write step sees it: the source file of each
+/// document of the build (`Project._docname_to_path`,
+/// `SP/sphinx/project.py:64-128`), and each document's source table. It is
+/// not part of the persisted environment.
+#[derive(Debug, Clone)]
+pub(crate) struct DocPaths {
+    source_dir: PathBuf,
+    first_suffix: String,
+    /// docname -> its source file and its [`Doctree::sources`].
+    ///
+    /// [`Doctree::sources`]: crate::doctree::Doctree::sources
+    files: BTreeMap<String, (PathBuf, Vec<String>)>,
+}
+
+impl DocPaths {
+    /// No document yet. `first_suffix` is `source_suffix[0]`
+    /// (`SourceSuffix::first`).
+    pub(crate) fn new(source_dir: &Path, first_suffix: &str) -> DocPaths {
+        DocPaths {
+            source_dir: source_dir.to_path_buf(),
+            first_suffix: first_suffix.to_string(),
+            files: BTreeMap::new(),
+        }
+    }
+
+    /// Record the document `docname`, read from the absolute path
+    /// `source_path`, with its doctree's source table. A later note of the
+    /// same docname replaces an earlier one.
+    pub(crate) fn note(&mut self, docname: &str, source_path: &Path, sources: &[String]) {
+        self.files.insert(
+            docname.to_string(),
+            (source_path.to_path_buf(), sources.to_vec()),
+        );
+    }
+
+    /// `env.doc2path(docname)`: the document's source file, or for a docname
+    /// that is no document of the build (`genindex`, one since removed) the
+    /// file it would have with the first suffix.
+    pub(crate) fn doc2path(&self, docname: &str) -> PathBuf {
+        match self.files.get(docname) {
+            Some((path, _)) => path.clone(),
+            None => join_posix(&self.source_dir, &format!("{docname}{}", self.first_suffix)),
+        }
+    }
+
+    /// `str(env.doc2path(docname, base=False))` for the source file
+    /// `source_path`: the path below the source directory, spelled with the
+    /// platform's separator, or the whole path of a file outside it.
+    pub(crate) fn relative_of(&self, source_path: &Path) -> String {
+        source_path
+            .strip_prefix(&self.source_dir)
+            .unwrap_or(source_path)
+            .display()
+            .to_string()
+    }
+
+    /// The source table of the document `docname`, if it is one of the build.
+    pub(crate) fn sources(&self, docname: &str) -> Option<&[String]> {
+        self.files
+            .get(docname)
+            .map(|(_, sources)| sources.as_slice())
+    }
+
+    pub(crate) fn source_dir(&self) -> &Path {
+        &self.source_dir
     }
 }
 
@@ -1099,5 +1168,44 @@ mod tests {
             snapshot["tocs_pformat"]["index"],
             JsonValue::String(sample_node().pformat())
         );
+    }
+
+    /// `Project.doc2path` (`SP/sphinx/project.py:114-128`): the file of a
+    /// document of the build, and for any other docname the file it would
+    /// have with the first suffix. Probed on Sphinx 9.1.0.
+    #[test]
+    fn doc_paths_follow_sphinx_project() {
+        let src = Path::new("project").join("docs");
+        let install = src.join("guide").join("install.rst");
+        let mut paths = DocPaths::new(&src, ".rst");
+        paths.note("guide/install", &install, &["a".to_string()]);
+        assert_eq!(paths.source_dir(), src);
+        assert_eq!(paths.doc2path("guide/install"), install);
+        assert_eq!(
+            paths.relative_of(&install),
+            Path::new("guide").join("install.rst").display().to_string()
+        );
+        assert_eq!(paths.doc2path("ghost/x"), src.join("ghost").join("x.rst"));
+        assert_eq!(
+            paths.sources("guide/install"),
+            Some(["a".to_string()].as_slice())
+        );
+        assert_eq!(paths.sources("ghost"), None);
+        let elsewhere = Path::new("elsewhere").join("x.rst");
+        assert_eq!(
+            paths.relative_of(&elsewhere),
+            elsewhere.display().to_string()
+        );
+
+        // A document need not have the first suffix; the last note counts.
+        let mut paths = DocPaths::new(&src, ".txt");
+        paths.note("other", &src.join("other.rst"), &[]);
+        assert_eq!(paths.doc2path("other"), src.join("other.rst"));
+        assert_eq!(paths.doc2path("ghost"), src.join("ghost.txt"));
+        paths.note("other", &src.join("other.txt"), &[]);
+        assert_eq!(paths.doc2path("other"), src.join("other.txt"));
+
+        let paths = DocPaths::new(&src, "");
+        assert_eq!(paths.doc2path("ghost"), src.join("ghost"));
     }
 }

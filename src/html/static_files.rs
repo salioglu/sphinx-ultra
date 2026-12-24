@@ -6,7 +6,7 @@
 #![allow(clippy::result_large_err)]
 
 use std::cell::RefCell;
-use std::path::{Path, PathBuf, MAIN_SEPARATOR};
+use std::path::{Component, Path, PathBuf, MAIN_SEPARATOR};
 
 use regex::Regex;
 
@@ -123,7 +123,7 @@ pub(crate) fn template_basename(name: &str) -> Option<&str> {
 /// Writes the file `relpath` of the output directory, a path with `/`, and
 /// records its checksum under that name.
 pub(crate) fn write_output(build: &HtmlBuild, relpath: &str, bytes: &[u8]) -> std::io::Result<()> {
-    let path = output_path(build, relpath);
+    let path = output_path(build, relpath)?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -135,7 +135,7 @@ pub(crate) fn write_output(build: &HtmlBuild, relpath: &str, bytes: &[u8]) -> st
 /// [`write_output`] for a file that is copied and not made: one that already
 /// has these bytes is left alone (`copyfile`, `SP/sphinx/util/osutil.py`).
 pub(crate) fn copy_output(build: &HtmlBuild, relpath: &str, bytes: &[u8]) -> std::io::Result<()> {
-    let path = output_path(build, relpath);
+    let path = output_path(build, relpath)?;
     // As `filecmp.cmp`: the file is read only if the size is the same.
     let same_size = std::fs::metadata(&path)
         .is_ok_and(|found| found.is_file() && found.len() == bytes.len() as u64);
@@ -146,8 +146,34 @@ pub(crate) fn copy_output(build: &HtmlBuild, relpath: &str, bytes: &[u8]) -> std
     write_output(build, relpath, bytes)
 }
 
-fn output_path(build: &HtmlBuild, relpath: &str) -> PathBuf {
-    build.outdir.join(relpath.split('/').collect::<PathBuf>())
+/// The file `relpath`, a path with `/`, of the output directory: an error if
+/// it is not [`below_output`]. Every file a page, a copy or a setting names is
+/// joined to the output directory here.
+pub(super) fn output_path(build: &HtmlBuild, relpath: &str) -> std::io::Result<PathBuf> {
+    Ok(build.outdir.join(below_output(relpath)?))
+}
+
+/// The path `relpath`, a path with `/`, below any directory. A component that
+/// is neither a plain name nor `.` is an error: a `..`, a root and a prefix of
+/// Windows each lead out of the directory the path is joined to. Sphinx
+/// writes to such a path.
+pub(super) fn below_output(relpath: &str) -> std::io::Result<PathBuf> {
+    let is_plain = |path: &str| {
+        let mut components = Path::new(path).components();
+        components.all(|part| matches!(part, Component::Normal(_) | Component::CurDir))
+    };
+    // Each name by itself too: only at the start of a path does Windows read
+    // `C:` as a prefix, and joining the name `C:` starts a path.
+    if is_plain(relpath) && relpath.split('/').all(is_plain) {
+        return Ok(relpath.split('/').collect());
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        format!(
+            "the path {} can lead out of the output directory, and sphinx-ultra writes only inside it",
+            py_repr_str(relpath)
+        ),
+    ))
 }
 
 /// Renders `source`, the text of the static template `name`. What its
@@ -183,7 +209,7 @@ pub(crate) fn render_static(
 }
 
 /// A record with neither a location nor a type.
-fn warning(message: String) -> Diagnostic {
+pub(super) fn warning(message: String) -> Diagnostic {
     Diagnostic {
         location: Location::None,
         severity: Severity::Warning,
@@ -206,7 +232,7 @@ pub(crate) fn copy_project_static(
         build,
         confdir: resolved_confdir(build),
         outdir: resolved(&build.outdir),
-        written: RefCell::new(vec![resolved(&output_path(build, "_static"))]),
+        written: RefCell::new(vec![resolved(&build.outdir.join("_static"))]),
         key: "html_static_path",
         target: "_static/",
         excluded: matcher(&patterns)?,
@@ -340,7 +366,7 @@ impl AssetCopy<'_> {
         if !source.exists() {
             return Ok(());
         }
-        let destination = output_path(self.build, self.target);
+        let destination = output_path(self.build, self.target)?;
         std::fs::create_dir_all(&destination)?;
         if source.is_file() {
             let name = utf8_name(&source)?;
@@ -473,7 +499,7 @@ impl AssetCopy<'_> {
                 }
             };
             let real = resolved(&path);
-            let target = output_path(self.build, &format!("{}{reldir}", self.target));
+            let target = output_path(self.build, &format!("{}{reldir}", self.target))?;
             // Only what exists can be a link.
             let goes_to = match target.symlink_metadata() {
                 Ok(_) => resolved(&target),
@@ -574,16 +600,25 @@ fn utf8_name(path: &Path) -> std::io::Result<&str> {
 }
 
 /// The bytes of a file. A named pipe is an error, as `shutil.copyfile`'s is:
-/// the read would wait for a writer.
-fn read(path: &Path) -> std::io::Result<Vec<u8>> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::FileTypeExt;
-        if std::fs::metadata(path)?.file_type().is_fifo() {
-            return Err(std::io::Error::other("a named pipe"));
-        }
+/// the read would wait for a writer. So is any other file that is not a
+/// regular one, a device among them, whose read need not end; Sphinx reads
+/// it. Neither is opened. The error of a directory is the platform's.
+pub(crate) fn read(path: &Path) -> std::io::Result<Vec<u8>> {
+    let found = std::fs::metadata(path)?;
+    if found.is_file() || found.is_dir() {
+        return std::fs::read(path);
     }
-    std::fs::read(path)
+    #[cfg(unix)]
+    let is_pipe = std::os::unix::fs::FileTypeExt::is_fifo(&found.file_type());
+    #[cfg(not(unix))]
+    let is_pipe = false;
+    let kind = if is_pipe {
+        "a named pipe"
+    } else {
+        "not a regular file"
+    };
+    let path = path.display();
+    Err(std::io::Error::other(format!("`{path}` is {kind}")))
 }
 
 /// The embedded style sheet of a Pygments style, as
@@ -605,6 +640,51 @@ mod tests {
     use crate::html::context::{captured_global_context, context_mismatches, test_config};
     use crate::html::jinja::capture::capture;
     use crate::html::jinja::globals::py_str_value;
+
+    #[test]
+    fn a_path_below_the_output_holds_plain_names() {
+        for path in [
+            "",
+            "index.html",
+            "_sources/a/b.rst/src.txt",
+            "_sources//a.txt",
+            "./a",
+            "a/./b",
+            "_sources/a.rst../b",
+            "_sources/...",
+            "_static/",
+        ] {
+            let below = below_output(path).unwrap();
+            assert_eq!(below, path.split('/').collect::<PathBuf>(), "{path}");
+        }
+        let refused = |path: &str| {
+            let error = below_output(path).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{path}");
+            let expected = format!(
+                "the path {} can lead out of the output directory, and sphinx-ultra writes only \
+                 inside it",
+                py_repr_str(path)
+            );
+            assert_eq!(error.to_string(), expected);
+        };
+        for path in ["..", "../a", "a/..", "a/../b", "_images/..", "/a", "/"] {
+            refused(path);
+        }
+        for path in [
+            r"a\..\b",
+            r"_images/a\..\..\..\b.png",
+            "_sources/a.rst/C:/b",
+            "_images/C:b.png",
+            r"_images/\b.png",
+            "C:/a",
+        ] {
+            if cfg!(windows) {
+                refused(path);
+            } else {
+                assert!(below_output(path).is_ok(), "{path}");
+            }
+        }
+    }
 
     /// An empty `conf.py`, with the theme's files written.
     fn default_build() -> (tempfile::TempDir, HtmlWriteStep) {

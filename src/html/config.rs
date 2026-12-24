@@ -6,6 +6,8 @@
 
 use std::path::{Path, PathBuf};
 
+#[cfg(test)]
+use super::pytext::py_str;
 use super::pytext::{py_repr, PyLiteral};
 use super::static_files::pygments_css;
 use super::theme::Theme;
@@ -48,8 +50,6 @@ pub(crate) enum NoticeOwner {
     View,
     /// The write step's `init`, in [`super::builder`].
     Init,
-    /// Nobody yet: a comment at the row names the task that is to.
-    Nobody,
 }
 
 const fn row(name: &'static str, support: Support, notice_owner: Option<NoticeOwner>) -> ConfKey {
@@ -60,7 +60,7 @@ const fn row(name: &'static str, support: Support, notice_owner: Option<NoticeOw
     }
 }
 
-use NoticeOwner::{Init, Nobody, View};
+use NoticeOwner::{Init, View};
 use Support::{Accepted, BuildError, Implemented, OutOfScope, ReadSide, Unsupported};
 
 /// Every configuration value of the HTML builder's path.
@@ -96,7 +96,7 @@ pub(crate) const CLASSIFICATION: &[ConfKey] = &[
     row("html_show_search_summary", Implemented, None),
     row("html_show_sphinx", Implemented, None),
     row("html_context", Implemented, Some(View)),
-    row("html_output_encoding", Implemented, Some(Nobody)), // 5b-T16b
+    row("html_output_encoding", Implemented, Some(Init)),
     row("html_compact_lists", Implemented, None),
     row("html_secnumber_suffix", Implemented, None),
     row("html_search_language", Unsupported, Some(View)),
@@ -319,12 +319,14 @@ pub(crate) enum DomainIndices {
 
 /// The configuration values the HTML writer follows, each field named as
 /// its value and holding Sphinx's default when the value is not set or has
-/// a type the writer cannot use. The typed fields of [`BuildConfig`] are
-/// not read: they have defaults of their own.
-#[allow(dead_code)] // 5b-T16b: the fields a page is rendered with
+/// a type the writer cannot use (the titles, `has_source`, `mathjax_path`,
+/// `mathjax_options` and a false `html_last_updated_fmt` are read as Sphinx
+/// reads them). The typed fields of [`BuildConfig`] are not read: they have
+/// defaults of their own.
 #[derive(Debug, Clone)]
 pub(crate) struct HtmlConfig {
     /// The directory the paths below are relative to.
+    #[allow(dead_code)] // read by the tests of this file
     pub(crate) confdir: PathBuf,
     pub(crate) project: String,
     pub(crate) version: String,
@@ -338,16 +340,26 @@ pub(crate) struct HtmlConfig {
     pub(crate) exclude_patterns: Vec<String>,
     pub(crate) pygments_style: Option<String>,
     pub(crate) highlight_options: Option<PyLiteral>,
+    #[cfg(test)] // the writer reads BuildConfig's, by another rule
     pub(crate) numfig: bool,
     /// The configured entries over the default ones.
     pub(crate) numfig_format: Vec<(String, PyLiteral)>,
+    #[cfg(test)] // the writer reads BuildConfig's, by another rule
     pub(crate) math_numfig: bool,
+    #[cfg(test)] // the writer reads BuildConfig's, by another rule
     pub(crate) math_numsep: String,
     pub(crate) html_theme: String,
     pub(crate) html_theme_options: Vec<(String, PyLiteral)>,
     pub(crate) html_context: Vec<(String, PyLiteral)>,
+    #[cfg(test)]
     pub(crate) html_title: String,
+    #[cfg(test)]
     pub(crate) html_short_title: String,
+    /// `html_title` as a template sees it: a value of another type is that
+    /// value, and `html_title` its text.
+    pub(crate) docstitle: PyLiteral,
+    /// `html_short_title`, likewise.
+    pub(crate) shorttitle: PyLiteral,
     /// A `str` is one entry.
     pub(crate) html_style: Option<Vec<String>>,
     pub(crate) html_logo: Option<String>,
@@ -367,6 +379,8 @@ pub(crate) struct HtmlConfig {
     pub(crate) html_permalinks_icon: String,
     pub(crate) html_use_index: bool,
     pub(crate) html_copy_source: bool,
+    /// `html_copy_source` as a template sees it: the value given.
+    pub(crate) has_source: PyLiteral,
     pub(crate) html_show_sourcelink: bool,
     pub(crate) html_sourcelink_suffix: String,
     pub(crate) html_show_copyright: bool,
@@ -379,8 +393,9 @@ pub(crate) struct HtmlConfig {
     pub(crate) html_baseurl: String,
     pub(crate) html_codeblock_linenos_style: String,
     pub(crate) html_math_renderer: Option<String>,
-    pub(crate) mathjax_path: String,
-    pub(crate) mathjax_options: Vec<(String, PyLiteral)>,
+    /// The value given, of any type, as the next one is.
+    pub(crate) mathjax_path: PyLiteral,
+    pub(crate) mathjax_options: PyLiteral,
     pub(crate) mathjax_inline: Vec<String>,
     pub(crate) mathjax_display: Vec<String>,
     pub(crate) mathjax3_config: Option<PyLiteral>,
@@ -390,9 +405,12 @@ pub(crate) struct HtmlConfig {
 impl HtmlConfig {
     pub(crate) fn new(config: &BuildConfig, confdir: &Path) -> HtmlConfig {
         let values = Values(config);
-        let html_title = values
-            .optional_text("html_title")
-            .unwrap_or_else(|| default_title(config));
+        let docstitle = values
+            .literal("html_title")
+            .unwrap_or_else(|| PyLiteral::Str(default_title(config)));
+        let shorttitle = values
+            .literal("html_short_title")
+            .unwrap_or_else(|| docstitle.clone());
         HtmlConfig {
             confdir: confdir.to_path_buf(),
             project: project(config),
@@ -414,6 +432,7 @@ impl HtmlConfig {
             exclude_patterns: values.texts("exclude_patterns"),
             pygments_style: values.optional_text("pygments_style"),
             highlight_options: values.optional_literal("highlight_options"),
+            #[cfg(test)]
             numfig: values.flag("numfig"),
             numfig_format: {
                 let mut formats = items(default_of("numfig_format")).unwrap_or_default();
@@ -426,15 +445,19 @@ impl HtmlConfig {
                 }
                 formats
             },
+            #[cfg(test)]
             math_numfig: values.flag("math_numfig"),
+            #[cfg(test)]
             math_numsep: values.text("math_numsep"),
             html_theme: values.text("html_theme"),
             html_theme_options: values.dict("html_theme_options"),
             html_context: values.dict("html_context"),
-            html_short_title: values
-                .optional_text("html_short_title")
-                .unwrap_or_else(|| html_title.clone()),
-            html_title,
+            #[cfg(test)]
+            html_title: py_str(&docstitle),
+            #[cfg(test)]
+            html_short_title: py_str(&shorttitle),
+            docstitle,
+            shorttitle,
             html_style: match values.literal("html_style") {
                 Some(PyLiteral::Str(file)) => Some(vec![file]),
                 files => files.as_ref().and_then(texts),
@@ -445,7 +468,12 @@ impl HtmlConfig {
             html_js_files: values.entries("html_js_files"),
             html_static_path: values.texts("html_static_path"),
             html_extra_path: values.texts("html_extra_path"),
-            html_last_updated_fmt: values.optional_text("html_last_updated_fmt"),
+            html_last_updated_fmt: match values.optional_literal("html_last_updated_fmt") {
+                Some(PyLiteral::Str(format)) => Some(format),
+                // `format_date(fmt or _('%b %d, %Y'))`
+                Some(value) if !value.is_truthy() => Some(String::new()),
+                _ => None,
+            },
             html_last_updated_use_utc: values.flag("html_last_updated_use_utc"),
             html_sidebars: values
                 .dict("html_sidebars")
@@ -460,6 +488,9 @@ impl HtmlConfig {
             html_permalinks_icon: values.text("html_permalinks_icon"),
             html_use_index: values.flag("html_use_index"),
             html_copy_source: values.flag("html_copy_source"),
+            has_source: values
+                .literal("html_copy_source")
+                .unwrap_or(PyLiteral::Bool(true)),
             html_show_sourcelink: values.flag("html_show_sourcelink"),
             html_sourcelink_suffix: values.text("html_sourcelink_suffix"),
             html_show_copyright: values.flag("html_show_copyright"),
@@ -472,13 +503,71 @@ impl HtmlConfig {
             html_baseurl: values.text("html_baseurl"),
             html_codeblock_linenos_style: values.text("html_codeblock_linenos_style"),
             html_math_renderer: values.optional_text("html_math_renderer"),
-            mathjax_path: values.text("mathjax_path"),
-            mathjax_options: values.dict("mathjax_options"),
+            mathjax_path: values.value("mathjax_path"),
+            mathjax_options: values.value("mathjax_options"),
             mathjax_inline: values.texts("mathjax_inline"),
             mathjax_display: values.texts("mathjax_display"),
             mathjax3_config: values.optional_literal("mathjax3_config"),
             mathjax4_config: values.optional_literal("mathjax4_config"),
         }
+    }
+}
+
+/// What the body writer reads of the configuration. Built once per build,
+/// read-only.
+///
+/// `numfig`, `math_numfig` and `math_numsep` are the typed fields of
+/// [`BuildConfig`], which the numbering and the resolver read: a number in a
+/// page and the reference to it come from one value.
+#[derive(Debug, Clone)]
+pub(crate) struct WriterConfig {
+    pub(crate) html_permalinks: bool,
+    pub(crate) html_permalinks_icon: String,
+    pub(crate) html_secnumber_suffix: String,
+    /// docutils' setting `compact_lists` of a page.
+    pub(crate) html_compact_lists: bool,
+    pub(crate) html_scaled_image_link: bool,
+    #[allow(dead_code)] // 5b-T38
+    pub(crate) html_codeblock_linenos_style: String,
+    /// By language: the items of the configured dict.
+    #[allow(dead_code)] // 5b-T38
+    pub(crate) highlight_options: Vec<(String, PyLiteral)>,
+    pub(crate) numfig: bool,
+    /// The configured entries over the default ones. An entry may be `None`.
+    pub(crate) numfig_format: Vec<(String, PyLiteral)>,
+    pub(crate) math_numfig: bool,
+    pub(crate) math_numsep: String,
+    pub(crate) mathjax_inline: Vec<String>,
+    pub(crate) mathjax_display: Vec<String>,
+}
+
+impl WriterConfig {
+    pub(crate) fn new(config: &HtmlConfig, build: &BuildConfig) -> WriterConfig {
+        WriterConfig {
+            html_permalinks: config.html_permalinks,
+            html_permalinks_icon: config.html_permalinks_icon.clone(),
+            html_secnumber_suffix: config.html_secnumber_suffix.clone(),
+            html_compact_lists: config.html_compact_lists,
+            html_scaled_image_link: config.html_scaled_image_link,
+            html_codeblock_linenos_style: config.html_codeblock_linenos_style.clone(),
+            highlight_options: items(config.highlight_options.clone()).unwrap_or_default(),
+            numfig: build.numfig,
+            numfig_format: config.numfig_format.clone(),
+            math_numfig: build.math_numfig,
+            math_numsep: build.math_numsep.clone(),
+            mathjax_inline: config.mathjax_inline.clone(),
+            mathjax_display: config.mathjax_display.clone(),
+        }
+    }
+
+    /// `config.highlight_options.get(language, {})`; `None` is the empty
+    /// dict.
+    #[allow(dead_code)] // 5b-T38
+    pub(crate) fn highlight_options_of(&self, language: &str) -> Option<&PyLiteral> {
+        self.highlight_options
+            .iter()
+            .find(|(key, _)| key == language)
+            .map(|(_, options)| options)
     }
 }
 
@@ -517,6 +606,12 @@ impl Values<'_> {
             .get(name)
             .cloned()
             .or_else(|| config.conf_values.get(name).map(literal_of_json))
+    }
+
+    /// The value set for `name`, of any type, or its default.
+    fn value(&self, name: &str) -> PyLiteral {
+        let value = self.literal(name).or_else(|| default_of(name));
+        value.unwrap_or(PyLiteral::None)
     }
 
     /// The value set for `name`, `None` for Python's `None` too.
@@ -625,7 +720,7 @@ fn items(value: Option<PyLiteral>) -> Option<Vec<(String, PyLiteral)>> {
 /// too (`Config.__setattr__`, `SP/sphinx/config.py:434-444`): the first name
 /// wins however it is set, a `conf.py` value of it over a `-D` of the second
 /// too (`S5b/t10c/two_names.out`).
-const ALIASES: [(&str, &str); 2] = [
+pub(crate) const ALIASES: [(&str, &str); 2] = [
     ("project_copyright", "copyright"),
     ("master_doc", "root_doc"),
 ];
@@ -740,7 +835,8 @@ pub(crate) fn notices(config: &BuildConfig, native: bool) -> Vec<String> {
 /// in the order they run: `evaluate_copyright_placeholders` (795), then the
 /// ones `sphinx.builders.html` registers at 800
 /// (`SP/sphinx/builders/html/__init__.py:1536-1543`), then
-/// `convert_highlight_options`, which prints nothing. A handler that ends
+/// `convert_highlight_options` and `init_numfig_format`, which print
+/// nothing. A handler that ends
 /// Sphinx's build ends the sequence, after the records logged before it.
 pub(crate) fn config_inited(
     config: &mut BuildConfig,
@@ -757,6 +853,7 @@ pub(crate) fn config_inited(
         end.crash = Some(crash);
         return end;
     }
+    convert_asset_lists(config);
     end.records.extend(css_file_records(config));
     end.records.extend(js_file_records(config));
     for validate in [validate_extra_path, validate_static_path] {
@@ -774,6 +871,7 @@ pub(crate) fn config_inited(
         return end;
     }
     convert_highlight_options(config);
+    init_numfig_format(config);
     end
 }
 
@@ -788,12 +886,26 @@ fn copyright_value(config: &BuildConfig) -> Option<PyLiteral> {
     })
 }
 
-/// Sets `copyright` under both its names.
+/// Sets `copyright` under both its names. A value of a type that is not
+/// known ([`BuildConfig::conf_types`]) stays one.
 fn set_copyright(config: &mut BuildConfig, value: PyLiteral) {
-    for name in ["copyright", "project_copyright"] {
-        config.conf_values.insert(name.to_string(), value.to_json());
+    let names = ["copyright", "project_copyright"];
+    let known = copyright_type(config).is_some();
+    for name in names {
+        config.set_conf_literal(name, value.clone());
+        if !known {
+            config.conf_types.remove(name);
+        }
     }
-    config.conf_literals.insert("copyright".to_string(), value);
+}
+
+/// The Python type of [`copyright_value`], when it is known.
+fn copyright_type(config: &BuildConfig) -> Option<&'static str> {
+    let name = match config.conf_values.contains_key("project_copyright") {
+        true => "project_copyright",
+        false => "copyright",
+    };
+    config.conf_types.get(name).copied()
 }
 
 /// `evaluate_copyright_placeholders` (`SP/sphinx/config.py:695-708`): each
@@ -859,6 +971,31 @@ fn copyright_placeholders(config: &mut BuildConfig, clock: &dyn Clock) -> Result
     }
     set_copyright(config, value);
     Ok(())
+}
+
+/// What `convert_epub_css_files`, `convert_html_css_files` and
+/// `convert_html_js_files` iterate a value that is no list as: the
+/// characters of a `str`, the ints of a `bytes`, the keys of a dict, the
+/// items of a tuple. Each setting is a list from then on. A value Python
+/// cannot iterate, on which Sphinx crashes, stays as it is.
+fn convert_asset_lists(config: &mut BuildConfig) {
+    for name in ["epub_css_files", "html_css_files", "html_js_files"] {
+        let is_bytes = config.conf_types.get(name) == Some(&"bytes");
+        let entries = match Values(config).literal(name) {
+            Some(PyLiteral::Str(bytes)) if is_bytes => bytes
+                .chars()
+                .map(|byte| PyLiteral::Int(u32::from(byte).into()))
+                .collect(),
+            Some(PyLiteral::Str(text)) => text.chars().map(|c| PyLiteral::Str(c.into())).collect(),
+            Some(PyLiteral::Dict(items)) => items
+                .into_iter()
+                .map(|(key, _)| PyLiteral::Str(key))
+                .collect(),
+            Some(PyLiteral::Tuple(items)) => items,
+            _ => continue,
+        };
+        config.set_conf_literal(name, PyLiteral::List(entries));
+    }
 }
 
 /// An entry of `html_css_files` or `html_js_files` as Sphinx's handlers
@@ -1072,9 +1209,36 @@ fn convert_highlight_options(config: &mut BuildConfig) {
     }
     let language = values.text("highlight_language");
     let converted = PyLiteral::Dict(vec![(language, PyLiteral::Dict(options))]);
-    let name = "highlight_options".to_string();
-    config.conf_values.insert(name.clone(), converted.to_json());
-    config.conf_literals.insert(name, converted);
+    config.set_conf_literal("highlight_options", converted);
+}
+
+/// The type `init_numfig_format` (`SP/sphinx/config.py:682-692`) leaves
+/// `numfig_format` with: `dict.update` takes any empty sequence, and one of
+/// pairs, which this crate does not read, and Sphinx reports neither. It
+/// crashes on any other value that is no dict.
+fn init_numfig_format(config: &mut BuildConfig) {
+    let name = "numfig_format";
+    let Some(value) = Values(config).literal(name) else {
+        return;
+    };
+    let is_pair = |item: &PyLiteral| match item {
+        PyLiteral::Str(text) => text.chars().count() == 2,
+        PyLiteral::List(items) | PyLiteral::Tuple(items) => items.len() == 2,
+        PyLiteral::Dict(items) => items.len() == 2,
+        _ => false,
+    };
+    match value {
+        PyLiteral::Str(text) if text.is_empty() => {
+            config.set_conf_literal(name, PyLiteral::Dict(Vec::new()));
+        }
+        PyLiteral::List(items) | PyLiteral::Tuple(items) if items.is_empty() => {
+            config.set_conf_literal(name, PyLiteral::Dict(Vec::new()));
+        }
+        PyLiteral::List(items) | PyLiteral::Tuple(items) if items.iter().all(is_pair) => {
+            config.conf_types.remove(name);
+        }
+        _ => {}
+    }
 }
 
 /// `correct_copyright_year` (`SP/sphinx/config.py:711-774`) under `epoch`,
@@ -1084,7 +1248,8 @@ fn convert_highlight_options(config: &mut BuildConfig) {
 /// of `copyright` (`:817-818`), a list into a tuple. The correction sets
 /// `epub_copyright`, whose default is `copyright`, to what it makes of the
 /// list, which the type check then reports: it takes a `str`. Only an
-/// `epub_copyright` known to be unset is ([`BuildConfig::epub_copyright_set`]).
+/// `epub_copyright` known to be unset is ([`BuildConfig::epub_copyright_set`]),
+/// and only over a `copyright` known to be a list.
 pub(crate) fn correct_copyright_year(
     config: &mut BuildConfig,
     epoch: Option<&str>,
@@ -1116,8 +1281,10 @@ pub(crate) fn correct_copyright_year(
             PyLiteral::List(lines) | PyLiteral::Tuple(lines) => lines.iter_mut().for_each(correct),
             line => correct(line),
         }
-        if matches!(value, PyLiteral::List(_)) && !config.epub_copyright_set {
-            config.note_confval_type_mismatch("epub_copyright", "list");
+        if copyright_type(config) == Some("list") && !config.epub_copyright_set {
+            config
+                .conf_types
+                .insert("epub_copyright".to_string(), "list");
         }
     }
     if let PyLiteral::List(lines) = value {
@@ -1239,6 +1406,7 @@ pub(crate) fn math_renderer(
 mod tests {
     use super::*;
     use crate::config::test_literals::{d, i, l, s, t};
+    use crate::html::assets::asset_lists;
     use crate::html::theme::load_theme;
     use crate::pydate::FixedClock;
 
@@ -1269,10 +1437,7 @@ mod tests {
     /// A configuration with `copyright` set as `conf.py` sets it.
     fn with_copyright(value: PyLiteral) -> BuildConfig {
         let mut config = BuildConfig::default();
-        config
-            .conf_values
-            .insert("copyright".to_string(), value.to_json());
-        config.conf_literals.insert("copyright".to_string(), value);
+        config.set_conf_literal("copyright", value);
         config
     }
 
@@ -1372,8 +1537,8 @@ mod tests {
             "html_baseurl" => text(&c.html_baseurl),
             "html_codeblock_linenos_style" => text(&c.html_codeblock_linenos_style),
             "html_math_renderer" => optional(&c.html_math_renderer),
-            "mathjax_path" => text(&c.mathjax_path),
-            "mathjax_options" => dict(&c.mathjax_options),
+            "mathjax_path" => c.mathjax_path.clone(),
+            "mathjax_options" => c.mathjax_options.clone(),
             "mathjax_inline" => texts(&c.mathjax_inline),
             "mathjax_display" => texts(&c.mathjax_display),
             "mathjax3_config" => literal(&c.mathjax3_config),
@@ -1469,8 +1634,7 @@ mod tests {
                 .count()
         };
         assert_eq!(owned(Some(View)), 17);
-        assert_eq!(owned(Some(Init)), 3);
-        assert_eq!(owned(Some(Nobody)), 1);
+        assert_eq!(owned(Some(Init)), 4);
         assert_eq!(owned(None), 78);
 
         let config = view("");
@@ -1486,8 +1650,7 @@ mod tests {
 
     #[test]
     fn a_value_of_the_wrong_type_reads_as_the_default() {
-        let title = "Project name not set  documentation";
-        assert_eq!(view("html_title = 5\n").html_title, title);
+        assert_eq!(view("html_title = 5\n").html_title, "5");
         assert!(view("html_static_path = 'x'\n").html_static_path.is_empty());
         assert!(view("html_static_path = ['x', 5]\n")
             .html_static_path
@@ -1504,6 +1667,7 @@ mod tests {
             view("html_css_files = [('print.css', {'media': 'print'})]\n").html_css_files,
             [t([s("print.css"), d([("media", s("print"))])])]
         );
+        // `config_inited`, which has not run, makes a list of it.
         assert!(view("html_css_files = 'a.css'\n").html_css_files.is_empty());
         assert!(view("html_context = [1]\n").html_context.is_empty());
         assert_eq!(
@@ -1534,6 +1698,124 @@ mod tests {
             view("mathjax3_config = {'b': [1], 'a': 2}\n").mathjax3_config,
             Some(d([("b", l([i(1)])), ("a", i(2))]))
         );
+        // The hook of MathJax reads these two as they are.
+        assert_eq!(view("mathjax_path = None\n").mathjax_path, PyLiteral::None);
+        assert_eq!(view("mathjax_options = 'ab'\n").mathjax_options, s("ab"));
+    }
+
+    /// The links of an asset list of another type are those of the list
+    /// Sphinx makes of it (`S5b/plan5b2/probes/p01_view_values.out`).
+    #[test]
+    fn asset_lists_of_another_type_convert_as_in_sphinx() {
+        for (setting, kind, times) in [
+            ("html_css_files", "css_file", 2),
+            ("html_js_files", "js_file", 1),
+        ] {
+            let read = |value: &str| {
+                let mut config = from_conf(&format!("{setting} = {value}\n"));
+                let records = inited(&mut config).records;
+                let view = HtmlConfig::new(&config, Path::new("conf"));
+                let links = asset_lists(&view, &load_theme("alabaster").unwrap());
+                let entries = match setting {
+                    "html_css_files" => view.html_css_files,
+                    _ => view.html_js_files,
+                };
+                (entries, records, links)
+            };
+            for (value, list) in [
+                ("'ab'", "['a', 'b']"),
+                ("'a.css'", "['a', '.', 'c', 's', 's']"),
+                ("{'a.css': 1, 'b.css': 2}", "['a.css', 'b.css']"),
+                ("('a.css',)", "['a.css']"),
+            ] {
+                let (entries, records, links) = read(value);
+                let (expected, _, expected_links) = read(list);
+                assert!(!entries.is_empty(), "{setting} = {value}");
+                assert_eq!(entries, expected, "{setting} = {value}");
+                assert_eq!(links, expected_links, "{setting} = {value}");
+                assert_eq!(records, [""; 0], "{setting} = {value}");
+            }
+            let (entries, records, links) = read("b'ab'");
+            assert_eq!(
+                entries,
+                [PyLiteral::Int(97), PyLiteral::Int(98)],
+                "{setting}"
+            );
+            let dropped = [97, 98].map(|byte| format!("invalid {kind}: {byte}, ignored"));
+            assert_eq!(records, vec![dropped; times].concat(), "{setting}");
+            assert_eq!(links, read("[]").2, "{setting}: neither is linked");
+            assert_ne!(links, read("['a', 'b']").2, "{setting}");
+        }
+    }
+
+    // oracle: `S5b/plan5b2/probes/p01_view_values.out`.
+    #[test]
+    fn the_view_holds_a_title_of_another_type() {
+        let default = "Project name not set  documentation";
+        for (conf_py, docstitle, shorttitle) in [
+            ("", s(default), s(default)),
+            ("html_title = 'T'\n", s("T"), s("T")),
+            ("html_title = 5\n", i(5), i(5)),
+            ("html_title = None\n", PyLiteral::None, PyLiteral::None),
+            ("html_title = ()\n", t([]), t([])),
+            (
+                "html_title = [1, 'a']\n",
+                l([i(1), s("a")]),
+                l([i(1), s("a")]),
+            ),
+            ("html_short_title = 5\n", s(default), i(5)),
+            ("html_short_title = None\n", s(default), PyLiteral::None),
+            ("html_title = 5\nhtml_short_title = 'S'\n", i(5), s("S")),
+            // The reader's limit: Sphinx holds the `bytes`.
+            ("html_title = b'x'\n", s("x"), s("x")),
+        ] {
+            let view = view(conf_py);
+            assert_eq!(view.html_title, py_str(&docstitle), "{conf_py}");
+            assert_eq!(view.html_short_title, py_str(&shorttitle), "{conf_py}");
+            assert_eq!(view.docstitle, docstitle, "{conf_py}");
+            assert_eq!(view.shorttitle, shorttitle, "{conf_py}");
+        }
+        assert_eq!(view("html_title = 5\n").html_title, "5");
+        let title = view("html_title = [1, 'a']\n").html_title;
+        assert_eq!(title, "[1, 'a']");
+    }
+
+    /// A false value that is not `None` takes `format_date`'s default
+    /// (`S5b/plan5b2/probes/p01_view_values.out`). A true one of another
+    /// type, on which Sphinx fails, reads as no value.
+    #[test]
+    fn a_false_last_updated_format_is_the_default_format() {
+        for value in ["0", "False", "[]", "()", "{}", "0.0", "''"] {
+            let view = view(&format!("html_last_updated_fmt = {value}\n"));
+            assert_eq!(view.html_last_updated_fmt.as_deref(), Some(""), "{value}");
+        }
+        for conf_py in [
+            "",
+            "html_last_updated_fmt = None\n",
+            "html_last_updated_fmt = 5\n",
+        ] {
+            assert_eq!(view(conf_py).html_last_updated_fmt, None, "{conf_py}");
+        }
+        let view = view("html_last_updated_fmt = '%Y'\n");
+        assert_eq!(view.html_last_updated_fmt.as_deref(), Some("%Y"));
+    }
+
+    // oracle: `S5b/plan5b2/probes/p01_view_values.out`.
+    #[test]
+    fn has_source_is_the_value_given() {
+        for (conf_py, given, truth) in [
+            ("", PyLiteral::Bool(true), true),
+            ("html_copy_source = False\n", PyLiteral::Bool(false), false),
+            ("html_copy_source = 1\n", i(1), true),
+            ("html_copy_source = 0\n", i(0), false),
+            ("html_copy_source = None\n", PyLiteral::None, false),
+            ("html_copy_source = 'x'\n", s("x"), true),
+            ("html_copy_source = []\n", l([]), false),
+        ] {
+            let view = view(conf_py);
+            assert_eq!(view.has_source, given, "{conf_py}");
+            assert_eq!(view.html_copy_source, truth, "{conf_py}");
+        }
     }
 
     /// The indices Sphinx 9.1.0 builds for a project with one Python module
@@ -1744,14 +2026,10 @@ mod tests {
             let after_placeholders = held(&config);
             correct_copyright_year(&mut config, row["epoch"].as_str(), &clock_in_2030());
             let after_year = held(&config);
-            let record = [("epub_copyright".to_string(), "list".to_string())];
-            let records: &[_] = match row["epub_record"].as_bool().unwrap() {
-                true => &record,
-                false => &[],
-            };
+            let epub_type = row["epub_record"].as_bool().unwrap().then_some("list");
             if after_placeholders != literal("after_placeholders")
                 || after_year != literal("final")
-                || config.confval_type_mismatches != records
+                || config.conf_types.get("epub_copyright").copied() != epub_type
             {
                 mismatches.push(format!("{row}: {after_placeholders:?}, {after_year:?}"));
             }
@@ -2646,5 +2924,76 @@ mod tests {
         );
         let expected = serde_json::json!(["_static"]);
         assert_eq!(config.conf_values["html_static_path"], expected);
+    }
+
+    // oracle: `S5b/plan5b2/probes/p02_settings.out`, section 2.
+    #[test]
+    fn writer_config_follows_the_configuration() {
+        let writer = |conf_py: &str| {
+            let (dir, config) = crate::html::context::test_config(conf_py, &[]);
+            WriterConfig::new(&HtmlConfig::new(&config, dir.path()), &config)
+        };
+        let format = |figtype: &str, format: &str| (figtype.to_string(), s(format));
+
+        let defaults = writer("");
+        assert!(defaults.html_permalinks);
+        assert!(defaults.html_compact_lists);
+        assert!(defaults.html_scaled_image_link);
+        assert!(defaults.math_numfig);
+        assert!(!defaults.numfig);
+        assert_eq!(defaults.html_permalinks_icon, "¶");
+        assert_eq!(defaults.html_secnumber_suffix, ". ");
+        assert_eq!(defaults.html_codeblock_linenos_style, "inline");
+        assert_eq!(defaults.highlight_options, []);
+        assert_eq!(
+            defaults.numfig_format,
+            [
+                format("section", "Section %s"),
+                format("figure", "Fig. %s"),
+                format("table", "Table %s"),
+                format("code-block", "Listing %s"),
+            ]
+        );
+        assert_eq!(defaults.math_numsep, ".");
+        assert_eq!(defaults.mathjax_inline, ["\\(", "\\)"]);
+        assert_eq!(defaults.mathjax_display, ["\\[", "\\]"]);
+
+        let set = writer(
+            "html_permalinks = False\n\
+             html_permalinks_icon = '<b>#</b>'\n\
+             html_secnumber_suffix = ' - '\n\
+             html_compact_lists = False\n\
+             html_scaled_image_link = False\n\
+             html_codeblock_linenos_style = 'table'\n\
+             numfig = True\n\
+             numfig_format = {'figure': 'Figure %s', 'x': None}\n\
+             math_numfig = False\n\
+             math_numsep = '-'\n\
+             mathjax_inline = ['$', '$']\n\
+             mathjax_display = ['$$', '$$']\n",
+        );
+        assert!(!set.html_permalinks);
+        assert_eq!(set.html_permalinks_icon, "<b>#</b>");
+        assert_eq!(set.html_secnumber_suffix, " - ");
+        assert!(!set.html_compact_lists);
+        assert!(!set.html_scaled_image_link);
+        assert_eq!(set.html_codeblock_linenos_style, "table");
+        assert!(set.numfig);
+        assert_eq!(set.numfig_format.len(), 5);
+        assert_eq!(set.numfig_format[1], format("figure", "Figure %s"));
+        assert_eq!(set.numfig_format[4], ("x".to_string(), PyLiteral::None));
+        assert!(!set.math_numfig);
+        assert_eq!(set.math_numsep, "-");
+        assert_eq!(set.mathjax_inline, ["$", "$"]);
+        assert_eq!(set.mathjax_display, ["$$", "$$"]);
+
+        let by_language = writer("highlight_options = {'python': {'stripall': True}}\n");
+        let stripall = d([("stripall", PyLiteral::Bool(true))]);
+        assert_eq!(by_language.highlight_options_of("python"), Some(&stripall));
+        assert_eq!(by_language.highlight_options_of("c"), None);
+
+        // The old form, which `config-inited` converts.
+        let old_form = writer("highlight_options = {'stripall': True}\n");
+        assert_eq!(old_form.highlight_options_of("default"), Some(&stripall));
     }
 }

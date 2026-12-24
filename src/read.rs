@@ -17,7 +17,7 @@
 //! comparison.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
@@ -26,7 +26,7 @@ use crate::builder::BuilderKind;
 use crate::config::BuildConfig;
 use crate::diagnostics::{Category, Diagnostic, DiagnosticSink, OrderKey};
 use crate::doctree::{Doctree, Node, Uid};
-use crate::env::math as env_math;
+use crate::env::math::{self as env_math, MathConfig};
 use crate::env::numbers as env_numbers;
 use crate::env::resolve::{NitpickConfig, Resolver};
 use crate::env::std_domain as env_std;
@@ -651,6 +651,46 @@ fn read_standalone_with(
     }
 }
 
+/// What a build's numbering and resolve passes read of the configuration.
+#[derive(Debug, Clone)]
+pub(crate) struct ResolveSettings {
+    pub(crate) numfig: bool,
+    pub(crate) numfig_secnum_depth: u32,
+    pub(crate) numfig_format: BTreeMap<String, String>,
+    pub(crate) math: MathConfig,
+}
+
+impl ResolveSettings {
+    /// The values of a `conf.py` that sets none of them.
+    pub(crate) fn sphinx_defaults() -> ResolveSettings {
+        ResolveSettings {
+            numfig: false,
+            numfig_secnum_depth: 1,
+            numfig_format: crate::config::default_numfig_format(),
+            math: MathConfig::default(),
+        }
+    }
+
+    #[allow(dead_code)] // read by the unit goldens of src/html/translator
+    pub(crate) fn from_config(config: &BuildConfig) -> ResolveSettings {
+        ResolveSettings {
+            numfig: config.numfig,
+            numfig_secnum_depth: config.numfig_secnum_depth,
+            numfig_format: config.numfig_format.clone(),
+            math: MathConfig::from(config),
+        }
+    }
+}
+
+/// What [`resolve_standalone_with`] returns.
+pub(crate) struct StandaloneResolve {
+    pub(crate) doctree: Doctree,
+    pub(crate) records: Vec<Diagnostic>,
+    /// The read's environment after the numbering.
+    #[allow(dead_code)] // read by the unit goldens of src/html/translator
+    pub(crate) env: BuildEnvironment,
+}
+
 /// The write of a standalone read as Sphinx's dummy build does it, the
 /// way the doctree oracles take it (`env.get_and_resolve_doctree(docname,
 /// builder)`, `tools/gen_sphinx_fixture.py`): first the numbering
@@ -672,7 +712,25 @@ pub fn resolve_standalone(
     settings: &ReadSettings,
     kind: BuilderKind,
 ) -> (Doctree, Vec<Diagnostic>) {
+    let resolved =
+        resolve_standalone_with(read, settings, kind, &ResolveSettings::sphinx_defaults());
+    (resolved.doctree, resolved.records)
+}
+
+/// [`resolve_standalone`] under the numbering settings of `resolve`.
+pub(crate) fn resolve_standalone_with(
+    read: &StandaloneRead,
+    settings: &ReadSettings,
+    kind: BuilderKind,
+    resolve: &ResolveSettings,
+) -> StandaloneResolve {
     let mut env = read.env.clone();
+    // The figure numbering starts at the project's root: the document is
+    // numbered as if it were that root. The numbers are Sphinx's only for a
+    // project of one document. Under `numfig = True` a page that is not the
+    // root starts at 1 where Sphinx continues the project's count, and an
+    // orphan page gets a number where Sphinx gives none.
+    env.root_doc.clone_from(&read.docname);
     let post_read = read.outcome.doctree();
     let load_doctree =
         |docname: &str| (docname == read.docname).then_some(Cow::Borrowed(post_read));
@@ -702,16 +760,20 @@ pub fn resolve_standalone(
             )
         })
         .collect();
-    env_numbers::assign_figure_numbers(&mut env, false, 1, &load_doctree);
+    env_numbers::assign_figure_numbers(
+        &mut env,
+        resolve.numfig,
+        resolve.numfig_secnum_depth,
+        &load_doctree,
+    );
 
-    let numfig_format = crate::config::default_numfig_format();
     let intersphinx = Intersphinx::default();
     let uris = UriPolicy::new(kind);
     let resolver = Resolver {
         env: &env,
-        numfig: false,
-        numfig_format: &numfig_format,
-        math: crate::env::math::MathConfig::default(),
+        numfig: resolve.numfig,
+        numfig_format: &resolve.numfig_format,
+        math: resolve.math.clone(),
         doctree: &load_doctree,
         relative_uri: &|from, to| uris.relative_uri(from, to),
         intersphinx: &intersphinx,
@@ -741,7 +803,11 @@ pub fn resolve_standalone(
     // A reference that crashes Sphinx ends the write there (decision 13),
     // as it ends a build's resolve pass; the oracles record no such input.
     if post.crash.is_some() {
-        return (doctree, records);
+        return StandaloneResolve {
+            doctree,
+            records,
+            env,
+        };
     }
 
     // Then the document's own toctrees, as the builder's resolve pass
@@ -779,7 +845,11 @@ pub fn resolve_standalone(
         &mut sink,
     );
     records.extend(sink.into_ordered());
-    (doctree, records)
+    StandaloneResolve {
+        doctree,
+        records,
+        env,
+    }
 }
 
 /// `records` rendered by [`render_records`], stable-sorted by key, keys
@@ -1617,6 +1687,66 @@ mod tests {
                 "        <compound classes=\"toctree-wrapper\">\n",
             )
         );
+    }
+
+    // oracle: `S5b/plan5b2/probes/p02_numbered.out`.
+    #[test]
+    fn resolve_standalone_with_takes_the_numbering_settings() {
+        let source = ".. _fig:\n\n.. figure:: x.png\n\n   Cap\n\nSee :numref:`fig`.\n";
+        let parse = ParseOptions {
+            docname: "index".to_string(),
+            ..sphinx_options()
+        };
+        let settings = ReadSettings::sphinx_defaults();
+        let read = read_standalone(source, &parse, &settings);
+        let resolve = |resolve: &ResolveSettings| {
+            resolve_standalone_with(&read, &settings, BuilderKind::Html, resolve)
+        };
+
+        let defaults = resolve(&ResolveSettings::sphinx_defaults());
+        assert!(defaults.env.toc_fignumbers.is_empty());
+        let pformat = defaults.doctree.root.pformat();
+        assert!(
+            pformat.contains("<literal classes=\"xref std std-numref\">"),
+            "{pformat}"
+        );
+        let (doctree, records) = resolve_standalone(&read, &settings, BuilderKind::Html);
+        assert_eq!(pformat, doctree.root.pformat());
+        assert_eq!(defaults.records, records);
+
+        let numbered = ResolveSettings {
+            numfig: true,
+            ..ResolveSettings::sphinx_defaults()
+        };
+        let mut renamed = numbered.clone();
+        renamed
+            .numfig_format
+            .insert("figure".to_string(), "Figure %s".to_string());
+        let (_dir, config) = crate::html::context::test_config(
+            "numfig = True\nnumfig_format = {'figure': 'Figure %s'}\n",
+            &[],
+        );
+        for (settings, title, text) in [
+            (numbered, "Fig. %s", "Fig. 1"),
+            (renamed, "Figure %s", "Figure 1"),
+            (
+                ResolveSettings::from_config(&config),
+                "Figure %s",
+                "Figure 1",
+            ),
+        ] {
+            let resolved = resolve(&settings);
+            assert_eq!(
+                resolved.env.toc_fignumbers["index"]["figure"]["id1"],
+                [1],
+                "{title}"
+            );
+            let pformat = resolved.doctree.root.pformat();
+            let reference =
+                format!("<number_reference internal=\"1\" refid=\"fig\" title=\"{title}\">");
+            assert!(pformat.contains(&reference), "{pformat}");
+            assert!(pformat.lines().any(|line| line.trim() == text), "{pformat}");
+        }
     }
 
     /// A standalone read has one document, so its resolve pass writes no

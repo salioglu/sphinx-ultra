@@ -5,13 +5,15 @@ use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use minijinja::value::{from_args, Enumerator, Kwargs, Object, ObjectRepr, ValueKind};
+use minijinja::value::{from_args, Enumerator, Kwargs, Object, ObjectRepr, Rest, ValueKind};
 use minijinja::{AutoEscape, Environment, Error, ErrorKind, State, Value};
 
 use super::{
-    failure, jinja2_only, stack_address, TemplateFailure, COLLECTED, JINJA2_ONLY, RENDER_FAILURE,
+    failure, jinja2_only, lock, stack_address, LayerFailure, Names, TemplateFailure, COLLECTED,
+    IMPORTED_BLOCK_MACRO, JINJA2_ONLY, RENDER_FAILURE,
 };
 use crate::html::pytext::{markupsafe_escape, PyLiteral};
+use crate::html::RENDER_STACK;
 use crate::pyformat::float_repr;
 use crate::utils::py_repr_str;
 
@@ -47,7 +49,22 @@ fn big_int(digits: &str) -> Value {
 
 /// A Python tuple.
 pub(crate) fn tuple_value(items: Vec<Value>) -> Value {
-    Value::from_object(Tuple(items))
+    Value::from_object(Tuple { items, class: None })
+}
+
+/// A class made by `typing.NamedTuple`.
+#[derive(Debug)]
+pub(crate) struct NamedTuple {
+    pub(crate) name: &'static str,
+    pub(crate) fields: &'static [&'static str],
+}
+
+/// An instance of `class`, an item per field: a tuple whose items have names
+/// too.
+pub(crate) fn named_tuple_value(class: &'static NamedTuple, items: Vec<Value>) -> Value {
+    debug_assert_eq!(items.len(), class.fields.len(), "{}", class.name);
+    let class = Some(class);
+    Value::from_object(Tuple { items, class })
 }
 
 /// A `markupsafe.Markup`: text no escape changes.
@@ -56,7 +73,10 @@ pub(crate) fn markup(text: String) -> Value {
 }
 
 #[derive(Debug)]
-struct Tuple(Vec<Value>);
+struct Tuple {
+    items: Vec<Value>,
+    class: Option<&'static NamedTuple>,
+}
 
 impl Object for Tuple {
     fn repr(self: &Arc<Self>) -> ObjectRepr {
@@ -64,21 +84,47 @@ impl Object for Tuple {
     }
 
     fn get_value(self: &Arc<Self>, key: &Value) -> Option<Value> {
-        self.0.get(key.as_usize()?).cloned()
+        let index = match key.as_str() {
+            Some(name) => self.class?.fields.iter().position(|field| *field == name),
+            None => key.as_usize(),
+        };
+        self.items.get(index?).cloned()
     }
 
     fn enumerate(self: &Arc<Self>) -> Enumerator {
-        Enumerator::Seq(self.0.len())
+        Enumerator::Seq(self.items.len())
     }
 
     /// For what minijinja makes a string of itself: `~`, `|upper`.
     fn render(self: &Arc<Self>, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&tuple_repr(&self.0))
+        f.write_str(&tuple_repr(self))
     }
 }
 
-fn tuple_repr(items: &[Value]) -> String {
-    match items {
+/// `value` with each named tuple in it as a plain one, the form a captured
+/// context has them in. A list stays a list.
+#[cfg(test)]
+pub(crate) fn without_names(value: &Value) -> Value {
+    if let Some(tuple) = value.downcast_object_ref::<Tuple>() {
+        return tuple_value(tuple.items.iter().map(without_names).collect());
+    }
+    match value.kind() {
+        ValueKind::Seq => {
+            let items = value.try_iter().into_iter().flatten();
+            items.map(|item| without_names(&item)).collect()
+        }
+        _ => value.clone(),
+    }
+}
+
+fn tuple_repr(tuple: &Tuple) -> String {
+    let items = &tuple.items;
+    if let Some(class) = tuple.class {
+        let fields = class.fields.iter().zip(items);
+        let fields = fields.map(|(name, item)| format!("{name}={}", py_repr_value(item)));
+        return format!("{}({})", class.name, joined(fields));
+    }
+    match &items[..] {
         [item] => format!("({},)", py_repr_value(item)),
         _ => format!("({})", joined(items.iter().map(py_repr_value))),
     }
@@ -100,8 +146,8 @@ pub(crate) fn py_str_value(value: &Value) -> String {
 /// Python `repr(value)`. A list the engine computes lazily (`xs[1:]`,
 /// `xs + ys`) is a list; the engine's own objects print as it prints them.
 fn py_repr_value(value: &Value) -> String {
-    if let Some(Tuple(items)) = value.downcast_object_ref() {
-        return tuple_repr(items);
+    if let Some(tuple) = value.downcast_object_ref() {
+        return tuple_repr(tuple);
     }
     match value.kind() {
         ValueKind::Undefined => "Undefined".to_string(),
@@ -187,7 +233,7 @@ fn unknown_keyword(name: &str) -> Error {
 /// The functions of Jinja2 3.1.6 that minijinja does not have.
 const JINJA2_ONLY_FUNCTIONS: [&str; 3] = ["cycler", "joiner", "lipsum"];
 
-pub(super) fn register(env: &mut Environment<'static>) {
+pub(super) fn register(env: &mut Environment<'static>, names: &Arc<Mutex<Names>>) {
     for name in JINJA2_ONLY_FUNCTIONS {
         env.add_function(name, jinja2_only("function", name));
     }
@@ -209,6 +255,13 @@ pub(super) fn register(env: &mut Environment<'static>) {
     env.add_function("_sphinx_trans", trans);
     env.add_function("_sphinx_ntrans", ntrans);
     env.add_function("_sphinx_include_without_context", include_without_context);
+    let names = Arc::clone(names);
+    env.add_function(
+        "_sphinx_import_guard",
+        move |state: &State, template: Value, line: usize, imported: Rest<String>| {
+            check_import(state, &template, line, &imported, &names).map(|()| template)
+        },
+    );
     env.add_function("accesskey", accesskey);
     env.add_function("idgen", || Value::from_object(IdGen::default()));
     env.add_function("warning", warning);
@@ -309,9 +362,12 @@ fn format_message(state: &State, message: &str, variables: &Kwargs) -> Result<Va
 /// context starts. Such an include is a render of its own, in which minijinja
 /// counts the depth from 0 to its limit of 500 again, so the depth of all the
 /// renders in each other is what the stack measures. The deepest single render
-/// (a block that calls itself) needs 6.5 MiB in a debug build and 1.6 MiB in a
-/// release build; with this much before it, it fits a stack of 8 MiB.
-const INCLUDE_STACK_LIMIT: usize = 512 * 1024;
+/// (a block that calls itself) needs 6.4 MiB in a debug build and 1.5 MiB in a
+/// release build. With these 4 MiB before it the worst case is 10.5 MiB, which
+/// leaves 5.5 MiB of [`RENDER_STACK`] to a target with larger frames than those
+/// of macOS arm64, where this was measured (10.4 MiB with 300 levels of a block
+/// before the include, 4.0 MiB in a release build).
+pub(crate) const INCLUDE_STACK_LIMIT: usize = RENDER_STACK / 4;
 
 /// What `{% include … without context %}` became: the named template, or the
 /// first of a list that exists, rendered with an empty context.
@@ -348,6 +404,57 @@ fn include_without_context(state: &State, names: Value, options: Kwargs) -> Resu
     }
     let detail = format!("template {} does not exist", py_repr_value(&names));
     Err(Error::new(ErrorKind::TemplateNotFound, detail))
+}
+
+/// The guard around the template of an import tag, at `line`. `imported` are
+/// the names of a `{% from %}`: one that is a macro sphinx-ultra made a block
+/// of ends the render. Without names the whole template is imported, and its
+/// lack of those macros is a notice. What the tag itself fails on is left to
+/// it.
+fn check_import(
+    state: &State,
+    template: &Value,
+    line: usize,
+    imported: &[String],
+    names: &Mutex<Names>,
+) -> Result<(), Error> {
+    // Jinja2 fails on a list, of which minijinja imports the first it finds.
+    let Some(name) = template.as_str() else {
+        return Ok(());
+    };
+    // This loads the template, and notes its macros.
+    if state.get_template(name).is_err() {
+        return Ok(());
+    }
+    let mut macros = lock(names).exported.get(name).cloned().unwrap_or_default();
+    if !imported.is_empty() {
+        macros.retain(|name| imported.contains(name));
+    }
+    if macros.is_empty() {
+        return Ok(());
+    }
+    let (macros, template) = (macros.join(", "), py_repr_str(name));
+    if !imported.is_empty() {
+        return Err(LayerFailure {
+            kind: TemplateFailure::LayerOnly,
+            construct: IMPORTED_BLOCK_MACRO,
+            detail: format!("macro {macros} of {template}"),
+            // The engine has the last line of the call.
+            at: Some((state.name().to_string(), Some(line))),
+        }
+        .into());
+    }
+    let notice = format!(
+        "template {}, line {line}: import of a template with block-holding macros: {template} \
+         defines {macros}, which the imported name does not have in sphinx-ultra",
+        py_repr_str(state.name())
+    );
+    COLLECTED.with_borrow_mut(|collected| {
+        if !collected.notices.contains(&notice) {
+            collected.notices.push(notice);
+        }
+    });
+    Ok(())
 }
 
 #[derive(Debug, Default)]

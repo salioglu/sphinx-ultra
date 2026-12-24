@@ -5,6 +5,7 @@
 //! ROADMAP M1 defect, the assertion documents it with a comment so the fix is
 //! a deliberate test change, not an accident.
 
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -4674,51 +4675,408 @@ fn nitpicky_resolves_python_refs_and_counts_cross_domain_ones() {
     );
 }
 
+/// A project one level down in the test's own directory, for the tests that
+/// give the binary an output directory at or above the sources: a build that
+/// fails to refuse one deletes nothing outside the first path returned.
+struct Enclosed {
+    root: PathBuf,
+    /// `root/project`, the output directory above the sources.
+    project: PathBuf,
+    /// `root/project/docs`, the source directory.
+    docs: PathBuf,
+    files: Vec<(PathBuf, &'static str)>,
+}
+
+impl Enclosed {
+    fn new(test: &str) -> Self {
+        let root = out_dir(test);
+        let project = root.join("project");
+        let docs = project.join("docs");
+        let files = vec![
+            (project.join("README.txt"), "beside the sources\n"),
+            (docs.join("conf.py"), "project = 'Temp'\n"),
+            (
+                docs.join("index.rst"),
+                "Title\n=====\n\n.. toctree::\n\n   guide/a\n",
+            ),
+            (docs.join("guide").join("a.rst"), "A\n=\n"),
+        ];
+        for (path, text) in &files {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        Self {
+            root,
+            project,
+            docs,
+            files,
+        }
+    }
+
+    /// Every file is there with its bytes, and the build added nothing.
+    fn assert_untouched(&self, case: &str) {
+        for (path, text) in &self.files {
+            assert_eq!(
+                std::fs::read_to_string(path).ok().as_deref(),
+                Some(*text),
+                "{case}: {}",
+                path.display()
+            );
+        }
+        let count = |dir: &Path| std::fs::read_dir(dir).unwrap().count();
+        assert_eq!(
+            (count(&self.project), count(&self.docs)),
+            (2, 3),
+            "{case}: something was written"
+        );
+    }
+}
+
+/// `sphinx-ultra build --output DIR` with DIR the source directory: refused
+/// before anything is removed or written, with `--clean` and without.
+#[test]
+fn native_build_refuses_the_source_directory_as_output() {
+    let project = Enclosed::new("native-overlap-same");
+    for extra in [&["--clean"][..], &[]] {
+        let result = build(&project.docs, &project.docs, extra);
+        project.assert_untouched(&format!("{extra:?}"));
+        assert_eq!(result.status.code(), Some(2), "{}", stderr_of(&result));
+        assert!(
+            stderr_of(&result).contains("is same as source directory!"),
+            "{}",
+            stderr_of(&result)
+        );
+    }
+}
+
+/// The same directory in another spelling: through a part that does not
+/// exist yet, which the build would create.
+#[test]
+fn native_build_refuses_other_spellings_of_the_source_directory() {
+    let project = Enclosed::new("native-overlap-spelled");
+    let spelled = project.docs.join("new").join("..");
+    let result = build(&project.docs, &spelled, &["--clean"]);
+    project.assert_untouched("docs/new/..");
+    assert_eq!(result.status.code(), Some(2), "{}", stderr_of(&result));
+}
+
+/// An output directory above the sources, `--source` naming an existing
+/// directory or not.
+#[test]
+fn native_build_refuses_an_output_directory_above_the_sources() {
+    let project = Enclosed::new("native-overlap-above");
+    let missing = project.project.join("no-such-docs");
+    for source in [&project.docs, &missing] {
+        for extra in [&["--clean"][..], &[]] {
+            let case = format!("{} {extra:?}", source.display());
+            let result = build(source, &project.project, extra);
+            project.assert_untouched(&case);
+            assert_eq!(
+                result.status.code(),
+                Some(1),
+                "{case}: {}",
+                stderr_of(&result)
+            );
+            assert!(
+                stderr_of(&result).contains("directory contains source directory!"),
+                "{case}: {}",
+                stderr_of(&result)
+            );
+        }
+    }
+}
+
+/// The usual layout, an output directory inside the source directory, is
+/// built and cleaned; the sources stay.
+#[test]
+fn native_build_cleans_an_output_directory_inside_the_sources() {
+    let project = Enclosed::new("native-overlap-inside");
+    let out = project.docs.join("_build");
+    let first = build(&project.docs, &out, &[]);
+    assert_eq!(first.status.code(), Some(0), "{}", stderr_of(&first));
+    std::fs::write(out.join("stale.html"), "old").unwrap();
+    let result = build(&project.docs, &out, &["--clean"]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert!(out.join("index.html").is_file());
+    assert!(!out.join("stale.html").exists());
+    std::fs::remove_dir_all(&out).unwrap();
+    project.assert_untouched("docs/_build");
+}
+
+/// The comparison is of resolved paths, whichever side is a link.
+/// Symbolic links need a privilege on Windows.
+#[cfg(unix)]
+#[test]
+fn native_build_refuses_a_link_to_the_source_directory() {
+    let project = Enclosed::new("native-overlap-link");
+    let link = project.root.join("link");
+    std::os::unix::fs::symlink(&project.docs, &link).unwrap();
+    for (source, output, status) in [
+        (&project.docs, &link, 2),
+        (&link, &project.docs, 2),
+        (&link, &project.project, 1),
+    ] {
+        let case = format!("{} to {}", source.display(), output.display());
+        let result = build(source, output, &["--clean"]);
+        project.assert_untouched(&case);
+        assert!(link.symlink_metadata().is_ok(), "{case}");
+        assert_eq!(
+            result.status.code(),
+            Some(status),
+            "{case}: {}",
+            stderr_of(&result)
+        );
+    }
+}
+
+/// The second guard: a directory that holds a `conf.py` is never removed,
+/// though it is no overlap with this build's own sources.
+#[test]
+fn clean_refuses_a_directory_that_holds_a_conf_py() {
+    let project = Enclosed::new("clean-conf-py");
+    let other = project.root.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("index.rst"), "Other\n=====\n").unwrap();
+    let built = build(&other, &project.docs, &["--clean"]);
+    let cleaned = bin()
+        .arg("clean")
+        .arg("--output")
+        .arg(&project.docs)
+        .output()
+        .expect("binary should run");
+    for (case, result) in [("build --clean", built), ("clean", cleaned)] {
+        for (path, text) in &project.files {
+            assert_eq!(
+                std::fs::read_to_string(path).ok().as_deref(),
+                Some(*text),
+                "{case}: {}",
+                path.display()
+            );
+        }
+        assert_eq!(
+            result.status.code(),
+            Some(1),
+            "{case}: {}",
+            stderr_of(&result)
+        );
+        let expected = format!(
+            "sphinx-ultra does not remove '{}': the directory holds a conf.py",
+            project.docs.display()
+        );
+        assert!(
+            stderr_of(&result).contains(&expected),
+            "{case}: {}",
+            stderr_of(&result)
+        );
+    }
+}
+
+/// `sphinx-ultra clean --output DIR`.
+fn clean(out: &Path) -> Output {
+    bin()
+        .arg("clean")
+        .arg("--output")
+        .arg(out)
+        .output()
+        .expect("binary should run")
+}
+
+/// The error that ends a clean of `dir`, which no build wrote.
+fn assert_no_build_output(case: &str, result: &Output, dir: &Path) {
+    let stderr = stderr_of(result);
+    assert_eq!(result.status.code(), Some(1), "{case}: {stderr}");
+    let expected = format!(
+        "sphinx-ultra does not remove '{}': it does not look like a build output",
+        dir.display()
+    );
+    assert!(stderr.contains(&expected), "{case}: {stderr}");
+    assert!(stderr.contains("Nothing was removed"), "{case}: {stderr}");
+}
+
+/// `--clean` over a directory of documents inside the source directory: no
+/// build wrote it, so it stays, and the build does not run. The second run
+/// is refused as the first: a refused run leaves nothing behind that reads
+/// as a build's.
+#[test]
+fn build_clean_refuses_a_directory_of_documents_inside_the_sources() {
+    let project = Enclosed::new("clean-documents");
+    let guide = project.docs.join("guide");
+    for run in ["first", "second"] {
+        let result = build(&project.docs, &guide, &["--clean"]);
+        project.assert_untouched(run);
+        assert_eq!(std::fs::read_dir(&guide).unwrap().count(), 1, "{run}");
+        assert_no_build_output(run, &result, &guide);
+        assert!(
+            stderr_of(&result).contains("The build did not run"),
+            "{run}: {}",
+            stderr_of(&result)
+        );
+    }
+}
+
+/// `clean --output` over a repository whose `conf.py` is further down.
+#[test]
+fn clean_refuses_a_repository() {
+    let project = Enclosed::new("clean-repository");
+    let result = clean(&project.project);
+    project.assert_untouched("clean");
+    assert_no_build_output("clean", &result, &project.project);
+    assert!(!stderr_of(&result).contains("The build did not run"));
+}
+
+/// What `clean` and `--clean` remove: a directory a build wrote, whatever
+/// else it holds, and an empty one.
+#[test]
+fn clean_removes_an_empty_directory_and_one_with_a_mark_of_a_build() {
+    let project = Enclosed::new("clean-marked");
+    let out = project.root.join("out");
+    let files: [&[&str]; 6] = [
+        &[],
+        &[".buildinfo"],
+        &["objects.inv"],
+        &["searchindex.js"],
+        &[".doctrees/environment.pickle"],
+        &["_sources/index.rst.txt"],
+    ];
+    for marks in files {
+        let fill = || {
+            std::fs::create_dir_all(&out).unwrap();
+            for name in marks {
+                std::fs::create_dir_all(out.join(name).parent().unwrap()).unwrap();
+                std::fs::write(out.join(name), "").unwrap();
+                std::fs::write(out.join("stray.txt"), "").unwrap();
+            }
+        };
+        fill();
+        let result = clean(&out);
+        assert_eq!(
+            result.status.code(),
+            Some(0),
+            "{marks:?}: {}",
+            stderr_of(&result)
+        );
+        assert!(!out.exists(), "{marks:?}");
+
+        fill();
+        let result = build(&project.docs, &out, &["--clean"]);
+        assert_eq!(
+            result.status.code(),
+            Some(0),
+            "{marks:?}: {}",
+            stderr_of(&result)
+        );
+        assert!(!out.join("stray.txt").exists(), "{marks:?}");
+        assert!(out.join("index.html").is_file(), "{marks:?}");
+        // The next round starts from what this build wrote.
+        let result = clean(&out);
+        assert_eq!(
+            result.status.code(),
+            Some(0),
+            "{marks:?}: {}",
+            stderr_of(&result)
+        );
+        assert!(!out.exists(), "{marks:?}");
+    }
+    project.assert_untouched("the sources");
+}
+
+/// What a failed first build leaves is a build's too: with the cache in the
+/// output directory, and with `-d` elsewhere, when only pages are there
+/// (`final2/fix-cli/p5/leaves.out`).
+#[test]
+fn clean_removes_what_a_failed_build_left() {
+    let root = out_dir("clean-failed");
+    let write = |name: &str, text: &str| {
+        let path = root.join("docs").join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write("a.rst", "A\n=\n");
+    write("b.rst", "B\n=\n");
+    write("index.rst", "Title\n=====\n\n.. toctree::\n\n   a\n   b\n");
+    let docs = root.join("docs");
+    let docs = docs.to_str().unwrap();
+    let out = root.join("out");
+    let cache = root.join("cache");
+    let elsewhere = ["-d", cache.to_str().unwrap()];
+    let second_page = "html_sidebars = {'b': ['nosuch.html']}\n";
+    let file_type = "source_suffix = {'.rst': 'markdown'}\n";
+    for (conf, extra, left) in [
+        (second_page, &[][..], Some("a.html")),
+        (second_page, &elsewhere, Some("a.html")),
+        (file_type, &[], Some(".sphinx-ultra-cache")),
+        (file_type, &elsewhere, None),
+    ] {
+        let case = format!("{conf:?} {extra:?}");
+        write("conf.py", conf);
+        let mut args = vec![docs, out.to_str().unwrap()];
+        args.extend(extra);
+        let failed = sphinx_build(&args);
+        assert_eq!(failed.status.code(), Some(2), "{case}");
+        if let Some(left) = left {
+            assert!(out.join(left).exists(), "{case}");
+        }
+        let result = clean(&out);
+        assert_eq!(
+            result.status.code(),
+            Some(0),
+            "{case}: {}",
+            stderr_of(&result)
+        );
+        assert!(!out.exists(), "{case}");
+    }
+}
+
+/// sphinx-build mode. Statuses and the report of the build into the source
+/// directory probed on Sphinx 9.1.0 (`final2/fix-cli/p1/probe_x7.out`); it
+/// prints the make-mode errors to stdout, this crate to stderr, and builds
+/// where the output directory contains the source, which this crate refuses.
 #[test]
 fn sphinx_build_refuses_output_overlapping_source() {
-    let src = temp_source("sb-overlap", &[("index.rst", "Title\n=====\n\nBody.\n")]);
+    let project = Enclosed::new("sb-overlap");
+    let docs = project.docs.to_str().unwrap();
+    let above = project.project.to_str().unwrap();
+    for (args, status, text) in [
+        (
+            &["-M", "clean", docs, docs][..],
+            1,
+            "is same as source directory!",
+        ),
+        (
+            &["-M", "html", docs, docs],
+            1,
+            "is same as source directory!",
+        ),
+        (
+            &["-M", "clean", docs, above],
+            1,
+            "directory contains source directory!",
+        ),
+        (&[docs, above], 1, "directory contains source directory!"),
+    ] {
+        let result = sphinx_build(args);
+        project.assert_untouched(&format!("{args:?}"));
+        assert_eq!(
+            result.status.code(),
+            Some(status),
+            "{args:?}: {}",
+            stderr_of(&result)
+        );
+        assert!(
+            stderr_of(&result).contains(text),
+            "{args:?}: {}",
+            stderr_of(&result)
+        );
+    }
 
-    // OUTPUTDIR == SOURCEDIR: sphinx-build refuses; sources must survive.
-    let same = sphinx_build(&["-M", "clean", src.to_str().unwrap(), src.to_str().unwrap()]);
-    assert_eq!(
-        same.status.code(),
-        Some(1),
-        "-M clean into the source dir must refuse, stderr: {}",
-        stderr_of(&same)
-    );
-    assert!(
-        stderr_of(&same).contains("is same as source directory"),
-        "stderr: {}",
-        stderr_of(&same)
-    );
-    assert!(
-        src.join("index.rst").is_file() && src.join("conf.py").is_file(),
-        "sources must be untouched after the refused clean"
-    );
-
-    // Plain build into the source dir is refused the same way.
-    let build_same = sphinx_build(&[src.to_str().unwrap(), src.to_str().unwrap()]);
-    assert_eq!(build_same.status.code(), Some(1));
-
-    // OUTPUTDIR being an ancestor of SOURCEDIR is refused too.
-    let parent = src.parent().unwrap();
-    let contains = sphinx_build(&[
-        "-M",
-        "clean",
-        src.to_str().unwrap(),
-        parent.to_str().unwrap(),
-    ]);
-    assert_eq!(
-        contains.status.code(),
-        Some(1),
-        "stderr: {}",
-        stderr_of(&contains)
-    );
-    assert!(
-        stderr_of(&contains).contains("directory contains source directory"),
-        "stderr: {}",
-        stderr_of(&contains)
-    );
+    let log = project.root.join("w.log");
+    let same = sphinx_build(&[docs, docs, "-w", log.to_str().unwrap()]);
+    project.assert_untouched("a build into the source directory");
+    let report = "\nApplication error!\n\n    sphinx.errors.ApplicationError: \
+                  Source directory and destination directory cannot be identical\n";
+    assert_eq!(same.status.code(), Some(2));
+    assert_eq!(stderr_of(&same), report);
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), report);
 }
 
 #[test]
@@ -6495,24 +6853,22 @@ fn crash_stream(
     env: &[(&str, &str)],
     extra: &[&str],
 ) -> String {
-    crash_stream_after(test, files, env, extra, false)
+    crash_stream_after(test, files, env, extra, false, &[])
 }
 
 /// [`crash_stream`] for a crash at resolve time. Sphinx 9.1.0 resolves
-/// each document as it writes it, so it has written the pages of the
-/// documents before the crashing one (`a.html` for
-/// `a_crash_at_resolve_time_prints_the_read_records_first`, probed:
-/// `S/t19b10/item8-resolve-crash-pages.out`); sphinx-ultra resolves every
-/// document before it writes any and writes none, which this asserts as
-/// the page set it writes today, so a change to it is seen. Which pages a
-/// build writes is the HTML builder's (5b/5c).
+/// each document as it writes it, and so does sphinx-ultra: the pages of
+/// the documents before the crashing one, `pages`, are written (`a.html`
+/// for `a_crash_at_resolve_time_prints_the_read_records_first`, probed:
+/// `S5b/plan5b2/probes/p04_crash_pages.out`, 1).
 fn resolve_crash_stream(
     test: &str,
     files: &[(&str, &str)],
     env: &[(&str, &str)],
     extra: &[&str],
+    pages: &[&str],
 ) -> String {
-    crash_stream_after(test, files, env, extra, false)
+    crash_stream_after(test, files, env, extra, false, pages)
 }
 
 /// [`crash_stream`] for a project whose conf.py holds statements the
@@ -6525,18 +6881,53 @@ fn conf_crash_stream(
     env: &[(&str, &str)],
     extra: &[&str],
 ) -> String {
-    crash_stream_after(test, files, env, extra, true)
+    crash_stream_after(test, files, env, extra, true, &[])
 }
 
-/// [`crash_stream`], with `notices` [`conf_crash_stream`]: every crash
-/// helper asserts that sphinx-ultra writes no page.
+/// [`crash_stream`], with `notices` [`conf_crash_stream`]. The build writes
+/// exactly `pages`: paths below the output directory, sorted, their
+/// components separated by `/`.
 fn crash_stream_after(
     test: &str,
     files: &[(&str, &str)],
     env: &[(&str, &str)],
     extra: &[&str],
     notices: bool,
+    pages: &[&str],
 ) -> String {
+    let (stderr, written) = exit_two_streams(test, files, env, extra, pages);
+    if notices {
+        // stderr ends with what the `-w` file holds; an empty stderr, or
+        // one that does not end with the stream, fails.
+        let before = stderr
+            .strip_suffix(written.as_str())
+            .filter(|_| !written.is_empty())
+            .unwrap_or_else(|| panic!("{test}: stderr does not end with the -w stream: {stderr}"));
+        assert!(
+            before
+                .lines()
+                .all(|line| line.starts_with("NOTICE: ") && line.contains("conf.py:")),
+            "{test}: only the reader's notices come before the stream: {stderr}"
+        );
+    } else {
+        assert_eq!(
+            stderr, written,
+            "{test}: the -w file holds what stderr does"
+        );
+    }
+    written
+}
+
+/// A sphinx-build of `files` that exits 2 and writes exactly `pages`, as
+/// [`crash_stream_after`] takes them: its stderr and its `-w` file, the
+/// source directory spelled `<SRCDIR>/`.
+fn exit_two_streams(
+    test: &str,
+    files: &[(&str, &str)],
+    env: &[(&str, &str)],
+    extra: &[&str],
+    pages: &[&str],
+) -> (String, String) {
     let src = temp_source(test, files);
     let out = out_dir(test);
     let log = out.with_extension("w");
@@ -6560,31 +6951,10 @@ fn crash_stream_after(
     );
     let written = srcdir_spelled(&std::fs::read(&log).unwrap(), &src);
     let stderr = srcdir_spelled(&result.stderr, &src);
-    if notices {
-        // stderr ends with what the `-w` file holds; an empty stderr, or
-        // one that does not end with the stream, fails.
-        let before = stderr
-            .strip_suffix(written.as_str())
-            .filter(|_| !written.is_empty())
-            .unwrap_or_else(|| panic!("{test}: stderr does not end with the -w stream: {stderr}"));
-        assert!(
-            before
-                .lines()
-                .all(|line| line.contains(" sphinx_ultra::config] ") && line.contains("conf.py:")),
-            "{test}: only the reader's notices come before the stream: {stderr}"
-        );
-    } else {
-        assert_eq!(
-            stderr, written,
-            "{test}: the -w file holds what stderr does"
-        );
-    }
+    let expected: Vec<PathBuf> = pages.iter().map(|page| page.split('/').collect()).collect();
     let pages = html_pages(&out);
-    assert!(
-        pages.is_empty(),
-        "{test}: sphinx-ultra writes no page on a crash, it wrote {pages:?}"
-    );
-    written
+    assert_eq!(pages, expected, "{test}: it wrote {pages:?}");
+    (stderr, written)
 }
 
 /// The `.html` files under `out`, at any depth, relative to it; none when
@@ -6990,7 +7360,7 @@ fn a_crash_at_resolve_time_prints_the_read_records_first() {
         ("orphan.rst", "Orphan\n======\n\nText.\n"),
     ];
     assert_eq!(
-        resolve_crash_stream("t17a2-stream-resolve", &files, &[], &[]),
+        resolve_crash_stream("t17a2-stream-resolve", &files, &[], &[], &["a.html"]),
         format!(
             "\
 WARNING: logo file 'missing.png' does not exist
@@ -7008,6 +7378,12 @@ WARNING: logo file 'missing.png' does not exist
             )
         )
     );
+    // `out_dir` would empty it.
+    let out = std::env::temp_dir().join("sphinx-ultra-e2e-t17a2-stream-resolve");
+    assert!(out.join("_sources").join("a.rst.txt").is_file());
+    for name in [".buildinfo", "searchindex.js", "objects.inv"] {
+        assert!(!out.join(name).exists(), "{name}");
+    }
 }
 
 /// Decision 13, crash input 1: `HandleCodeBlocks` (210) replaces an empty
@@ -9431,11 +9807,92 @@ fn unevaluable_html_keys_use_sphinx_defaults_with_one_notice_each() {
     let stderr = stderr_of(&result);
     assert!(result.status.success(), "{stderr}");
     assert_eq!(written, "");
-    assert!(
-        stderr.contains("conf.py:2: unsupported value for 'release' dropped"),
-        "{stderr}"
+    let conf_py = src.join("conf.py");
+    assert_eq!(
+        stderr,
+        format!(
+            "NOTICE: {}:2: unsupported value for 'release' dropped (unsupported expression): \
+             f'{{release}}.dev'\n",
+            conf_py.display()
+        )
     );
-    assert!(!stderr.contains("NOTICE"), "{stderr}");
+}
+
+/// What the `conf.py` reader drops is named by NOTICE lines, in the file's
+/// order: not counted by `-W`, not in the `-w` file and, as they are no
+/// logger lines, printed whatever `RUST_LOG` says. The native subcommand
+/// prints the same lines.
+#[test]
+fn dropped_conf_py_values_are_notices_in_both_modes() {
+    let src = temp_source(
+        "t43-dropped",
+        &[
+            (
+                "conf.py",
+                "import os\nfoo = os.sep\nfoo()\nbar = f'{foo}'\n",
+            ),
+            ("index.rst", "Title\n=====\n"),
+        ],
+    );
+    let conf_py = src.join("conf.py");
+    let conf_py = conf_py.display();
+    let expected = format!(
+        "NOTICE: {conf_py}:2: unsupported value for 'foo' dropped (unsupported expression): os.sep\n\
+         NOTICE: {conf_py}:3: unsupported statement dropped: foo()\n\
+         NOTICE: {conf_py}:4: unsupported value for 'bar' dropped (unsupported expression): f'{{foo}}'\n"
+    );
+
+    let out = out_dir("t43-dropped");
+    let log = out.with_extension("w");
+    let result = bin()
+        .env("RUST_LOG", "off")
+        .arg(&src)
+        .arg(&out)
+        .args(["-q", "-W", "-w"])
+        .arg(&log)
+        .output()
+        .unwrap();
+    assert_eq!(stderr_of(&result), expected);
+    assert_eq!(result.status.code(), Some(0));
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "");
+
+    let result = bin()
+        .env("RUST_LOG", "off")
+        .args(["build", "--source"])
+        .arg(&src)
+        .arg("--output")
+        .arg(out_dir("t43-dropped-native"))
+        .output()
+        .unwrap();
+    assert_eq!(stderr_of(&result), expected);
+    assert_eq!(result.status.code(), Some(0));
+}
+
+/// An asset list given as a `str` or a dict links and hashes as the list
+/// Sphinx makes of it, without a record: the hashes are Sphinx 9.1.0's
+/// (`S5b/plan5b2/probes/p01_view_values.out`, "assets").
+#[test]
+fn asset_lists_given_as_text_or_dict_link_as_sphinx_links() {
+    for (test, setting, hash) in [
+        (
+            "t43-css-text",
+            "html_css_files = 'ab'\n",
+            "a78579d5f12dc1a1a09e2eff6b516ae8",
+        ),
+        (
+            "t43-css-dict",
+            "html_css_files = {'a.css': 1, 'b.css': 2}\n",
+            "18e55d72a5f19ec815c932f701cdc20b",
+        ),
+        (
+            "t43-js-dict",
+            "html_js_files = {'a.js': 1}\n",
+            "038b448a62b2604f317c97955bc45194",
+        ),
+    ] {
+        let out = quiet_build(test, &format!("html_theme = 'basic'\n{setting}"), &[]);
+        assert_eq!(buildinfo_config_hash(&out), hash, "{test}");
+    }
 }
 
 /// The report of the `ExtensionError` Sphinx 9.1.0 crashes with when
@@ -10098,6 +10555,95 @@ fn html_values_of_another_type_warn_in_the_stream() {
         assert_eq!(written, stream, "{test}");
         assert_eq!(stderr_of(&result), stream, "{test}");
         assert_eq!(buildinfo_config_hash(&out), hash, "{test}");
+    }
+}
+
+/// Every value Sphinx registers is checked, where its handlers stand: a
+/// record for each of another type, counted by `-W`, after the records of the
+/// overrides and of the HTML builder's handlers and before
+/// `primary_domain`'s. Each stream is Sphinx 9.1.0's
+/// (`S5b/plan5b2/probes/p01_confval_types.out`, `S5b/t43/b/named.out`).
+#[test]
+fn values_of_another_type_warn_as_sphinx_does() {
+    let mistyped = |key: &str, type_name: &str, expected: &str| {
+        format!("WARNING: The config value `{key}' has type `{type_name}'; expected {expected}.\n")
+    };
+    let title = mistyped("html_title", "int", "`str'");
+    let three = [
+        mistyped("html_show_sphinx", "str", "`bool'"),
+        mistyped("html_baseurl", "NoneType", "`str'"),
+        mistyped("html4_writer", "NoneType", "`bool'"),
+    ]
+    .concat();
+    let ordered = format!(
+        "WARNING: unknown config value 'nosuch' in override, ignoring\n\
+         WARNING: cannot override dictionary config setting 'latex_elements', ignoring (use \
+         'latex_elements.key=value' to set individual elements)\n\
+         WARNING: Support for source encodings other than UTF-8 is deprecated and will be removed \
+         in Sphinx 10. Please comment at https://github.com/sphinx-doc/sphinx/issues/13665 if \
+         this causes a problem.\n\
+         WARNING: invalid css_file: 5, ignored\n\
+         WARNING: invalid css_file: 5, ignored\n\
+         WARNING: invalid js_file: 6, ignored\n\
+         WARNING: html_extra_path entry 'nosuch2' does not exist\n\
+         WARNING: html_static_path entry 'nosuch' does not exist\n\
+         WARNING: logo file 'nologo.png' does not exist\n\
+         WARNING: favicon file 'nofav.ico' does not exist\n\
+         {title}\
+         WARNING: primary_domain 'nosuch' not found, ignored.\n"
+    );
+    let bytes = "TypeError: cannot use a string pattern on a bytes-like object";
+    let release = mistyped("release", "bytes", "`str'") + &crash_report(None, bytes, None);
+    let cause = "'int' object has no attribute 'translate'";
+    let author = mistyped("author", "int", "`str'")
+        + &title
+        + &crash_report(
+            Some("Extension error (sphinx.config)"),
+            &format!(
+                "sphinx.errors.ExtensionError: Handler <function check_confval_types at 0x...> \
+                 for event 'config-inited' threw an exception (exception: {cause})"
+            ),
+            None,
+        );
+    for (test, conf, extra, status, stream) in [
+        (
+            "t43-type-w",
+            "html_title = 5\n",
+            &["-W"][..],
+            1,
+            title.as_str(),
+        ),
+        (
+            "t43-type-three",
+            "html_show_sphinx = 'yes'\nhtml_baseurl = None\nhtml4_writer = None\n",
+            &[][..],
+            0,
+            &three,
+        ),
+        (
+            "t43-type-order",
+            "html_css_files = [5]\nhtml_js_files = [6]\nhtml_static_path = ['nosuch']\n\
+             html_extra_path = ['nosuch2']\nhtml_logo = 'nologo.png'\n\
+             html_favicon = 'nofav.ico'\nsource_encoding = 'latin-1'\nhtml_title = 5\n\
+             xml_pretty = 5\nprimary_domain = 'nosuch'\nproject = 'p'\n",
+            &["-D", "nosuch=1", "-D", "latex_elements=x"][..],
+            0,
+            &ordered,
+        ),
+        ("t43-type-release", "release = b'1'\n", &[][..], 2, &release),
+        (
+            "t43-type-author",
+            "author = 5\nhtml_title = 5\nprimary_domain = 'nosuch'\n",
+            &[][..],
+            2,
+            &author,
+        ),
+    ] {
+        let src = temp_source(test, &[("conf.py", conf), ("index.rst", "Title\n=====\n")]);
+        let (result, written) = warning_stream(&src, &out_dir(test), extra);
+        assert_eq!(written, stream, "{test}");
+        assert_eq!(stderr_of(&result), stream, "{test}");
+        assert_eq!(result.status.code(), Some(status), "{test}");
     }
 }
 
@@ -10838,6 +11384,137 @@ fn a_whole_dict_override_warns_where_sphinx_does() {
         assert_eq!(written, expected, "{test}");
         assert_eq!(stderr_of(&result), expected, "{test}");
     }
+}
+
+/// A `-D` of any value Sphinx 9.1.0 registers, whether this crate reads it
+/// or not, is taken, or refused with Sphinx's own record or error; only a
+/// name no value and no extension has is unknown
+/// (`S5b/plan5b2/probes/p01_confval_types.out`, D1, D2, D4 and D6; the
+/// order of two errors and the override of `extensions`:
+/// `S5b/t43/order.after.out`). Of a name given twice the last value counts,
+/// at the first one's place (`S5b/t43/repeat.after.out`). Under an extension whose values this crate
+/// does not know, a name it does not know is ignored with a NOTICE.
+#[test]
+fn a_registered_name_takes_an_override() {
+    let run = |test: &str, conf: &str, defines: &[&str], extra: &[&str]| {
+        let src = temp_source(test, &[("conf.py", conf), ("index.rst", "Title\n=====\n")]);
+        let mut args: Vec<&str> = defines.iter().flat_map(|define| ["-D", define]).collect();
+        args.extend_from_slice(extra);
+        let (result, written) = warning_stream(&src, &out_dir(test), &args);
+        (result.status.code(), written, stderr_of(&result))
+    };
+    let dict = |name: &str| {
+        format!(
+            "WARNING: cannot override dictionary config setting '{name}', ignoring \
+             (use '{name}.key=value' to set individual elements)\n"
+        )
+    };
+    let unsupported = |name: &str| {
+        format!(
+            "WARNING: cannot override config setting '{name}' with unsupported type, ignoring\n"
+        )
+    };
+    for (test, defines, extra, status, expected) in [
+        (
+            "t43-d-registered",
+            &["epub_copyright=E", "latex_engine=xelatex"][..],
+            &["-W"][..],
+            0,
+            String::new(),
+        ),
+        (
+            "t43-d-refused",
+            &[
+                "latex_elements=x",
+                "epub_tocdepth=x",
+                "epub_version=3",
+                "epub_cover=a,b",
+                "c_extra_keywords=x",
+                "linkcheck_allowed_redirects=x",
+                "nosuch=1",
+            ],
+            &[],
+            0,
+            [
+                "WARNING: unknown config value 'nosuch' in override, ignoring\n",
+                &unsupported("epub_version"),
+                &unsupported("epub_cover"),
+                "WARNING: invalid number 'x' for config value 'epub_tocdepth', ignoring\n",
+                &dict("latex_elements"),
+                &unsupported("linkcheck_allowed_redirects"),
+                &unsupported("c_extra_keywords"),
+            ]
+            .concat(),
+        ),
+        (
+            "t43-d-bool",
+            &["man_show_urls=x"],
+            &[],
+            2,
+            configuration_error("'man_show_urls' must be '0' or '1', got 'x'"),
+        ),
+        (
+            "t43-d-two-bools",
+            &["man_show_urls=x", "epub_tocdup=y"],
+            &[],
+            2,
+            configuration_error("'epub_tocdup' must be '0' or '1', got 'y'"),
+        ),
+        (
+            "t43-d-extensions-last",
+            &[
+                "autodoc_member_order=bysource",
+                "intersphinx_mapping=x",
+                "extensions=sphinx.ext.autodoc,sphinx.ext.intersphinx",
+            ],
+            &[],
+            0,
+            dict("intersphinx_mapping"),
+        ),
+        (
+            "t43-d-bool-again",
+            &["man_show_urls=x", "man_show_urls=1"],
+            &["-W"],
+            0,
+            String::new(),
+        ),
+        (
+            "t43-d-number-again",
+            &["epub_tocdepth=x", "epub_tocdepth=5"],
+            &["-W"],
+            0,
+            String::new(),
+        ),
+        (
+            "t43-d-unknown-again",
+            &["nosuch=1", "other=1", "nosuch=2"],
+            &[],
+            0,
+            "WARNING: unknown config value 'nosuch' in override, ignoring\n\
+             WARNING: unknown config value 'other' in override, ignoring\n"
+                .to_string(),
+        ),
+    ] {
+        let (code, written, stderr) = run(test, "", defines, extra);
+        assert_eq!(code, Some(status), "{test}: {stderr}");
+        assert_eq!(written, expected, "{test}");
+        assert_eq!(stderr, expected, "{test}");
+    }
+
+    let conf = "extensions = ['sphinx_needs']\n";
+    let (code, written, stderr) = run(
+        "t43-d-unknown-extension",
+        conf,
+        &["needs_id_required=1"],
+        &["-W"],
+    );
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(written, "");
+    assert_eq!(
+        stderr,
+        "NOTICE: -D needs_id_required: sphinx-ultra does not know the configuration values of \
+         sphinx_needs; the override is ignored\n"
+    );
 }
 
 /// `convert_overrides` gives a list setting `value.split(',')`
@@ -12696,13 +13373,13 @@ fn the_root_check_names_include_patterns_as_python_prints_them() {
 /// `transforms::post::tests::only_nodes_pass_on_their_ids_and_warn_on_bad_expressions`
 /// (the body's) and
 /// `env::toctree::tests::toc_only_children_follow_the_tags_and_keep_on_a_missing_expr`
-/// (the toc's, `keep_only_children`) prove it. Sphinx 9.1.0's `-b dummy`
-/// prints this stream
-/// (`S/t19b10/item2-toc-only-dummy.out`); its `-b html` prints two more
-/// location-less copies, from the toctrees and tocs its pages render
-/// (the HTML writer's, 5b/5c; `S/t19b10/item2-toc-only.out`).
+/// (the toc's, `keep_only_children`) prove it. The location-less record is
+/// printed for each render of the toc: here for the local toc of `a`'s page,
+/// for the sidebar's toctree of the same page, the only one that expands `a`,
+/// and for the toctree in the root's body
+/// (`S5b/plan5b2/probes/p08_localtoc.out`, C).
 #[test]
-fn toc_only_expression_that_does_not_evaluate_warns_twice() {
+fn toc_only_expression_that_does_not_evaluate_warns_per_render() {
     let src = temp_source(
         "t19b10-toc-only",
         &[
@@ -12717,7 +13394,7 @@ fn toc_only_expression_that_does_not_evaluate_warns_twice() {
     );
     let warning = "WARNING: exception while evaluating only directive expression: \
                    unexpected token 'end of template'\n  line 1\n";
-    let expected = format!("<SRCDIR>/a.rst:4: {warning}{warning}");
+    let expected = format!("<SRCDIR>/a.rst:4: {}", warning.repeat(4));
     let (result, written) = warning_stream(&src, &out_dir("t19b10-toc-only"), &[]);
     assert!(result.status.success(), "{}", stderr_of(&result));
     assert_eq!(written, expected, "sphinx-build mode");
@@ -12762,11 +13439,10 @@ fn toctree_in_an_included_file_is_located_at_its_absolute_path() {
 /// whatever their lines: Sphinx 9.1.0 runs `ReferencesResolver` in
 /// `apply_post_transforms`, then resolves the document's toctrees
 /// (`get_and_resolve_doctree`), so the `undefined label` at line 8 comes
-/// before the toctree's `doesn't have a title` at line 4. Its `-b dummy`
-/// prints this stream (`S/t19b10/item4-record-order-dummy.out`); its
-/// `-b html` prints the toctree record four more times, from the toctrees
-/// its pages render (the HTML writer's, 5b/5c;
-/// `S/t19b10/item4-record-order.out`).
+/// before the toctree's `doesn't have a title` at line 4. The toctree record
+/// is printed four more times, from the sidebars of the pages `index`,
+/// `notitle`, `genindex` and `search` (`S5b/plan5b2/probes/p08_e2e_t28.out`,
+/// 3).
 #[test]
 fn post_transform_records_print_before_toctree_records() {
     let src = temp_source(
@@ -12780,10 +13456,10 @@ fn post_transform_records_print_before_toctree_records() {
             ("notitle.rst", "Just text.\n"),
         ],
     );
-    let expected = "\
-<SRCDIR>/index.rst:8: WARNING: undefined label: 'missing' [ref.ref]
-<SRCDIR>/index.rst:4: WARNING: toctree contains reference to document 'notitle' that doesn't have a title: no link will be generated [toc.no_title]
-";
+    let expected = format!(
+        "<SRCDIR>/index.rst:8: WARNING: undefined label: 'missing' [ref.ref]\n{}",
+        no_title("index.rst:4", "notitle").repeat(5)
+    );
     let (result, written) = warning_stream(&src, &out_dir("t19b10-record-order"), &[]);
     assert!(result.status.success(), "{}", stderr_of(&result));
     assert_eq!(written, expected, "sphinx-build mode");
@@ -12959,6 +13635,283 @@ fn last_updated_crashes_exit_two_in_prepare() {
     assert_eq!(srcdir_spelled(&result.stderr, &src), IMAGE_RECORD);
 }
 
+/// A document with a toctree of `entries`.
+fn toctree_doc(title: &str, entries: &[&str]) -> String {
+    let underline = "=".repeat(title.len());
+    let entries: String = (entries.iter())
+        .map(|entry| format!("   {entry}\n"))
+        .collect();
+    format!("{title}\n{underline}\n\n.. toctree::\n\n{entries}")
+}
+
+/// The report of a toctree cycle the root document reaches.
+fn recursion_report() -> String {
+    crash_report(
+        Some("Recursion error"),
+        "RecursionError: maximum recursion depth exceeded",
+        None,
+    )
+}
+
+/// Sphinx 9.1.0 never returns from the walk that collects the relations of
+/// the documents when the root document reaches a toctree cycle, and ends
+/// with Python's `RecursionError`: after the records of the read, the
+/// numbering and the consistency check, and after the two date crashes,
+/// before the theme's record and before a document is resolved.
+//
+// oracle: Sphinx 9.1.0, `S5b/plan5b2/probes/p04_cycles.out`; each row names
+//   its number there.
+#[test]
+fn a_toctree_cycle_the_root_reaches_exits_two() {
+    const CONF: &str = "project = 'P'\n";
+    const GLOB: &str = ".. toctree::\n   :glob:\n\n   *\n";
+    let index = toctree_doc("Index", &["a"]);
+    let a_lists_b = toctree_doc("A", &["b"]);
+    let b_lists_a = toctree_doc("B", &["a"]);
+    let report = recursion_report();
+
+    let glob_index = format!("Index\n=====\n\n{GLOB}");
+    let glob_a = format!("A\n=\n\n{GLOB}");
+    let a_lists_index = toctree_doc("A", &["index"]);
+    let b_lists_c = toctree_doc("B", &["c"]);
+    let b_lists_index = toctree_doc("B", &["index"]);
+    let c_lists_a = toctree_doc("C", &["a"]);
+    let c_lists_b = toctree_doc("C", &["b"]);
+    let contents = toctree_doc("Contents", &["a"]);
+    let a_lists_contents = toctree_doc("A", &["contents"]);
+    // Rows 8 to 10: a record of the read in `a`, and one `index` would have
+    // when it is resolved.
+    let index_with_label = format!("{index}\n:ref:`nolabel-index`\n");
+    let a_with_image = format!("{a_lists_b}\n.. image:: missing.png\n");
+    let image =
+        "<SRCDIR>/a.rst:8: WARNING: image file not readable: missing.png [image.not_readable]\n";
+    let recorded = |conf: &'static str| {
+        vec![
+            ("conf.py", conf),
+            ("index.rst", index_with_label.as_str()),
+            ("a.rst", a_with_image.as_str()),
+            ("b.rst", b_lists_a.as_str()),
+        ]
+    };
+
+    type Row<'a> = (
+        &'a str,
+        Vec<(&'a str, &'a str)>,
+        &'a [(&'a str, &'a str)],
+        String,
+    );
+    let rows: Vec<Row> = vec![
+        (
+            "1",
+            vec![
+                ("conf.py", CONF),
+                ("index.rst", &index),
+                ("a.rst", &a_lists_b),
+                ("b.rst", &b_lists_a),
+            ],
+            &[],
+            report.clone(),
+        ),
+        (
+            "2",
+            vec![
+                ("conf.py", CONF),
+                ("index.rst", &index),
+                ("a.rst", &a_lists_index),
+            ],
+            &[],
+            report.clone(),
+        ),
+        (
+            "3",
+            vec![
+                ("conf.py", CONF),
+                ("index.rst", &index),
+                ("a.rst", &a_lists_b),
+                ("b.rst", &b_lists_c),
+                ("c.rst", &c_lists_a),
+            ],
+            &[],
+            report.clone(),
+        ),
+        (
+            "4",
+            vec![
+                ("conf.py", CONF),
+                ("index.rst", &glob_index),
+                ("a.rst", &glob_a),
+            ],
+            &[],
+            report.clone(),
+        ),
+        (
+            "5",
+            vec![
+                ("conf.py", CONF),
+                (
+                    "index.rst",
+                    "Index\n=====\n\n.. toctree::\n   :numbered:\n\n   a\n",
+                ),
+                ("a.rst", &a_lists_b),
+                ("b.rst", &b_lists_a),
+            ],
+            &[],
+            format!(
+                "<SRCDIR>/b.rst:4: WARNING: a is already assigned section numbers (nested \
+                 numbered toctree?) [toc.secnum]\n{report}"
+            ),
+        ),
+        (
+            "12",
+            vec![
+                ("conf.py", CONF),
+                ("index.rst", &index),
+                ("a.rst", "A\n=\n\n.. toctree::\n   :hidden:\n\n   b\n"),
+                ("b.rst", &b_lists_index),
+                ("o.rst", ":orphan:\n\nO\n=\n"),
+            ],
+            &[],
+            report.clone(),
+        ),
+        (
+            "13",
+            vec![
+                ("conf.py", CONF),
+                ("index.rst", &index),
+                ("a.rst", &a_lists_b),
+                ("b.rst", &b_lists_c),
+                ("c.rst", &c_lists_b),
+            ],
+            &[],
+            report.clone(),
+        ),
+        (
+            "14",
+            vec![
+                ("conf.py", "project = 'P'\nroot_doc = 'contents'\n"),
+                ("contents.rst", &contents),
+                ("a.rst", &a_lists_contents),
+            ],
+            &[],
+            report.clone(),
+        ),
+        (
+            "8",
+            recorded("project = 'P'\nhtml_theme_options = {'no_such_option': 1}\n"),
+            &[],
+            format!("{image}{report}"),
+        ),
+        (
+            "9",
+            recorded("project = 'P'\nhtml_last_updated_fmt = '%W'\n"),
+            &[],
+            format!(
+                "{image}WARNING: Invalid Babel locale: 'en'. [i18n.babel]\n{}",
+                crash_report(None, "ValueError: Invalid length for field: 'WW'", None)
+            ),
+        ),
+        (
+            "10",
+            recorded("project = 'P'\nhtml_last_updated_fmt = ''\n"),
+            &[("SOURCE_DATE_EPOCH", "253402300800")],
+            format!(
+                "{image}{}",
+                crash_report(None, "ValueError: year 10000 is out of range", None)
+            ),
+        ),
+    ];
+    for (row, files, env, expected) in &rows {
+        let test = format!("t18a-cycle-{row}");
+        let written = crash_stream(&test, files, env, &[]);
+        assert_eq!(written, *expected, "row {row}");
+    }
+}
+
+/// The toctree cycles Sphinx 9.1.0 builds: a document that lists itself,
+/// which the directive reports, and a cycle the root document does not
+/// reach.
+//
+// oracle: Sphinx 9.1.0, `S5b/plan5b2/probes/p04_cycles.out`, 6 and 7.
+#[test]
+fn toctree_cycles_sphinx_survives_build() {
+    let rows = [
+        (
+            "6",
+            [
+                ("index.rst", toctree_doc("Index", &["index", "a"])),
+                ("a.rst", toctree_doc("A", &["a"])),
+            ]
+            .to_vec(),
+            "<SRCDIR>/a.rst:4: WARNING: toctree contains reference to nonexisting document 'a' \
+             [toc.not_readable]\n\
+             <SRCDIR>/index.rst:4: WARNING: toctree contains reference to nonexisting document \
+             'index' [toc.not_readable]\n",
+        ),
+        (
+            "7",
+            [
+                ("index.rst", "Index\n=====\n".to_string()),
+                ("a.rst", toctree_doc("A", &["b"])),
+                ("b.rst", toctree_doc("B", &["a"])),
+            ]
+            .to_vec(),
+            "<SRCDIR>/b.rst: WARNING: circular toctree references detected, ignoring: \
+             b <- a <- b [toc.circular]\n\
+             <SRCDIR>/a.rst: WARNING: circular toctree references detected, ignoring: \
+             a <- b <- a [toc.circular]\n",
+        ),
+    ];
+    for (row, files, expected) in &rows {
+        let test = format!("t18a-survives-{row}");
+        let mut sources = vec![("conf.py", "project = 'P'\n")];
+        sources.extend(files.iter().map(|(name, text)| (*name, text.as_str())));
+        let (result, written) = warning_stream(&temp_source(&test, &sources), &out_dir(&test), &[]);
+        assert_eq!(
+            result.status.code(),
+            Some(0),
+            "row {row}: {}",
+            stderr_of(&result)
+        );
+        assert_eq!(written, *expected, "row {row}");
+    }
+}
+
+/// The crash of a toctree cycle saves no environment, so the next build
+/// reads every document again.
+//
+// oracle: Sphinx 9.1.0, `S5b/plan5b2/probes/p04_cycles.out`, 16.
+#[test]
+fn a_toctree_cycle_leaves_no_saved_environment() {
+    let test = "t18a-saved";
+    let index = toctree_doc("Index", &["a", "c"]);
+    let a = toctree_doc("A", &["b"]);
+    let src = temp_source(
+        test,
+        &[
+            ("conf.py", "project = 'P'\n"),
+            ("index.rst", &index),
+            ("a.rst", &a),
+            ("b.rst", "B\n=\n"),
+            ("c.rst", "C\n=\n\n*oops\n"),
+        ],
+    );
+    let out = out_dir(test);
+    let env_bin = out.join(".sphinx-ultra-cache").join("env.bin");
+    let build = || {
+        let (result, written) = warning_stream(&src, &out, &[]);
+        (result.status.code(), written, env_bin.is_file())
+    };
+    let c_record = "<SRCDIR>/c.rst:4: WARNING: Inline emphasis start-string without end-string. \
+                    [docutils]\n";
+
+    let fresh = (Some(0), c_record.to_string(), true);
+    assert_eq!(build(), fresh, "no cycle");
+    std::fs::write(src.join("b.rst"), toctree_doc("B", &["a"])).unwrap();
+    assert_eq!(build(), (Some(2), recursion_report(), false), "a cycle");
+    std::fs::write(src.join("b.rst"), "B\n=\n").unwrap();
+    assert_eq!(build(), fresh, "after the crash");
+}
+
 /// What `init` cannot follow is a NOTICE on stderr, outside the warning
 /// stream: Sphinx 9.1.0 builds the same projects without a record
 /// (`S5b/plan5b1/probes/ws_init_probe.out`; the dotted style, which is no
@@ -12999,12 +13952,22 @@ fn html_init_notices_stay_outside_the_stream() {
             "pygments_style = 'no.such.Style'\n",
             Some(style("no.such.Style")),
         ),
+        (
+            "t16b-notice-encoding",
+            "html_output_encoding = 'latin-1'\n",
+            Some(
+                "html_output_encoding 'latin-1' is not supported by sphinx-ultra: pages are \
+                 written as UTF-8"
+                    .to_string(),
+            ),
+        ),
         // Values that use none of the features.
         ("t12b-notice-basic", "html_theme = 'basic'\n", None),
         (
             "t12b-notice-none",
             "html_theme_path = []\ntemplate_bridge = ''\npygments_style = 'none'\n\
-             extensions = ['sphinx.ext.imgmath']\nhtml_math_renderer = 'mathjax'\n",
+             extensions = ['sphinx.ext.imgmath']\nhtml_math_renderer = 'mathjax'\n\
+             html_output_encoding = 'UTF-8'\n",
             None,
         ),
     ] {
@@ -13095,7 +14058,8 @@ fn theme_static_files_follow_the_style_and_the_theme() {
         assert_eq!(sorted_names(&statics), names, "{test}");
         let style = std::fs::metadata(statics.join("pygments.css")).unwrap();
         assert_eq!(style.len(), style_len, "{test}");
-        assert!(sorted_names(&out.join("_sources")).is_empty(), "{test}");
+        let sources = sorted_names(&out.join("_sources"));
+        assert_eq!(sources, ["index.rst.txt"], "{test}");
     };
     for (test, conf, names, style_len) in [
         ("t12b2-default", "", &alabaster[..], 5_263),
@@ -13757,14 +14721,13 @@ fn a_directory_is_copied_onto_itself() {
         let src = linked_output(&test, key, "css/loop/**", &files, &links);
         let out = src.join("_build").join("html");
         let result = sphinx_build(&[src.to_str().unwrap(), out.to_str().unwrap(), "-q"]);
-        // Only the start, and no exit status: after the copy, the sum of the
-        // output's sizes fails on a link cycle in the output.
         let stderr = stderr_of(&result);
+        assert!(result.status.success(), "{stderr}");
         let notice = format!(
             "NOTICE: {key} entry 'st': 'css/loop' is a link to a directory that is being \
              copied and is not followed\n"
         );
-        assert!(stderr.starts_with(&notice), "{stderr}");
+        assert_eq!(stderr, notice);
         assert_eq!(paths_below(&src.join("st")), paths + 1, "{key}");
     }
 }
@@ -14210,4 +15173,3925 @@ fn a_native_configuration_file_names_a_theme_that_is_not_built_in() {
                   (missing theme.toml?)\n";
     assert_eq!(written, report);
     assert!(stderr.ends_with(report), "{stderr}");
+}
+
+/// A `conf.py` whose text shows that Sphinx cannot load it gets one NOTICE,
+/// before those of what the reader drops from it; the build goes on, and
+/// neither `-w` nor `-W` sees it. One that is not UTF-8 ends the build.
+/// Sphinx 9.1.0 ends each of them with exit status 2 but the one whose
+/// `raise` does not run (scratch `plan5b2/probes/p01_conf_load.out`).
+#[test]
+fn a_conf_py_sphinx_cannot_load_gets_one_notice() {
+    let project = |test: &str, conf: &[u8]| {
+        let src = temp_source(test, &[("index.rst", "Title\n=====\n")]);
+        std::fs::write(src.join("conf.py"), conf).unwrap();
+        src
+    };
+    let bracket = "project = 'p'\nextensions = [\n    'a',\n";
+    let raise = "project = 'p'\nraise ValueError('boom')\n";
+    let raised = "a raise statement at the top level";
+    let dropped = "unsupported statement dropped: raise ValueError('boom')";
+    for (test, conf, extra, reason, second) in [
+        (
+            "t45-bracket",
+            bracket,
+            &[][..],
+            "a bracket that is never closed",
+            "unsupported value for 'extensions' dropped",
+        ),
+        ("t45-raise", raise, &[], raised, dropped),
+        ("t45-raise-w", raise, &["-W"], raised, dropped),
+    ] {
+        let src = project(test, conf.as_bytes());
+        let (result, written) = warning_stream(&src, &out_dir(test), extra);
+        let stderr = stderr_of(&result);
+        assert_eq!(result.status.code(), Some(0), "{test}: {stderr}");
+        assert_eq!(written, "", "{test}");
+        let place = format!("NOTICE: {}:2: ", src.join("conf.py").display());
+        let mut lines = stderr.lines();
+        let notice = format!(
+            "{place}Sphinx cannot load this conf.py ({reason}) and stops with a configuration \
+             error; sphinx-ultra builds with the values it can read"
+        );
+        assert_eq!(lines.next(), Some(notice.as_str()), "{test}: {stderr}");
+        let line = lines.next().unwrap_or_default();
+        assert!(
+            line.starts_with(&format!("{place}{second}")),
+            "{test}: {stderr}"
+        );
+        assert_eq!(stderr.matches("cannot load").count(), 1, "{test}: {stderr}");
+    }
+
+    // The build ends here too: the NOTICE does not say that it goes on.
+    let test = "t45-unevaluable";
+    let src = project(test, b"source_suffix = {f(): 1\n");
+    let out = out_dir(test);
+    let log = out.with_extension("w");
+    let _ = std::fs::remove_file(&log);
+    let args = [&src, &out].map(|path| path.to_str().unwrap());
+    let result = sphinx_build(&[args[0], args[1], "-q", "-w", log.to_str().unwrap()]);
+    let stderr = stderr_of(&result);
+    assert_eq!(result.status.code(), Some(2), "{stderr}");
+    let report = configuration_error(
+        "cannot evaluate source_suffix (conf.py, line 1: unsupported expression): sphinx-ultra \
+         reads conf.py without running it, so source_suffix must be a string, list, tuple or dict \
+         literal; set it with -D source_suffix=... to build without editing conf.py (the override \
+         is one suffix, read as reStructuredText)",
+    );
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), report);
+    let notice = format!(
+        "NOTICE: {}:1: Sphinx cannot load this conf.py (a bracket that is never closed) and stops \
+         with a configuration error\n",
+        src.join("conf.py").display()
+    );
+    assert_eq!(stderr, format!("{notice}{report}"));
+
+    let test = "t45-raise-in-a-block";
+    let conf = b"if False:\n    raise ValueError('no')\nproject = 'p'\n";
+    let src = project(test, conf);
+    let (result, written) = warning_stream(&src, &out_dir(test), &[]);
+    let stderr = stderr_of(&result);
+    assert_eq!(result.status.code(), Some(0), "{stderr}");
+    assert_eq!(written, "");
+    assert!(!stderr.contains("cannot load"), "{stderr}");
+
+    let test = "t45-latin-1";
+    let src = project(test, b"project = 'caf\xe9'\n");
+    let out = out_dir(test);
+    let log = out.with_extension("w");
+    let _ = std::fs::remove_file(&log);
+    let args = [&src, &out].map(|path| path.to_str().unwrap());
+    let result = sphinx_build(&[args[0], args[1], "-q", "-w", log.to_str().unwrap()]);
+    assert_eq!(result.status.code(), Some(2), "{}", stderr_of(&result));
+    let report = configuration_error(&format!(
+        "cannot read {}: sphinx-ultra reads conf.py as UTF-8, and this file is not (Sphinx reads \
+         it by its coding line)",
+        src.join("conf.py").display()
+    ));
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), report);
+    assert_eq!(stderr_of(&result), report);
+}
+
+/// A link in the sources to a directory around it is not followed, with a
+/// NOTICE for each: Sphinx reads the documents of every level again, and does
+/// not end where a directory holds two such links (`p01_links.out` A1, A2).
+#[cfg(unix)]
+#[test]
+fn a_link_cycle_in_the_sources_is_not_followed() {
+    let test = "t44-source-links";
+    let index = "Title\n=====\n\n.. toctree::\n\n   a\n";
+    let files = [("conf.py", ""), ("index.rst", index), ("a.rst", "A\n=\n")];
+    let src = temp_source(test, &files);
+    for link in ["l2", "l1"] {
+        std::os::unix::fs::symlink(".", src.join(link)).unwrap();
+    }
+    let out = out_dir(test);
+    let (result, written) = warning_stream(&src, &out, &[]);
+    let stderr = stderr_of(&result);
+    assert_eq!(result.status.code(), Some(0), "{stderr}");
+    assert_eq!(written, "");
+    let notice = |link: &str| {
+        format!(
+            "NOTICE: document discovery: '{link}' is a link to a directory that is being read \
+             and is not followed\n"
+        )
+    };
+    assert_eq!(stderr, notice("l1") + &notice("l2"));
+    assert!(out.join("index.html").is_file());
+    assert!(out.join("a.html").is_file());
+    assert!(!out.join("l1").exists());
+    assert!(!out.join("l2").exists());
+}
+
+/// The sum of the output's sizes follows no link and never ends a build: a
+/// link cycle, a broken link and a link to a large directory in the output
+/// change neither the exit status nor the size (`p01_size_sum.out` S0 to S3).
+#[cfg(unix)]
+#[test]
+fn a_link_in_the_output_does_not_end_the_build() {
+    use std::os::unix::fs::symlink;
+
+    let index = ("index.rst", "Title\n=====\n");
+    let output_with_links = |test: &str| {
+        let out = out_dir(test);
+        std::fs::create_dir_all(out.join("keep")).unwrap();
+        symlink(".", out.join("keep").join("loop")).unwrap();
+        symlink("nowhere", out.join("gone")).unwrap();
+        out
+    };
+
+    let test = "t44-output-links";
+    let src = temp_source(test, &[("conf.py", ""), index]);
+    let out = output_with_links(test);
+    let (result, written) = warning_stream(&src, &out, &[]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert_eq!(written, "");
+    assert_eq!(stderr_of(&result), "");
+
+    let size = |out: &Path| -> f64 {
+        let result = build(&src, out, &[]);
+        let stderr = stderr_of(&result);
+        assert_eq!(result.status.code(), Some(0), "{stderr}");
+        let sizes: Vec<&str> = stderr
+            .lines()
+            .filter_map(|line| line.split_once("Output size: ")?.1.strip_suffix(" MB"))
+            .collect();
+        assert_eq!(sizes.len(), 1, "{stderr}");
+        sizes[0].parse().unwrap()
+    };
+    let test = "t44-output-size";
+    let out = out_dir(test);
+    std::fs::create_dir_all(&out).unwrap();
+    let without_links = size(&out);
+    let big = out_dir("t44-output-size-big");
+    std::fs::create_dir_all(&big).unwrap();
+    std::fs::write(big.join("f.bin"), vec![b'x'; 3_000_000]).unwrap();
+    let out = output_with_links(test);
+    symlink(&big, out.join("big")).unwrap();
+    let with_links = size(&out);
+    assert!(
+        (with_links - without_links).abs() < 0.5,
+        "{without_links} MB, with links {with_links} MB"
+    );
+
+    // Sphinx builds this too, with one record: `cannot copy static file
+    // FileExistsError(17, 'File exists')` (`p01_links.out` B1).
+    let conf = "html_static_path = ['st']\nexclude_patterns = ['_build']\n";
+    let files = [("conf.py", conf), index, ("st/css/a.css", "a{}\n")];
+    let src = temp_source("t44-static-link", &files);
+    symlink(".", src.join("st").join("css").join("loop")).unwrap();
+    let out = src.join("_build").join("html");
+    std::fs::create_dir_all(&out).unwrap();
+    symlink("../../st", out.join("_static")).unwrap();
+    let (result, written) = warning_stream(&src, &out, &[]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert_eq!(written, "");
+    assert_eq!(
+        stderr_of(&result),
+        "NOTICE: html_static_path entry 'st': 'css/loop' is a link to a directory that is being \
+         copied and is not followed\n"
+    );
+}
+
+/// Sphinx 9.1.0 writes these files with these lines
+/// (`S5b/plan5b2/probes/p03_index_pages.out`, 1 and 2; `S5b/t17/real_build.out`).
+#[test]
+fn index_pages_are_written_beside_the_documents() {
+    let test = "t17-index-pages";
+    let document = "Root\n====\n\n.. py:module:: m\n\n.. index:: single: entry\n\ntext\n";
+    let src = temp_source(test, &[("conf.py", ""), ("index.rst", document)]);
+    let (result, written, out) = sphinx_build_warnings(test, &src, &[]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert_eq!(written, "");
+    assert_eq!(stderr_of(&result), "");
+    for (name, texts) in [
+        (
+            "genindex.html",
+            &[
+                "<h1 id=\"index\">Index</h1>",
+                "<a href=\"index.html#index-0\">entry</a>",
+            ][..],
+        ),
+        ("py-modindex.html", &["<h1>Python Module Index</h1>"]),
+        (
+            "search.html",
+            &["<h1 id=\"search-documentation\">Search</h1>"],
+        ),
+    ] {
+        let page = std::fs::read_to_string(out.join(name)).unwrap();
+        for text in texts {
+            assert!(page.contains(text), "{name}: {text}\n{page}");
+        }
+    }
+
+    let test = "t17-no-genindex";
+    let (result, _, out) = sphinx_build_warnings(test, &src, &["-D", "html_use_index=0"]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert!(!out.join("genindex.html").exists());
+    assert!(out.join("search.html").is_file());
+}
+
+/// `searchindex.js` holds Sphinx's `env.version`: the versions of its own
+/// domains and those of the loaded extensions that declare one, whatever
+/// their order in `extensions` (`S5b/plan5b2/probes/p04_envversion.out`;
+/// `S5b/t18b/a/envversion_vs_sphinx.out`).
+#[test]
+fn the_search_index_names_the_env_versions_of_loaded_extensions() {
+    let base = r#""sphinx":66,"sphinx.domains.c":3,"sphinx.domains.changeset":1,"sphinx.domains.citation":1,"sphinx.domains.cpp":9,"sphinx.domains.index":1,"sphinx.domains.javascript":3,"sphinx.domains.math":2,"sphinx.domains.python":4,"sphinx.domains.rst":2,"sphinx.domains.std":2"#;
+    let rows: [(&str, &str, &[&str], &str); 5] = [
+        ("none", "project = 'P'\n", &[], ""),
+        (
+            "intersphinx",
+            "extensions = ['sphinx.ext.intersphinx']\n",
+            &[],
+            r#","sphinx.ext.intersphinx":1"#,
+        ),
+        (
+            "all-three",
+            "extensions = ['sphinx.ext.viewcode', 'sphinx.ext.todo', 'sphinx.ext.intersphinx']\n",
+            &[],
+            r#","sphinx.ext.intersphinx":1,"sphinx.ext.todo":2,"sphinx.ext.viewcode":1"#,
+        ),
+        (
+            "without-a-version",
+            "extensions = ['sphinx.ext.autodoc', 'sphinx.ext.mathjax']\n",
+            &[],
+            "",
+        ),
+        (
+            "override",
+            "extensions = ['sphinx.ext.todo']\n",
+            &[
+                "-D",
+                "extensions=sphinx.ext.intersphinx,sphinx.ext.viewcode",
+            ],
+            r#","sphinx.ext.intersphinx":1,"sphinx.ext.viewcode":1"#,
+        ),
+    ];
+    for (row, conf, extra, extras) in rows {
+        let test = format!("t18b-envversion-{row}");
+        let src = temp_source(&test, &[("conf.py", conf), ("index.rst", "Index\n=====\n")]);
+        let (result, written, out) = sphinx_build_warnings(&test, &src, extra);
+        assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+        assert_eq!(written, "", "{row}");
+        assert_eq!(stderr_of(&result), "", "{row}");
+        let index = std::fs::read_to_string(out.join("searchindex.js")).unwrap();
+        let expected = format!("\"envversion\":{{{base}{extras}}}");
+        assert!(index.contains(&expected), "{row}: {expected}\n{index}");
+    }
+}
+
+/// Sphinx writes `.buildinfo`, then `searchindex.js`, then `objects.inv`
+/// (`SP/sphinx/builders/html/__init__.py:680-683`, `:1264-1266`). A
+/// `.buildinfo` it cannot write is a record; one of the other two ends the
+/// build (`S5b/plan5b2/probes/p04_finish_order.out`, 3).
+#[test]
+fn the_final_writers_run_in_sphinx_order() {
+    let test = "t18b-final-writers";
+    let document = "Index\n=====\n\n.. py:function:: f()\n";
+    let src = temp_source(
+        test,
+        &[("conf.py", "project = 'P'\n"), ("index.rst", document)],
+    );
+    let build_beside = |directory: &str, extra: &[&str]| {
+        let out = out_dir(test);
+        std::fs::create_dir_all(out.join(directory)).unwrap();
+        let (result, written) = warning_stream(&src, &out, extra);
+        (result, written, out)
+    };
+
+    let (result, _, out) = build_beside("searchindex.js", &[]);
+    assert_eq!(result.status.code(), Some(2), "{}", stderr_of(&result));
+    assert!(out.join(".buildinfo").is_file());
+    assert!(!out.join("objects.inv").exists());
+
+    let (result, _, out) = build_beside("objects.inv", &[]);
+    assert_eq!(result.status.code(), Some(2), "{}", stderr_of(&result));
+    assert!(out.join(".buildinfo").is_file());
+    assert!(out.join("searchindex.js").is_file());
+
+    for (extra, code) in [(&[][..], 0), (&["-W"][..], 1)] {
+        let (result, written, out) = build_beside(".buildinfo", extra);
+        assert_eq!(result.status.code(), Some(code), "{}", stderr_of(&result));
+        assert_eq!(written.lines().count(), 1, "{written}");
+        // The rest of the line is the platform's text of the error.
+        let record = "WARNING: Failed to write build info file: ";
+        assert!(written.starts_with(record), "{written}");
+        assert!(out.join("searchindex.js").is_file());
+        assert!(out.join("objects.inv").is_file());
+    }
+}
+
+/// The documents of the page pins: each has one resolve record, and `a`,
+/// an orphan, is the first page written.
+const PAGE_DOCUMENTS: [(&str, &str); 3] = [
+    (
+        "index.rst",
+        "Index\n=====\n\n.. toctree::\n\n   b\n\n:ref:`nolabel-index`\n",
+    ),
+    ("a.rst", ":orphan:\n\nA\n=\n\n:ref:`nolabel-a`\n"),
+    ("b.rst", "B\n=\n\n:ref:`nolabel-b`\n"),
+];
+
+/// The resolve record of each of [`PAGE_DOCUMENTS`].
+const RECORD_A: &str = "<SRCDIR>/a.rst:6: WARNING: undefined label: 'nolabel-a' [ref.ref]\n";
+const RECORD_B: &str = "<SRCDIR>/b.rst:4: WARNING: undefined label: 'nolabel-b' [ref.ref]\n";
+const RECORD_INDEX: &str =
+    "<SRCDIR>/index.rst:8: WARNING: undefined label: 'nolabel-index' [ref.ref]\n";
+
+/// The five pages of [`PAGE_DOCUMENTS`].
+const ALL_PAGES: [&str; 5] = [
+    "a.html",
+    "b.html",
+    "genindex.html",
+    "index.html",
+    "search.html",
+];
+
+/// [`PAGE_DOCUMENTS`] with `conf` and `files`.
+fn page_project<'a>(conf: &'a str, files: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
+    [&[("conf.py", conf)], &PAGE_DOCUMENTS[..], files].concat()
+}
+
+/// A project's `layout.html`: the theme's with `footer` as the block of
+/// that name, after `head`.
+fn footer_layout(head: &str, footer: &str) -> String {
+    format!("{{% extends \"!layout.html\" %}}{head}{{% block footer %}}{footer}{{% endblock %}}")
+}
+
+/// The report of the `ThemeError` Sphinx 9.1.0 raises for page `a` when a
+/// template function raises `reason`.
+fn page_a_theme_error(reason: &str) -> String {
+    crash_report(
+        Some("Theme error"),
+        &format!(
+            "sphinx.errors.ThemeError: An error happened in rendering the page a.\n    \
+             Reason: {reason}"
+        ),
+        Some("<SRCDIR>/a.rst"),
+    )
+}
+
+/// The `-w` stream of a build that a page ends with exit status 2, after
+/// it wrote `pages`: stderr holds `notices`, then the same stream.
+fn page_failure_stream(
+    test: &str,
+    files: &[(&str, &str)],
+    extra: &[&str],
+    notices: &str,
+    pages: &[&str],
+) -> String {
+    let (stderr, written) = exit_two_streams(test, files, &[], extra, pages);
+    assert_eq!(stderr, format!("{notices}{written}"), "{test}");
+    written
+}
+
+/// The message of the one [`configuration_error`] that `stream` holds after
+/// `before`.
+fn configuration_message<'a>(stream: &'a str, before: &str) -> &'a str {
+    let head = format!("{before}{}", configuration_error(""));
+    stream
+        .strip_prefix(head.trim_end_matches('\n'))
+        .and_then(|message| message.strip_suffix('\n'))
+        .unwrap_or_else(|| panic!("{head}\n{stream}"))
+}
+
+/// The files below `dir` with their bytes, by path relative to it, spelled
+/// with `/`.
+fn files_below(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    fn walk(dir: &Path, prefix: &str, files: &mut BTreeMap<String, Vec<u8>>) {
+        for name in sorted_names(dir) {
+            let path = dir.join(&name);
+            let relative = format!("{prefix}{name}");
+            if path.is_dir() {
+                walk(&path, &format!("{relative}/"), files);
+            } else {
+                files.insert(relative, std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    let mut files = BTreeMap::new();
+    walk(dir, "", &mut files);
+    files
+}
+
+/// The [`files_below`] an output directory that are not the build's cache.
+fn output_files(out: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut files = files_below(out);
+    files.retain(|name, _| !name.starts_with(".sphinx-ultra-cache/"));
+    files
+}
+
+/// A build of `src` into `out`, as it is, that succeeds and prints nothing:
+/// the files it leaves outside its cache.
+fn silent_build(src: &Path, out: &Path) -> BTreeMap<String, Vec<u8>> {
+    let (result, written) = warning_stream(src, out, &[]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert_eq!(written, "", "{}", out.display());
+    assert_eq!(stderr_of(&result), "", "{}", out.display());
+    output_files(out)
+}
+
+/// A page that cannot be rendered ends the build with exit status 2 at that
+/// page: its records are in the stream, those of later pages are not, and
+/// the pages before it are on disk. A file a page links and cannot check is
+/// Sphinx 9.1.0's `ThemeError`; a template this crate's layer cannot render
+/// is an error of this crate's own, which says when Sphinx fails too, but
+/// for the block that prints itself: Sphinx fails there with a
+/// `RecursionError`, and the error does not say so. Sphinx builds the
+/// projects of `import` and `method` (a divergence, C20).
+//
+// oracle: S5b/t18b/c/probe_c.out, 22.1 to 22.8.
+#[test]
+fn page_failures_end_the_build_where_sphinx_ends_it() {
+    const PROJECT: &str = "project = 'P'\n";
+    const TEMPLATES: &str = "project = 'P'\ntemplates_path = ['_templates']\n";
+    let directory = page_a_theme_error("IsADirectoryError(21, 'Is a directory')");
+
+    let css = |entry: &str| format!("{PROJECT}html_css_files = ['{entry}']\n");
+    let query = page_a_theme_error(
+        "ThemeError(\"Local asset file paths must not contain query strings: \
+         '_static/a?b.css'\")",
+    );
+    for (row, conf, extra, report) in [
+        ("css", css(""), &[][..], &directory),
+        (
+            "style",
+            PROJECT.to_string(),
+            &["-D", "html_style="],
+            &directory,
+        ),
+        ("query", css("a?b.css"), &[], &query),
+    ] {
+        let test = format!("t18b-page-failure-{row}");
+        let files = page_project(&conf, &[]);
+        assert_eq!(
+            page_failure_stream(&test, &files, extra, "", &[]),
+            format!("{RECORD_A}{report}"),
+            "{row}"
+        );
+    }
+
+    let conf = format!("{PROJECT}html_sidebars = {{'b': ['nosuch.html']}}\n");
+    let files = page_project(&conf, &[]);
+    let test = "t18b-page-failure-sidebar";
+    let stream = page_failure_stream(test, &files, &[], "", &["a.html"]);
+    let message = configuration_message(&stream, &format!("{RECORD_A}{RECORD_B}"));
+    assert!(
+        message.starts_with("sphinx-ultra cannot render template "),
+        "{message}"
+    );
+    for part in ["missing template", "nosuch.html", " for the page 'b'"] {
+        assert!(message.contains(part), "{part}: {message}");
+    }
+    assert!(
+        message.ends_with("; Sphinx 9.1.0 fails on this template too"),
+        "{message}"
+    );
+
+    let import = "{% from \"m.html\" import box %}";
+    let macros = "{% macro box() %}[{% block i %}base{% endblock %}]{% endmacro %}\
+                  {% macro plain() %}P{% endmacro %}";
+    let import_notice = "NOTICE: template 'layout.html', line 1: import without context: macros \
+                         of the imported template see the caller's context in sphinx-ultra and \
+                         not in Sphinx\n";
+    for (row, layout, notices, message) in [
+        (
+            "import",
+            footer_layout(import, "{{ box() }}"),
+            import_notice,
+            "import of a block-holding macro: macro box of 'm.html' for the page 'a'",
+        ),
+        (
+            "method",
+            footer_layout("", "[{{ project.startswith('P') }}]"),
+            "",
+            "Python method or operator: string has no method named startswith for the page 'a'",
+        ),
+        (
+            "do",
+            footer_layout("", "{% do 1 %}"),
+            "",
+            "do statement for the page 'a'; Sphinx 9.1.0 fails on this template too",
+        ),
+    ] {
+        let test = format!("t18b-page-failure-{row}");
+        let templates = [
+            ("_templates/layout.html", layout.as_str()),
+            ("_templates/m.html", macros),
+        ];
+        let files = page_project(TEMPLATES, &templates);
+        let error = configuration_error(&format!(
+            "sphinx-ultra cannot render template 'layout.html' (line 1): {message}"
+        ));
+        assert_eq!(
+            page_failure_stream(&test, &files, &[], notices, &[]),
+            format!("{RECORD_A}{error}"),
+            "{row}"
+        );
+    }
+
+    // The recursion ends in this error and not in an overflow of the stack.
+    let layout = footer_layout("", "{{ self.footer() }}");
+    let files = page_project(TEMPLATES, &[("_templates/layout.html", &layout)]);
+    let stream = page_failure_stream("t18b-page-failure-recursion", &files, &[], "", &[]);
+    let message = configuration_message(&stream, RECORD_A);
+    assert!(
+        message.starts_with("sphinx-ultra cannot render template "),
+        "{message}"
+    );
+    assert!(
+        message.ends_with("render failure: recursion limit exceeded for the page 'a'"),
+        "{message}"
+    );
+}
+
+/// A project written for a theme that is not built in renders on alabaster
+/// with its own templates (D1). A sidebar no template directory has is left
+/// out with one NOTICE per build, which `-W` does not count; a project
+/// template that extends one of the theme's ends the build with an error
+/// that names the theme.
+//
+// This crate's own behaviour: Sphinx 9.1.0 has the theme or stops
+// (`S5b/t18b/c/probe_c.out`, 23.1 to 23.3).
+#[test]
+fn a_theme_that_is_not_built_in_meets_the_projects_own_templates() {
+    let theme = fallback_notice("furo", false);
+    let sidebar = "NOTICE: html_sidebars names the template 'sidebar/brand.html', which \
+                   sphinx-ultra does not have: html_theme 'furo' is not built in and the build \
+                   uses alabaster; the sidebar is left out\n";
+    let conf = "project = 'P'\nhtml_theme = 'furo'\n\
+                html_sidebars = {'**': ['sidebar/brand.html', 'searchbox.html']}\n";
+
+    let test = "t18b-furo-sidebar";
+    let src = temp_source(test, &page_project(conf, &[]));
+    let out = out_dir(test);
+    let (result, written) = warning_stream(&src, &out, &[]);
+    let stderr = srcdir_spelled(&result.stderr, &src);
+    assert_eq!(result.status.code(), Some(0), "{stderr}");
+    assert_eq!(written, format!("{RECORD_A}{RECORD_B}{RECORD_INDEX}"));
+    assert!(stderr.starts_with(&theme), "{stderr}");
+    assert_eq!(stderr.matches(sidebar).count(), 1, "{stderr}");
+    assert_eq!(
+        stderr.replacen(&theme, "", 1).replacen(sidebar, "", 1),
+        written
+    );
+    assert_eq!(html_pages(&out), ALL_PAGES.map(PathBuf::from));
+    let index = std::fs::read_to_string(out.join("index.html")).unwrap();
+    assert!(index.contains("id=\"searchbox\""), "{index}");
+
+    let test = "t18b-furo-strict";
+    let files = [
+        ("conf.py", conf),
+        ("index.rst", "Index\n=====\n\n.. toctree::\n\n   b\n"),
+        ("a.rst", ":orphan:\n\nA\n=\n"),
+        ("b.rst", "B\n=\n"),
+    ];
+    let src = temp_source(test, &files);
+    let (result, written) = warning_stream(&src, &out_dir(test), &["-W"]);
+    let stderr = stderr_of(&result);
+    assert_eq!(result.status.code(), Some(0), "{stderr}");
+    assert_eq!(stderr, format!("{theme}{sidebar}"));
+    assert_eq!(written, "");
+
+    let conf = "project = 'P'\nhtml_theme = 'furo'\ntemplates_path = ['_templates']\n";
+    let page = [("_templates/page.html", "{% extends \"furo/page.html\" %}")];
+    let files = page_project(conf, &page);
+    let stream = page_failure_stream("t18b-furo-template", &files, &[], &theme, &[]);
+    let message = configuration_message(&stream, RECORD_A);
+    for part in ["missing template", "furo/page.html", " for the page 'a'"] {
+        assert!(message.contains(part), "{part}: {message}");
+    }
+    assert!(
+        message.ends_with(
+            "; html_theme 'furo' is not built into sphinx-ultra, which renders the project with \
+             alabaster and has no template of that theme"
+        ),
+        "{message}"
+    );
+}
+
+/// A crash of the writer on the second of four pages: every resolve record
+/// of that page stands before the report, no later page has one, and the
+/// first page and its source stay on disk. Nothing of the crashing page, no
+/// final file and no environment is written.
+//
+// oracle: Sphinx 9.1.0 writes the same files and records
+// (S5b/plan5b2/probes/p04_crash_pages.out, 2; S5b/t18b/c/probe_c.out, 24).
+#[test]
+fn a_crash_on_a_page_leaves_the_pages_before_it() {
+    let files = [
+        ("conf.py", "project = 'P'\n"),
+        (
+            "index.rst",
+            "Index\n=====\n\n.. toctree::\n\n   a\n   b\n   c\n\n:ref:`nolabel-index`\n",
+        ),
+        ("a.rst", "A\n=\n\n:ref:`nolabel-a`\n"),
+        (
+            "b.rst",
+            "B\n=\n\n:ref:`nolabel-b1`\n\n.. confval:: answer\n   \
+             :type: https://example.org/int\n\n:ref:`nolabel-b2`\n",
+        ),
+        ("c.rst", "C\n=\n\n:ref:`nolabel-c`\n"),
+    ];
+    let test = "t18b-crash-on-a-page";
+    assert_eq!(
+        resolve_crash_stream(test, &files, &[], &[], &["a.html"]),
+        format!(
+            "\
+<SRCDIR>/a.rst:4: WARNING: undefined label: 'nolabel-a' [ref.ref]
+<SRCDIR>/b.rst:4: WARNING: undefined label: 'nolabel-b1' [ref.ref]
+<SRCDIR>/b.rst:9: WARNING: undefined label: 'nolabel-b2' [ref.ref]
+{}",
+            crash_report(None, "AssertionError", Some("<SRCDIR>/b.rst:6"))
+        )
+    );
+    // `out_dir` would empty it.
+    let out = std::env::temp_dir().join(format!("sphinx-ultra-e2e-{test}"));
+    assert_eq!(sorted_names(&out.join("_sources")), ["a.rst.txt"]);
+    assert!(out.join("_static").is_dir());
+    for name in ["b.html", ".buildinfo", "searchindex.js", "objects.inv"] {
+        assert!(!out.join(name).exists(), "{name}");
+    }
+    assert!(!out.join(".sphinx-ultra-cache").join("env.bin").exists());
+}
+
+/// A table that writes its column widths and has a column of width zero
+/// crashes the writer of its page: under `:widths: grid` or the class
+/// `colwidths-given` for a grid with a column of no characters, and under
+/// that class for a `list-table` of more than 100 columns, whose default
+/// width is `100 // columns`. The report follows the read records of every
+/// page and the resolve records up to and with the crashing page's own; the
+/// page before it stays on disk, and nothing of the page or after it does.
+//
+// oracle: Sphinx 9.1.0 writes the same files and records, and ends with the
+// same exception (S5b/t22/probe_zero.out).
+#[test]
+fn a_table_column_of_width_zero_ends_the_build_as_sphinx_does() {
+    let columns = format!(
+        ".. list-table::\n   :class: colwidths-given\n\n   * - x\n{}",
+        "     - x\n".repeat(100)
+    );
+    // The table, its line in the report and the line of the label after it.
+    for (name, table, line, label_line) in [
+        (
+            "grid",
+            ".. table::\n   :widths: grid\n\n   +-++-+\n   |a||b|\n   +-++-+\n",
+            9,
+            13,
+        ),
+        (
+            "class",
+            ".. rst-class:: colwidths-given\n\n+-++-+\n|a||b|\n+-++-+\n",
+            8,
+            12,
+        ),
+        ("columns", columns.as_str(), 6, 111),
+    ] {
+        let page = format!("B\n=\n\n:ref:`nolabel-b1`\n\n{table}\n:ref:`nolabel-b2`\n");
+        let files = [
+            ("conf.py", "project = 'P'\n"),
+            (
+                "index.rst",
+                "Index\n=====\n\n.. toctree::\n\n   a\n   b\n   c\n\n:ref:`nolabel-index`\n",
+            ),
+            ("a.rst", "A\n=\n\n:ref:`nolabel-a`\n"),
+            ("b.rst", page.as_str()),
+            ("c.rst", "C\n=\n\n*open\n\n:ref:`nolabel-c`\n"),
+        ];
+        let test = format!("t22-width-zero-{name}");
+        let report = crash_report(
+            None,
+            "ValueError: \"0\" is no proportional measure.",
+            Some(&format!("<SRCDIR>/b.rst:{line}")),
+        );
+        assert_eq!(
+            resolve_crash_stream(&test, &files, &[], &[], &["a.html"]),
+            format!(
+                "\
+<SRCDIR>/c.rst:4: WARNING: Inline emphasis start-string without end-string. [docutils]
+<SRCDIR>/a.rst:4: WARNING: undefined label: 'nolabel-a' [ref.ref]
+<SRCDIR>/b.rst:4: WARNING: undefined label: 'nolabel-b1' [ref.ref]
+<SRCDIR>/b.rst:{label_line}: WARNING: undefined label: 'nolabel-b2' [ref.ref]
+{report}"
+            ),
+            "{name}"
+        );
+        // `out_dir` would empty it.
+        let out = std::env::temp_dir().join(format!("sphinx-ultra-e2e-{test}"));
+        assert_eq!(sorted_names(&out.join("_sources")), ["a.rst.txt"], "{name}");
+        for file in [".buildinfo", "searchindex.js", "objects.inv"] {
+            assert!(!out.join(file).exists(), "{name}: {file}");
+        }
+        let cache = out.join(".sphinx-ultra-cache");
+        assert!(!cache.join("env.bin").exists(), "{name}");
+    }
+}
+
+/// The records of a page stand together, whatever `-j` is: those of its
+/// resolve, then the sidebar patterns', then its templates'. The pages come
+/// in docname order, then `genindex` and `search`. This is Sphinx 9.1.0's
+/// stream under its default `-j 1`. Its `-j 4` prints the same records in
+/// another order: for the documents its workers render, the resolve records
+/// come earlier, together, and the sidebar and template records after them.
+//
+// oracle: S5b/plan5b2/probes/p04_pins.out, 5; S5b/t18b/c/probe_c.out, 25;
+// S5b/t18b/c/probe_c2.out.
+#[test]
+fn every_j_prints_one_stream() {
+    let conf = "project = 'P'\ntemplates_path = ['_templates']\n\
+                html_sidebars = {'**': ['searchbox.html'], '*': ['localtoc.html']}\n";
+    let layout = footer_layout("", "{{ warning(\"tpl \" + pagename) }}{{ super() }}");
+    let files = page_project(conf, &[("_templates/layout.html", &layout)]);
+    let mut expected = String::new();
+    for (page, record) in [
+        ("a", RECORD_A),
+        ("b", RECORD_B),
+        ("index", RECORD_INDEX),
+        ("genindex", ""),
+        ("search", ""),
+    ] {
+        expected += &format!(
+            "{record}WARNING: page {page} matches two patterns in html_sidebars: '**' and '*'\n\
+             WARNING: in rendering {page}.html: tpl {page}\n"
+        );
+    }
+    assert_eq!(expected.lines().count(), 13);
+    for jobs in ["1", "4"] {
+        let test = format!("t18b-one-stream-{jobs}");
+        let src = temp_source(&test, &files);
+        let (result, written) = warning_stream(&src, &out_dir(&test), &["-j", jobs]);
+        assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+        assert_eq!(written, expected, "-j {jobs}");
+    }
+}
+
+/// A page links its style sheets and scripts with their checksums, so a
+/// linked file that cannot be read back ends the build at the first page, as
+/// Sphinx 9.1.0 ends it. A stemmer, which no page links with a checksum, is
+/// only a record. The rest of the copy's record is the platform's text.
+/// One state is a divergence and is not pinned: a `doctools.js` with other
+/// content that can be written and not read ends Sphinx's build, while this
+/// crate writes it, keeps the checksum of what it wrote and exits 0.
+//
+// oracle: S5b/plan5b2/probes/p04_checksum_states.out.
+#[test]
+fn a_page_that_cannot_read_a_checksum_ends_the_build_as_sphinx_does() {
+    const COPY: &str = "WARNING: Failed to copy a file in the theme's 'static' directory: \
+                        sphinx-9.1.0/themes/basic/static/";
+    const STATIC: &str = "WARNING: cannot copy static file ";
+    let files = [
+        ("conf.py", "project = 'P'\n"),
+        ("index.rst", "T\n=\n\n:ref:`nolabel-index`\n"),
+        PAGE_DOCUMENTS[1],
+    ];
+    let src = temp_source("t18b-checksum", &files);
+    // Builds into `out`: its first record starts with `first`, and `rest`
+    // follows that line.
+    let check = |out: &Path, first: &str, code: i32, rest: &str, pages: &[&str]| {
+        let (result, written) = warning_stream(&src, out, &[]);
+        let stderr = srcdir_spelled(&result.stderr, &src);
+        assert_eq!(result.status.code(), Some(code), "{first}: {stderr}");
+        assert_eq!(stderr, written, "{first}");
+        let (line, after) = written.split_once('\n').unwrap();
+        assert!(line.starts_with(first), "{first}: {line}");
+        assert_eq!(after, rest, "{first}");
+        let pages: Vec<PathBuf> = pages.iter().map(PathBuf::from).collect();
+        assert_eq!(html_pages(out), pages, "{first}");
+    };
+
+    let crash = page_a_theme_error("IsADirectoryError(21, 'Is a directory')");
+    let crash = format!("{RECORD_A}{crash}");
+    let records = format!(
+        "{RECORD_A}<SRCDIR>/index.rst:4: WARNING: undefined label: 'nolabel-index' [ref.ref]\n"
+    );
+    let built = ["a.html", "genindex.html", "index.html", "search.html"];
+    for (name, first, code, rest, pages) in [
+        (
+            "basic.css",
+            format!("{COPY}basic.css.jinja: "),
+            2,
+            &crash,
+            &[][..],
+        ),
+        (
+            "doctools.js",
+            format!("{COPY}doctools.js: "),
+            2,
+            &crash,
+            &[],
+        ),
+        ("pygments.css", STATIC.to_string(), 2, &crash, &[]),
+        ("base-stemmer.js", STATIC.to_string(), 0, &records, &built),
+    ] {
+        let out = out_dir(&format!("t18b-checksum-{name}"));
+        std::fs::create_dir_all(out.join("_static").join(name)).unwrap();
+        check(&out, &first, code, rest, pages);
+    }
+
+    // The file a build writes, which can be written and not read.
+    #[cfg(unix)]
+    {
+        let out = out_dir("t18b-checksum-clean");
+        let (result, _) = warning_stream(&src, &out, &[]);
+        assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+        let script = std::fs::read(out.join("_static").join("doctools.js")).unwrap();
+
+        let out = out_dir("t18b-checksum-mode");
+        std::fs::create_dir_all(out.join("_static")).unwrap();
+        let path = out.join("_static").join("doctools.js");
+        std::fs::write(&path, script).unwrap();
+        let _locked = Locked::new(&[(path.clone(), 0o200, 0o644)]);
+        if !reads_anyway(&path) {
+            let crash = page_a_theme_error("PermissionError(13, 'Permission denied')");
+            let first = format!("{COPY}doctools.js: ");
+            check(&out, &first, 2, &format!("{RECORD_A}{crash}"), &[]);
+        }
+    }
+}
+
+/// The pages and the copied sources of the documents win over files of
+/// `html_extra_path` with their names, and the index pages win over the
+/// pages of documents with theirs, as in Sphinx 9.1.0. What Sphinx does not
+/// write stays the project's.
+//
+// oracle: S5b/plan5b2/probes/p04_sources.out, 3, 4 and 7.
+#[test]
+fn sphinx_own_files_win_over_extra_files() {
+    const EXTRA: &str = "EXTRA\n";
+    const DOCTYPE: &[u8] = b"<!DOCTYPE html>";
+    let conf = "project = 'P'\nhtml_extra_path = ['extra']\n";
+    let documents = [
+        (
+            "index.rst",
+            "Index\n=====\n\n.. toctree::\n\n   a\n   sub/b\n",
+        ),
+        ("a.rst", "A\n=\n"),
+        ("sub/b.rst", "B\n=\n"),
+    ];
+    let extra = [
+        ("extra/index.html", EXTRA),
+        ("extra/a.html", EXTRA),
+        ("extra/sub/b.html", EXTRA),
+        ("extra/_sources/index.rst.txt", EXTRA),
+        ("extra/_sources/sub/b.rst.txt", EXTRA),
+        ("extra/other.html", EXTRA),
+        ("extra/_sources/other.txt", EXTRA),
+    ];
+    let build = |test: &str, conf: &str| {
+        let files = [&[("conf.py", conf)], &documents[..], &extra].concat();
+        let tree = silent_build(&temp_source(test, &files), &out_dir(test));
+        for page in ["index.html", "a.html", "sub/b.html"] {
+            assert!(tree[page].starts_with(DOCTYPE), "{test}: {page}");
+        }
+        for name in ["other.html", "_sources/other.txt"] {
+            assert_eq!(tree[name], EXTRA.as_bytes(), "{test}: {name}");
+        }
+        tree
+    };
+
+    let tree = build("t18b-extra", conf);
+    for (name, source) in documents {
+        let copy = format!("_sources/{name}.txt");
+        assert_eq!(tree[&copy], source.as_bytes(), "{copy}");
+    }
+
+    let tree = build(
+        "t18b-extra-no-copy",
+        &format!("{conf}html_copy_source = False\n"),
+    );
+    for name in ["_sources/index.rst.txt", "_sources/sub/b.rst.txt"] {
+        assert_eq!(tree[name], EXTRA.as_bytes(), "{name}");
+    }
+    assert!(!tree.contains_key("_sources/a.rst.txt"));
+
+    let test = "t18b-named-like-an-index-page";
+    let files = [
+        ("conf.py", "project = 'P'\n"),
+        (
+            "index.rst",
+            "Index\n=====\n\n.. toctree::\n\n   genindex\n   search\n",
+        ),
+        (
+            "genindex.rst",
+            "My Genindex Doc\n===============\n\nDOCBODY-G\n",
+        ),
+        ("search.rst", "My Search Doc\n=============\n\nDOCBODY-S\n"),
+    ];
+    let tree = silent_build(&temp_source(test, &files), &out_dir(test));
+    for (name, title, body) in [
+        ("genindex", "Index", "DOCBODY-G"),
+        ("search", "Search", "DOCBODY-S"),
+    ] {
+        let page = String::from_utf8_lossy(&tree[&format!("{name}.html")]);
+        let title = format!("<title>{title} &#8212; P  documentation</title>");
+        assert!(page.contains(&title), "{name}: {title}\n{page}");
+        assert!(!page.contains(body), "{name}: {body}\n{page}");
+        assert!(tree.contains_key(&format!("_sources/{name}.rst.txt")));
+    }
+}
+
+/// A second build into one output directory leaves the page and the source
+/// of a document that is gone, and writes the page of a new document and one
+/// that was deleted from the output, as Sphinx 9.1.0 does.
+//
+// oracle: S5b/plan5b2/probes/p04_sources.out, 5; S5b/t18b/c/probe_c2.out.
+#[test]
+fn a_second_build_keeps_what_the_first_wrote() {
+    let test = "t18b-second-build";
+    let files = [
+        ("conf.py", "project = 'P'\n"),
+        ("index.rst", "Index\n=====\n\n.. toctree::\n\n   a\n   b\n"),
+        ("a.rst", "A\n=\n"),
+        ("b.rst", "B\n=\n"),
+    ];
+    let src = temp_source(test, &files);
+    let out = out_dir(test);
+    let first = silent_build(&src, &out);
+
+    std::fs::remove_file(src.join("b.rst")).unwrap();
+    std::fs::write(src.join("c.rst"), "C\n=\n").unwrap();
+    let index = "Index\n=====\n\n.. toctree::\n\n   a\n   c\n";
+    std::fs::write(src.join("index.rst"), index).unwrap();
+    std::fs::remove_file(out.join("a.html")).unwrap();
+    let second = silent_build(&src, &out);
+    for name in ["b.html", "_sources/b.rst.txt"] {
+        assert!(second[name] == first[name], "{name} changed");
+    }
+    assert!(second["a.html"].starts_with(b"<!DOCTYPE html>"));
+    assert!(second.contains_key("c.html"));
+    assert_eq!(second["_sources/c.rst.txt"], b"C\n=\n");
+}
+
+/// Two builds of one project into two new directories write the same files
+/// with the same bytes.
+#[test]
+fn two_builds_write_one_tree() {
+    let test = "t18b-one-tree";
+    let src = temp_source(test, &page_project("project = 'P'\n", &[]));
+    let build = |name: &str| {
+        let out = out_dir(&format!("{test}-{name}"));
+        let (result, _) = warning_stream(&src, &out, &[]);
+        assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+        output_files(&out)
+    };
+    let (first, second) = (build("first"), build("second"));
+    assert!(first.keys().eq(second.keys()));
+    for name in ALL_PAGES.iter().chain(&["_sources/a.rst.txt"]) {
+        assert!(first.contains_key(*name), "{name}");
+    }
+    for (name, bytes) in &first {
+        assert!(*bytes == second[name], "{name} differs");
+    }
+}
+
+/// `_sources/` holds each document's source under Sphinx 9.1.0's name for
+/// it: the suffix of `html_sourcelink_suffix` is added unless the document's
+/// own equals it. The bytes are the source's, a byte order mark and carriage
+/// returns included.
+//
+// oracle: S5b/plan5b2/probes/p04_sources.out, 1, 2 and 6.
+#[test]
+fn sources_are_copied_under_sphinx_names() {
+    const INDEX: &str = "Index\n=====\n\n.. toctree::\n\n   notes\n   guide/install\n   sp ace\n";
+    const NOTES: &str = "Notes\n=====\n";
+    const INSTALL: &str = "Install\n=======\n";
+    const SPACE: &str = "Space\n=====\n";
+    let base = "project = 'P'\n\
+                source_suffix = {'.rst': 'restructuredtext', '.txt': 'restructuredtext'}\n";
+    let default = [
+        ("guide/install.rst.txt", INSTALL),
+        ("index.rst.txt", INDEX),
+        ("notes.txt", NOTES),
+        ("sp ace.rst.txt", SPACE),
+    ];
+    let without = [
+        ("guide/install.rst", INSTALL),
+        ("index.rst", INDEX),
+        ("notes.txt", NOTES),
+        ("sp ace.rst", SPACE),
+    ];
+    let rst = [
+        ("guide/install.rst", INSTALL),
+        ("index.rst", INDEX),
+        ("notes.txt.rst", NOTES),
+        ("sp ace.rst", SPACE),
+    ];
+    for (row, line, expected) in [
+        ("default", "", &default[..]),
+        ("empty", "html_sourcelink_suffix = ''\n", &without),
+        ("rst", "html_sourcelink_suffix = '.rst'\n", &rst),
+        ("no-link", "html_show_sourcelink = False\n", &default),
+        ("no-copy", "html_copy_source = False\n", &[]),
+    ] {
+        let test = format!("t18b-sources-{row}");
+        let conf = format!("{base}{line}");
+        let files = [
+            ("conf.py", conf.as_str()),
+            ("index.rst", INDEX),
+            ("notes.txt", NOTES),
+            ("guide/install.rst", INSTALL),
+            ("sp ace.rst", SPACE),
+        ];
+        let out = out_dir(&test);
+        silent_build(&temp_source(&test, &files), &out);
+        let sources = files_below(&out.join("_sources"));
+        let expected: BTreeMap<String, Vec<u8>> = expected
+            .iter()
+            .map(|(name, text)| (name.to_string(), text.as_bytes().to_vec()))
+            .collect();
+        assert_eq!(sources, expected, "{row}");
+        if row == "no-copy" {
+            assert!(sorted_names(&out.join("_sources")).is_empty());
+        }
+    }
+
+    let test = "t18b-sources-bytes";
+    let source = "\u{feff}Index\r\n=====\r\n\r\ntext\r\n";
+    assert_eq!(source.len(), 25);
+    let files = [("conf.py", "project = 'P'\n"), ("index.rst", source)];
+    let tree = silent_build(&temp_source(test, &files), &out_dir(test));
+    assert_eq!(tree["_sources/index.rst.txt"], source.as_bytes());
+}
+
+/// A page that cannot be written is a record, which `-W` counts, and the
+/// build goes on: the page's source is copied and the other pages are
+/// written, as in Sphinx 9.1.0. The record names the file below the resolved
+/// output directory, whatever the command line calls it; its end is the
+/// platform's text.
+//
+// oracle: S5b/plan5b2/probes/p03_write_failures.out, 1;
+// S5b/t18b/c/probe_c.out, 30.
+#[test]
+fn a_page_that_cannot_be_written_is_a_record() {
+    let test = "t18b-unwritable-page";
+    let src = temp_source(test, &page_project("project = 'P'\n", &[]));
+    for (extra, code) in [(&[][..], 0), (&["-W"], 1)] {
+        let out = out_dir(test);
+        std::fs::create_dir_all(out.join("a.html")).unwrap();
+        let resolved = sphinx_ultra::utils::canonicalize_simplified(&out).unwrap();
+        let start = format!(
+            "WARNING: error writing file {}: ",
+            resolved.join("a.html").display()
+        );
+        // Another spelling of the same directory.
+        let dotted = out.parent().unwrap().join(".");
+        let out = dotted.join(out.file_name().unwrap());
+        let (result, written) = warning_stream(&src, &out, extra);
+        assert_eq!(result.status.code(), Some(code), "{}", stderr_of(&result));
+        let lines: Vec<&str> = written.split_inclusive('\n').collect();
+        let [a, failure, b, index] = lines[..] else {
+            panic!("four records: {written}");
+        };
+        assert_eq!([a, b, index], [RECORD_A, RECORD_B, RECORD_INDEX]);
+        assert!(failure.starts_with(&start), "{failure}");
+        for name in ["b.html", "index.html", "genindex.html", "search.html"] {
+            assert!(out.join(name).is_file(), "{name}");
+        }
+        assert!(out.join("_sources").join("a.rst.txt").is_file());
+    }
+}
+
+/// Values the writer and the page context crash on in Sphinx 9.1.0 end the
+/// build with its report, and the page is not written: a `meta` attribute
+/// named like a parameter of `starttag`, and two values of `html_context`
+/// that are not what the page's handlers take them for.
+//
+// oracle: S5b/t18b/c/probe_c.out, the three `crash` rows; S5b/t15b/probe_meta.out.
+#[test]
+fn the_writer_s_modelled_crashes_end_the_build_as_sphinx_does() {
+    let title = "Index\n=====\n";
+    let meta = ".. meta::\n   :d id=x: c\n\nText.\n";
+    for (row, conf, index, report) in [
+        (
+            "meta",
+            "project = 'P'\n",
+            meta,
+            crash_report(None, "AssertionError", Some("<SRCDIR>/index.rst:1")),
+        ),
+        (
+            "logo-url",
+            "project = 'P'\nhtml_context = {'logo_url': 5}\n",
+            title,
+            crash_report(
+                Some("Extension error (sphinx.builders.html)"),
+                "sphinx.errors.ExtensionError: Handler <function setup_resource_paths at 0x...> \
+                 for event 'html-page-context' threw an exception (exception: argument of type \
+                 'int' is not iterable)",
+                Some("<SRCDIR>/index.rst"),
+            ),
+        ),
+        (
+            "rellinks",
+            "project = 'P'\nhtml_context = {'rellinks': 5}\n",
+            title,
+            crash_report(
+                None,
+                "TypeError: 'int' object is not subscriptable",
+                Some("<SRCDIR>/index.rst"),
+            ),
+        ),
+    ] {
+        let test = format!("t18b-writer-crash-{row}");
+        let files = [("conf.py", conf), ("index.rst", index)];
+        assert_eq!(
+            resolve_crash_stream(&test, &files, &[], &[], &[]),
+            report,
+            "{row}"
+        );
+    }
+}
+
+/// The pages of the MathJax pins: `m` is between `a` and `z` in the order
+/// the pages are written, and `a` has a resolve record.
+fn math_project<'a>(conf: &'a str, m: &'a str) -> [(&'a str, &'a str); 5] {
+    [
+        ("conf.py", conf),
+        ("index.rst", "I\n=\n\n.. toctree::\n\n   a\n   m\n   z\n"),
+        ("a.rst", "A\n=\n\n:ref:`nolabel-a`\n"),
+        ("m.rst", m),
+        ("z.rst", "Z\n=\n\ntext\n"),
+    ]
+}
+
+/// `m.rst` with a formula between two resolve records, with a display
+/// equation after one, with an equation that is not wrapped, and with no
+/// mathematics.
+const MATH_INLINE: &str = "M\n=\n\n:ref:`nolabel-m`\n\n:math:`x`\n\n:ref:`nolabel-m2`\n";
+const MATH_DISPLAY: &str = "M\n=\n\n:ref:`nolabel-m`\n\n.. math::\n\n   x\n";
+const MATH_NOWRAP: &str = "M\n=\n\n.. math::\n   :nowrap:\n\n   x\n";
+const MATH_NONE: &str = "M\n=\n\ntext\n";
+
+const MATH_RECORD_A: &str = "<SRCDIR>/a.rst:4: WARNING: undefined label: 'nolabel-a' [ref.ref]\n";
+const MATH_RECORD_M: &str = "<SRCDIR>/m.rst:4: WARNING: undefined label: 'nolabel-m' [ref.ref]\n";
+const MATH_RECORD_M2: &str = "<SRCDIR>/m.rst:8: WARNING: undefined label: 'nolabel-m2' [ref.ref]\n";
+
+/// The output directory of a build of `files` that exits 0, `stream` in its
+/// `-w` file and `notices`, then `stream`, on stderr.
+fn math_build(test: &str, files: &[(&str, &str)], notices: &str, stream: &str) -> PathBuf {
+    let src = temp_source(test, files);
+    let out = out_dir(test);
+    let (result, written) = warning_stream(&src, &out, &[]);
+    let stderr = srcdir_spelled(&result.stderr, &src);
+    assert_eq!(result.status.code(), Some(0), "{test}: {stderr}");
+    assert_eq!(written, stream, "{test}");
+    assert_eq!(stderr, format!("{notices}{stream}"), "{test}");
+    out
+}
+
+/// What is left of a build that ended at the page `m`: the sources of the
+/// pages before it, and no final file.
+fn assert_ended_at_m(test: &str) {
+    // `out_dir` would empty it.
+    let out = std::env::temp_dir().join(format!("sphinx-ultra-e2e-{test}"));
+    assert_eq!(
+        sorted_names(&out.join("_sources")),
+        ["a.rst.txt", "index.rst.txt"],
+        "{test}"
+    );
+    for file in [".buildinfo", "searchindex.js", "objects.inv"] {
+        assert!(!out.join(file).exists(), "{test}: {file}");
+    }
+}
+
+/// Sphinx 9.1.0 looks for `mathjax_path` on every page, before it asks
+/// whether the page has mathematics: without one the build ends at the first
+/// page. A false value of another type is no path either. Under another math
+/// renderer it does not look.
+//
+// oracle: S5b/plan5b2/probes/p06_c8.out, "row 7"; p06_c8b.out, the last
+// row; S5b/t24/probe_types.out.
+#[test]
+fn an_empty_mathjax_path_ends_the_build_at_the_first_page() {
+    let report = "\nExtension error!\n\n    sphinx.errors.ExtensionError: mathjax_path config \
+                  value must be set for the mathjax extension to work\n";
+    let none = "WARNING: The config value `mathjax_path' has type `NoneType'; expected `str'.\n";
+    for (row, conf, extra, m, before) in [
+        ("conf", "mathjax_path = ''\n", &[][..], MATH_INLINE, ""),
+        ("override", "", &["-D", "mathjax_path="], MATH_INLINE, ""),
+        ("no-math", "mathjax_path = ''\n", &[], MATH_NONE, ""),
+        ("none", "mathjax_path = None\n", &[], MATH_INLINE, none),
+    ] {
+        let test = format!("t24-mathjax-path-{row}");
+        assert_eq!(
+            page_failure_stream(&test, &math_project(conf, m), extra, "", &[]),
+            format!("{before}{MATH_RECORD_A}{report}"),
+            "{row}"
+        );
+        // `out_dir` would empty it.
+        let out = std::env::temp_dir().join(format!("sphinx-ultra-e2e-{test}"));
+        assert!(out.join("_static").join("basic.css").is_file(), "{row}");
+        assert_eq!(sorted_names(&out.join("_sources")), [""; 0], "{row}");
+    }
+
+    let conf = "extensions = ['sphinx.ext.imgmath']\nmathjax_path = ''\n";
+    let notice = "NOTICE: html_math_renderer 'imgmath' is not supported by sphinx-ultra: math is \
+                  written for MathJax\n";
+    let out = math_build(
+        "t24-mathjax-path-imgmath",
+        &math_project(conf, MATH_INLINE),
+        notice,
+        &format!("{MATH_RECORD_A}{MATH_RECORD_M}{MATH_RECORD_M2}"),
+    );
+    let page = std::fs::read_to_string(out.join("m.html")).unwrap();
+    let formula = r#"<span class="math notranslate nohighlight">\(x\)</span>"#;
+    assert!(page.contains(formula), "{page}");
+    let mut scripts = page.lines().filter(|line| line.contains("<script"));
+    assert!(!scripts.any(|line| line.contains("mathjax")), "{page}");
+}
+
+/// `mathjax_inline` and `mathjax_display` give the text before and after an
+/// equation. Sphinx 9.1.0 crashes on a list of fewer than two items at the
+/// first node that needs it: the resolve records of its page are in the
+/// stream, and the pages before it on disk.
+//
+// oracle: S5b/plan5b2/probes/p06_c8.out, "row 8: delimiters".
+#[test]
+fn a_short_mathjax_delimiter_list_ends_the_build_at_the_first_math_node() {
+    let report = crash_report(
+        None,
+        "IndexError: list index out of range",
+        Some("<SRCDIR>/m.rst:6"),
+    );
+    for (row, conf, m, records) in [
+        (
+            "inline",
+            "mathjax_inline = ['$']\n",
+            MATH_INLINE,
+            format!("{MATH_RECORD_M}{MATH_RECORD_M2}"),
+        ),
+        (
+            "display",
+            "mathjax_display = ['$$']\n",
+            MATH_DISPLAY,
+            MATH_RECORD_M.to_string(),
+        ),
+    ] {
+        let test = format!("t24-mathjax-delimiters-{row}");
+        let files = math_project(conf, m);
+        assert_eq!(
+            page_failure_stream(&test, &files, &[], "", &["a.html", "index.html"]),
+            format!("{MATH_RECORD_A}{records}{report}"),
+            "{row}"
+        );
+        assert_ended_at_m(&test);
+    }
+
+    // No node needs the short list.
+    let conf = "mathjax_display = ['$$']\n";
+    let files = math_project(conf, MATH_NOWRAP);
+    let out = math_build("t24-mathjax-delimiters-nowrap", &files, "", MATH_RECORD_A);
+    let page = std::fs::read_to_string(out.join("m.html")).unwrap();
+    let equation = "<div class=\"math notranslate nohighlight\">\nx</div>";
+    assert!(page.contains(equation), "{page}");
+    math_build(
+        "t24-mathjax-delimiters-unused",
+        &math_project(conf, MATH_INLINE),
+        "",
+        &format!("{MATH_RECORD_A}{MATH_RECORD_M}{MATH_RECORD_M2}"),
+    );
+}
+
+/// What Sphinx 9.1.0 cannot make a script of ends the build at the first
+/// page with mathematics, after its resolve records: an attribute that is no
+/// `str` in the render of the page, an option named like a parameter and a
+/// value of a type Sphinx does not expect in the hook before it, a priority
+/// that is no number in the sort between the two.
+//
+// oracle: S5b/plan5b2/probes/p06_c8.out, "row 8: mathjax_options";
+// p06_c8b.out; S5b/t24/probe_types.out.
+#[test]
+fn a_mathjax_option_that_is_no_str_ends_the_build_at_the_page_with_math() {
+    let hook = |cause: &str| {
+        (
+            Some("Extension error (sphinx.ext.mathjax)"),
+            format!(
+                "sphinx.errors.ExtensionError: Handler <function install_mathjax at 0x...> for \
+                 event 'html-page-context' threw an exception (exception: {cause})"
+            ),
+        )
+    };
+    let wrong_type = |name: &str, found: &str, expected: &str| {
+        format!("WARNING: The config value `{name}' has type `{found}'; expected `{expected}'.\n")
+    };
+    for (row, conf, before, (category, exception)) in [
+        (
+            "attribute",
+            "mathjax_options = {'data-n': 1}\n",
+            String::new(),
+            (
+                Some("Theme error"),
+                "sphinx.errors.ThemeError: An error happened in rendering the page m.\n    \
+                 Reason: AttributeError(\"'int' object has no attribute 'replace'\")"
+                    .to_string(),
+            ),
+        ),
+        (
+            "parameter",
+            "mathjax_options = {'filename': 'x.js'}\n",
+            String::new(),
+            hook("StandaloneHTMLBuilder.add_js_file() got multiple values for argument 'filename'"),
+        ),
+        (
+            "priority",
+            "mathjax_options = {'priority': 'x'}\n",
+            String::new(),
+            (
+                None,
+                "TypeError: '<' not supported between instances of 'str' and 'int'".to_string(),
+            ),
+        ),
+        (
+            "options",
+            "mathjax_options = 'ab'\n",
+            wrong_type("mathjax_options", "str", "dict"),
+            hook("dictionary update sequence element #0 has length 1; 2 is required"),
+        ),
+        (
+            "path",
+            "mathjax_path = 5\n",
+            wrong_type("mathjax_path", "int", "str"),
+            hook("argument of type 'int' is not iterable"),
+        ),
+    ] {
+        let test = format!("t24-mathjax-options-{row}");
+        let files = math_project(conf, MATH_INLINE);
+        let report = crash_report(category, &exception, Some("<SRCDIR>/m.rst"));
+        assert_eq!(
+            page_failure_stream(&test, &files, &[], "", &["a.html", "index.html"]),
+            format!("{before}{MATH_RECORD_A}{MATH_RECORD_M}{MATH_RECORD_M2}{report}"),
+            "{row}"
+        );
+        assert_ended_at_m(&test);
+    }
+}
+
+/// Under another math renderer Sphinx 9.1.0 reads no value of MathJax, so
+/// none can end its build. The mathematics written here for MathJax takes
+/// the default of a value that would. With MathJax chosen by name the value
+/// ends the build all the same.
+//
+// oracle: the exit status, the stream and the pages, S5b/t24/probe_imgmath.out;
+// what the page `m` holds is this crate's own.
+#[test]
+fn mathjax_values_under_another_renderer_end_no_build() {
+    const NOTICE: &str = "NOTICE: html_math_renderer 'imgmath' is not supported by sphinx-ultra: \
+                          math is written for MathJax\n";
+    let m = format!("{MATH_INLINE}\n.. math::\n\n   y\n");
+    let records = format!("{MATH_RECORD_A}{MATH_RECORD_M}{MATH_RECORD_M2}");
+    let wrong_type = |name: &str, found: &str, expected: &str| {
+        format!("WARNING: The config value `{name}' has type `{found}'; expected `{expected}'.\n")
+    };
+    for (row, value, before) in [
+        (
+            "attribute",
+            "mathjax_options = {'data-n': 1}",
+            String::new(),
+        ),
+        (
+            "parameter",
+            "mathjax_options = {'filename': 'x'}",
+            String::new(),
+        ),
+        (
+            "priority",
+            "mathjax_options = {'priority': 'x'}",
+            String::new(),
+        ),
+        (
+            "options",
+            "mathjax_options = 'ab'",
+            wrong_type("mathjax_options", "str", "dict"),
+        ),
+        (
+            "path",
+            "mathjax_path = 5",
+            wrong_type("mathjax_path", "int", "str"),
+        ),
+        ("query", "mathjax_path = 'mj.js?x'", String::new()),
+        // The directory `_static` itself.
+        ("directory", "mathjax_path = '.'", String::new()),
+        ("inline", "mathjax_inline = ['$']", String::new()),
+        ("display", "mathjax_display = []", String::new()),
+    ] {
+        let conf = format!("extensions = ['sphinx.ext.imgmath']\n{value}\n");
+        let test = format!("t24-other-renderer-{row}");
+        let src = temp_source(&test, &math_project(&conf, &m));
+        let out = out_dir(&test);
+        let (result, written) = warning_stream(&src, &out, &[]);
+        let stderr = srcdir_spelled(&result.stderr, &src);
+        assert_eq!(result.status.code(), Some(0), "{row}: {stderr}");
+        assert_eq!(written, format!("{before}{records}"), "{row}");
+        // The type of a value is checked before the renderer is chosen.
+        assert_eq!(stderr, format!("{before}{NOTICE}{records}"), "{row}");
+        let pages = ["a", "genindex", "index", "m", "search", "z"];
+        let pages = pages.map(|page| PathBuf::from(format!("{page}.html")));
+        assert_eq!(html_pages(&out), pages, "{row}");
+        let page = std::fs::read_to_string(out.join("m.html")).unwrap();
+        for part in [
+            r#"<script defer="defer" src="https://cdn.jsdelivr.net/npm/mathjax@4/tex-mml-chtml.js"></script>"#,
+            r#"<span class="math notranslate nohighlight">\(x\)</span>"#,
+            "<div class=\"math notranslate nohighlight\">\n\\[y\\]</div>\n",
+        ] {
+            assert!(page.contains(part), "{row}: {part}\n{page}");
+        }
+    }
+
+    let conf = "extensions = ['sphinx.ext.imgmath']\nhtml_math_renderer = 'mathjax'\n\
+                mathjax_inline = ['$']\n";
+    let report = crash_report(
+        None,
+        "IndexError: list index out of range",
+        Some("<SRCDIR>/m.rst:6"),
+    );
+    assert_eq!(
+        page_failure_stream(
+            "t24-other-renderer-mathjax",
+            &math_project(conf, MATH_INLINE),
+            &[],
+            "",
+            &["a.html", "index.html"],
+        ),
+        format!("{records}{report}")
+    );
+}
+
+/// A page with mathematics has the scripts of `mathjax3_config` and
+/// `mathjax4_config` and the loader with `mathjax_options`, by their
+/// priority between those of the project; the other pages have none.
+//
+// oracle: S5b/plan5b2/probes/p06_mathjax.out, "both, with options and a user
+// file".
+#[test]
+fn mathjax_scripts_follow_the_configuration() {
+    let conf = "mathjax3_config = {'three': 3}\nmathjax4_config = {'four': 4}\n\
+                mathjax_options = {'async': 'async'}\n\
+                html_js_files = ['user.js', ('early.js', {'priority': 300})]\n";
+    let out = math_build(
+        "t24-mathjax-scripts",
+        &math_project(conf, MATH_INLINE),
+        "",
+        &format!("{MATH_RECORD_A}{MATH_RECORD_M}{MATH_RECORD_M2}"),
+    );
+    // The scripts of the head after the builder's own.
+    let scripts = |page: &str| -> Vec<String> {
+        let text = std::fs::read_to_string(out.join(page)).unwrap();
+        let lines = text.lines().map(str::trim);
+        lines
+            .skip_while(|line| !line.contains("_static/sphinx_highlight.js"))
+            .skip(1)
+            .take_while(|line| line.starts_with("<script"))
+            .map(str::to_string)
+            .collect()
+    };
+    let (early, user) = (
+        r#"<script src="_static/early.js"></script>"#,
+        r#"<script src="_static/user.js"></script>"#,
+    );
+    assert_eq!(
+        scripts("m.html"),
+        [
+            early,
+            r#"<script>window.MathJax = {"three": 3}</script>"#,
+            r#"<script>window.MathJax = {"four": 4}</script>"#,
+            r#"<script async="async" src="https://cdn.jsdelivr.net/npm/mathjax@4/tex-mml-chtml.js"></script>"#,
+            user,
+        ]
+    );
+    for page in ["a.html", "index.html", "z.html", "genindex.html"] {
+        assert_eq!(scripts(page), [early, user], "{page}");
+    }
+    let search = std::fs::read_to_string(out.join("search.html")).unwrap();
+    for line in [early, user] {
+        assert!(search.contains(line), "{line}\n{search}");
+    }
+    for text in ["window.MathJax", "mathjax@4"] {
+        assert!(!search.contains(text), "{text}\n{search}");
+    }
+}
+
+/// Under `numfig` an equation has the number of the figure numbering, with
+/// `math_numsep` before its last part; one in a document no toctree reaches
+/// has none. Else it has its own.
+//
+// oracle: S5b/plan5b2/probes/p06_math.out, "page sub of a two-document
+// project"; the orphan, S5b/t24/probe_orphan.out.
+#[test]
+fn equation_numbers_follow_the_figure_numbering() {
+    let index = "T\n=\n\n.. toctree::\n   :numbered:\n\n   sub\n";
+    let sub = "Sub\n===\n\n.. math::\n   :label: a\n\n   x\n\nInner\n-----\n\n\
+               .. math::\n   :label: b\n\n   y\n\n.. math::\n   :label: c\n\n   z\n";
+    let orphan = ":orphan:\n\nO\n=\n\n.. math::\n   :label: o\n\n   x\n";
+    for (row, conf, numbers, orphan_number) in [
+        ("numfig", "numfig = True\n", ["1.1", "1.2", "1.3"], ""),
+        (
+            "numsep",
+            "numfig = True\nmath_numsep = '-'\n",
+            ["1-1", "1-2", "1-3"],
+            "",
+        ),
+        (
+            "depth",
+            "numfig = True\nnumfig_secnum_depth = 2\n",
+            ["1.1", "1.1.1", "1.1.2"],
+            "",
+        ),
+        (
+            "depth-numsep",
+            "numfig = True\nnumfig_secnum_depth = 2\nmath_numsep = '::'\n",
+            ["1::1", "1.1::1", "1.1::2"],
+            "",
+        ),
+        (
+            "depth-zero",
+            "numfig = True\nnumfig_secnum_depth = 0\n",
+            ["1", "2", "3"],
+            "",
+        ),
+        (
+            "own",
+            "numfig = True\nmath_numfig = False\n",
+            ["1", "2", "3"],
+            "1",
+        ),
+        ("plain", "", ["1", "2", "3"], "1"),
+    ] {
+        let files = [
+            ("conf.py", conf),
+            ("index.rst", index),
+            ("sub.rst", sub),
+            ("o.rst", orphan),
+        ];
+        let out = math_build(&format!("t24-equation-numbers-{row}"), &files, "", "");
+        let equations = ["a", "b", "c"].into_iter().zip(numbers);
+        let equations = equations.map(|(label, number)| ("sub.html", label, number));
+        for (page, label, number) in equations.chain([("o.html", "o", orphan_number)]) {
+            let text = std::fs::read_to_string(out.join(page)).unwrap();
+            let span = format!(
+                "<span class=\"eqno\">({number})<a class=\"headerlink\" href=\"#equation-{label}\" \
+                 title=\"Link to this equation\">¶</a></span>"
+            );
+            assert!(text.contains(&span), "{row}: {span}\n{text}");
+        }
+    }
+}
+
+/// The lines of [`PATTERN_INDEX`] in the stream of its build.
+const PATTERN_RECORDS: &str = "\
+<SRCDIR>/index.rst:4: WARNING: a suitable image for html builder not found: ['application/pdf'] (only.*)
+<SRCDIR>/index.rst:6: WARNING: a suitable image for html builder not found: nothing.*
+<SRCDIR>/index.rst:8: WARNING: a suitable image for html builder not found: ['application/pdf', 'image/x-xyz'] (multi.*)
+<SRCDIR>/index.rst:16: WARNING: a suitable image for html builder not found: ['application/pdf'] (only.*)
+<SRCDIR>/index.rst:16: WARNING: a suitable image for html builder not found: ['application/pdf'] (only.*)
+";
+const PATTERN_INDEX: &str = "T\n=\n\n.. image:: only.*\n\n.. image:: nothing.*\n\n\
+     .. figure:: multi.*\n\n   Caption.\n\n.. image:: both.*\n\nB |sub| C\n\n\
+     .. |sub| image:: only.*\n\n.. toctree::\n\n   sub/doc\n";
+
+/// A pattern none of whose files a page can show is recorded as its page is
+/// written, for each image of the page's tree, the one of a substitution
+/// definition included; the page names the pattern.
+//
+// oracle: S5b/plan5b2/probes/p07_e2e.out, E1.
+#[test]
+fn a_pattern_image_without_a_usable_file_warns_as_its_page_is_written() {
+    let test = "t25a-pattern";
+    let src = temp_source(
+        test,
+        &[
+            ("index.rst", PATTERN_INDEX),
+            ("sub/doc.rst", "Sub\n===\n\n.. image:: deep.*\n"),
+            ("only.pdf", "x"),
+            ("multi.pdf", "x"),
+            ("multi.xyz", "x"),
+            ("both.pdf", "x"),
+            ("both.png", "x"),
+            ("sub/deep.eps", "x"),
+        ],
+    );
+    let out = out_dir(test);
+    let (result, stream) = warning_stream(&src, &out, &[]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    // The URI is written with `/` on every platform.
+    let deep = "<SRCDIR>/sub/doc.rst:4: WARNING: a suitable image for html builder not found: \
+                ['image/x-eps'] (sub/deep.*)\n";
+    let deep = deep.replacen(
+        "sub/doc.rst",
+        &format!("sub{}doc.rst", std::path::MAIN_SEPARATOR),
+        1,
+    );
+    assert_eq!(stream, format!("{PATTERN_RECORDS}{deep}"));
+    assert_eq!(sorted_names(&out.join("_images")), ["both.png"]);
+    let page = std::fs::read_to_string(out.join("sub").join("doc.html")).unwrap();
+    let image = "<img alt=\"sub/deep.*\" src=\"sub/deep.*\" />";
+    assert!(page.contains(image), "{page}");
+}
+
+/// Size options Python cannot compute with end the build as its exception,
+/// at the image (C8 row 4).
+//
+// oracle: S5b/plan5b2/probes/p07_e2e.out, E2a to E2e.
+#[test]
+fn an_image_measure_python_cannot_scale_ends_the_build() {
+    let image = |options: &str| format!("T\n=\n\n.. image:: x.png\n{options}");
+    let zeros = |count: usize| "0".repeat(count);
+    for (row, options, exception) in [
+        (
+            "measure",
+            "   :width: 0.00001em\n".to_string(),
+            "ValueError: \"1e-05em\" is no valid measure.",
+        ),
+        (
+            "int",
+            format!("   :width: 1{}\n", zeros(309)),
+            "OverflowError: int too large to convert to float",
+        ),
+        (
+            "division",
+            format!(
+                "   :scale: 1{}\n   :width: 10\n   :height: 10\n",
+                zeros(400)
+            ),
+            "OverflowError: integer division result too large for a float",
+        ),
+        (
+            "infinity",
+            format!(
+                "   :scale: 1{}\n   :width: 100000\n   :height: 1\n",
+                zeros(306)
+            ),
+            "OverflowError: cannot convert float infinity to integer",
+        ),
+    ] {
+        let index = image(&options);
+        let files = [("index.rst", index.as_str()), ("x.png", "")];
+        assert_eq!(
+            crash_stream(&format!("t25a-measure-{row}"), &files, &[], &[]),
+            crash_report(None, exception, Some("<SRCDIR>/index.rst:4")),
+            "{row}"
+        );
+    }
+
+    // With units Python prints the infinity.
+    let index = image(&format!(
+        "   :scale: 1{}\n   :width: 100000px\n   :height: 1px\n",
+        zeros(306)
+    ));
+    let test = "t25a-measure-unit";
+    let src = temp_source(test, &[("index.rst", &index), ("x.png", "")]);
+    let out = out_dir(test);
+    let (result, stream) = warning_stream(&src, &out, &[]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert_eq!(stream, "");
+    let page = std::fs::read_to_string(out.join("index.html")).unwrap();
+    let style = "style=\"width: infpx; height: 1e+304px;\"";
+    assert!(page.contains(style), "{page}");
+}
+
+/// The crash of a page follows its records, those of the image pass over the
+/// whole page included. The pages before it stay; nothing that follows the
+/// pages is written.
+//
+// oracle: S5b/plan5b2/probes/p07_e2e.out, E3.
+#[test]
+fn a_crash_while_a_page_is_written_keeps_the_pages_before_it() {
+    let test = "t25a-crash-pages";
+    let files = [
+        (
+            "index.rst",
+            "T\n=\n\nA :ref:`nolabel`.\n\n.. toctree::\n\n   a\n   z\n",
+        ),
+        ("a.rst", "A\n=\n\n.. image:: x.png\n"),
+        (
+            "z.rst",
+            "Z\n=\n\n:ref:`nolabel2`\n\n.. image:: nothing.*\n\n.. figure:: x.png\n   \
+             :height: 0.00001em\n\n   Cap.\n\n.. image:: later.*\n",
+        ),
+        ("x.png", ""),
+    ];
+    let records = "\
+<SRCDIR>/index.rst:4: WARNING: undefined label: 'nolabel' [ref.ref]
+<SRCDIR>/z.rst:4: WARNING: undefined label: 'nolabel2' [ref.ref]
+<SRCDIR>/z.rst:6: WARNING: a suitable image for html builder not found: nothing.*
+<SRCDIR>/z.rst:13: WARNING: a suitable image for html builder not found: later.*
+";
+    let crash = crash_report(
+        None,
+        "ValueError: \"1e-05em\" is no valid measure.",
+        Some("<SRCDIR>/z.rst:8"),
+    );
+    assert_eq!(
+        resolve_crash_stream(test, &files, &[], &[], &["a.html", "index.html"]),
+        format!("{records}{crash}")
+    );
+    let out = std::env::temp_dir().join(format!("sphinx-ultra-e2e-{test}"));
+    assert!(out.join("index.html").exists());
+    assert!(!out.join("_images").exists());
+}
+
+/// `_images/` is made after the last page, in the order the pages met the
+/// files. A file that cannot be copied is recorded and the copy goes on.
+//
+// oracle: S5b/plan5b2/probes/p07_e2e.out, E4; the text after the last colon
+// is this platform's (C25).
+#[test]
+fn an_image_that_cannot_be_copied_is_reported_after_the_pages() {
+    let test = "t25a-copy";
+    let src = temp_source(
+        test,
+        &[
+            (
+                "index.rst",
+                "T\n=\n\n.. image:: alpha.png\n\n.. image:: ok.png\n\n.. toctree::\n\n   a/page\n",
+            ),
+            (
+                "a/page.rst",
+                "A\n=\n\n.. image:: ../zeta.png\n\n.. image:: ok.png\n",
+            ),
+            ("alpha.png", "alpha"),
+            ("zeta.png", "zeta"),
+            ("ok.png", "one"),
+            ("a/ok.png", "two"),
+        ],
+    );
+    let out = out_dir(test);
+    let images = out.join("_images");
+    for blocked in ["zeta.png", "alpha.png"] {
+        std::fs::create_dir_all(images.join(blocked)).unwrap();
+    }
+    let (result, stream) = warning_stream(&src, &out, &[]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    let lines: Vec<&str> = stream.lines().collect();
+    assert_eq!(lines.len(), 2, "{stream}");
+    // `a/page` is written before `index`.
+    for (line, file) in lines.iter().zip(["zeta.png", "alpha.png"]) {
+        let start = format!("WARNING: cannot copy image file '<SRCDIR>/{file}': ");
+        assert!(line.starts_with(&start), "{line}");
+    }
+    let read = |path: PathBuf| std::fs::read_to_string(path).unwrap();
+    assert_eq!(read(images.join("ok.png")), "two");
+    assert_eq!(read(images.join("ok1.png")), "one");
+    let page = read(out.join("a").join("page.html"));
+    for source in ["src=\"../_images/zeta.png\"", "src=\"../_images/ok.png\""] {
+        assert!(page.contains(source), "{source}\n{page}");
+    }
+    let index = read(out.join("index.html"));
+    assert!(index.contains("src=\"_images/ok1.png\""), "{index}");
+}
+
+/// The NOTICE for a file whose size this port does not read comes once for
+/// each file of a build, outside the warning stream. Sphinx measures the
+/// file and prints nothing.
+#[test]
+fn a_file_whose_size_is_not_read_is_one_notice_of_the_build() {
+    let test = "t25a-notice";
+    let scaled = ".. image:: /pic.bmp\n   :scale: 50\n";
+    let bmp = format!("BM{}", "\0".repeat(56));
+    let src = temp_source(
+        test,
+        &[
+            (
+                "index.rst",
+                &format!("T\n=\n\n{scaled}\n{scaled}\n.. toctree::\n\n   a\n"),
+            ),
+            ("a.rst", &format!("A\n=\n\n{scaled}")),
+            ("pic.bmp", &bmp),
+        ],
+    );
+    let (result, stream) = warning_stream(&src, &out_dir(test), &["-W"]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert_eq!(stream, "");
+    assert_eq!(
+        stderr_of(&result),
+        "NOTICE: image 'pic.bmp': sphinx-ultra does not read the size of a BMP file, so :scale: \
+         scales only a :width: or :height: the directive gives\n"
+    );
+}
+
+/// The messages the writer makes about images come after the read's records,
+/// in the order of the pages and of the images on them, and stand in the page
+/// behind the block that holds the image. The page names the document by its
+/// absolute path, an included file as the reporter does.
+//
+// oracle: S5b/plan5b2/probes/p07_e2e.out, E5, but for the line after `Cannot
+// embed image "_images/bad.png":`, where Sphinx prints the error of a file
+// this port does not look for.
+#[test]
+fn writer_messages_follow_the_records_of_the_page() {
+    let test = "t25c-messages";
+    let src = temp_source(
+        test,
+        &[
+            (
+                "index.rst",
+                "T\n=\n\n.. image:: bad.png\n   :scale: 50\n\nInline |i| end.\n\n- item |i|\n\nNext.\n\n.. image:: movie.mp4\n   :scale: 50\n\n.. image:: bad.png\n   :loading: embed\n\n.. image:: https://example.org/r.png\n   :loading: embed\n\n.. include:: part.inc\n\n.. toctree::\n\n   sub/deep\n\n.. |i| image:: bad.png\n   :scale: 50\n",
+            ),
+            ("part.inc", ".. image:: bad.png\n   :scale: 33\n"),
+            (
+                "sub/deep.rst",
+                "Deep\n====\n\n.. image:: ../bad.png\n   :scale: 50\n\n- only |z|\n\n.. |z| image:: ../bad.png\n   :scale: 50\n",
+            ),
+            ("bad.png", "x"),
+            ("movie.mp4", "x"),
+        ],
+    );
+    let out = out_dir(test);
+    let (result, stream) = warning_stream(&src, &out, &[]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+
+    let ignored = |at: &str| {
+        format!("{at}: WARNING: Could not obtain image size. :scale: option is ignored.\n")
+    };
+    let unscaled = |at: &str, uri: &str, more: &str| {
+        format!("{at}: WARNING: Cannot scale image!\n  Could not get size from \"{uri}\":\n  Requires Python Imaging Library.{more} [docutils]\n")
+    };
+    let both = |at: &str, uri: &str| format!("{}{}", ignored(at), unscaled(at, uri, ""));
+    let index = |line: u32| format!("<SRCDIR>/index.rst:{line}");
+    // Only the separator after `<SRCDIR>` is spelled by the helper.
+    let deep = |line: u32| format!("<SRCDIR>/sub{}deep.rst:{line}", std::path::MAIN_SEPARATOR);
+    let bad = "_images/bad.png";
+    let expected = [
+        both(&index(4), bad),
+        both(&index(28), bad),
+        both(&index(28), bad),
+        ignored(&index(13)),
+        unscaled(
+            &index(13),
+            "_images/movie.mp4",
+            "\n  PIL cannot read video images.",
+        ),
+        format!("{}: ERROR: Cannot embed image \"{bad}\":\n  sphinx-ultra links images and does not embed them. [docutils]\n", index(16)),
+        format!("{}: ERROR: Cannot embed image \"https://example.org/r.png\":\n  Cannot get file path corresponding to https://example.org/r.png. [docutils]\n", index(19)),
+        ignored("<SRCDIR>/part.inc:1"),
+        unscaled("part.inc:1", bad, ""),
+        both(&deep(4), "../_images/bad.png"),
+        both(&deep(9), "../_images/bad.png"),
+    ];
+    assert_eq!(stream, expected.concat());
+
+    let read = |path: PathBuf| std::fs::read_to_string(path).unwrap();
+    let page = read(out.join("index.html"));
+    let deep_page = read(out.join("sub").join("deep.html"));
+    let root = sphinx_ultra::utils::canonicalize_simplified(&src).unwrap();
+    // As docutils' `encode` writes text: the temporary directory may hold
+    // any of these characters.
+    let escaped = |path: &Path| {
+        path.display()
+            .to_string()
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('"', "&quot;")
+            .replace('>', "&gt;")
+            .replace('@', "&#64;")
+    };
+    let title = |source: &str, line: u32| {
+        format!("System Message: WARNING/2 (<span class=\"docutils literal\">{source}</span>, line {line})</p>")
+    };
+    for part in [
+        title(&escaped(&root.join("index.rst")), 4),
+        title("part.inc", 1),
+    ] {
+        assert!(page.contains(&part), "{part}\n{page}");
+    }
+    // Nothing comes after the item that holds the image of line 9.
+    let asides = deep_page
+        .matches("<aside class=\"system-message\">")
+        .count();
+    assert_eq!(asides, 1, "{deep_page}");
+    let text = "Could not get size from &quot;../_images/bad.png&quot;:";
+    assert!(deep_page.contains(text), "{deep_page}");
+    let out = sphinx_ultra::utils::canonicalize_simplified(&out).unwrap();
+    // The source directory is `<out>-src`, so the separator is part of it.
+    let out = escaped(&out.join(""));
+    for page in [&page, &deep_page] {
+        assert!(!page.contains(&out), "{page}");
+    }
+}
+
+/// A caption's `numfig_format` entry that Python cannot apply to the number
+/// ends the build as its exception, at the caption (C8 row 3).
+//
+// oracle: S5b/plan5b2/probes/p08_e2e_t26.out, 1. Sphinx names no location;
+// the one here is this crate's.
+#[test]
+fn a_numfig_format_that_is_no_format_crashes_on_the_caption() {
+    const UNREADABLE: &str =
+        "<SRCDIR>/index.rst:4: WARNING: image file not readable: pic.png [image.not_readable]\n";
+    const UNCONVERTED: &str = "TypeError: not all arguments converted during string formatting";
+    let figure = ".. figure:: pic.png\n\n   Cap\n";
+    let table = ".. table:: Cap\n\n   == ==\n   a  b\n   == ==\n";
+    let code = ".. code-block:: text\n   :caption: Cap\n\n   x\n";
+    for (row, figtype, construct, format, exception) in [
+        ("no-conversion", "figure", figure, "'Figure'", UNCONVERTED),
+        (
+            "number",
+            "figure",
+            figure,
+            "'Fig %d'",
+            "TypeError: %d format: a real number is required, not str",
+        ),
+        (
+            "two",
+            "figure",
+            figure,
+            "'Fig %s %s'",
+            "TypeError: not enough arguments for format string",
+        ),
+        (
+            "key",
+            "figure",
+            figure,
+            "'Fig %(n)s'",
+            "TypeError: format requires a mapping",
+        ),
+        (
+            "incomplete",
+            "figure",
+            figure,
+            "'Fig %'",
+            "ValueError: incomplete format",
+        ),
+        (
+            "unsupported",
+            "figure",
+            figure,
+            "'Fig %z'",
+            "ValueError: unsupported format character 'z' (0x7a) at index 5",
+        ),
+        (
+            "int",
+            "figure",
+            figure,
+            "5",
+            "TypeError: unsupported operand type(s) for %: 'int' and 'str'",
+        ),
+        ("table", "table", table, "'Table {number}'", UNCONVERTED),
+        ("code", "code-block", code, "'L'", UNCONVERTED),
+    ] {
+        let conf =
+            format!("project = 'Temp'\nnumfig = True\nnumfig_format = {{'{figtype}': {format}}}\n");
+        let index = format!("Index\n=====\n\n{construct}");
+        // The line of a figure's caption, or that of the directive.
+        let (records, line) = match figtype {
+            "figure" => (UNREADABLE, 6),
+            _ => ("", 4),
+        };
+        let location = format!("<SRCDIR>/index.rst:{line}");
+        assert_eq!(
+            crash_stream(
+                &format!("t26-numfig-format-{row}"),
+                &[("conf.py", &conf), ("index.rst", &index)],
+                &[],
+                &[],
+            ),
+            format!(
+                "{records}{}",
+                crash_report(None, exception, Some(&location))
+            ),
+            "{row}"
+        );
+    }
+}
+
+/// The crash of a caption follows the records of its page. The page before
+/// it stays, and nothing that follows the pages is written.
+//
+// oracle: S5b/plan5b2/probes/p08_e2e_t26.out, 2.
+#[test]
+fn a_caption_crash_follows_the_records_and_keeps_the_earlier_page() {
+    let test = "t26-caption-crash";
+    let src = temp_source(
+        test,
+        &[
+            (
+                "conf.py",
+                "project = 'Temp'\nnumfig = True\nnumfig_format = {'table': 'Table'}\n",
+            ),
+            (
+                "index.rst",
+                "Index\n=====\n\n:ref:`nope`\n\n.. table:: Cap\n\n   == ==\n   a  b\n   == ==\n",
+            ),
+            ("a.rst", ":orphan:\n\nA\n=\n\n:ref:`nope-a`\n"),
+        ],
+    );
+    let out = out_dir(test);
+    let (result, stream) = warning_stream(&src, &out, &[]);
+    assert_eq!(result.status.code(), Some(2), "{}", stderr_of(&result));
+    let records = "\
+<SRCDIR>/a.rst:6: WARNING: undefined label: 'nope-a' [ref.ref]
+<SRCDIR>/index.rst:4: WARNING: undefined label: 'nope' [ref.ref]
+";
+    let crash = crash_report(
+        None,
+        "TypeError: not all arguments converted during string formatting",
+        Some("<SRCDIR>/index.rst:6"),
+    );
+    assert_eq!(stream, format!("{records}{crash}"));
+    assert_eq!(html_pages(&out), [PathBuf::from("a.html")]);
+    for name in ["searchindex.js", "objects.inv"] {
+        assert!(!out.join(name).exists(), "{name}");
+    }
+    assert!(out.join("_static").exists());
+}
+
+/// A `numfig_format` entry that is `None` is a record without a location,
+/// after the page's own, and the number's element stays open.
+//
+// oracle: S5b/plan5b2/probes/p08_e2e_t26.out, 3.
+#[test]
+fn a_numfig_format_entry_that_is_none_is_a_record() {
+    let test = "t26-format-none";
+    let src = temp_source(
+        test,
+        &[
+            (
+                "conf.py",
+                "project = 'Temp'\nnumfig = True\n\
+                 numfig_format = {'figure': None, 'table': None}\n",
+            ),
+            (
+                "index.rst",
+                "Index\n=====\n\n.. figure:: pic.png\n\n   Cap\n\n.. table:: Tab\n\n   \
+                 == ==\n   a  b\n   == ==\n\n:ref:`nope`\n",
+            ),
+        ],
+    );
+    let out = out_dir(test);
+    let (result, stream) = warning_stream(&src, &out, &[]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert_eq!(
+        stream,
+        "\
+<SRCDIR>/index.rst:4: WARNING: image file not readable: pic.png [image.not_readable]
+<SRCDIR>/index.rst:14: WARNING: undefined label: 'nope' [ref.ref]
+WARNING: numfig_format is not defined for figure
+WARNING: numfig_format is not defined for table
+"
+    );
+    let page = std::fs::read_to_string(out.join("index.html")).unwrap();
+    for caption in [
+        "<p><span class=\"caption-number\"><span class=\"caption-text\">Cap</span>",
+        "<caption><span class=\"caption-number\"><span class=\"caption-text\">Tab</span>",
+    ] {
+        assert!(page.contains(caption), "{caption}\n{page}");
+    }
+}
+
+/// `html_secnumber_suffix` is part of a `%` format in the link of a numbered
+/// toctree, where a conversion ends the build (C8 row 5), and plain text in
+/// a heading and in the page's title.
+//
+// oracle: S5b/plan5b2/probes/p08_e2e_t26.out, 4; the location is this
+// crate's.
+#[test]
+fn a_secnumber_suffix_with_a_conversion_crashes_on_the_first_numbered_link() {
+    const NUMBERED: &str = "Index\n=====\n\n.. toctree::\n   :numbered:\n\n   z\n";
+    const Z: (&str, &str) = ("z.rst", "Zed\n===\n\ntext\n");
+    let conf = |suffix: &str| format!("project = 'Temp'\nhtml_secnumber_suffix = {suffix}\n");
+    for (row, suffix, exception) in [
+        (
+            "s",
+            "'%s '",
+            "TypeError: not enough arguments for format string",
+        ),
+        (
+            "d",
+            "'%d '",
+            "TypeError: not enough arguments for format string",
+        ),
+        ("bare", "'%'", "ValueError: incomplete format"),
+        ("space", "'% '", "ValueError: incomplete format"),
+    ] {
+        let conf = conf(suffix);
+        assert_eq!(
+            crash_stream(
+                &format!("t26-suffix-{row}"),
+                &[("conf.py", &conf), ("index.rst", NUMBERED), Z],
+                &[],
+                &[],
+            ),
+            crash_report(None, exception, Some("<SRCDIR>/index.rst:4")),
+            "{row}"
+        );
+    }
+
+    let test = "t26-suffix-escaped";
+    let src = temp_source(
+        test,
+        &[("conf.py", &conf("'%% '")), ("index.rst", NUMBERED), Z],
+    );
+    let files = silent_build(&src, &out_dir(test));
+    let page = |name: &str| String::from_utf8(files[name].clone()).unwrap();
+    for (name, part) in [
+        (
+            "index.html",
+            "<li class=\"toctree-l1\"><a class=\"reference internal\" href=\"z.html\">1% Zed</a></li>",
+        ),
+        (
+            "z.html",
+            "<h1><span class=\"section-number\">1%% </span>Zed<a class=\"headerlink\" href=\"#zed\" title=\"Link to this heading\">¶</a></h1>",
+        ),
+        (
+            "z.html",
+            "    <title>1%% Zed &#8212; Temp  documentation</title>",
+        ),
+    ] {
+        assert!(page(name).contains(part), "{part}\n{}", page(name));
+    }
+
+    let test = "t26-suffix-unnumbered";
+    let unnumbered = NUMBERED.replace("   :numbered:\n", "");
+    let src = temp_source(
+        test,
+        &[("conf.py", &conf("'%s '")), ("index.rst", &unnumbered), Z],
+    );
+    silent_build(&src, &out_dir(test));
+}
+
+/// Each file a document offers is copied once, below the digest of its path,
+/// and linked from a page at any depth. A second build into the same
+/// directory, with other jobs, leaves the same files.
+//
+// oracle: S5b/plan5b2/probes/p08_e2e_t26.out, 5, "downloads".
+#[test]
+fn downloads_are_copied_and_linked_from_any_depth() {
+    let test = "t26-downloads";
+    let src = temp_source(
+        test,
+        &[
+            (
+                "index.rst",
+                "Index\n=====\n\n.. toctree::\n\n   sub/deep\n   a/b/c\n\n\
+                 :download:`f.txt` :download:`sp ace.txt` :download:`missing.txt` \
+                 :download:`https://e.org/x.zip`\n",
+            ),
+            (
+                "sub/deep.rst",
+                "Deep\n====\n\n:download:`g.txt` :download:`../f.txt`\n",
+            ),
+            ("a/b/c.rst", "C\n=\n\n:download:`/sub/g.txt`\n"),
+            ("f.txt", "f\n"),
+            ("sp ace.txt", "s\n"),
+            ("sub/g.txt", "g\n"),
+        ],
+    );
+    let out = out_dir(test);
+    let build = |jobs: &str| {
+        let (result, stream) = warning_stream(&src, &out, &["-E", "-j", jobs]);
+        assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+        assert_eq!(
+            stream,
+            "<SRCDIR>/index.rst:9: WARNING: download file not readable: <SRCDIR>/missing.txt \
+             [download.not_readable]\n"
+        );
+        output_files(&out)
+    };
+    let files = build("1");
+    let downloads: Vec<(&str, &[u8])> = files
+        .iter()
+        .filter_map(|(name, bytes)| Some((name.strip_prefix("_downloads/")?, bytes.as_slice())))
+        .collect();
+    let expected: [(&str, &[u8]); 3] = [
+        ("22c9e09cf3795d024579387b59906c3b/sp ace.txt", b"s\n"),
+        ("8a7cbf1fec08be06692c97095048ab68/f.txt", b"f\n"),
+        ("feae585b0a17a20e9e41978e85bfc62f/g.txt", b"g\n"),
+    ];
+    assert_eq!(downloads, expected);
+    for (name, part) in [
+        (
+            "index.html",
+            "href=\"_downloads/8a7cbf1fec08be06692c97095048ab68/f.txt\"",
+        ),
+        (
+            "index.html",
+            "href=\"_downloads/22c9e09cf3795d024579387b59906c3b/sp%20ace.txt\"",
+        ),
+        (
+            "index.html",
+            "<code class=\"xref download docutils literal notranslate\"><span class=\"pre\">missing.txt</span></code> <a class=\"reference download external\" download=\"\" href=\"https://e.org/x.zip\">",
+        ),
+        (
+            "sub/deep.html",
+            "href=\"../_downloads/feae585b0a17a20e9e41978e85bfc62f/g.txt\"",
+        ),
+        (
+            "sub/deep.html",
+            "href=\"../_downloads/8a7cbf1fec08be06692c97095048ab68/f.txt\"",
+        ),
+        (
+            "a/b/c.html",
+            "href=\"../../_downloads/feae585b0a17a20e9e41978e85bfc62f/g.txt\"",
+        ),
+    ] {
+        let page = String::from_utf8_lossy(&files[name]);
+        assert!(page.contains(part), "{name}: {part}\n{page}");
+    }
+
+    let again = build("4");
+    assert!(files.keys().eq(again.keys()));
+    for (name, bytes) in &files {
+        assert!(*bytes == again[name], "{name} differs");
+    }
+}
+
+/// A download that is a directory passes the read and cannot be copied: a
+/// record before those of the pages, and the build goes on.
+//
+// oracle: S5b/plan5b2/probes/p08_e2e_t26.out, 5, "directories", where Sphinx
+// prints `zdir` first, the order of the document; the text after the last
+// colon is this platform's (C25).
+#[test]
+fn a_download_that_is_a_directory_is_a_record() {
+    let test = "t26-download-directory";
+    let src = temp_source(
+        test,
+        &[
+            (
+                "index.rst",
+                "Index\n=====\n\n:download:`zdir` :download:`ok.txt` :download:`adir`\n\n\
+                 :ref:`nope`\n",
+            ),
+            ("zdir/x.txt", "x"),
+            ("adir/x.txt", "x"),
+            ("ok.txt", "ok\n"),
+        ],
+    );
+    let out = out_dir(test);
+    let (result, stream) = warning_stream(&src, &out, &[]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    // The repr of a `Path` has `/` on every platform, which the helper does
+    // not spell where a path prints with `\`.
+    let root = sphinx_ultra::utils::canonicalize_simplified(&src).unwrap();
+    let root = format!("{}/", root.display()).replace('\\', "/");
+    let stream = stream.replace(&root, "<SRCDIR>/");
+    let lines: Vec<&str> = stream.lines().collect();
+    assert_eq!(lines.len(), 3, "{stream}");
+    for (line, name) in lines.iter().zip(["adir", "zdir"]) {
+        let start = format!("WARNING: cannot copy downloadable file _StrPath('<SRCDIR>/{name}'): ");
+        assert!(line.starts_with(&start), "{line}");
+    }
+    assert_eq!(
+        lines[2],
+        "<SRCDIR>/index.rst:6: WARNING: undefined label: 'nope' [ref.ref]"
+    );
+    let downloads = files_below(&out.join("_downloads"));
+    let downloads: Vec<&str> = downloads.keys().map(String::as_str).collect();
+    assert_eq!(downloads, ["ba3c0324042879243fb3be55c24f575c/ok.txt"]);
+}
+
+/// A numbered document that sorts before the page of its toctree ends the
+/// build at its own local toc, after the records of its page: the number of
+/// a link there is part of the same `%` format (C8 row 5).
+//
+// oracle: S5b/plan5b2/probes/p08_e2e_t28.out, 1; the location is this
+// crate's.
+#[test]
+fn a_secnumber_suffix_crash_through_the_local_toc() {
+    for (row, suffix, exception) in [
+        (
+            "s",
+            "'%s '",
+            "TypeError: not enough arguments for format string",
+        ),
+        ("bare", "'%'", "ValueError: incomplete format"),
+    ] {
+        let conf = format!("project = 'Temp'\nhtml_secnumber_suffix = {suffix}\n");
+        let stream = crash_stream(
+            &format!("t27-suffix-{row}"),
+            &[
+                ("conf.py", &conf),
+                (
+                    "index.rst",
+                    "Index\n=====\n\n.. toctree::\n   :numbered:\n\n   a\n",
+                ),
+                ("a.rst", "Aye\n===\n\n:ref:`nope`\n\nSub\n---\n\ntext\n"),
+            ],
+            &[],
+            &[],
+        );
+        let report = crash_report(None, exception, Some("<SRCDIR>/a.rst"));
+        assert_eq!(
+            stream,
+            format!("<SRCDIR>/a.rst:4: WARNING: undefined label: 'nope' [ref.ref]\n{report}"),
+            "{row}"
+        );
+    }
+}
+
+/// A `download` role in a section title ends the build at the local toc of
+/// its document (C8 row 22): the downloads are copied, the pages before it
+/// are written and its page's own records are printed. A title that
+/// `:tocdepth:` cuts from the toc ends nothing.
+//
+// oracle: S5b/plan5b2/probes/p08_k07.out, 4 and 5, and p08_e2e_t28.out, 2;
+// the location is this crate's.
+#[test]
+fn a_download_role_in_a_title_ends_the_build() {
+    const DOWNLOAD: &str = "_downloads/8a7cbf1fec08be06692c97095048ab68/f.txt";
+    const CONF: (&str, &str) = ("conf.py", "project = 'Temp'\n");
+    let report = |document: &str| {
+        let location = format!("<SRCDIR>/{document}");
+        crash_report(None, "KeyError: 'anchorname'", Some(&location))
+    };
+
+    let test = "t27-title-download";
+    let title = "Get :download:`f.txt`\n=====================\n\ntext\n";
+    let src = temp_source(test, &[CONF, ("index.rst", title), ("f.txt", "f")]);
+    let out = out_dir(test);
+    let (result, stream) = warning_stream(&src, &out, &[]);
+    assert_eq!(result.status.code(), Some(2), "{}", stderr_of(&result));
+    assert_eq!(stream, report("index.rst"));
+    assert_eq!(srcdir_spelled(&result.stderr, &src), stream);
+    assert_eq!(html_pages(&out), Vec::<PathBuf>::new());
+    assert_eq!(output_files(&out)[DOWNLOAD], b"f");
+
+    let title =
+        "Get :download:`https://e.org/f.zip`\n===================================\n\ntext\n";
+    let stream = crash_stream(
+        "t27-title-download-url",
+        &[CONF, ("index.rst", title)],
+        &[],
+        &[],
+    );
+    assert_eq!(stream, report("index.rst"));
+
+    let test = "t27-title-download-later-page";
+    let src = temp_source(
+        test,
+        &[
+            ("conf.py", "project = 'Temp'\nhtml_theme = 'basic'\n"),
+            ("index.rst", "Index\n=====\n\n.. toctree::\n\n   b\n"),
+            ("0.rst", ":orphan:\n\nZero\n====\n\n:ref:`nope0`\n"),
+            (
+                "b.rst",
+                "Get :download:`f.txt`\n=====================\n\n:ref:`nope`\n",
+            ),
+            ("f.txt", "f"),
+        ],
+    );
+    let out = out_dir(test);
+    let (result, stream) = warning_stream(&src, &out, &[]);
+    assert_eq!(result.status.code(), Some(2), "{}", stderr_of(&result));
+    let records = "\
+<SRCDIR>/0.rst:6: WARNING: undefined label: 'nope0' [ref.ref]
+<SRCDIR>/b.rst:4: WARNING: undefined label: 'nope' [ref.ref]
+";
+    assert_eq!(stream, format!("{records}{}", report("b.rst")));
+    assert_eq!(html_pages(&out), [PathBuf::from("0.html")]);
+
+    let test = "t27-title-download-cut";
+    let source = ":tocdepth: 1\n\nIndex\n=====\n\n\
+                  Get :download:`f.txt`\n---------------------\n\ntext\n";
+    let src = temp_source(test, &[CONF, ("index.rst", source), ("f.txt", "f")]);
+    let files = silent_build(&src, &out_dir(test));
+    assert!(files.contains_key("index.html"));
+}
+
+/// The record of a toctree entry whose document has no title: `location`
+/// below the source directory, and the document.
+fn no_title(location: &str, docname: &str) -> String {
+    format!(
+        "<SRCDIR>/{location}: WARNING: toctree contains reference to document '{docname}' that \
+         doesn't have a title: no link will be generated [toc.no_title]\n"
+    )
+}
+
+/// The toctree of a sidebar is resolved again for every page that shows it,
+/// an index page too, and each time prints the records of the entries it
+/// expands: with `sidebar_collapse` those on the way to the page, with
+/// `sidebar_includehidden` those of a hidden toctree. `basic`'s sidebars
+/// have no such toctree.
+//
+// oracle: S5b/plan5b2/probes/p08_e2e_t28.out, 4.
+#[test]
+fn the_sidebar_repeats_a_toctree_record_per_page() {
+    const NESTED: [(&str, &str); 4] = [
+        ("index.rst", "Index\n=====\n\n.. toctree::\n\n   a\n   b\n"),
+        ("a.rst", "A\n=\n\n.. toctree::\n\n   notitle\n"),
+        ("b.rst", "B\n=\n"),
+        ("notitle.rst", "text only\n"),
+    ];
+    const HIDDEN: [(&str, &str); 3] = [
+        (
+            "index.rst",
+            "Index\n=====\n\n.. toctree::\n\n   a\n\n.. toctree::\n   :hidden:\n\n   notitle\n",
+        ),
+        ("a.rst", "A\n=\n"),
+        ("notitle.rst", "text only\n"),
+    ];
+    for (row, documents, conf, location, times) in [
+        ("nested", &NESTED[..], "", "a.rst:4", 4),
+        (
+            "nested-expanded",
+            &NESTED,
+            "html_theme_options = {'sidebar_collapse': False}\n",
+            "a.rst:4",
+            8,
+        ),
+        (
+            "nested-basic",
+            &NESTED,
+            "html_theme = 'basic'\n",
+            "a.rst:4",
+            2,
+        ),
+        ("hidden", &HIDDEN, "", "index.rst:8", 5),
+        (
+            "hidden-left-out",
+            &HIDDEN,
+            "html_theme_options = {'sidebar_includehidden': False}\n",
+            "index.rst:8",
+            0,
+        ),
+    ] {
+        let test = format!("t28-repeats-{row}");
+        let conf = format!("project = 'Temp'\n{conf}");
+        let mut files = vec![("conf.py", conf.as_str())];
+        files.extend_from_slice(documents);
+        let src = temp_source(&test, &files);
+        let (result, stream) = warning_stream(&src, &out_dir(&test), &[]);
+        assert!(result.status.success(), "{row}: {}", stderr_of(&result));
+        assert_eq!(stream, no_title(location, "notitle").repeat(times), "{row}");
+    }
+}
+
+/// The report of the `ThemeError` Sphinx 9.1.0 raises for the page
+/// `pagename`, a document of the source directory itself, when `toctree()`
+/// raises `reason`.
+fn sidebar_theme_error(pagename: &str, reason: &str) -> String {
+    crash_report(
+        Some("Theme error"),
+        &format!(
+            "sphinx.errors.ThemeError: An error happened in rendering the page {pagename}.\n    \
+             Reason: {reason}"
+        ),
+        Some(&format!("<SRCDIR>/{pagename}.rst")),
+    )
+}
+
+/// A `html_secnumber_suffix` that is no format string for a number ends the
+/// build at the first page whose sidebar shows a numbered entry, after the
+/// records of that page and before the page is written (C8 row 5): here an
+/// orphan that sorts first, whose own body and toc have no number. Under
+/// `basic` that page is written, and the root's body ends the build.
+//
+// oracle: S5b/plan5b2/probes/p08_e2e_t28.out, 5; S5b/t28/ondisk.out for the
+// two pages with records; the locations are this crate's.
+#[test]
+fn a_secnumber_suffix_crash_in_a_sidebar_is_a_theme_error() {
+    const INDEX: (&str, &str) = (
+        "index.rst",
+        "Index\n=====\n\n.. toctree::\n   :numbered:\n\n   z\n",
+    );
+    const A: (&str, &str) = ("a.rst", ":orphan:\n\nAye\n===\n\n:ref:`nope`\n");
+    const Z: (&str, &str) = ("z.rst", "Zed\n===\n\ntext\n");
+    let record = "<SRCDIR>/a.rst:6: WARNING: undefined label: 'nope' [ref.ref]\n";
+    let not_enough = "TypeError('not enough arguments for format string')";
+    for (row, suffix, reason) in [
+        ("s", "'%s '", not_enough),
+        ("bare", "'%'", "ValueError('incomplete format')"),
+    ] {
+        let conf = format!("project = 'Temp'\nhtml_secnumber_suffix = {suffix}\n");
+        let files = [("conf.py", conf.as_str()), INDEX, A, Z];
+        let stream = crash_stream(&format!("t28-suffix-{row}"), &files, &[], &[]);
+        let report = sidebar_theme_error("a", reason);
+        assert_eq!(stream, format!("{record}{report}"), "{row}");
+    }
+
+    let test = "t28-suffix-basic";
+    let conf = "project = 'Temp'\nhtml_theme = 'basic'\nhtml_secnumber_suffix = '%s '\n";
+    let src = temp_source(test, &[("conf.py", conf), INDEX, A, Z]);
+    let out = out_dir(test);
+    let (result, stream) = warning_stream(&src, &out, &[]);
+    assert_eq!(result.status.code(), Some(2), "{}", stderr_of(&result));
+    let report = crash_report(
+        None,
+        "TypeError: not enough arguments for format string",
+        Some("<SRCDIR>/index.rst:4"),
+    );
+    assert_eq!(stream, format!("{record}{report}"));
+    assert_eq!(html_pages(&out), [PathBuf::from("a.html")]);
+
+    // The orphan sorts before a numbered page with a record of its own.
+    let test = "t28-suffix-orphan-first";
+    let src = temp_source(
+        test,
+        &[
+            (
+                "conf.py",
+                "project = 'Temp'\nhtml_secnumber_suffix = '%s '\n",
+            ),
+            (
+                "index.rst",
+                "Index\n=====\n\n.. toctree::\n   :numbered:\n\n   a\n   b\n",
+            ),
+            ("0.rst", ":orphan:\n\nZero\n====\n\n:ref:`nope0`\n"),
+            ("a.rst", "Aye\n===\n\n:ref:`nope`\n"),
+            ("b.rst", "Bee\n===\n"),
+        ],
+    );
+    let out = out_dir(test);
+    let (result, stream) = warning_stream(&src, &out, &[]);
+    assert_eq!(result.status.code(), Some(2), "{}", stderr_of(&result));
+    let record = "<SRCDIR>/0.rst:6: WARNING: undefined label: 'nope0' [ref.ref]\n";
+    let report = sidebar_theme_error("0", not_enough);
+    assert_eq!(stream, format!("{record}{report}"));
+    let mut left = sorted_names(&out);
+    left.retain(|name| name != ".sphinx-ultra-cache");
+    assert_eq!(left, ["_sources", "_static"]);
+    assert_eq!(sorted_names(&out.join("_sources")), Vec::<String>::new());
+}
+
+/// The arguments of a template's `toctree()` are read as Python reads them:
+/// what raises there ends the build at the first page. Without a toctree in
+/// the root document `maxdepth` is not converted, and no value of it fails.
+//
+// oracle: S5b/plan5b2/probes/p08_e2e_t28.out, 5; S5b/t28/q_callnone.out for
+// the project without a toctree.
+#[test]
+fn toctree_arguments_fail_as_python_does() {
+    const CONF: (&str, &str) = (
+        "conf.py",
+        "project = 'Temp'\ntemplates_path = ['_templates']\n",
+    );
+    const INDEX: (&str, &str) = ("index.rst", "Index\n=====\n\n.. toctree::\n\n   a\n");
+    const A: (&str, &str) = ("a.rst", "A\n=\n");
+    let template = Path::new("_templates").join("layout.html");
+    let template = template.to_str().unwrap();
+    let layout = |call: &str| {
+        format!(
+            "{{% extends '!layout.html' %}}{{% block footer %}}{{{{ {call} }}}}{{{{ super() }}}}\
+             {{% endblock %}}\n"
+        )
+    };
+    for (row, call, reason) in [
+        (
+            "literal",
+            "toctree(maxdepth='x')",
+            "ValueError(\"invalid literal for int() with base 10: 'x'\")",
+        ),
+        (
+            "name",
+            "toctree(nosuch=1)",
+            "TypeError(\"global_toctree_for_doc() got an unexpected keyword argument 'nosuch'\")",
+        ),
+        (
+            "none",
+            "toctree(maxdepth=none)",
+            "TypeError(\"int() argument must be a string, a bytes-like object or a real number, \
+             not 'NoneType'\")",
+        ),
+    ] {
+        let layout = layout(call);
+        let files = [CONF, INDEX, A, (template, layout.as_str())];
+        let stream = crash_stream(&format!("t28-arguments-{row}"), &files, &[], &[]);
+        assert_eq!(stream, sidebar_theme_error("a", reason), "{row}");
+    }
+
+    let test = "t28-arguments-valid";
+    let valid = layout("toctree(collapse=nosuchname, maxdepth='')");
+    let src = temp_source(test, &[CONF, INDEX, A, (template, &valid)]);
+    silent_build(&src, &out_dir(test));
+
+    let test = "t28-arguments-no-toctree";
+    let unread = layout("toctree(maxdepth='x')");
+    let src = temp_source(
+        test,
+        &[CONF, ("index.rst", "Index\n=====\n"), (template, &unread)],
+    );
+    silent_build(&src, &out_dir(test));
+}
+
+/// A `download` role in the title of a document a sidebar shows ends the
+/// build at the first page with that sidebar (C8 row 22).
+//
+// oracle: S5b/plan5b2/probes/p08_e2e_t28.out, 5; the location is this
+// crate's.
+#[test]
+fn a_download_title_in_a_sidebar_is_a_theme_error() {
+    let stream = crash_stream(
+        "t28-download-title",
+        &[
+            ("conf.py", "project = 'Temp'\n"),
+            ("index.rst", "Index\n=====\n\n.. toctree::\n\n   z\n"),
+            ("0.rst", ":orphan:\n\nZero\n====\n"),
+            (
+                "z.rst",
+                "Get :download:`f.txt`\n=====================\n\ntext\n",
+            ),
+            ("f.txt", "f"),
+        ],
+        &[],
+        &[],
+    );
+    assert_eq!(stream, sidebar_theme_error("0", "KeyError('refuri')"));
+}
+
+/// The titles of the next, the previous and the parent documents are
+/// rendered for the page that links to them, outside its template: what
+/// fails there ends the build at that page, after its records.
+/// `rellinks` of `html_context` must be a list for a page with a next or a
+/// previous document.
+//
+// oracle: S5b/t28/ondisk.out; the locations are this crate's.
+#[test]
+fn a_failing_relation_link_ends_the_build_at_its_page() {
+    let record = "<SRCDIR>/a.rst:4: WARNING: undefined label: 'nope' [ref.ref]\n";
+    let stream = crash_stream(
+        "t28-relation-math",
+        &[
+            ("conf.py", "project = 'Temp'\nmathjax_inline = ['$']\n"),
+            ("index.rst", "Index\n=====\n\n.. toctree::\n\n   a\n   m\n"),
+            ("a.rst", "Aye\n===\n\n:ref:`nope`\n"),
+            ("m.rst", "Em :math:`x`\n============\n\n:ref:`nopem`\n"),
+        ],
+        &[],
+        &[],
+    );
+    let report = crash_report(
+        None,
+        "IndexError: list index out of range",
+        Some("<SRCDIR>/a.rst"),
+    );
+    assert_eq!(stream, format!("{record}{report}"));
+
+    let stream = page_failure_stream(
+        "t28-relation-rellinks",
+        &[
+            (
+                "conf.py",
+                "project = 'Temp'\nhtml_context = {'rellinks': 'ab'}\n",
+            ),
+            ("index.rst", "Index\n=====\n\n.. toctree::\n\n   b\n"),
+            ("a.rst", ":orphan:\n\nAye\n===\n\n:ref:`nope`\n"),
+            ("b.rst", "Bee\n===\n\n:ref:`nopeb`\n"),
+        ],
+        &[],
+        "",
+        &["a.html"],
+    );
+    let records = "\
+<SRCDIR>/a.rst:6: WARNING: undefined label: 'nope' [ref.ref]
+<SRCDIR>/b.rst:4: WARNING: undefined label: 'nopeb' [ref.ref]
+";
+    let report = crash_report(
+        None,
+        "AttributeError: 'str' object has no attribute 'append'",
+        Some("<SRCDIR>/b.rst"),
+    );
+    assert_eq!(stream, format!("{records}{report}"));
+}
+
+/// The links of a page below a subdirectory start from its directory: those
+/// of the sidebar's toctree and those to the documents around it.
+//
+// oracle: S5b/plan5b2/probes/p08_e2e_t28.out, 6.
+#[test]
+fn relations_and_the_sidebar_link_from_a_subdirectory() {
+    let test = "t28-subdirectory";
+    let path = |parts: &[&str]| parts.iter().collect::<PathBuf>().display().to_string();
+    let guide = path(&["guide", "index.rst"]);
+    let install = path(&["guide", "install.rst"]);
+    let more = path(&["guide", "deep", "more.rst"]);
+    let src = temp_source(
+        test,
+        &[
+            ("conf.py", "project = 'Temp'\n"),
+            (
+                "index.rst",
+                "Index\n=====\n\n.. toctree::\n   :maxdepth: 3\n\n   intro\n   guide/index\n",
+            ),
+            ("intro.rst", "Intro\n=====\n"),
+            (
+                &guide,
+                "Guide\n=====\n\n.. toctree::\n\n   install\n   deep/more\n",
+            ),
+            (&install, "Install\n=======\n"),
+            (&more, "More\n====\n\nSec\n---\n"),
+        ],
+    );
+    let files = silent_build(&src, &out_dir(test));
+    let page = |name: &str| String::from_utf8(files[name].clone()).unwrap();
+    for (name, parts) in [
+        (
+            "guide/deep/more.html",
+            &[
+                "    <link rel=\"prev\" title=\"Install\" href=\"../install.html\" />",
+                "<li class=\"toctree-l1\"><a class=\"reference internal\" \
+                 href=\"../../intro.html\">Intro</a></li>",
+                "<li class=\"toctree-l1 current\"><a class=\"reference internal\" \
+                 href=\"../index.html\">Guide</a><ul class=\"current\">",
+                "<li class=\"toctree-l2 current\"><a class=\"current reference internal\" \
+                 href=\"#\">More</a><ul>",
+                "<li class=\"toctree-l3\"><a class=\"reference internal\" \
+                 href=\"#sec\">Sec</a></li>",
+                "  <li><a href=\"../../index.html\">Documentation overview</a><ul>",
+                "  <li><a href=\"../index.html\">Guide</a><ul>",
+                "      <li>Previous: <a href=\"../install.html\" \
+                 title=\"previous chapter\">Install</a></li>",
+            ][..],
+        ),
+        (
+            "guide/index.html",
+            &[
+                "    <link rel=\"next\" title=\"Install\" href=\"install.html\" />",
+                "    <link rel=\"prev\" title=\"Intro\" href=\"../intro.html\" />",
+            ],
+        ),
+        (
+            "genindex.html",
+            &["<li class=\"toctree-l1\"><a class=\"reference internal\" \
+                 href=\"guide/index.html\">Guide</a></li>"],
+        ),
+    ] {
+        let text = page(name);
+        for part in parts {
+            assert!(text.contains(part), "{name}: {part}\n{text}");
+        }
+    }
+    assert!(!page("guide/deep/more.html").contains("rel=\"next\""));
+}
+
+/// A whole `-D` goes by what Sphinx registers, not by the fields of this
+/// crate: a name it does not register, a field of this crate's own or a value
+/// of an extension that is not loaded, gets its record and changes nothing,
+/// and a registered one its conversion. Each stream, exit status and effect
+/// is Sphinx 9.1.0's (`final2/fix-cli/p2/check_rows.out`).
+#[test]
+fn an_override_follows_the_registry_before_the_typed_field() {
+    let unknown = |name: &str| {
+        format!(
+            "WARNING: unknown config value '{name}' in override, ignoring\n<SRCDIR>/index.rst:8: \
+             WARNING: py:func reference target not found: other [ref.func]\n"
+        )
+    };
+    let number =
+        |name: &str| format!("WARNING: invalid number 'x' for config value '{name}', ignoring\n");
+    let ignored = "<SRCDIR>/index.rst:8: WARNING: py:func reference target not found: other \
+                   [ref.func]\n";
+    let not_ignored = "<SRCDIR>/index.rst:8: WARNING: py:func reference target not found: nosuch \
+                       [ref.func]\n";
+    let not_a_bool = |name: &str| {
+        format!(
+            "\nConfiguration error!\n\n    sphinx.errors.ConfigError: '{name}' must be '0' or \
+             '1', got 'true'\n"
+        )
+    };
+    let string = |name: &str, types: &str| {
+        format!("WARNING: The config value `{name}' has type `str'; expected {types}.\n")
+    };
+    let intersphinx = "extensions = ['sphinx.ext.intersphinx']\n";
+    // conf.py's extra lines, the override, the exit status and the stream.
+    let mut rows: Vec<(&str, String, i32, String)> = Vec::new();
+    for (name, value) in [
+        ("tags", "secret"),
+        ("fail_on_warning", "1"),
+        ("fail_on_warning", "x"),
+        ("doctree_dir", "elsewhere"),
+        ("parallel_jobs", "2"),
+        ("parallel_jobs", "x"),
+        ("intersphinx_timeout", "3"),
+        ("intersphinx_cache_limit", "3"),
+        ("validate_directives", "1"),
+        ("template_dirs", "x"),
+    ] {
+        rows.push(("", format!("{name}={value}"), 0, unknown(name)));
+    }
+    rows.extend([
+        (
+            "",
+            "numfig_secnum_depth=x".to_string(),
+            0,
+            number("numfig_secnum_depth") + ignored,
+        ),
+        (
+            "",
+            "numfig_secnum_depth=-1".to_string(),
+            0,
+            ignored.to_string(),
+        ),
+        (
+            "",
+            "numfig_secnum_depth=99999999999".to_string(),
+            0,
+            ignored.to_string(),
+        ),
+        (
+            "",
+            "nitpick_ignore=a,b".to_string(),
+            0,
+            not_ignored.to_string() + ignored,
+        ),
+        (
+            "nitpicky = False\n",
+            "nitpick_ignore_regex=a,b".to_string(),
+            0,
+            String::new(),
+        ),
+        ("", "nitpicky=true".to_string(), 2, not_a_bool("nitpicky")),
+        (
+            "",
+            "tls_verify=true".to_string(),
+            2,
+            not_a_bool("tls_verify"),
+        ),
+        (
+            "",
+            "show_warning_types=true".to_string(),
+            2,
+            not_a_bool("show_warning_types"),
+        ),
+        (
+            "",
+            "show_warning_types=0".to_string(),
+            0,
+            ignored.replace(" [ref.func]", ""),
+        ),
+        (
+            "",
+            "maximum_signature_line_length=5".to_string(),
+            0,
+            string("maximum_signature_line_length", "`NoneType' or `int'") + ignored,
+        ),
+        (
+            "",
+            "python_maximum_signature_line_length=x".to_string(),
+            0,
+            string(
+                "python_maximum_signature_line_length",
+                "`NoneType' or `int'",
+            ) + ignored,
+        ),
+        (
+            intersphinx,
+            "intersphinx_cache_limit=x".to_string(),
+            0,
+            number("intersphinx_cache_limit") + ignored,
+        ),
+        (
+            intersphinx,
+            "intersphinx_timeout=abc".to_string(),
+            0,
+            string("intersphinx_timeout", "`NoneType', `float', or `int'") + ignored,
+        ),
+    ]);
+    for (index, (conf, define, status, stream)) in rows.into_iter().enumerate() {
+        let test = format!("override-registry-{index}");
+        let src = temp_source(
+            &test,
+            &[
+                (
+                    "conf.py",
+                    &format!("nitpicky = True\nnitpick_ignore = [('py:func', 'nosuch')]\n{conf}"),
+                ),
+                (
+                    "index.rst",
+                    "Title\n=====\n\n.. only:: secret\n\n   Hidden.\n\n\
+                     :py:func:`nosuch` :py:func:`other`\n",
+                ),
+            ],
+        );
+        let out = out_dir(&test);
+        // The directory `-D doctree_dir` would name is relative to this one.
+        let log = src.with_extension("w");
+        let result = bin()
+            .current_dir(&src)
+            .arg(&src)
+            .arg(&out)
+            .args(["-q", "-D", define.as_str(), "-w"])
+            .arg(&log)
+            .output()
+            .expect("binary should run");
+        let written = srcdir_spelled(&std::fs::read(&log).unwrap(), &src);
+        assert_eq!(written, stream, "{define}");
+        assert_eq!(result.status.code(), Some(status), "{define}");
+        assert!(!src.join("elsewhere").exists(), "{define}");
+        if status == 0 {
+            let page = std::fs::read_to_string(out.join("index.html")).unwrap();
+            assert!(!page.contains("Hidden."), "{define}");
+            // sphinx-ultra's own directory, where no `-d` names another.
+            assert!(out.join(".sphinx-ultra-cache").is_dir(), "{define}");
+        }
+    }
+}
+
+/// `conf.py`'s `extensions` that this crate cannot evaluate may hold the
+/// extension that registers a `-D` name, which Sphinx then takes without a
+/// record (`final2/fix-cli/p2/green.out`): the override is ignored with a
+/// NOTICE. A list the command line gives is known.
+#[test]
+fn an_override_under_unevaluated_extensions_is_a_notice() {
+    let notice = "NOTICE: -D todo_include_todos: sphinx-ultra cannot evaluate conf.py's \
+                  extensions, one of which may register this configuration value; the override \
+                  is ignored\n";
+    let conf = "extensions = []\nextensions.append('sphinx.ext.todo')\n";
+    let src = temp_source(
+        "override-extensions",
+        &[("conf.py", conf), ("index.rst", "Title\n=====\n")],
+    );
+    let out = out_dir("override-extensions");
+    let (result, written) = warning_stream(&src, &out, &["-W", "-D", "todo_include_todos=1"]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert_eq!(written, "");
+    assert_eq!(stderr_of(&result).matches(notice).count(), 1);
+
+    let known = [
+        "-D",
+        "todo_include_todos=1",
+        "-D",
+        "extensions=sphinx.ext.intersphinx",
+    ];
+    let (result, written) = warning_stream(&src, &out, &known);
+    assert_eq!(
+        written,
+        "WARNING: unknown config value 'todo_include_todos' in override, ignoring\n"
+    );
+    assert!(!stderr_of(&result).contains("-D todo_include_todos"));
+}
+
+/// A `conf.py` as old `sphinx-quickstart` files have it: its docstring is no
+/// dropped statement, and a list of several lines is named on one, so that
+/// every line a NOTICE prints has the prefix.
+#[test]
+fn a_notice_of_a_statement_of_several_lines_is_one_line() {
+    let conf = "#!/usr/bin/env python3\n\"\"\"Configuration file.\n\n\
+                See https://www.sphinx-doc.org\n\"\"\"\n\
+                project = 'Demo'\nmaster_doc = 'index'\n\
+                latex_documents = [\n    (master_doc, 'Demo.tex', 'Demo Documentation',\n     \
+                'Me', 'manual'),\n]\n\
+                texinfo_documents = [(\n    master_doc,\n)]\n";
+    let src = temp_source(
+        "notice-lines",
+        &[("conf.py", conf), ("index.rst", "Title\n=====\n")],
+    );
+    let (result, written) = warning_stream(&src, &out_dir("notice-lines"), &[]);
+    assert_eq!(result.status.code(), Some(0));
+    assert_eq!(written, "");
+    let place = src.join("conf.py");
+    let expected = |line: usize, name: &str, text: &str| {
+        format!(
+            "NOTICE: {}:{line}: unsupported value for '{name}' dropped (unsupported expression): \
+             {text}\n",
+            place.display()
+        )
+    };
+    assert_eq!(
+        stderr_of(&result),
+        expected(8, "latex_documents", "[ …") + &expected(12, "texinfo_documents", "[( …")
+    );
+}
+
+/// docutils reads a source as `utf-8-sig`: a byte order mark at the start of
+/// a document is no part of its text, so the construct it stands before is
+/// read. Under `source_encoding = 'utf-8'` Python keeps it, and so the
+/// label is lost, as in Sphinx 9.1.0 (`final2/fix-cli/p4/red.out` and
+/// `enc_red.out`; Sphinx's copy in `_sources` keeps it too).
+#[test]
+fn a_byte_order_mark_at_the_start_of_a_document_is_not_read() {
+    let bom = "\u{feff}";
+    let build = |test: &str, mark: &str| {
+        let label = format!("{mark}.. _top:\n\nTop\n===\n\nText.\n");
+        let field = format!("{mark}:orphan:\n\nLonely\n======\n");
+        let title = format!("{mark}Title\n=====\n");
+        let src = temp_source(
+            test,
+            &[
+                (
+                    "index.rst",
+                    "Index\n=====\n\n.. toctree::\n\n   label\n   title\n\n:ref:`top`\n",
+                ),
+                ("label.rst", &label),
+                ("field.rst", &field),
+                ("title.rst", &title),
+            ],
+        );
+        silent_build(&src, &out_dir(test))
+    };
+    let mut marked = build("bom-marked", bom);
+    let mut plain = build("bom-plain", "");
+    for name in ["label", "field", "title"] {
+        let copy = format!("_sources/{name}.rst.txt");
+        let (marked, plain) = (marked.remove(&copy), plain.remove(&copy));
+        assert_eq!(
+            marked.unwrap(),
+            [bom.as_bytes(), &plain.unwrap()].concat(),
+            "{copy}"
+        );
+    }
+    for (name, page) in &plain {
+        assert!(marked.get(name) == Some(page), "{name}");
+    }
+    assert_eq!(marked.len(), plain.len());
+
+    let label = format!("{bom}.. _top:\n\nTop\n===\n\n:ref:`top`\n");
+    let src = temp_source("bom-kept", &[("index.rst", &label)]);
+    let keeps = ["-D", "source_encoding=utf-8"];
+    let (_, written) = warning_stream(&src, &out_dir("bom-kept"), &keeps);
+    assert_eq!(
+        written,
+        "<SRCDIR>/index.rst:6: WARNING: undefined label: 'top' [ref.ref]\n"
+    );
+}
+
+/// A final file that cannot be written ends the build after the records so
+/// far, with an error that names the file, in both modes.
+#[test]
+fn a_final_file_that_cannot_be_written_is_named_after_the_records() {
+    let record = "<SRCDIR>/index.rst:4: WARNING: undefined label: 'nosuch' [ref.ref]\n";
+    for name in ["searchindex.js", "objects.inv"] {
+        let test = format!("unwritable-{}", name.replace('.', "-"));
+        let src = temp_source(&test, &[("index.rst", "Title\n=====\n\n:ref:`nosuch`\n")]);
+        let out = out_dir(&test);
+        let path = out.join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        let error = format!("cannot write {}: ", path.display());
+
+        let (result, written) = warning_stream(&src, &out, &[]);
+        assert_eq!(result.status.code(), Some(2), "{name}");
+        assert_eq!(written, record, "{name}");
+        let stderr = srcdir_spelled(&result.stderr, &src);
+        let last = stderr.strip_prefix(record).unwrap_or(&stderr);
+        assert!(last.starts_with(&format!("Error: {error}")), "{stderr}");
+
+        let log = out.with_extension("native.w");
+        let native = build(&src, &out, &["-w", log.to_str().unwrap()]);
+        assert_eq!(native.status.code(), Some(1), "{name}");
+        let written = srcdir_spelled(&std::fs::read(&log).unwrap(), &src);
+        assert_eq!(written, record, "{name}");
+        // anyhow's own print, the cause on lines of its own.
+        let error = error.trim_end_matches(": ");
+        assert!(stderr_of(&native).contains(error), "{}", stderr_of(&native));
+    }
+}
+
+/// Sphinx looks at the source directory before the configuration
+/// (`final2/fix-cli/p1/probe_x7.out`); a make-mode clean does not need it.
+#[test]
+fn sphinx_build_names_a_missing_source_directory() {
+    let sandbox = out_dir("missing-source");
+    std::fs::create_dir_all(&sandbox).unwrap();
+    let sandbox = sphinx_ultra::utils::canonicalize_simplified(&sandbox).unwrap();
+    let source = sandbox.join("docz");
+    let file = sandbox.join("file.rst");
+    std::fs::write(&file, "Title\n=====\n").unwrap();
+    std::fs::write(sandbox.join("conf.py"), "").unwrap();
+    let out = sandbox.join("out");
+    let log = sandbox.join("w.log");
+    let path = |path: &Path| path.to_str().unwrap().to_string();
+    for (source, before) in [
+        (&source, &[][..]),
+        (&file, &[]),
+        (&source, &["-M".to_string(), "html".to_string()]),
+        (&source, &["-c".to_string(), path(&sandbox)]),
+    ] {
+        let mut args = before.to_vec();
+        args.extend([path(source), path(&out), "-w".to_string(), path(&log)]);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let result = sphinx_build(&args);
+        let report = format!(
+            "\nApplication error!\n\n    sphinx.errors.ApplicationError: Cannot find source \
+             directory ({})\n",
+            source.display()
+        );
+        assert_eq!(result.status.code(), Some(2), "{args:?}");
+        assert_eq!(stderr_of(&result), report, "{args:?}");
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), report, "{args:?}");
+        assert!(!out.exists(), "{args:?}");
+    }
+
+    std::fs::create_dir_all(out.join("html")).unwrap();
+    let clean = sphinx_build(&["-M", "clean", &path(&source), &path(&out)]);
+    assert_eq!(clean.status.code(), Some(0), "{}", stderr_of(&clean));
+    assert!(!out.join("html").exists());
+}
+
+/// `-j 0` is refused as Sphinx refuses it, before anything is built
+/// (`final2/fix-cli/p1/probe_x7.out`).
+#[test]
+fn sphinx_build_refuses_a_job_number_that_is_not_positive() {
+    let src = temp_source("jobs-zero", &[("index.rst", "Title\n=====\n")]);
+    let out = out_dir("jobs-zero");
+    for jobs in ["0", "-1"] {
+        let result = sphinx_build(&[src.to_str().unwrap(), out.to_str().unwrap(), "-j", jobs]);
+        assert_eq!(result.status.code(), Some(2), "{jobs}");
+        assert!(
+            stderr_of(&result).contains("job number should be a positive number"),
+            "{jobs}: {}",
+            stderr_of(&result)
+        );
+        assert!(!out.exists(), "{jobs}");
+    }
+}
+
+/// The help of the subcommands names the sphinx-build form, whose own help
+/// is a command away.
+#[test]
+fn the_top_level_help_names_the_sphinx_build_form() {
+    let stdout = |args: &[&str]| {
+        let result = sphinx_build(args);
+        assert_eq!(result.status.code(), Some(0), "{args:?}");
+        String::from_utf8(result.stdout).unwrap()
+    };
+    let top = stdout(&["--help"]);
+    assert!(
+        top.contains("sphinx-ultra [OPTIONS] SOURCEDIR OUTPUTDIR"),
+        "{top}"
+    );
+    let compatible = stdout(&["SOURCEDIR", "OUTPUTDIR", "--help"]);
+    assert!(compatible.contains("--write-all"), "{compatible}");
+}
+
+/// An `html_sourcelink_suffix` that leads out of the output directory ends
+/// the build before it writes anything there, where Sphinx 9.1.0 copies the
+/// source to the place it names. The suffixes stop inside the test's own
+/// directory, where a copy that is written would be found.
+//
+// oracle: final2/fix-pages/p1_red.out, "suffix", "suffix-inside", "suffix-nocopy".
+#[test]
+fn a_source_copy_never_leaves_the_output_directory() {
+    let sandbox = out_dir("sourcelink-suffix");
+    let (src, out) = (
+        sandbox.join("work").join("src"),
+        sandbox.join("work").join("out"),
+    );
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join("index.rst"), "Title\n=====\n").unwrap();
+    let log = sandbox.join("w.log");
+    let run = |conf: &str| {
+        let _ = std::fs::remove_dir_all(&out);
+        std::fs::write(src.join("conf.py"), conf).unwrap();
+        let [src, out, log] = [&src, &out, &log].map(|path| path.to_str().unwrap());
+        let result = sphinx_build(&[src, out, "-q", "-w", log]);
+        let below = |name: &String| name.starts_with("work/out/") || name == "w.log";
+        let mut outside = files_below(&sandbox);
+        outside.retain(|name, _| !below(name));
+        let outside: Vec<String> = outside.into_keys().collect();
+        assert_eq!(
+            outside,
+            ["work/src/conf.py", "work/src/index.rst"],
+            "{conf}"
+        );
+        (result, std::fs::read_to_string(log).unwrap())
+    };
+
+    for suffix in ["/../../../X.txt", "/../../../../X.txt", "/../X.txt", "/.."] {
+        let (result, written) = run(&format!("html_sourcelink_suffix = '{suffix}'\n"));
+        let expected = format!(
+            "\nConfiguration error!\n\n    sphinx.errors.ConfigError: html_sourcelink_suffix is set \
+             to '{suffix}', and the copies of the sources cannot be written: the path \
+             '_sources/<page>{suffix}' can lead out of the output directory, and sphinx-ultra writes \
+             only inside it\n"
+        );
+        assert_eq!(stderr_of(&result), expected);
+        assert_eq!(written, expected);
+        assert_eq!(result.status.code(), Some(2), "{suffix}");
+        assert!(output_files(&out).is_empty(), "{suffix}");
+    }
+
+    // A suffix that names a file below the source's name, and one no copy
+    // is made with.
+    for (conf, sources) in [
+        (
+            "html_sourcelink_suffix = '/src.txt'\n",
+            &["index.rst/src.txt"][..],
+        ),
+        (
+            "html_copy_source = False\nhtml_sourcelink_suffix = '/../../../X.txt'\n",
+            &[],
+        ),
+    ] {
+        let (result, written) = run(conf);
+        assert_eq!((result.status.code(), written.as_str()), (Some(0), ""));
+        let copies: Vec<String> = files_below(&out.join("_sources")).into_keys().collect();
+        assert_eq!(copies, sources, "{conf}");
+    }
+}
+
+/// A named pipe as an image and as a download is a record of the copy, as
+/// in Sphinx 9.1.0, and the build goes on: nothing opens the pipe, which
+/// would wait for a writer. The image with a `:scale:` is where Sphinx waits.
+/// Only unix has named pipes in directories.
+//
+// oracle: final2/fix-pages/p1_red.out, "image-fifo", "image-fifo-scale" (it
+// does not end), "download-fifo".
+#[cfg(unix)]
+#[test]
+fn a_named_pipe_is_not_read() {
+    let index = "Title\n=====\n\n.. image:: pipe.png\n\n:download:`pipe.bin`\n";
+    let scaled = "Scaled\n======\n\n.. image:: pipe.png\n   :scale: 50\n";
+    let files = [
+        ("index.rst", index),
+        ("scaled.rst", scaled),
+        ("conf.py", "exclude_patterns = ['scaled.rst']\n"),
+    ];
+    let src = temp_source("named-pipe", &files);
+    for name in ["pipe.png", "pipe.bin"] {
+        match Command::new("mkfifo").arg(src.join(name)).status() {
+            Ok(status) => assert!(status.success(), "{name}"),
+            Err(error) => {
+                println!("a_named_pipe_is_not_read is skipped: mkfifo: {error}");
+                return;
+            }
+        }
+    }
+    let copies = "\
+WARNING: cannot copy downloadable file _StrPath('<SRCDIR>/pipe.bin'): `<SRCDIR>/pipe.bin` is a named pipe
+WARNING: cannot copy image file '<SRCDIR>/pipe.png': `<SRCDIR>/pipe.png` is a named pipe
+";
+    let size = "\
+<SRCDIR>/scaled.rst:4: WARNING: Could not obtain image size. :scale: option is ignored.
+<SRCDIR>/scaled.rst:4: WARNING: Cannot scale image!
+  Could not get size from \"_images/pipe.png\":
+  Requires Python Imaging Library. [docutils]
+";
+    let (_, last) = copies.split_at(copies.find('\n').unwrap() + 1);
+    let out = out_dir("named-pipe");
+    for (extra, expected) in [
+        (&[][..], copies.to_string()),
+        (
+            &["-D", "exclude_patterns=index.rst", "-D", "root_doc=scaled"],
+            [size, last].concat(),
+        ),
+    ] {
+        let _ = std::fs::remove_dir_all(&out);
+        let mut child = bin()
+            .arg(&src)
+            .arg(&out)
+            .arg("-q")
+            .args(extra)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        // The records fit the buffer of the pipe they are read from below.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        let status = loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                break status;
+            }
+            if std::time::Instant::now() > deadline {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                panic!("the build waits for the named pipe: {extra:?}");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        let mut stderr = Vec::new();
+        child
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_end(&mut stderr)
+            .unwrap();
+        assert_eq!(srcdir_spelled(&stderr, &src), expected, "{extra:?}");
+        assert_eq!(status.code(), Some(0), "{extra:?}");
+        assert!(files_below(&out.join("_images")).is_empty(), "{extra:?}");
+        assert!(files_below(&out).contains_key("searchindex.js"));
+    }
+}
+
+/// A title with an image has the image's `alt` in the search index, in
+/// `alltitles` and among the words of the titles, as `image.astext()` gives it
+/// to Sphinx 9.1.0.
+//
+// oracle: final2/fix-pages/m11_x4_red.out, "small".
+#[test]
+fn the_search_index_has_the_alt_of_an_image_in_a_title() {
+    let index = "Top |i|\n=======\n\n.. toctree::\n\n   a\n\nSec |j| end\n-----------\n\n\
+                 .. |i| image:: pic.png\n.. |j| image:: pic.png\n   :alt: Some word\n";
+    let files = [
+        ("index.rst", index),
+        ("a.rst", "A\n=\n"),
+        ("pic.png", "x"),
+        ("conf.py", ""),
+    ];
+    let out = out_dir("title-image");
+    silent_build(&temp_source("title-image", &files), &out);
+    let value = search_value(&out);
+    let expected = serde_json::json!({
+        "A": [[0, null]], "Sec Some word end": [[1, "sec-j-end"]], "Top i": [[1, null]],
+    });
+    assert_eq!(value["alltitles"], expected);
+    let expected = serde_json::json!({
+        "A": 0, "Some": 1, "end": 1, "sec": 1, "top": 1, "word": 1,
+    });
+    assert_eq!(value["titleterms"], expected);
+}
+
+/// A project template that is not UTF-8 ends the build with an error of this
+/// crate's own, which does not say that Sphinx fails: Sphinx 9.1.0 prints a
+/// warning for each page, writes none and exits 0.
+//
+// oracle: final2/fix-pages/m11_x4_red.out, "x4", "x4-include".
+#[test]
+fn a_template_that_is_not_utf8_is_this_crate_s_error() {
+    let conf = "project = 'P'\ntemplates_path = ['_templates']\n";
+    let include = footer_layout("", "{% include \"b.html\" %}");
+    for (row, name, index) in [("layout", "layout.html", 46), ("include", "b.html", 0)] {
+        let test = format!("template-not-utf8-{row}");
+        let files = page_project(conf, &[("_templates/layout.html", include.as_str())]);
+        let src = temp_source(&test, &files);
+        let mut bytes = footer_layout("", "").into_bytes()[..index].to_vec();
+        bytes.push(0xff);
+        std::fs::write(src.join("_templates").join(name), bytes).unwrap();
+        let (result, written) = warning_stream(&src, &out_dir(&test), &[]);
+        assert_eq!(result.status.code(), Some(2), "{row}");
+        let message = configuration_message(&written, RECORD_A);
+        let start =
+            format!("sphinx-ultra cannot render template '{name}': template that is not UTF-8: ");
+        assert!(message.starts_with(&start), "{message}");
+        let end = format!("{name}: invalid utf-8 sequence of 1 bytes from index {index}");
+        assert!(message.contains(&end), "{message}");
+        assert!(message.ends_with(" for the page 'a'"), "{message}");
+    }
+}
+
+/// Writes `files` below `root`, each name's parts joined, and gives their
+/// paths with their texts.
+fn write_tree(root: &Path, files: &[(&str, &'static str)]) -> Vec<(PathBuf, &'static str)> {
+    let mut written = Vec::new();
+    for (name, text) in files {
+        let path = root.join(name.split('/').collect::<PathBuf>());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        written.push((path, *text));
+    }
+    written
+}
+
+fn assert_survives(case: &str, files: &[(PathBuf, &str)]) {
+    for (path, text) in files {
+        assert_eq!(
+            std::fs::read_to_string(path).ok().as_deref(),
+            Some(*text),
+            "{case}: {}",
+            path.display()
+        );
+    }
+}
+
+/// A mark of a build at the top does not make what lies below a build's: a
+/// repository or a project anywhere in the directory keeps it whole, for
+/// `clean` and for `build --clean`.
+#[test]
+fn clean_refuses_a_marked_directory_that_holds_a_repository_or_a_project() {
+    let root = out_dir("clean-marked-sources");
+    write_tree(&root, &[("docs/index.rst", "Title\n=====\n")]);
+    for (index, (files, found)) in [
+        (
+            &[
+                (".buildinfo", "mark\n"),
+                (".git/HEAD", "ref: refs/heads/main\n"),
+                ("docs/conf.py", "project = 'P'\n"),
+                ("docs/index.rst", "Title\n=====\n"),
+            ][..],
+            &[".git", "docs/conf.py"][..],
+        ),
+        (
+            &[("objects.inv", ""), ("a/b/conf.py", "project = 'P'\n")],
+            &["a/b/conf.py"],
+        ),
+        // A worktree's `.git` is a file.
+        (
+            &[("searchindex.js", ""), (".git", "gitdir: elsewhere\n")],
+            &[".git"],
+        ),
+        // Only the `_downloads` at the top is a build's, and only its
+        // `conf.py`.
+        (
+            &[(".buildinfo", ""), ("site/_downloads/1/conf.py", "")],
+            &["site/_downloads/1/conf.py"],
+        ),
+        (
+            &[(".buildinfo", ""), ("_downloads/clone/.git/HEAD", "")],
+            &["_downloads/clone/.git"],
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dir = root.join(format!("marked-{index}"));
+        let written = write_tree(&dir, files);
+        for (case, result) in [
+            ("clean", clean(&dir)),
+            (
+                "build --clean",
+                build(&root.join("docs"), &dir, &["--clean"]),
+            ),
+        ] {
+            let case = format!("{case} {index}");
+            assert_survives(&case, &written);
+            let stderr = stderr_of(&result);
+            assert_eq!(result.status.code(), Some(1), "{case}: {stderr}");
+            let prefix = format!(
+                "sphinx-ultra does not remove '{}': it holds ",
+                dir.display()
+            );
+            assert!(
+                found.iter().any(|name| {
+                    let path = dir.join(name.split('/').collect::<PathBuf>());
+                    stderr.contains(&format!("{prefix}'{}'", path.display()))
+                }),
+                "{case}: {stderr}"
+            );
+            assert!(stderr.contains("Nothing was removed"), "{case}: {stderr}");
+        }
+        assert!(!dir.join("index.html").exists(), "{index}");
+    }
+}
+
+/// A build without `--clean` into a directory of documents puts its marks
+/// beside them, as Sphinx's does; `--clean` still keeps the documents. The
+/// suffixes are the project's own.
+#[test]
+fn build_clean_refuses_the_documents_a_build_was_written_beside() {
+    for (test, conf, document) in [
+        ("clean-two-steps", "project = 'P'\n", "a.rst"),
+        ("clean-two-steps-txt", "source_suffix = '.txt'\n", "a.txt"),
+    ] {
+        let root = out_dir(test);
+        let docs = root.join("docs");
+        let guide = docs.join("guide");
+        let index = document.replace('a', "index");
+        let kept = write_tree(
+            &docs,
+            &[
+                ("conf.py", conf),
+                (&index, "Title\n=====\n\n.. toctree::\n\n   guide/a\n"),
+                (&format!("guide/{document}"), "A\n=\n"),
+            ],
+        );
+        for (step, extra, status) in [
+            ("first", &["--clean"][..], 1),
+            ("second", &[], 0),
+            ("third", &["--clean"], 1),
+            ("fourth", &["--clean"], 1),
+        ] {
+            let case = format!("{test}, {step}");
+            let result = build(&docs, &guide, extra);
+            assert_survives(&case, &kept);
+            let stderr = stderr_of(&result);
+            assert_eq!(result.status.code(), Some(status), "{case}: {stderr}");
+            assert_eq!(guide.join("index.html").exists(), step != "first", "{case}");
+            if step == "third" {
+                assert!(stderr.contains(document), "{case}: {stderr}");
+                assert!(stderr.contains("The build did not run"), "{case}: {stderr}");
+            }
+        }
+        // `clean` knows no project: it looks for `.rst` and `.md`.
+        if document == "a.rst" {
+            let result = clean(&guide);
+            assert_survives(test, &kept);
+            assert_holds_sources(test, &result, &guide, &["a.rst"]);
+        }
+    }
+}
+
+/// The refusal of a clean of `dir`, which a build wrote, for one of `found`
+/// below it.
+fn assert_holds_sources(case: &str, result: &Output, dir: &Path, found: &[&str]) {
+    let stderr = stderr_of(result);
+    assert_eq!(result.status.code(), Some(1), "{case}: {stderr}");
+    let prefix = format!(
+        "sphinx-ultra does not remove '{}': it holds ",
+        dir.display()
+    );
+    assert!(
+        found.iter().any(|name| {
+            let path = dir.join(name.split('/').collect::<PathBuf>());
+            stderr.contains(&format!("{prefix}'{}'", path.display()))
+        }),
+        "{case}: {stderr}"
+    );
+    assert!(stderr.contains("Nothing was removed"), "{case}: {stderr}");
+    assert!(
+        stderr.contains("A file that a build copied there itself"),
+        "{case}: {stderr}"
+    );
+}
+
+/// One rule for both commands, wherever the directory lies: a source file
+/// outside the `_sources` and `_downloads` at its top keeps it. Names are
+/// compared without regard to case, on every file system.
+#[test]
+fn clean_refuses_a_marked_directory_that_holds_a_source_file() {
+    let root = out_dir("clean-source-files");
+    write_tree(
+        &root,
+        &[
+            ("docs/conf.py", "source_suffix = ['.txt', '.Inc']\n"),
+            ("docs/index.txt", "Title\n=====\n"),
+        ],
+    );
+    // The file, and whether `clean` and `build --clean` refuse it.
+    for (index, (name, by_clean, by_build)) in [
+        ("a.rst", true, true),
+        ("sub/a.RST", true, true),
+        ("_static/README.rst", true, true),
+        ("html/_downloads/1/a.rst", true, true),
+        ("notes.md", true, false),
+        ("sub/Conf.py", true, true),
+        (".GIT/HEAD", true, true),
+        ("sub/a.txt", false, true),
+        ("sub/a.INC", false, true),
+        ("_downloads/1/a.rst", false, false),
+        ("_sources/a.md", false, false),
+        ("sub/a.rst.txt.html", false, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dir = root.join(format!("out-{index}"));
+        let entry = name.strip_suffix("/HEAD").unwrap_or(name);
+        for (command, refused) in [("clean", by_clean), ("build --clean", by_build)] {
+            let case = format!("{command}, {name}");
+            let written = write_tree(&dir, &[(".buildinfo", "mark\n"), (name, "text\n")]);
+            let result = match command {
+                "clean" => clean(&dir),
+                _ => build(&root.join("docs"), &dir, &["--clean"]),
+            };
+            if refused {
+                assert_survives(&case, &written);
+                assert_holds_sources(&case, &result, &dir, &[entry]);
+            } else {
+                let stderr = stderr_of(&result);
+                assert_eq!(result.status.code(), Some(0), "{case}: {stderr}");
+                assert!(!written[1].0.exists(), "{case}");
+            }
+        }
+    }
+}
+
+/// The document a build was written beside, with the output directory given
+/// through a link. Symbolic links need a privilege on Windows.
+#[cfg(unix)]
+#[test]
+fn clean_refuses_documents_under_another_name_of_the_directory() {
+    let root = out_dir("clean-other-name");
+    let kept = write_tree(
+        &root.join("docs"),
+        &[
+            ("conf.py", ""),
+            ("index.rst", "Title\n=====\n"),
+            ("guide/a.rst", "A\n=\n"),
+        ],
+    );
+    let link = root.join("link");
+    std::os::unix::fs::symlink(root.join("docs"), &link).unwrap();
+    let guide = link.join("guide");
+    let first = build(&root.join("docs"), &guide, &[]);
+    assert_eq!(first.status.code(), Some(0), "{}", stderr_of(&first));
+    for case in ["clean", "build --clean"] {
+        let result = match case {
+            "clean" => clean(&guide),
+            _ => build(&root.join("docs"), &guide, &["--clean"]),
+        };
+        assert_survives(case, &kept);
+        assert_holds_sources(case, &result, &guide, &["a.rst"]);
+    }
+}
+
+/// The layouts a build writes stay cleanable: inside the sources and
+/// outside, without source copies, and with an `.rst` file as a download.
+/// A make-mode directory of Sphinx's has no mark at its top; its `html` has.
+#[test]
+fn clean_removes_the_usual_layouts() {
+    for (index, conf) in ["", "html_copy_source = False\n"].into_iter().enumerate() {
+        let root = out_dir(&format!("clean-layouts-{index}"));
+        let docs = root.join("docs");
+        let kept = write_tree(
+            &docs,
+            &[
+                ("conf.py", conf),
+                ("index.rst", "Title\n=====\n\n:download:`files/a.rst`\n"),
+                ("files/a.rst", ":orphan:\n\nA\n=\n"),
+            ],
+        );
+        for out in [
+            docs.join("_build"),
+            // One the native discovery does not leave out.
+            docs.join("site"),
+            root.join("out"),
+            root.join("make").join("html"),
+        ] {
+            let case = format!("{conf:?} {}", out.display());
+            for run in 0..3 {
+                let result = build(&docs, &out, &["--clean"]);
+                let stderr = stderr_of(&result);
+                assert_eq!(result.status.code(), Some(0), "{case}, {run}: {stderr}");
+                assert!(!out.join("stale.html").exists(), "{case}, {run}");
+                assert!(out.join("files").join("a.html").is_file(), "{case}, {run}");
+                assert!(out.join("_downloads").is_dir(), "{case}, {run}");
+                // No document was read from the output it removed.
+                assert!(!out.join("site").exists(), "{case}, {run}");
+                std::fs::write(out.join("stale.html"), "").unwrap();
+            }
+            if out.ends_with("html") {
+                let make = out.parent().unwrap();
+                write_tree(make, &[("doctrees/environment.pickle", "")]);
+                assert_no_build_output(&case, &clean(make), make);
+                assert!(out.join("index.html").is_file(), "{case}");
+            }
+            let result = clean(&out);
+            assert_eq!(
+                result.status.code(),
+                Some(0),
+                "{case}: {}",
+                stderr_of(&result)
+            );
+            assert!(!out.exists(), "{case}");
+            assert_survives(&case, &kept);
+        }
+    }
+}
+
+/// What stops a build before it writes stops it before it removes: the
+/// output of the last good build stays, byte for byte.
+#[test]
+fn build_clean_removes_nothing_when_the_build_cannot_start() {
+    let root = out_dir("clean-cannot-start");
+    let docs = root.join("docs");
+    write_tree(
+        &docs,
+        &[
+            ("conf.py", ""),
+            ("index.rst", "Title\n=====\n"),
+            ("notes.md", "# Notes\n"),
+        ],
+    );
+    let out = root.join("out");
+    let good = build(&docs, &out, &[]);
+    assert_eq!(good.status.code(), Some(0), "{}", stderr_of(&good));
+    let before = output_files(&out);
+    for (conf, status, error) in [
+        (
+            "source_suffix = {'.rst': 'restructuredtext', '.md': 'markdown'}\n",
+            1,
+            "reads only reStructuredText documents",
+        ),
+        ("source_suffix = 3\n", 1, "source_suffix"),
+        ("html_theme = ''\n", 2, "Theme error!"),
+        ("template_bridge = 'x.Y'\n", 1, "template_bridge"),
+        (
+            "html_sourcelink_suffix = '/../x'\n",
+            1,
+            "html_sourcelink_suffix",
+        ),
+        ("html_math_renderer = 'nosuch'\n", 1, "nosuch"),
+        ("exclude_patterns = 3\n", 2, "TypeError"),
+        ("exclude_patterns = ['[b-a]']\n", 2, "bad character range"),
+        ("templates_path = 3\n", 2, "TypeError"),
+        (
+            "extensions = ['sphinx.ext.intersphinx']\n\
+             intersphinx_mapping = {'a': ('https://example.invalid/', ())}\n",
+            1,
+            "intersphinx_mapping",
+        ),
+    ] {
+        std::fs::write(docs.join("conf.py"), conf).unwrap();
+        let result = build(&docs, &out, &["--clean"]);
+        let stderr = stderr_of(&result);
+        assert!(output_files(&out) == before, "{conf}: {stderr}");
+        assert_eq!(result.status.code(), Some(status), "{conf}: {stderr}");
+        assert!(stderr.contains(error), "{conf}: {stderr}");
+    }
+}
+
+/// What a build of a project itself copies is no reason to keep its output:
+/// a `conf.py` offered as a download, and the source copies, in an output
+/// directory inside the sources too.
+#[test]
+fn clean_removes_a_build_that_offers_a_conf_py_as_a_download() {
+    let root = out_dir("clean-download");
+    let docs = root.join("docs");
+    let kept = write_tree(
+        &docs,
+        &[
+            ("conf.py", "html_sourcelink_suffix = ''\n"),
+            (
+                "index.rst",
+                "Title\n=====\n\n:download:`examples/conf.py`\n",
+            ),
+            ("examples/conf.py", "project = 'Example'\n"),
+        ],
+    );
+    let out = docs.join("_build");
+    for extra in [&[][..], &["--clean"]] {
+        let result = build(&docs, &out, extra);
+        assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+        assert!(out.join("_sources").join("index.rst").is_file());
+        let downloads = std::fs::read_dir(out.join("_downloads")).unwrap();
+        let copied = downloads
+            .map(|entry| entry.unwrap().path().join("conf.py"))
+            .filter(|path| path.is_file())
+            .count();
+        assert_eq!(copied, 1);
+        std::fs::write(out.join("stale.html"), "").unwrap();
+    }
+    let result = build(&docs, &out, &["--clean"]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert!(!out.join("stale.html").exists());
+    let result = clean(&out);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert!(!out.exists());
+    assert_survives("the sources", &kept);
+}
+
+/// A link in the output directory is an entry, not a directory to enter:
+/// what it points to neither keeps the directory nor is removed with it.
+/// Symbolic links need a privilege on Windows.
+#[cfg(unix)]
+#[test]
+fn clean_does_not_follow_a_link_to_a_project() {
+    let root = out_dir("clean-linked-project");
+    let kept = write_tree(
+        &root.join("other"),
+        &[("conf.py", "project = 'P'\n"), (".git/HEAD", "ref\n")],
+    );
+    let out = root.join("out");
+    write_tree(&out, &[(".buildinfo", "")]);
+    std::os::unix::fs::symlink(root.join("other"), out.join("link")).unwrap();
+    std::os::unix::fs::symlink(&out, out.join("itself")).unwrap();
+    let result = clean(&out);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert!(!out.exists());
+    assert_survives("the link's target", &kept);
+}
+
+/// `--clean` with a `--source` that does not exist removes nothing: the
+/// output of the last good build stays.
+#[test]
+fn build_clean_looks_for_the_source_directory_before_it_removes() {
+    let root = out_dir("clean-missing-source");
+    write_tree(
+        &root,
+        &[("docs/conf.py", ""), ("docs/index.rst", "Title\n=====\n")],
+    );
+    let out = root.join("out");
+    let good = build(&root.join("docs"), &out, &[]);
+    assert_eq!(good.status.code(), Some(0), "{}", stderr_of(&good));
+    let before = output_files(&out);
+    let file = root.join("docs").join("index.rst");
+    for source in [root.join("docz"), file] {
+        let result = build(&source, &out, &["--clean"]);
+        assert!(output_files(&out) == before, "{}", source.display());
+        let stderr = stderr_of(&result);
+        assert_eq!(result.status.code(), Some(2), "{stderr}");
+        assert!(stderr.contains("Cannot find source directory"), "{stderr}");
+    }
+}
+
+/// A dropped statement that only reads `extensions` leaves the list known,
+/// so a `-D` of an unknown name is Sphinx's record, which `-W` counts; one
+/// that may change it does not (`final2/fix-cli/p6/ext_green.out`).
+#[test]
+fn an_override_after_a_statement_that_reads_extensions_is_a_record() {
+    let record = "WARNING: unknown config value 'nosuch' in override, ignoring\n";
+    for (index, (statement, status)) in [
+        ("for e in extensions: pass\n", 1),
+        ("for e in extensions:\n    print(e)\n", 1),
+        ("def setup(app):\n    print(app.extensions)\n", 1),
+        ("extensions.append('sphinx.ext.ifconfig')\n", 0),
+        ("for e in names: extensions.append(e)\n", 0),
+        ("for e in extensions: extensions.append(e)\n", 0),
+        (
+            "def setup(app):\n    app.extensions, extensions[0] = x\n",
+            0,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let test = format!("extensions-read-{index}");
+        let conf = format!("extensions = ['sphinx.ext.todo']\n{statement}");
+        let src = temp_source(
+            &test,
+            &[("conf.py", &conf), ("index.rst", "Title\n=====\n")],
+        );
+        let (result, written) = warning_stream(&src, &out_dir(&test), &["-W", "-D", "nosuch=1"]);
+        assert_eq!(result.status.code(), Some(status), "{statement}");
+        let expected = if status == 1 { record } else { "" };
+        assert_eq!(written, expected, "{statement}");
+        let noticed = stderr_of(&result).contains("NOTICE: -D nosuch: ");
+        assert_eq!(noticed, status == 0, "{statement}");
+    }
+}
+
+/// A table of 5,000 cells is written whole, each cell once and in order.
+// Sphinx 9.1.0: `final2/fix-gates/g11/probe.out`; `g11/check_formula.py` holds the text built
+// here to its page.
+#[test]
+fn a_table_of_five_thousand_cells_is_written_whole() {
+    let test = "wide-table";
+    let mut source = "T\n=\n\n.. list-table::\n\n".to_string();
+    let mut expected = "<table class=\"docutils align-default\">\n<tbody>\n".to_string();
+    for row in 0..100 {
+        let parity = if row % 2 == 0 { "odd" } else { "even" };
+        expected.push_str(&format!("<tr class=\"row-{parity}\">"));
+        for column in 0..50 {
+            let bullet = if column == 0 { "* -" } else { "  -" };
+            source.push_str(&format!("   {bullet} r{row}c{column}\n"));
+            expected.push_str(&format!("<td><p>r{row}c{column}</p></td>\n"));
+        }
+        expected.push_str("</tr>\n");
+    }
+    expected.push_str("</tbody>\n</table>");
+
+    let src = temp_source(test, &[("index.rst", &source)]);
+    let out = out_dir(test);
+    let (result, stream) = warning_stream(&src, &out, &[]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert_eq!(stream, "");
+    let page = std::fs::read_to_string(out.join("index.html")).unwrap();
+    let start = page.find("<table").unwrap();
+    let end = page.rfind("</table>").unwrap() + "</table>".len();
+    // Not assert_eq!: the two texts have 116,214 characters.
+    assert!(page[start..end] == expected, "the table differs");
+}
+
+/// Markup characters in titles and in a document's first paragraph: the
+/// search index holds the titles as text, unescaped, and none of the
+/// paragraph's punctuation; the summary under a search result is cut in the
+/// browser from the page, which holds the paragraph escaped, as the search
+/// page holds the titles of its sidebar.
+// Sphinx 9.1.0: `final2/fix-gates/g11/probe.out`.
+#[test]
+fn the_search_index_and_the_pages_hold_markup_characters_as_sphinx_does() {
+    let test = "search-markup";
+    let src = temp_source(
+        test,
+        &[
+            (
+                "index.rst",
+                "Fish & <b>chips</b> \"now\" it's\n==============================\n\n\
+                 A <script>alert(\"x\")</script> & 'summary' of ``a<b && c>d``.\n\n\
+                 .. toctree::\n\n   sub\n",
+            ),
+            (
+                "sub.rst",
+                "Sub <i> & \"q\"\n=============\n\nText &amp; more <em>.\n\n\
+                 Part 1 < 2 & '3'\n----------------\n\nEnd.\n",
+            ),
+        ],
+    );
+    let out = out_dir(test);
+    let (result, stream) = warning_stream(&src, &out, &[]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert_eq!(stream, "");
+
+    let read = |name: &str| std::fs::read_to_string(out.join(name)).unwrap();
+    let index = read("searchindex.js");
+    let titles = r#"Search.setIndex({"alltitles":{"Fish & <b>chips</b> \u201cnow\u201d it\u2019s":[[0,null]],"Part 1 < 2 & \u20183\u2019":[[1,"part-1-2-3"]],"Sub <i> & \u201cq\u201d":[[1,null]]},"docnames":["#;
+    assert!(index.starts_with(titles), "{index}");
+    let terms = r#""terms":{"A":0,"alert":0,"amp":1,"c":0,"d":0,"em":1,"end":1,"part":0,"q":0,"script":0,"sub":0,"summari":0,"text":1,"x":0},"titles":["Fish & <b>chips</b> \u201cnow\u201d it\u2019s","Sub <i> & \u201cq\u201d"],"titleterms":{"b":0,"chip":0,"fish":0,"now":0,"part":1,"q":1,"s":0,"sub":1}})"#;
+    assert!(index.ends_with(terms), "{index}");
+
+    for (name, parts) in [
+        (
+            "index.html",
+            [
+                "<title>Fish &amp; &lt;b&gt;chips&lt;/b&gt; “now” it’s &#8212; Temp  documentation</title>",
+                "\n<p>A &lt;script&gt;alert(“x”)&lt;/script&gt; &amp; ‘summary’ of <code class=\"docutils literal notranslate\"><span class=\"pre\">a&lt;b</span> <span class=\"pre\">&amp;&amp;</span> <span class=\"pre\">c&gt;d</span></code>.</p>\n",
+            ],
+        ),
+        (
+            "sub.html",
+            [
+                "<title>Sub &lt;i&gt; &amp; “q” &#8212; Temp  documentation</title>",
+                "\n<p>Text &amp;amp; more &lt;em&gt;.</p>\n",
+            ],
+        ),
+        (
+            "search.html",
+            [
+                "<title>Search &#8212; Temp  documentation</title>",
+                "\n<li class=\"toctree-l1\"><a class=\"reference internal\" href=\"sub.html\">Sub &lt;i&gt; &amp; “q”</a></li>\n",
+            ],
+        ),
+    ] {
+        let page = read(name);
+        for part in parts {
+            assert!(page.contains(part), "{name}: {part}\n{page}");
+        }
+    }
 }

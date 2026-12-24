@@ -11,7 +11,7 @@
 #![allow(clippy::result_large_err)]
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -36,12 +36,22 @@ pub(crate) mod preprocess;
 pub(crate) trait TemplateSource: Send + Sync {
     /// The template as Jinja2's loader finds it (a leading `!` is part of
     /// the name), before any rewrite. `Ok(None)`: not found. `Err`: found,
-    /// but unreadable or not UTF-8, with what is wrong.
-    fn load(&self, name: &str) -> Result<Option<TemplateText>, String>;
+    /// but unreadable or not UTF-8.
+    fn load(&self, name: &str) -> Result<Option<TemplateText>, LoadError>;
 
     /// The block-holding macros of the templates that `text`, the template
     /// `name`, extends, as far as the `{% extends %}` names are literals.
     fn inherited_block_macros(&self, name: &str, text: &str) -> Vec<String>;
+}
+
+/// Why a template that is found has no text, with the detail.
+#[derive(Debug)]
+pub(crate) enum LoadError {
+    Unreadable(String),
+    /// Jinja2 fails on it too, but Sphinx goes on: it leaves out the page,
+    /// with a warning (`handle_page`,
+    /// `SP/sphinx/builders/html/__init__.py:1209-1218`).
+    NotUtf8(String),
 }
 
 pub(crate) struct TemplateText {
@@ -63,6 +73,9 @@ pub(crate) struct CompatEnv {
 struct Names {
     /// The macros that became blocks.
     block_macros: BTreeSet<String>,
+    /// The macros that became blocks, of each template: its own, then those of
+    /// the templates it extends, as far as their names are literals.
+    exported: BTreeMap<String, Vec<String>>,
     /// What a tag binds ([`bound_names`]): a name that can be undefined here
     /// and have a value in Jinja2.
     bound: BTreeSet<String>,
@@ -75,8 +88,9 @@ pub(crate) struct Rendered {
     /// them where the context holds a `pagename`
     /// (`sphinx/jinja2glue.py:110-117`).
     pub(crate) warnings: Vec<String>,
-    /// One text for each construct that renders with a documented difference,
-    /// from the templates this render was the first to load.
+    /// One text for each construct that renders with a documented difference:
+    /// those of the templates this render was the first to load, and those
+    /// only a render finds.
     pub(crate) notices: Vec<String>,
 }
 
@@ -127,11 +141,13 @@ pub(crate) const STRING_TEMPLATE: &str = "<string>";
 
 pub(crate) const UNREACHABLE_BLOCK: &str =
     "block-holding macro called from a macro, an included template or below a computed extends";
+pub(crate) const IMPORTED_BLOCK_MACRO: &str = "import of a block-holding macro";
 pub(crate) const PYTHON_METHOD_OR_OPERATOR: &str = "Python method or operator";
 pub(crate) const JINJA2_ONLY: &str = "Jinja2 feature minijinja lacks";
 pub(crate) const TEMPLATE_SYNTAX: &str = "template syntax";
 pub(crate) const MISSING_TEMPLATE: &str = "missing template";
 pub(crate) const UNREADABLE_TEMPLATE: &str = "unreadable template";
+pub(crate) const UNDECODABLE_TEMPLATE: &str = "template that is not UTF-8";
 pub(crate) const UNDEFINED_NAME: &str = "undefined name";
 pub(crate) const RENDER_FAILURE: &str = "render failure";
 
@@ -163,7 +179,11 @@ impl From<LayerFailure> for Error {
 
 /// The error a filter or a global of this layer returns to fail as `kind`,
 /// at the tag that runs.
-fn failure(kind: TemplateFailure, construct: &'static str, detail: impl Into<String>) -> Error {
+pub(in crate::html) fn failure(
+    kind: TemplateFailure,
+    construct: &'static str,
+    detail: impl Into<String>,
+) -> Error {
     LayerFailure {
         kind,
         construct,
@@ -171,6 +191,12 @@ fn failure(kind: TemplateFailure, construct: &'static str, detail: impl Into<Str
         at: None,
     }
     .into()
+}
+
+/// The error a function of a page's context returns for a call Jinja2 makes
+/// and this crate does not model.
+pub(crate) fn unsupported(detail: impl Into<String>) -> Error {
+    failure(TemplateFailure::LayerOnly, JINJA2_ONLY, detail)
 }
 
 /// Stands in for a filter, test or function that Jinja2 has and minijinja
@@ -199,6 +225,11 @@ thread_local! {
     static COLLECTED: RefCell<Collected> = RefCell::default();
 }
 
+/// How many `warning()` calls the render that runs on this thread has made.
+pub(crate) fn warnings_so_far() -> usize {
+    COLLECTED.with_borrow(|collected| collected.warnings.len())
+}
+
 impl CompatEnv {
     pub(crate) fn new(source: Arc<dyn TemplateSource>) -> CompatEnv {
         let names = Arc::<Mutex<Names>>::default();
@@ -215,7 +246,7 @@ impl CompatEnv {
             Ok(out.write_str(&text)?)
         });
         filters::register(&mut env);
-        globals::register(&mut env);
+        globals::register(&mut env, &names);
         let (loader, loaded) = (Arc::clone(&source), Arc::clone(&names));
         env.set_loader(move |name| match loader.load(name) {
             Ok(Some(template)) => {
@@ -230,22 +261,33 @@ impl CompatEnv {
                 .map(Some)
             }
             Ok(None) => Ok(None),
-            Err(detail) => Err(LayerFailure {
-                kind: TemplateFailure::Shared,
-                construct: UNREADABLE_TEMPLATE,
-                detail,
-                at: Some((name.to_string(), None)),
+            Err(error) => {
+                let (construct, detail) = match error {
+                    LoadError::Unreadable(detail) => (UNREADABLE_TEMPLATE, detail),
+                    LoadError::NotUtf8(detail) => (UNDECODABLE_TEMPLATE, detail),
+                };
+                Err(LayerFailure {
+                    kind: TemplateFailure::Shared,
+                    construct,
+                    detail,
+                    at: Some((name.to_string(), None)),
+                }
+                .into())
             }
-            .into()),
         });
         CompatEnv { env, source, names }
     }
 
-    #[allow(dead_code)] // 5b-T16b
     pub(crate) fn render(&self, template: &str, context: Value) -> Result<Rendered, TemplateError> {
         self.collect(template, || {
             self.env.get_template(template)?.render(context)
         })
+    }
+
+    /// Whether the loader chain has a template of this name; one it cannot
+    /// read counts.
+    pub(crate) fn has_template(&self, name: &str) -> bool {
+        !matches!(self.source.load(name), Ok(None))
     }
 
     /// Renders `source` itself, under the name [`STRING_TEMPLATE`].
@@ -473,7 +515,11 @@ fn prepare(
         })?;
     {
         let mut names = lock(names);
-        names.block_macros.extend(block_macro_names(source));
+        let mut exported = block_macro_names(source);
+        names.block_macros.extend(exported.iter().cloned());
+        // A name the template defines too was refused above.
+        exported.extend_from_slice(block_macros);
+        names.exported.insert(name.to_string(), exported);
         names.bound.extend(bound_names(source));
     }
     let notices = preprocessed
@@ -497,7 +543,6 @@ fn notice(template: &str, finding: &Finding) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use serde_json::Value as Json;
@@ -507,6 +552,7 @@ mod tests {
         extends_target, Extends, BLOCK_MACRO_NAME_USED, BLOCK_MACRO_REDEFINED, DO_STATEMENT,
     };
     use super::*;
+    use crate::html::on_render_stack;
     use crate::html::pytext::PyLiteral;
 
     /// The cases of the fixture that print another text than Jinja2: case,
@@ -526,7 +572,8 @@ mod tests {
         ("d26_plural_count_twice", "26", "2 item|3"),
         ("d27_block_in_toplevel_with", "27", "<v>"),
         ("d27_block_in_toplevel_filter", "27", "<v>"),
-        ("d28_import_block_macro_truth", "28", ""),
+        ("d28_import_truth", "28", "<n>"),
+        ("d28_import_inherited", "28", "<n>"),
         ("d29_tilde_list", "29", "x[\"a\", 1e20]"),
         ("d29_upper_list", "29", "[\"A\"]"),
         ("d30_tuple_plus", "30", "['2019, First', '2020, Second', 'only']"),
@@ -608,10 +655,13 @@ mod tests {
     }
 
     impl TemplateSource for Templates {
-        fn load(&self, name: &str) -> Result<Option<TemplateText>, String> {
+        fn load(&self, name: &str) -> Result<Option<TemplateText>, LoadError> {
             self.loads.lock().unwrap().push(name.to_string());
             if name == "bad" {
-                return Err("invalid utf-8".to_string());
+                return Err(LoadError::NotUtf8("invalid utf-8".to_string()));
+            }
+            if name == "locked" {
+                return Err(LoadError::Unreadable("permission denied".to_string()));
             }
             Ok(self.texts.get(name).map(|text| TemplateText {
                 text: text.clone(),
@@ -735,7 +785,7 @@ mod tests {
             ["3.1.6", "3.0.3", "9.1.0"]
         );
         assert_eq!(fixture.cases.len(), header.cases);
-        assert_eq!(header.cases, 464);
+        assert_eq!(header.cases, 487);
 
         let mut mismatches = Vec::new();
         let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
@@ -874,13 +924,21 @@ mod tests {
 
     #[test]
     fn unreadable_template_is_a_shared_failure() {
-        let env = CompatEnv::new(templates(&[("t", "\n{% include \"bad\" %}")]));
-        for entry in ["bad", "t"] {
-            let error = env.render(entry, minijinja::context! {}).unwrap_err();
-            assert_eq!(error.kind, TemplateFailure::Shared);
-            assert_eq!(error.construct, UNREADABLE_TEMPLATE);
-            assert_eq!(error.template, "bad");
-            assert_eq!(error.detail, "invalid utf-8");
+        let env = CompatEnv::new(templates(&[
+            ("t", "\n{% include \"bad\" %}"),
+            ("l", "\n{% include \"locked\" %}"),
+        ]));
+        for (entries, construct, detail) in [
+            (["bad", "t"], UNDECODABLE_TEMPLATE, "invalid utf-8"),
+            (["locked", "l"], UNREADABLE_TEMPLATE, "permission denied"),
+        ] {
+            for entry in entries {
+                let error = env.render(entry, minijinja::context! {}).unwrap_err();
+                assert_eq!(error.kind, TemplateFailure::Shared);
+                assert_eq!(error.construct, construct);
+                assert_eq!(error.template, entries[0]);
+                assert_eq!(error.detail, detail);
+            }
         }
 
         let error = env.render("absent", minijinja::context! {}).unwrap_err();
@@ -913,21 +971,10 @@ mod tests {
         );
     }
 
-    /// Runs `body` on a thread with the 8 MiB of a main thread: a debug
-    /// build that recurses to minijinja's limit nearly fills the 2 MiB of a
-    /// test's.
-    fn on_a_main_thread_stack<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T {
-        let thread = std::thread::Builder::new().stack_size(8 * 1024 * 1024);
-        match thread.spawn(body).unwrap().join() {
-            Ok(value) => value,
-            Err(panic) => std::panic::resume_unwind(panic),
-        }
-    }
-
     /// `CompatEnv::report` reads these.
     #[test]
     fn minijinja_error_details_keep_their_shape() {
-        on_a_main_thread_stack(check_minijinja_error_details);
+        on_render_stack(check_minijinja_error_details);
     }
 
     fn check_minijinja_error_details() {
@@ -1003,7 +1050,7 @@ mod tests {
     }
 
     /// The names of `sphinx.jinja2glue`'s environment (Jinja2 3.1.6, Sphinx
-    /// 9.1.0), and the three functions the rewrites call.
+    /// 9.1.0), and the four functions the rewrites call.
     #[test]
     fn environment_has_the_names_of_sphinx() {
         const FILTERS: &str = "abs attr batch capitalize center count d default dictsort e escape \
@@ -1016,8 +1063,8 @@ mod tests {
             lower lt mapping ne none number odd sameas sequence string test true undefined upper";
         const FUNCTIONS: &str = "_ accesskey cycler debug dict gettext idgen joiner lipsum \
             namespace ngettext npgettext pgettext range warning";
-        const LAYER_FUNCTIONS: &str =
-            "_sphinx_include_without_context _sphinx_ntrans _sphinx_trans";
+        const LAYER_FUNCTIONS: &str = "_sphinx_import_guard _sphinx_include_without_context \
+            _sphinx_ntrans _sphinx_trans";
         fn names(text: &str) -> BTreeSet<&str> {
             text.split_whitespace().collect()
         }
@@ -1079,6 +1126,48 @@ mod tests {
         }
     }
 
+    /// The columns are made at once, so an absurd number of them is refused;
+    /// Jinja2 makes them one at a time and need not end.
+    // oracle: `final2/fix-pages/p5_red.out`.
+    #[test]
+    fn an_absurd_number_of_columns_is_refused() {
+        const ENTRIES: &str = "[('a', [[], [], none]), ('b', [[], [('s', [])], none])]";
+        let env = CompatEnv::new(templates(&[]));
+        let render = |source: &str| env.render_string(source, ().into());
+        for (filter, items) in [("slice", "[1, 2]"), ("slice_index", ENTRIES)] {
+            for columns in ["1000001", "1000000000000000000"] {
+                let source =
+                    format!("{{% set x = {items} %}}{{{{ x|{filter}({columns})|first }}}}");
+                let error = render(&source).unwrap_err();
+                assert_eq!(error.kind, TemplateFailure::LayerOnly, "{source}");
+                assert_eq!(error.construct, RENDER_FAILURE, "{source}");
+                let detail = format!("{filter} filter: more than 1000000 columns");
+                assert_eq!(error.detail, detail);
+            }
+            let source = format!("{{% set x = {items} %}}{{{{ x|{filter}(200000)|list|length }}}}");
+            assert_eq!(render(&source).unwrap().text, "200000");
+        }
+        for (source, expected) in [
+            (
+                "{% for c in [1, 2]|slice(5) %}{{ c }}{% endfor %}".to_string(),
+                "[1][2][][][]",
+            ),
+            (
+                "{% for c in [1, 2]|slice(5, 'f') %}{{ c }}{% endfor %}".to_string(),
+                "[1][2]['f']['f']['f']",
+            ),
+            (
+                format!(
+                    "{{% set x = {ENTRIES} %}}{{% for c in x|slice_index(5) %}}{{{{ c|length }}}},\
+                     {{% endfor %}}"
+                ),
+                "1,1,0,0,0,",
+            ),
+        ] {
+            assert_eq!(render(&source).unwrap().text, expected, "{source}");
+        }
+    }
+
     /// What Jinja2 prints where the fixture has no case: `{% trans %}` and an
     /// include in an autoescape region, and an imported module, which is no
     /// dict although minijinja makes a map of it, as of `loop` and a macro.
@@ -1129,9 +1218,8 @@ mod tests {
                 "too many includes in each other",
             ),
         ] {
-            let error = env
-                .render_string(source, minijinja::context! {})
-                .unwrap_err();
+            let error = on_render_stack(|| env.render_string(source, ().into()));
+            let error = error.unwrap_err();
             assert_eq!(error.kind, TemplateFailure::Shared, "{source}");
             assert_eq!(error.construct, RENDER_FAILURE);
             assert_eq!((error.line, error.detail.as_str()), (Some(line), detail));
@@ -1198,20 +1286,71 @@ mod tests {
                 "{{% macro m(n) %}}{{% if n %}}{{{{ m(n-1) }}}}{{% else %}}\
                  {{% include \"a\" without context %}}{{% endif %}}{{% endmacro %}}{{{{ m({nested}) }}}}"
             );
-            let render = move || {
+            let render = || {
                 let env = CompatEnv::new(templates(&[("a", &text)]));
                 env.render("a", ().into()).unwrap_err()
             };
-            let error = on_a_main_thread_stack(render);
+            let error = on_render_stack(render);
             assert_eq!(error.kind, TemplateFailure::Shared, "{nested}");
             assert_eq!(error.construct, RENDER_FAILURE, "{nested}");
             assert_eq!(error.detail, "too many includes in each other", "{nested}");
         }
     }
 
+    /// A stack that overflows ends the process: that this test passes is
+    /// the proof.
+    #[test]
+    fn recursive_templates_end_in_the_layer_s_error_on_the_render_stack() {
+        use TemplateFailure::{LayerOnly, Shared};
+
+        const CYCLE: &str = "too many includes in each other";
+        let render = |t: &str| {
+            let block = "{% block a %}{{ self.a() }}{% endblock %}";
+            let env = CompatEnv::new(templates(&[("t", t), ("b", block)]));
+            on_render_stack(|| env.render("t", ().into()).unwrap_err())
+        };
+        for (template, kind, detail) in [
+            ("{% include 'b' %}", LayerOnly, TOO_DEEP),
+            (
+                "{% macro m() %}{{ m() }}{% endmacro %}{{ m() }}",
+                LayerOnly,
+                TOO_DEEP,
+            ),
+            ("x{% include 't' %}", Shared, TOO_DEEP),
+            ("{% include 't' without context %}", Shared, CYCLE),
+        ] {
+            let error = render(template);
+            assert_eq!(error.kind, kind, "{template}");
+            assert_eq!(error.construct, RENDER_FAILURE, "{template}");
+            assert_eq!(error.detail, detail, "{template}");
+        }
+
+        // `n` levels of a block, then an include that starts a new count.
+        // How many levels fit before it depends on the build's profile.
+        for n in [36, 200, 400] {
+            let error = render(&format!(
+                "{{% set ns = namespace(n=0) %}}{{% block a %}}{{% if ns.n < {n} %}}\
+                 {{% set ns.n = ns.n + 1 %}}{{{{ self.a() }}}}{{% else %}}\
+                 {{% include 'b' without context %}}{{% endif %}}{{% endblock %}}"
+            ));
+            assert_eq!(error.construct, RENDER_FAILURE, "{n}");
+            let detail = error.detail.as_str();
+            assert!([TOO_DEEP, CYCLE].contains(&detail), "{n}: {detail}");
+        }
+
+        // A chain that ends.
+        let include = |next| format!("{{% include 'c{next}' without context %}}");
+        let mut chain: Vec<_> = (0..40).map(|n| (format!("c{n}"), include(n + 1))).collect();
+        chain.push(("c40".to_string(), "end".to_string()));
+        let chain: Vec<(&str, &str)> = chain.iter().map(|(n, t)| (&**n, &**t)).collect();
+        let env = CompatEnv::new(templates(&chain));
+        let rendered = on_render_stack(|| env.render("c0", ().into()));
+        assert_eq!(rendered.unwrap().text, "end");
+    }
+
     #[test]
     fn a_cycle_of_templates_is_a_shared_failure() {
-        on_a_main_thread_stack(check_cycles_of_templates);
+        on_render_stack(check_cycles_of_templates);
     }
 
     fn check_cycles_of_templates() {
@@ -1271,8 +1410,8 @@ mod tests {
             (
                 "{% from \"m\" import box as b %}{{ b() }}",
                 LayerOnly,
-                method,
-                "value of type undefined is not callable",
+                IMPORTED_BLOCK_MACRO,
+                "macro box of 'm'",
             ),
             (
                 "{% macro box() %}[{% block i %}base{% endblock %}]{% endmacro %}\
@@ -1305,6 +1444,312 @@ mod tests {
             assert_eq!(error.kind, kind, "{source}: {error:?}");
             assert_eq!(error.construct, construct, "{source}");
             assert_eq!(error.detail, detail, "{source}");
+        }
+    }
+
+    /// Jinja2 renders all of these but the import of a template that does not
+    /// exist; the texts in the comments are its own.
+    //
+    // oracle: `S5b/plan5b2/probes/p03_import_block_macro.out`.
+    #[test]
+    fn an_import_of_a_block_holding_macro_is_named() {
+        use TemplateFailure::{LayerOnly, Shared};
+
+        const M: &str = "{% macro box() %}[{% block i %}base{% endblock %}]{% endmacro %}\
+                         {% macro plain() %}P{% endmacro %}";
+        let included = "\n{% from \"m.html\"\n import box %}";
+        let env = CompatEnv::new(templates(&[("m.html", M), ("i.html", included)]));
+        let render = |source: &str| env.render_string(source, ().into());
+
+        let error = render("{% include \"i.html\" %}").unwrap_err();
+        assert_eq!(error.construct, IMPORTED_BLOCK_MACRO);
+        assert_eq!((error.template.as_str(), error.line), ("i.html", Some(2)));
+        for (source, line) in [
+            // <[base]>
+            ("{% from \"m.html\" import box %}<{{ box() }}>", 1),
+            // <[base]>
+            ("{% from \"m.html\" import box as b %}<{{ b() }}>", 1),
+            // <y>
+            (
+                "{% from \"m.html\" import box %}<{% if box %}y{% else %}n{% endif %}>",
+                1,
+            ),
+            // <P>
+            ("{% from \"m.html\" import plain, box %}<{{ plain() }}>", 1),
+            // <[base]>
+            (
+                "{% from \"m.html\" import box with context %}<{{ box() }}>",
+                1,
+            ),
+            // <[base]>
+            (
+                "{% set t = \"m.html\" %}{% from t import box %}<{{ box() }}>",
+                1,
+            ),
+            // Nothing.
+            ("\n\n{%- from \"m.html\"\n   import box %}", 3),
+        ] {
+            let error = render(source).unwrap_err();
+            assert_eq!(error.kind, LayerOnly, "{source}");
+            assert_eq!(error.construct, IMPORTED_BLOCK_MACRO, "{source}");
+            assert_eq!(error.detail, "macro box of 'm.html'", "{source}");
+            assert_eq!(error.template, STRING_TEMPLATE, "{source}");
+            assert_eq!(error.line, Some(line), "{source}");
+        }
+        for (source, expected) in [
+            ("{% from \"m.html\" import plain %}<{{ plain() }}>", "<P>"),
+            (
+                "{% if false %}{% from \"m.html\" import box %}{% endif %}<ok>",
+                "<ok>",
+            ),
+            (
+                "{% from \"m.html\" import nosuch %}<{{ nosuch is defined }}>",
+                "<False>",
+            ),
+        ] {
+            assert_eq!(render(source).unwrap().text, expected, "{source}");
+        }
+        let error = render("{% from \"absent.html\" import box %}").unwrap_err();
+        assert_eq!(
+            (error.kind, error.construct.as_str()),
+            (Shared, MISSING_TEMPLATE)
+        );
+
+        let notice = "template '<string>', line 1: import of a template with block-holding \
+                      macros: 'm.html' defines box, which the imported name does not have in \
+                      sphinx-ultra"
+            .to_string();
+        for (source, expected) in [
+            // <y>
+            (
+                "{% import \"m.html\" as m %}<{% if m.box %}y{% else %}n{% endif %}>",
+                "<n>",
+            ),
+            ("{% import \"m.html\" as m %}<{{ m.plain() }}>", "<P>"),
+        ] {
+            let rendered = render(source).unwrap();
+            assert_eq!(rendered.text, expected, "{source}");
+            let notices = &rendered.notices;
+            assert!(notices.contains(&notice), "{source}: {notices:?}");
+        }
+        // A tag that runs twice is reported once. Jinja2: <[base]>.
+        let twice = "{% for i in [1, 2] %}{% import \"m.html\" as m %}{% endfor %}";
+        let error = render(&format!("{twice}<{{{{ m.box() }}}}>")).unwrap_err();
+        assert_eq!(error.notices.iter().filter(|n| **n == notice).count(), 1);
+        let error = render("{% import \"m.html\" as m %}<{{ m.box() }}>").unwrap_err();
+        assert_eq!(error.kind, LayerOnly);
+        assert_eq!(error.construct, PYTHON_METHOD_OR_OPERATOR);
+        assert_eq!(error.detail, "map has no method named box");
+    }
+
+    /// The guard wraps the expression of the tag: it runs once, at its line.
+    //
+    // oracle: `S5b/t16c/probe_guard_once.out`.
+    #[test]
+    fn an_import_evaluates_its_template_once() {
+        let env = CompatEnv::new(templates(&[
+            ("p.html", "{% macro f() %}<f>{% endmacro %}"),
+            ("q.html", "{% macro f() %}<q>{% endmacro %}"),
+        ]));
+        let render = |source: &str| env.render_string(source, ().into());
+        for (source, expected, warnings) in [
+            (
+                "{% from (\"p.html\" if accesskey(\"a\") else \"q.html\") import f with context %}\
+                 {{ f() }}",
+                "<f>",
+                &[][..],
+            ),
+            (
+                "{% import (\"p.html\" if accesskey(\"a\") else \"q.html\") as m with context %}\
+                 {{ m.f() }}",
+                "<f>",
+                &[],
+            ),
+            (
+                "{% for i in [1,1,2] %}{% from (\"p.html\" if loop.changed(i) else \"q.html\") \
+                 import f with context %}{{ f() }}{% endfor %}",
+                "<f><q><f>",
+                &[],
+            ),
+            (
+                "{% from warning(\"x\") or \"p.html\" import f with context %}{{ f() }}",
+                "<f>",
+                &["x"],
+            ),
+        ] {
+            let rendered = render(source).unwrap();
+            assert_eq!(rendered.text, expected, "{source}");
+            assert_eq!(rendered.warnings, warnings, "{source}");
+        }
+        let error = render("a\n{% from\n\n \"x\"|nope import f %}").unwrap_err();
+        assert_eq!(error.construct, UNDEFINED_NAME);
+        assert_eq!(error.line, Some(4));
+
+        // What is no expression alone is none in the call of the guard.
+        for tag in [
+            "from \"absent\" ignore missing import f",
+            "from \"p.html\", \"q.html\" import f",
+            "from *[\"p.html\"] import f",
+            "from ) or (\"p.html\" import f",
+            "from \"p.html\") or (\"q.html\" import f",
+            "from x=\"p.html\" import f",
+        ] {
+            let error = render(&format!("\n{{% {tag} %}}")).unwrap_err();
+            assert_eq!(error.kind, TemplateFailure::Shared, "{tag}");
+            assert_eq!(error.construct, TEMPLATE_SYNTAX, "{tag}");
+            assert_eq!(error.line, Some(2), "{tag}");
+        }
+    }
+
+    /// A macro of minijinja holds the outer names its body uses, and an import
+    /// tag is not searched for them. Its white space and lines stay too.
+    //
+    // oracle: `S5b/t16c/probe_closure.out`.
+    #[test]
+    fn an_import_in_a_macro_body_sees_the_outer_names() {
+        let env = CompatEnv::new(templates(&[
+            ("p.html", "{% macro f() %}<f>{% endmacro %}"),
+            ("q.html", "{% macro f() %}<q>{% endmacro %}"),
+            ("a%}b", "{% macro f() %}<s>{% endmacro %}"),
+        ]));
+        let render = |source: &str| env.render_string(source, ().into());
+        let in_macro = |tag: &str| {
+            format!(
+                "{{% set t = \"p.html\" %}}{{% set p = \"p\" %}}\
+                 {{% macro o() %}}{{% {tag} %}}{{{{ f() }}}}{{% endmacro %}}{{{{ o() }}}}"
+            )
+        };
+        let sources = [
+            (
+                in_macro("from t or \"q.html\" import f with context"),
+                "<f>",
+            ),
+            (in_macro("from t import f with context"), "<f>"),
+            (
+                in_macro("from \"a%}b\" if t else \"q.html\" import f with context"),
+                "<s>",
+            ),
+            (
+                in_macro("from p\n ~ \".html\"\n import f with context"),
+                "<f>",
+            ),
+            (
+                "{% set t = \"p.html\" %}{% macro o() %}\
+                 {% import (\"p.html\" if t else \"q.html\") as m with context %}{{ m.f() }}\
+                 {% endmacro %}{{ o() }}"
+                    .to_string(),
+                "<f>",
+            ),
+            (
+                "{% set t = \"p.html\" %}{% macro w() %}[{{ caller() }}]{% endmacro %}\
+                 {% call w() %}{% from t import f with context %}{{ f() }}{% endcall %}"
+                    .to_string(),
+                "[<f>]",
+            ),
+            (
+                "{% macro o() %}{% from caller() import f with context %}{{ f() }}{% endmacro %}\
+                 {% call o() %}p.html{% endcall %}"
+                    .to_string(),
+                "<f>",
+            ),
+        ];
+        let outside = [
+            (
+                "a \n {%- from \"p.html\" import f with context %} \n b{{ f() }}",
+                "a \n b<f>",
+            ),
+            (
+                "a \n {%- from \"p.html\" import f with context -%} \n b{{ f() }}",
+                "ab<f>",
+            ),
+            (
+                "a \n {% from \"p.html\" import f with context -%} \n b{{ f() }}",
+                "a \n b<f>",
+            ),
+            (
+                "a \n {%- import \"p.html\" as m with context -%} \n b{{ m.f() }}",
+                "ab<f>",
+            ),
+            (
+                "a \n {%+ from \"p.html\" import f with context +%} \n b{{ f() }}",
+                "a \n  \n b<f>",
+            ),
+        ];
+        let outside = outside.map(|(source, expected)| (source.to_string(), expected));
+        let mut mismatches = Vec::new();
+        for (source, expected) in sources.into_iter().chain(outside) {
+            match render(&source) {
+                Ok(rendered) if rendered.text == expected => {}
+                other => mismatches.push(format!("{source}: {other:?}")),
+            }
+        }
+        assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+
+        for (source, construct) in [
+            // After the tag, and in its expression.
+            (
+                "{% from\n \"p.html\"\n import f with context %}\n{{ 1|nope }}",
+                UNDEFINED_NAME,
+            ),
+            ("\n{% from\n\n \"x\" ~ ~ \"y\" import f %}", TEMPLATE_SYNTAX),
+        ] {
+            let error = render(source).unwrap_err();
+            assert_eq!(error.construct, construct, "{source}");
+            assert_eq!(error.line, Some(4), "{source}");
+        }
+    }
+
+    /// Jinja2 exports the macros of the templates an imported one extends:
+    /// `y`, `[base]` and `P` here.
+    //
+    // oracle: `S5b/t16c/probe_guard_once.out`.
+    #[test]
+    fn an_import_sees_the_macros_of_the_extends_chain() {
+        const M: &str = "{% macro box() %}[{% block i %}base{% endblock %}]{% endmacro %}\
+                         {% macro plain() %}P{% endmacro %}";
+        let env = CompatEnv::new(templates(&[
+            ("m.html", M),
+            ("kid.html", "{% extends \"m.html\" %}"),
+            ("kid2.html", "{% extends \"kid.html\" %}"),
+            (
+                "over.html",
+                "{% extends \"m.html\" %}{% macro box() %}plain box{% endmacro %}",
+            ),
+        ]));
+        let render = |source: &str| env.render_string(source, ().into());
+        for kid in ["kid.html", "kid2.html"] {
+            for rest in [
+                "{% if box %}y{% else %}n{% endif %}",
+                "{{ box() }}",
+                "{{ plain() }}",
+            ] {
+                let source = format!("{{% from \"{kid}\" import plain, box %}}{rest}");
+                let error = render(&source).unwrap_err();
+                assert_eq!(error.kind, TemplateFailure::LayerOnly, "{source}");
+                assert_eq!(error.construct, IMPORTED_BLOCK_MACRO, "{source}");
+                assert_eq!(error.detail, format!("macro box of '{kid}'"), "{source}");
+            }
+            let plain = format!("{{% from \"{kid}\" import plain %}}{{{{ plain() }}}}");
+            assert_eq!(render(&plain).unwrap().text, "P", "{plain}");
+
+            let source = format!(
+                "{{% import \"{kid}\" as k %}}{{% if k.box %}}y{{% else %}}n{{% endif %}}\
+                 {{{{ k.plain() }}}}"
+            );
+            let rendered = render(&source).unwrap();
+            assert_eq!(rendered.text, "nP", "{source}");
+            let notice = format!(
+                "template '<string>', line 1: import of a template with block-holding macros: \
+                 '{kid}' defines box, which the imported name does not have in sphinx-ultra"
+            );
+            assert!(rendered.notices.contains(&notice), "{:?}", rendered.notices);
+        }
+        // The parent's macro wins in Jinja2, `[base]`. The child is refused.
+        for tag in ["from \"over.html\" import box", "import \"over.html\" as k"] {
+            let error = render(&format!("{{% {tag} %}}")).unwrap_err();
+            assert_eq!(error.kind, TemplateFailure::Rejected, "{tag}");
+            assert_eq!(error.construct, BLOCK_MACRO_REDEFINED, "{tag}");
+            assert_eq!(error.template, "over.html", "{tag}");
         }
     }
 

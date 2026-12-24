@@ -23,9 +23,19 @@ fn in_srcdir(srcdir: &Path, path: &str) -> PathBuf {
 }
 
 /// `os.access(path, os.R_OK)`, as far as the build can tell: whether it
-/// can open the file, or list the directory, at `path`.
+/// can open the file, or list the directory, at `path`. What is neither (a
+/// named pipe, whose open waits for a writer, or a device) is not opened:
+/// its permissions answer, whether they let anyone read it.
 pub(crate) fn is_readable(path: &Path) -> bool {
-    std::fs::File::open(path).is_ok() || std::fs::read_dir(path).is_ok()
+    match std::fs::metadata(path) {
+        Ok(found) if found.is_dir() => std::fs::read_dir(path).is_ok(),
+        Ok(found) if found.is_file() => std::fs::File::open(path).is_ok(),
+        #[cfg(unix)]
+        Ok(found) => std::os::unix::fs::PermissionsExt::mode(&found.permissions()) & 0o444 != 0,
+        #[cfg(not(unix))]
+        Ok(_) => true,
+        Err(_) => false,
+    }
 }
 
 #[cfg(test)]
