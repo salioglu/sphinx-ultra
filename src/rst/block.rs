@@ -5816,9 +5816,10 @@ impl BlockParser {
     /// `equation-<label>`. Absent, the label and number are Python `None`,
     /// which pformat prints `"True"`.
     ///
-    /// The nodes are the post-read shape: `PropagateTargets` (260) has the
-    /// target's id moved onto the block and the target refer to it, which
-    /// the parse builds directly.
+    /// The nodes are the directive's own: the target holds the id, and
+    /// `PropagateTargets` (260) moves it onto the block and makes the
+    /// target refer to it, or passes over the target where docutils does
+    /// (below a `TextElement`), which leaves the block a number and no id.
     fn run_sphinx_math(&mut self, input: DirectiveInput<'_>, out: &mut Vec<Node>) {
         let mut latex = self.join_lines(&input.content);
         if let Some(arg) = input.arguments.first() {
@@ -5866,11 +5867,15 @@ impl BlockParser {
             Some(label) => {
                 let id = ids::make_id(&format!("equation-{label}"));
                 let number = self.note_equation(&input, &label, &id, loc);
-                node.attrs.ids.push(id.clone());
                 node.set("label", AttrValue::Str(label));
                 node.set("number", AttrValue::Int(i64::from(number)));
+                // `target = nodes.target('', '', ids=[node_id])`, put before
+                // the block (`ret.insert(0, target)`): the id is the
+                // target's until `PropagateTargets` (260) hands it to the
+                // node after it, which is the block unless the transform
+                // skips the target.
                 let mut target = Node::elem(kinds::TARGET, input.span);
-                target.set("refid", AttrValue::Str(id));
+                target.attrs.ids.push(id);
                 out.push(target);
                 out.push(node);
             }

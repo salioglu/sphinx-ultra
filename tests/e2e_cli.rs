@@ -19153,3 +19153,130 @@ fn a_toctree_entry_title_may_hold_angle_brackets() {
     let search = read("searchindex.js");
     assert!(search.contains(terms), "{search}");
 }
+
+/// The id of a labelled equation is its target's until `PropagateTargets`
+/// hands it on (`MathDirective.add_target`,
+/// `sphinx/directives/patches.py:177-200`). A label or an `.. index::`
+/// before the equation therefore lands on the equation's block (`tgt`,
+/// `index-0`: their anchors are on the page and `:ref:` resolves). In a
+/// version change and in a `py` field the transform passes over the target,
+/// so the target keeps the id and the equation has a number and no link. In
+/// a substitution definition the target is docutils' ERROR, and the block
+/// stays where the definition stood.
+#[test]
+fn a_labelled_equation_takes_its_id_from_its_target() {
+    let test = "read6-equation-target";
+    let index = "M\n=\n\n.. _tgt:\n\n.. math:: x\n   :label: e\n\n:ref:`t <tgt>`\n\n\
+                 .. index:: foo\n\n.. math:: y\n   :label: f\n\n\
+                 .. versionadded:: 1\n   a\n\n   .. math:: z\n      :label: g\n\n\
+                 .. py:function:: f()\n\n   :returns: a\n\n             .. math:: w\n                :label: h\n\n\
+                 .. |m| math:: v\n   :label: i\n\n|m|\n";
+    let src = temp_source(test, &[("index.rst", index)]);
+    let out = out_dir(test);
+    let (result, stream) = warning_stream(&src, &out, &[]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert_eq!(
+        stream,
+        "<SRCDIR>/index.rst:29: ERROR: Targets (names and identifiers) are not supported in a \
+         substitution definition.\n\n.. |m| math:: v\n   :label: i [docutils]\n\
+         <SRCDIR>/index.rst:32: ERROR: Undefined substitution referenced: \"m\". [docutils]\n"
+    );
+
+    let page = std::fs::read_to_string(out.join("index.html")).unwrap();
+    let body = r##"<h1>M<a class="headerlink" href="#m" title="Link to this heading">¶</a></h1>
+<div class="math notranslate nohighlight" id="equation-e">
+<span id="tgt"></span><span class="eqno">(1)<a class="headerlink" href="#equation-e" title="Link to this equation">¶</a></span>\[x\]</div>
+<p><a class="reference internal" href="#tgt"><span class="std std-ref">t</span></a></p>
+<div class="math notranslate nohighlight" id="equation-f">
+<span id="index-0"></span><span class="eqno">(2)<a class="headerlink" href="#equation-f" title="Link to this equation">¶</a></span>\[y\]</div>
+<div class="versionadded">
+<p><span class="versionmodified added">Added in version 1: </span>a</p>
+<span class="target" id="equation-g"></span><div class="math notranslate nohighlight">
+<span class="eqno">(3)</span>\[z\]</div>
+</div>
+<dl class="py function">
+<dt class="sig sig-object py" id="f">
+<span class="sig-name descname"><span class="pre">f</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="headerlink" href="#f" title="Link to this definition">¶</a></dt>
+<dd><dl class="field-list simple">
+<dt class="field-odd">Returns<span class="colon">:</span></dt>
+<dd class="field-odd"><p><p>a</p>
+<span class="target" id="equation-h"></span><div class="math notranslate nohighlight">
+<span class="eqno">(4)</span>\[w\]</div>
+</p>
+</dd>
+</dl>
+</dd></dl>
+
+<div class="math notranslate nohighlight">
+<span class="eqno">(5)</span>\[v\]</div>
+<p><a href="#id1"><span class="problematic" id="id2">|m|</span></a></p>
+</section>
+"##;
+    assert!(page.contains(body), "{page}");
+    let genindex = std::fs::read_to_string(out.join("genindex.html")).unwrap();
+    let entry = "      <li><a href=\"index.html#index-0\">foo</a>\n";
+    assert!(genindex.contains(entry), "{genindex}");
+}
+
+/// Under `numfig` the HTML writer reads the first id of a numbered equation
+/// (`get_node_equation_number`, `sphinx/util/math.py:21`), and an equation
+/// whose target kept the id has none: Sphinx 9.1.0 ends the build with
+/// `IndexError: list index out of range` and exit status 2, after the
+/// records of the read, and writes no page. `math_number_all` labels an
+/// equation the same way.
+///
+/// The last line of each report is this crate's own (Sphinx prints its
+/// traceback there); for the equation in a field it names the nearest
+/// ancestor the writer locates, the section.
+#[test]
+fn a_numbered_equation_without_an_id_ends_a_numfig_build() {
+    let substitution_records = "<SRCDIR>/index.rst:4: ERROR: Targets (names and identifiers) \
+         are not supported in a substitution definition.\n\n.. |m| math:: x\n   :label: e \
+         [docutils]\n<SRCDIR>/index.rst:7: ERROR: Undefined substitution referenced: \"m\". \
+         [docutils]\n";
+    for (row, conf, index, records, line) in [
+        (
+            "versionadded",
+            "",
+            "M\n=\n\n.. versionadded:: 1\n   a\n\n   .. math:: x\n      :label: e\n",
+            "",
+            7,
+        ),
+        (
+            "returns",
+            "",
+            "M\n=\n\n.. py:function:: f()\n\n   :returns: a\n\n             .. math:: x\n                :label: e\n",
+            "",
+            2,
+        ),
+        (
+            "substitution",
+            "",
+            "M\n=\n\n.. |m| math:: x\n   :label: e\n\n|m|\n",
+            substitution_records,
+            4,
+        ),
+        (
+            "number-all",
+            "math_number_all = True\n",
+            "M\n=\n\n.. versionadded:: 1\n   a\n\n   .. math:: x\n",
+            "",
+            7,
+        ),
+    ] {
+        let conf = format!("project = 'Temp'\nnumfig = True\n{conf}");
+        let stream = crash_stream(
+            &format!("read6-equation-numfig-{row}"),
+            &[("conf.py", conf.as_str()), ("index.rst", index)],
+            &[],
+            &[],
+        );
+        let location = format!("<SRCDIR>/index.rst:{line}");
+        let report = crash_report(
+            None,
+            "IndexError: list index out of range",
+            Some(location.as_str()),
+        );
+        assert_eq!(stream, format!("{records}{report}"), "{row}");
+    }
+}

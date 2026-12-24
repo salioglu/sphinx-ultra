@@ -84,8 +84,7 @@ pub(crate) fn visit_math_block<'t>(
 /// An equation can have a number and no id in Sphinx: the transform that
 /// gives it the id of its target passes over a target in a paragraph, which
 /// is where a description's `:returns:` field and `versionadded` put it
-/// (`S5b/t24/probe_noid.out`). This crate's read gives every numbered
-/// equation its id.
+/// (`S5b/t24/probe_noid.out`), and so it is in this crate's read.
 fn push_number(tr: &mut Translator<'_>, node: &Node, number: i64) -> Result<(), SphinxCrash> {
     let cx = tr.cx;
     let id = node.attrs.ids.first();
@@ -387,7 +386,9 @@ mod tests {
         }
     }
 
-    // oracle: `S5b/t24/probe_noid.out`. The read builds no such tree.
+    // oracle: `S5b/t24/probe_noid.out`. The tree is built by hand; the
+    // read builds it for an equation in a version change or a `py` field
+    // (tests/e2e_cli.rs, `a_numbered_equation_without_an_id_ends_a_numfig_build`).
     #[test]
     fn a_number_without_an_id_has_no_link_and_no_figure_number() {
         let translate = |conf: &str| {
