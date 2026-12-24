@@ -317,9 +317,9 @@ pub(crate) fn visit_image<'t>(
             }
             let atts = atts.attr("title", alt).attr("src", &*uri);
             tr.starttag(&video, "video", suffix, atts);
-            // docutils does not encode the URI. It encodes the text since
-            // 0.23.1 (GHSA-v94f-35v7-v735), the pinned 0.22.4 does not.
-            let alt = encode(alt);
+            // The pinned docutils 0.22.4 encodes neither the URI nor the
+            // text, 0.23.1 the text only (GHSA-v94f-35v7-v735).
+            let (uri, alt) = (encode(&uri), encode(alt));
             tr.body.push_str(&format!(
                 "<a href=\"{uri}\">{alt}</a>{suffix}</video>{suffix}"
             ));
@@ -751,8 +751,9 @@ mod tests {
     // oracle: `S5b/plan5b2/probes/p07_visit.out`; the image in a title,
     // `p07_copy.out`; the captions, the two classes and the mailto URI,
     // `S5b/t25a/cx-verbose.out`. The alt text inside `video` and `object` is
-    // encoded, as docutils 0.23.1 writes it: the probes, of 0.22.4, have it
-    // as it stands.
+    // encoded, as docutils 0.23.1 writes it, and so is the URI of the link
+    // inside `video`, which no docutils encodes: the probes, of 0.22.4, have
+    // both as they stand.
     #[rustfmt::skip]
     const ROWS: &[(&str, &str, &str, &str)] = &[
         ("width and scale", "",
@@ -797,6 +798,9 @@ mod tests {
         ("data URI", "",
          ".. image:: data:video/mp4;base64,AAAA\n",
          "<video src=\"data:video/mp4;base64,AAAA\" title=\"data:video/mp4;base64,AAAA\">\n<a href=\"data:video/mp4;base64,AAAA\">data:video/mp4;base64,AAAA</a>\n</video>\n"),
+        ("video with markup in the URI", "",
+         ".. image:: https://example.org/a\"><b>&c.mp4\n   :alt: V\n",
+         "<video src=\"https://example.org/a&quot;&gt;&lt;b&gt;&amp;c.mp4\" title=\"V\">\n<a href=\"https://example.org/a&quot;&gt;&lt;b&gt;&amp;c.mp4\">V</a>\n</video>\n"),
         ("query", "",
          ".. image:: https://example.org/a.mp4?x=1\n",
          "<img alt=\"https://example.org/a.mp4?x=1\" src=\"https://example.org/a.mp4?x=1\" />\n"),
