@@ -2197,7 +2197,7 @@ pub fn aux_component_of(diagnostic: &Diagnostic) -> Option<AuxComponent> {
     }
 }
 
-/// The parts of a built case's output tree `html_oracle_page_gate` holds to
+/// The parts of a case's output tree `html_oracle_page_gate` holds to
 /// the oracle: every output path `aux_component_of` does not claim (C9). The
 /// order is the page table's row order within a case.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

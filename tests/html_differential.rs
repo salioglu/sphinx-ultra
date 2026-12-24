@@ -2985,7 +2985,7 @@ fn aux_case_census(gate_case: &GateCase) -> BTreeMap<AuxComponent, GapCensus> {
 }
 
 /// Writes the page gate's table to target/html-oracle/page-census.tsv (P9): one row per
-/// mismatching `(case_key, component)` of a built core case, its owner and features by
+/// mismatching `(case_key, component)` of a core case, its owner and features by
 /// `page_census` (a finding of two components joins both rows). It prints the row count, the
 /// rows per component and owner, the rows per owner and one `?` line per difference no rule
 /// explains, then fails if there is one. tests/html_page_gaps.tsv is a copy of its output:
@@ -3081,8 +3081,8 @@ fn page_case_census(
 }
 
 /// The page gate's table: one row per mismatching `(case_key, component)` of
-/// a built core case (frame I-1). T2b's census writes it; a task that fixes a
-/// row deletes its line.
+/// a core case (frame I-1). T2b's census writes it; a task that fixes a row
+/// deletes its line.
 const PAGE_GAPS: &str = include_str!("html_page_gaps.tsv");
 
 /// The header line of tests/html_page_gaps.tsv.
@@ -3248,7 +3248,7 @@ const GAP_OWNERS: &[&str] = &[
 /// regression of finished work, so the tables refuse it and the censuses
 /// leave such a difference unexplained. The pull request that closes tasks
 /// moves this name on.
-const FIRST_OPEN_OWNER: &str = "5b-T14";
+const FIRST_OPEN_OWNER: &str = "5b-T30b";
 
 /// The place of `owner` in `GAP_OWNERS`.
 fn owner_rank(owner: &str) -> usize {
@@ -3382,13 +3382,14 @@ fn family_sort_key(family: &str) -> (bool, u32, &str) {
 
 /// `[docutils]` records that the HTML writer creates, by message, with that
 /// family. The writer prints them since 5b-T25c; the rule stays so that the
-/// census names a regression of it. Every other `[docutils]` record is one the parser creates, which the reporter channel prints since
-/// T8 (F1) [TW §6.3, §7.4], or one a ported transform creates (`Transitions`'
-/// since T9c, F7; the hyperlink-target transforms' since T10, F4's
-/// `Unknown target name`, `Anonymous hyperlink mismatch` and `Indirect
-/// hyperlink target`; Substitutions' and Footnotes' since T11, F4's
-/// `Undefined substitution referenced` and `Too many … footnote
-/// references`): a record one side alone prints is unexplained.
+/// census names a regression of it. Every other `[docutils]` record is one the
+/// parser creates, which the reporter channel prints since T8 (F1) [TW §6.3,
+/// §7.4], or one a ported transform creates (`Transitions`' since T9c, F7; the
+/// hyperlink-target transforms' since T10, F4's `Unknown target name`,
+/// `Anonymous hyperlink mismatch` and `Indirect hyperlink target`;
+/// Substitutions' and Footnotes' since T11, F4's `Undefined substitution
+/// referenced` and `Too many … footnote references`): a record one side alone
+/// prints is unexplained.
 const REPORTER_MESSAGE_FIXES: &[(&str, GapFix)] =
     &[("Cannot scale image!", gap_fix("F8", "5b-T25c"))];
 
@@ -4428,7 +4429,7 @@ fn page_gap_table_parser_reads_rows_and_rejects_bad_ones() {
     const HEADER: &str = "case\tcomponent\towner\tfeatures\n";
     assert_eq!(parse_page_gaps(HEADER), Ok(Vec::new()));
     let text = format!(
-        "{HEADER}core/s/a\tBody\t5b-T19\tlists,page\ncore/s/a\tOther\tpost-5b (lexers)\tx\n"
+        "{HEADER}core/s/a\tBody\t5b-T38\tlists,page\ncore/s/a\tOther\tpost-5b (lexers)\tx\n"
     );
     let rows = parse_page_gaps(&text).unwrap();
     assert_eq!(
@@ -4437,7 +4438,7 @@ fn page_gap_table_parser_reads_rows_and_rejects_bad_ones() {
             PageGapRow {
                 case: "core/s/a".into(),
                 component: PageComponent::Body,
-                owner: "5b-T19".into(),
+                owner: "5b-T38".into(),
                 features: "lists,page".into()
             },
             PageGapRow {
@@ -4452,12 +4453,16 @@ fn page_gap_table_parser_reads_rows_and_rejects_bad_ones() {
     for (bad, needle) in [
         (String::new(), "header"),
         ("case\tcomponent\towner\n".to_string(), "header"),
-        (format!("{HEADER}core/s/a\tBody\t5b-T19\n"), "line 2"), // three fields
-        (format!("{HEADER}core/s/a\tBody\t5b-T19\tx\ty\n"), "line 2"), // five fields
-        (format!("{HEADER}core/s/a\tHead\t5b-T19\tx\n"), "component"),
+        (format!("{HEADER}core/s/a\tBody\t5b-T38\n"), "line 2"), // three fields
+        (format!("{HEADER}core/s/a\tBody\t5b-T38\tx\ty\n"), "line 2"), // five fields
+        (format!("{HEADER}core/s/a\tHead\t5b-T38\tx\n"), "component"),
         (format!("{HEADER}core/s/a\tBody\t5b\tx\n"), "owner"), // the retired bare owner
         (format!("{HEADER}core/s/a\tBody\t5a-T3\tx\n"), "owner"), // no 5a task owns a page row
-        // Closed owners: the last one and the first one of the pull request.
+        // Closed owners.
+        (
+            format!("{HEADER}core/s/a\tBody\t5b-T19\tx\n"),
+            "line 2: core/s/a Body: the owner \"5b-T19\" is closed",
+        ),
         (
             format!("{HEADER}core/s/a\tStatic\t5b-T13\tx\n"),
             "line 2: core/s/a Static: the owner \"5b-T13\" is closed",
@@ -4467,8 +4472,8 @@ fn page_gap_table_parser_reads_rows_and_rejects_bad_ones() {
             "line 2: core/s/a Other: the owner \"5b-T1a\" is closed",
         ),
         (format!("{HEADER}core/s/a\tBody\t?\tx\n"), "owner"),
-        (format!("{HEADER}\tBody\t5b-T19\tx\n"), "line 2"), // an empty case
-        (format!("{HEADER}core/s/a\tBody\t5b-T19\t\n"), "line 2"), // empty features
+        (format!("{HEADER}\tBody\t5b-T38\tx\n"), "line 2"), // an empty case
+        (format!("{HEADER}core/s/a\tBody\t5b-T38\t\n"), "line 2"), // empty features
         (format!("{HEADER}\n"), "line 2"),                  // a blank line
     ] {
         let error = parse_page_gaps(&bad).unwrap_err();
@@ -4859,14 +4864,23 @@ fn reference_crash_census_names_the_task_that_models_the_crash() {
         case["exception_type"] = json!(exception_type);
         serde_json::from_value(case).unwrap()
     };
-    assert_eq!(
-        reference_crash_census(&crash_case("builtins.RecursionError")).fixes,
-        BTreeSet::from([gap_fix("CRASH:toctree-cycle", "5b-T18a")])
-    );
-    assert_eq!(
-        reference_crash_census(&crash_case("builtins.TypeError")).fixes,
-        BTreeSet::from([gap_fix("CRASH:numfig-format", "5b-T26")])
-    );
+    // Both tasks are done: a crash case that differs is a regression of the task its rule names.
+    for (exception_type, note) in [
+        (
+            "builtins.RecursionError",
+            "reference crash builtins.RecursionError (the rule CRASH:toctree-cycle names the \
+             closed owner 5b-T18a)",
+        ),
+        (
+            "builtins.TypeError",
+            "reference crash builtins.TypeError (the rule CRASH:numfig-format names the closed \
+             owner 5b-T26)",
+        ),
+    ] {
+        let census = reference_crash_census(&crash_case(exception_type));
+        assert!(census.fixes.is_empty(), "{exception_type}");
+        assert_eq!(census.unexplained, [note]);
+    }
     let unknown = reference_crash_census(&crash_case("builtins.ValueError"));
     assert!(unknown.fixes.is_empty());
     assert_eq!(unknown.unexplained, ["reference crash builtins.ValueError"]);
@@ -4914,21 +4928,6 @@ fn page_census_gives_each_row_to_its_last_task() {
     };
     let none = CensusInputs::default;
     let rows: Vec<(PageComponent, Vec<&PageFinding>, CensusInputs, &str, &str)> = vec![
-        (Body, vec![&page], body("<p>x</p>"), "5b-T18b", "page"),
-        (
-            Body,
-            vec![&page],
-            body("<ul class=\"simple\">"),
-            "5b-T19",
-            "lists,page",
-        ),
-        (
-            Body,
-            vec![&page],
-            body("<div class=\"highlight-text notranslate\">"),
-            "5b-T20",
-            "code-plain,page",
-        ),
         (
             Body,
             vec![&page],
@@ -4945,72 +4944,6 @@ fn page_census_gives_each_row_to_its_last_task() {
             ),
             "post-5b (lexers)",
             "lexer:ruby,page,tables",
-        ),
-        (
-            Body,
-            vec![&page],
-            body("<div class=\"highlight-rest notranslate\">"),
-            "?",
-            "page,?",
-        ),
-        (Chrome, vec![&page], chrome("<p>x</p>"), "5b-T18b", "page"),
-        (
-            Chrome,
-            vec![&page],
-            chrome(
-                "<script defer=\"defer\" \
-                 src=\"https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js\"></script>",
-            ),
-            "5b-T24",
-            "mathjax,page",
-        ),
-        (
-            Chrome,
-            vec![&page],
-            chrome("<li><a class=\"reference internal\" href=\"#\">T</a>"),
-            "5b-T27",
-            "local-toc,page",
-        ),
-        (
-            Chrome,
-            vec![&page],
-            chrome("<link rel=\"next\" title=\"B\" href=\"b.html\" />"),
-            "5b-T28",
-            "page,relations",
-        ),
-        // alabaster's `extra_nav_links`: the class, no `reference` link.
-        (
-            Chrome,
-            vec![&page],
-            chrome("<li class=\"toctree-l1\"><a href=\"https://example.org\">x</a></li>"),
-            "5b-T18b",
-            "page",
-        ),
-        (
-            IndexPages,
-            vec![&genindex],
-            index_pages("<h1>Index</h1>"),
-            "5b-T17",
-            "index-pages",
-        ),
-        (
-            IndexPages,
-            vec![&genindex],
-            index_pages(
-                "<li class=\"toctree-l1 current\">\
-                 <a class=\"current reference internal\" href=\"#\">A</a>",
-            ),
-            "5b-T28",
-            "index-pages,sidebar-toctree",
-        ),
-        (Sources, vec![&sources], none(), "5b-T18b", "sources"),
-        (Media, vec![&image], none(), "5b-T25a", "images"),
-        (
-            Media,
-            vec![&image, &download],
-            none(),
-            "5b-T26",
-            "downloads,images",
         ),
         (
             Other,
@@ -5038,6 +4971,133 @@ fn page_census_gives_each_row_to_its_last_task() {
     // The rules of closed owners: a difference one matches is unexplained,
     // and its note names the rule.
     let rows: Vec<(PageComponent, Vec<&PageFinding>, CensusInputs, &[&str])> = vec![
+        (
+            Body,
+            vec![&page],
+            body("<p>x</p>"),
+            &[
+                "html-body-fallback index.html (the rule page names the closed owner 5b-T18b)",
+            ],
+        ),
+        (
+            Body,
+            vec![&page],
+            body("<ul class=\"simple\">"),
+            &[
+                "html-body-fallback index.html (the rule page names the closed owner 5b-T18b)",
+                "html-body-fallback index.html (the rule lists names the closed owner 5b-T19)",
+            ],
+        ),
+        (
+            Body,
+            vec![&page],
+            body("<div class=\"highlight-text notranslate\">"),
+            &[
+                "html-body-fallback index.html (the rule page names the closed owner 5b-T18b)",
+                "html-body-fallback index.html (the rule code-plain names the closed owner 5b-T20)",
+            ],
+        ),
+        (
+            Body,
+            vec![&page],
+            body("<div class=\"highlight-rest notranslate\">"),
+            &[
+                "highlight language rest",
+                "html-body-fallback index.html (the rule page names the closed owner 5b-T18b)",
+            ],
+        ),
+        (
+            Chrome,
+            vec![&page],
+            chrome("<p>x</p>"),
+            &[
+                "html-body-fallback index.html (the rule page names the closed owner 5b-T18b)",
+            ],
+        ),
+        (
+            Chrome,
+            vec![&page],
+            chrome(
+                "<script defer=\"defer\" \
+                 src=\"https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js\"></script>",
+            ),
+            &[
+                "html-body-fallback index.html (the rule page names the closed owner 5b-T18b)",
+                "html-body-fallback index.html (the rule mathjax names the closed owner 5b-T24)",
+            ],
+        ),
+        (
+            Chrome,
+            vec![&page],
+            chrome("<li><a class=\"reference internal\" href=\"#\">T</a>"),
+            &[
+                "html-body-fallback index.html (the rule page names the closed owner 5b-T18b)",
+                "html-body-fallback index.html (the rule local-toc names the closed owner 5b-T27)",
+            ],
+        ),
+        (
+            Chrome,
+            vec![&page],
+            chrome("<link rel=\"next\" title=\"B\" href=\"b.html\" />"),
+            &[
+                "html-body-fallback index.html (the rule page names the closed owner 5b-T18b)",
+                "html-body-fallback index.html (the rule relations names the closed owner 5b-T28)",
+            ],
+        ),
+        // alabaster's `extra_nav_links`: the class, no `reference` link.
+        (
+            Chrome,
+            vec![&page],
+            chrome("<li class=\"toctree-l1\"><a href=\"https://example.org\">x</a></li>"),
+            &[
+                "html-body-fallback index.html (the rule page names the closed owner 5b-T18b)",
+            ],
+        ),
+        (
+            IndexPages,
+            vec![&genindex],
+            index_pages("<h1>Index</h1>"),
+            &[
+                "missing-file genindex.html (the rule index-pages names the closed owner 5b-T17)",
+            ],
+        ),
+        (
+            IndexPages,
+            vec![&genindex],
+            index_pages(
+                "<li class=\"toctree-l1 current\">\
+                 <a class=\"current reference internal\" href=\"#\">A</a>",
+            ),
+            &[
+                "missing-file genindex.html (the rule index-pages names the closed owner 5b-T17)",
+                "missing-file genindex.html (the rule sidebar-toctree names the closed owner 5b-T28)",
+            ],
+        ),
+        (
+            Sources,
+            vec![&sources],
+            none(),
+            &[
+                "missing-file _sources/index.rst.txt (the rule sources names the closed owner 5b-T18b)",
+            ],
+        ),
+        (
+            Media,
+            vec![&image],
+            none(),
+            &[
+                "missing-file _images/dot.png (the rule images names the closed owner 5b-T25a)",
+            ],
+        ),
+        (
+            Media,
+            vec![&image, &download],
+            none(),
+            &[
+                "missing-file _images/dot.png (the rule images names the closed owner 5b-T25a)",
+                "missing-file _downloads/0f1e2d3c/data.csv (the rule downloads names the closed owner 5b-T26)",
+            ],
+        ),
         (
             Static,
             vec![&basic_css],
@@ -5310,8 +5370,13 @@ fn the_aux_table_refuses_a_closed_owner() {
     use AuxComponent::{ObjectsInv, Warnings};
     let row = |component, reason| check_aux_owners(&[("core/s/a", component, reason)]);
     for (component, reason, error) in [
-        (Warnings, "F8: 5b-T25c", None),
+        (Warnings, "F13: 5b-T38", None),
         (Warnings, "F19: M5 (c/cpp domains)", None),
+        (
+            Warnings,
+            "F8: 5b-T25c",
+            Some("core/s/a Warnings: the owner \"5b-T25c\" is closed"),
+        ),
         (
             Warnings,
             "F14: 5b-T12c",
@@ -5335,7 +5400,7 @@ fn the_aux_table_refuses_a_closed_owner() {
         // What the census prints for a row it explains in part.
         (
             Warnings,
-            "F8+?: 5b-T25c",
+            "F13+?: 5b-T38",
             Some("core/s/a Warnings: an unexplained difference"),
         ),
     ] {
@@ -5350,10 +5415,19 @@ fn the_aux_table_refuses_a_closed_owner() {
 /// The closed owners are those before `FIRST_OPEN_OWNER`.
 #[test]
 fn every_owner_before_the_first_open_one_is_closed() {
-    for owner in ["5a-T3", "5a-T18c", "5b-T1a", "5b-T3", "5b-T12b2", "5b-T13"] {
+    for owner in [
+        "5a-T3", "5a-T18c", "5b-T1a", "5b-T13", "5b-T14", "5b-T30a", "5b-T28", "5b-T29",
+    ] {
         assert!(is_closed(owner), "{owner}");
     }
-    for owner in ["5b-T14", "5b-T30a", "5b-T42", "5c", "post-5b (lexers)"] {
+    for owner in [
+        "5b-T30b",
+        "5b-T38",
+        "5b-T42",
+        "M5 (c/cpp domains)",
+        "5c",
+        "post-5b (lexers)",
+    ] {
         assert!(!is_closed(owner), "{owner}");
     }
 }
@@ -5363,22 +5437,26 @@ fn every_owner_before_the_first_open_one_is_closed() {
 #[test]
 fn the_aux_censuses_leave_a_closed_owners_difference_unexplained() {
     let expected = [
+        "<SRCDIR>/index.rst:4: WARNING: Pygments lexer name 'python   ' is not known \
+         [misc.highlighting_failure]",
         "WARNING: Could not obtain image size. :scale: option is ignored.",
         "WARNING: html_static_path entry 'gone' does not exist",
     ];
     let case = case_with_warnings(&format!("{}\n", expected.join("\n")));
     let missing =
         |line: usize| line_diagnostic("warning-missing-line", line, expected[line - 1], "");
-    let census = warning_census(&case, &[missing(1), missing(2)]);
-    assert_eq!(census.fixes, BTreeSet::from([gap_fix("F8", "5b-T25c")]));
+    let census = warning_census(&case, &[missing(1), missing(2), missing(3)]);
+    assert_eq!(census.fixes, BTreeSet::from([gap_fix("F13", "5b-T38")]));
     assert_eq!(
         census.unexplained,
         [
+            "expected only: Could not obtain image size. :scale: option is ignored. (the rule F8 \
+             names the closed owner 5b-T25c)",
             "expected only: html_static_path entry 'gone' does not exist (the rule F14 names the \
              closed owner 5b-T12c)"
         ]
     );
-    assert_eq!(census.reason(), "F8+?: 5b-T25c");
+    assert_eq!(census.reason(), "F13+?: 5b-T38");
 
     let case = case_with_warnings("");
     let extra = line_diagnostic(
