@@ -290,11 +290,13 @@ pub(crate) struct BlockParser {
     /// located at a line's own source and offset (a paragraph's
     /// `Unexpected indentation.`) does not.
     ///
-    /// The messages a directive reports at its own line (`Unknown
-    /// directive type`, `Error in "x" directive:`, `Content block
-    /// expected`) do not take it, though docutils counts their line one
-    /// high in a cell as well: there they print one line low (probed on
-    /// Sphinx 9.1.0, a known divergence).
+    /// The messages a directive reports at its own line take it too
+    /// (`Unknown directive type`, `Error in "x" directive:`, a
+    /// `DirectiveError` such as `Content block expected`, and what a
+    /// directive reports with `line=self.lineno`): that line is the
+    /// machine's `abs_line_number()` (`states.py:2256`, `:2416`). The
+    /// directive's nodes do not: `get_source_and_line(self.lineno)` reads
+    /// the line back from the machine's own input.
     line_bias: u32,
     /// `Some(bias)` while parsing a glossary definition, `bias` being
     /// [`Self::line_bias`] as the definition starts: the base that
@@ -4334,12 +4336,14 @@ impl BlockParser {
                 info_line,
             ));
             // `unknown_directive` (states.py:2415-2423): the block is the
-            // message's child from the start.
+            // message's child from the start, and the line is the
+            // machine's count, `lineno = self.state_machine.abs_line_number()`
+            // ([`Self::line_bias`]).
             out.push(self.report(
                 messages::ERROR,
                 &format!("Unknown directive type \"{name}\"."),
                 span.source,
-                lineno,
+                lineno + self.line_bias,
                 vec![messages::literal_block(rawsource)],
             ));
             return;
@@ -4347,13 +4351,14 @@ impl BlockParser {
 
         // MarkupError wrapper (states.py:2274-2281): uses the directive
         // name AS WRITTEN (`.. NOTE::` errors say "NOTE"), the block the
-        // message's child from the start ([TW §5.3.2]: `docutils-0391`).
+        // message's child from the start ([TW §5.3.2]: `docutils-0391`),
+        // at `line=lineno`, the machine's count ([`Self::line_bias`]).
         let dir_error = |me: &mut Self, detail: &str| -> Node {
             me.report(
                 messages::ERROR,
                 &format!("Error in \"{name}\" directive:\n{detail}."),
                 span.source,
-                lineno,
+                lineno + me.line_bias,
                 vec![messages::literal_block(rawsource)],
             )
         };
@@ -5231,7 +5236,7 @@ impl BlockParser {
         ) {
             Ok(reader) => reader,
             Err(text) => {
-                out.push(self.msg(messages::WARNING, &text, input.span.source, input.lineno));
+                out.push(self.msg_sm(messages::WARNING, &text, input.span.source, input.lineno));
                 return;
             }
         };
@@ -5245,7 +5250,7 @@ impl BlockParser {
         let (text, lines) = match result {
             Ok(pair) => pair,
             Err(text) => {
-                out.push(self.msg(messages::WARNING, &text, input.span.source, input.lineno));
+                out.push(self.msg_sm(messages::WARNING, &text, input.span.source, input.lineno));
                 return;
             }
         };
@@ -5290,7 +5295,12 @@ impl BlockParser {
                 Err(text) => {
                     // An invalid spec replaces the WHOLE block with the
                     // reporter warning (the run()-except funnel).
-                    out.push(self.msg(messages::WARNING, &text, input.span.source, input.lineno));
+                    out.push(self.msg_sm(
+                        messages::WARNING,
+                        &text,
+                        input.span.source,
+                        input.lineno,
+                    ));
                     return;
                 }
             }
@@ -5331,7 +5341,7 @@ impl BlockParser {
                 };
                 match self.literalinclude_container(caption_text, lb, &input) {
                     Ok(container) => out.push(container),
-                    Err(text) => out.push(self.msg(
+                    Err(text) => out.push(self.msg_sm(
                         messages::WARNING,
                         &text,
                         input.span.source,
@@ -5816,9 +5826,10 @@ impl BlockParser {
     /// `equation-<label>`. Absent, the label and number are Python `None`,
     /// which pformat prints `"True"`.
     ///
-    /// The nodes are the post-read shape: `PropagateTargets` (260) has the
-    /// target's id moved onto the block and the target refer to it, which
-    /// the parse builds directly.
+    /// The nodes are the directive's own: the target holds the id, and
+    /// `PropagateTargets` (260) moves it onto the block and makes the
+    /// target refer to it, or passes over the target where docutils does
+    /// (below a `TextElement`), which leaves the block a number and no id.
     fn run_sphinx_math(&mut self, input: DirectiveInput<'_>, out: &mut Vec<Node>) {
         let mut latex = self.join_lines(&input.content);
         if let Some(arg) = input.arguments.first() {
@@ -5866,11 +5877,15 @@ impl BlockParser {
             Some(label) => {
                 let id = ids::make_id(&format!("equation-{label}"));
                 let number = self.note_equation(&input, &label, &id, loc);
-                node.attrs.ids.push(id.clone());
                 node.set("label", AttrValue::Str(label));
                 node.set("number", AttrValue::Int(i64::from(number)));
+                // `target = nodes.target('', '', ids=[node_id])`, put before
+                // the block (`ret.insert(0, target)`): the id is the
+                // target's until `PropagateTargets` (260) hands it to the
+                // node after it, which is the block unless the transform
+                // skips the target.
                 let mut target = Node::elem(kinds::TARGET, input.span);
-                target.set("refid", AttrValue::Str(id));
+                target.attrs.ids.push(id);
                 out.push(target);
                 out.push(node);
             }
@@ -7708,7 +7723,7 @@ impl BlockParser {
                     );
                 }
                 Err(msg) => {
-                    out.push(self.msg(messages::WARNING, &msg, input.span.source, input.lineno));
+                    out.push(self.msg_sm(messages::WARNING, &msg, input.span.source, input.lineno));
                     return;
                 }
             }
@@ -7788,7 +7803,7 @@ impl BlockParser {
                         self.directive_add_name(&mut container, &input.options, loc);
                         out.push(container);
                     }
-                    Err(text) => out.push(self.msg(
+                    Err(text) => out.push(self.msg_sm(
                         messages::WARNING,
                         &text,
                         input.span.source,
@@ -7944,7 +7959,8 @@ impl BlockParser {
             // not exist (round F, env-test pin; `trim()` had resolved it).
             let t = self.sources.line_text(*l);
             raw_entries.push(t.to_string());
-            // sphinx explicit_title_re `^(.+?)\s*<(.*?)>$`: the TITLE part
+            // sphinx explicit_title_re (`sphinx/util/nodes.py:35`): the
+            // target starts after the entry's last `<`, and the TITLE part
             // must be nonempty — a bare `<foo>` entry is a literal target
             // named '<foo>' (review finding 40).
             let (title, target) = match crate::env::toctree::split_explicit_title(t) {
@@ -8044,8 +8060,13 @@ impl BlockParser {
             "titlesonly",
             AttrValue::Int(i64::from(opt_get(&input.options, "titlesonly").is_some())),
         );
+        // `classes=['toctree-wrapper', *self.options.get('class', ())]`
+        // (`directives/other.py:79-81`).
         let mut compound = Node::elem("compound", input.span);
         compound.attrs.classes.push("toctree-wrapper".to_string());
+        if let Some(OptVal::StrList(classes)) = opt_get(&input.options, "class") {
+            compound.attrs.classes.extend(classes.iter().cloned());
+        }
         compound.children.push(toctree);
         // `wrappernode` has no location of its own: `setup_child` gives it
         // the machine's position ([`DirectiveInput::current`]).
@@ -8129,7 +8150,7 @@ impl BlockParser {
         } else {
             // reporter.error without a literal child (misc.py:378-383);
             // the parsed content is dropped, its registrations kept.
-            out.push(self.msg(
+            out.push(self.msg_sm(
                 messages::ERROR,
                 &format!(
                     "Error in \"{}\" directive: may contain a single paragraph only.",
@@ -9416,7 +9437,7 @@ impl BlockParser {
             options.join(", ")
         );
         let message = if input.content.is_empty() {
-            self.msg(
+            self.msg_sm(
                 messages::INFO,
                 &format!("{head} None"),
                 input.span.source,
@@ -9428,7 +9449,7 @@ impl BlockParser {
                 messages::INFO,
                 &head,
                 input.span.source,
-                input.lineno,
+                input.lineno + self.line_bias,
                 vec![messages::literal_block(&text)],
             )
         };
@@ -9782,7 +9803,9 @@ impl BlockParser {
     /// reports the text VERBATIM — no 'Error in "X" directive:' prefix —
     /// and appends the raw block as a literal_block child AFTER the
     /// reporter created the message (states.py:2287-2291), so the logged
-    /// text is the message alone ([TW §5.3.2]).
+    /// text is the message alone ([TW §5.3.2]). `lineno` is the directive's
+    /// own line; the message is located at `line=lineno`, the machine's
+    /// count of it ([`Self::line_bias`]).
     fn directive_run_message(
         &mut self,
         level: u8,
@@ -9791,7 +9814,7 @@ impl BlockParser {
         lineno: u32,
         rawsource: &str,
     ) -> Node {
-        let message = self.msg(level, text, source, lineno);
+        let message = self.msg_sm(level, text, source, lineno);
         messages::with_literal(message, rawsource)
     }
 
@@ -9827,7 +9850,8 @@ impl BlockParser {
     /// line=self.lineno)`, returned or raised as a
     /// `SystemMessagePropagation` (the table directives, `figure`'s
     /// caption). Unlike [`Self::directive_run_message`], the logged text
-    /// holds the block.
+    /// holds the block. `lineno` is the directive's own line, which the
+    /// machine counts ([`Self::line_bias`]).
     fn directive_block_message(
         &mut self,
         level: u8,
@@ -9840,7 +9864,7 @@ impl BlockParser {
             level,
             text,
             source,
-            lineno,
+            lineno + self.line_bias,
             vec![messages::literal_block(rawsource)],
         )
     }
@@ -18824,6 +18848,115 @@ mod tests {
             ),
         ], false);
         assert!(differences.is_empty(), "{}", differences.join("\n"));
+    }
+
+    /// A directive's own line is docutils' `abs_line_number()`
+    /// (`lineno` in `run_directive` and `unknown_directive`,
+    /// `SP/docutils/parsers/rst/states.py:2256`, `:2416`; `self.lineno` in
+    /// a directive), and a table cell's machine counts it one high
+    /// ([`BlockParser::line_bias`]): every message located there is one
+    /// line below the directive in a grid or simple table, two in a table
+    /// in a table. `Unknown directive type`, `Error in "x" directive:`,
+    /// a `DirectiveError` (`Content block expected`) and a message the
+    /// directive reports itself (`Figure caption must be ...`) all take
+    /// it; the image's own location does not (`image file not readable`
+    /// names the directive's line). The last three rows have no such
+    /// machine: a `list-table` cell, a list item and the top level.
+    //
+    // oracle (Sphinx 9.1.0, docutils 0.22.4): each input read as
+    //   `index.rst` through tools/gen_read_state_fixture.py's harness
+    //   (`read_case`: `keep_warnings = True`).
+    #[test]
+    fn a_directive_message_in_a_table_cell_is_one_line_down() {
+        use crate::transforms::test_support::{differences, SphinxRead};
+        let rows = [
+            SphinxRead {
+                rst: "+------------+\n| a          |\n+------------+\n| para       |\n|            |\n| .. nodir:: |\n+------------+\n",
+                body: "    <table>\n        <tgroup cols=\"1\">\n            <colspec colwidth=\"12\">\n            <tbody>\n                <row>\n                    <entry>\n                        <paragraph>\n                            a\n                <row>\n                    <entry>\n                        <paragraph>\n                            para\n                        <system_message level=\"3\" line=\"7\" source=\"<SRCDIR>/index.rst\" type=\"ERROR\">\n                            <paragraph>\n                                Unknown directive type \"nodir\".\n                            <literal_block xml:space=\"preserve\">\n                                .. nodir::\n",
+                warnings: &["<SRCDIR>/index.rst:7: ERROR: Unknown directive type \"nodir\".", "", ".. nodir:: [docutils]"],
+                trace: &[],
+            },
+            SphinxRead {
+                rst: "+------------+\n| a          |\n+------------+\n| .. nodir:: |\n|            |\n| para       |\n+------------+\n",
+                body: "    <table>\n        <tgroup cols=\"1\">\n            <colspec colwidth=\"12\">\n            <tbody>\n                <row>\n                    <entry>\n                        <paragraph>\n                            a\n                <row>\n                    <entry>\n                        <system_message level=\"3\" line=\"5\" source=\"<SRCDIR>/index.rst\" type=\"ERROR\">\n                            <paragraph>\n                                Unknown directive type \"nodir\".\n                            <literal_block xml:space=\"preserve\">\n                                .. nodir::\n                        <paragraph>\n                            para\n",
+                warnings: &["<SRCDIR>/index.rst:5: ERROR: Unknown directive type \"nodir\".", "", ".. nodir:: [docutils]"],
+                trace: &[],
+            },
+            SphinxRead {
+                rst: "+------------+\n| .. nodir:: |\n+------------+\n",
+                body: "    <table>\n        <tgroup cols=\"1\">\n            <colspec colwidth=\"12\">\n            <tbody>\n                <row>\n                    <entry>\n                        <system_message level=\"3\" line=\"3\" source=\"<SRCDIR>/index.rst\" type=\"ERROR\">\n                            <paragraph>\n                                Unknown directive type \"nodir\".\n                            <literal_block xml:space=\"preserve\">\n                                .. nodir::\n",
+                warnings: &["<SRCDIR>/index.rst:3: ERROR: Unknown directive type \"nodir\".", "", ".. nodir:: [docutils]"],
+                trace: &[],
+            },
+            SphinxRead {
+                rst: "=========== ==\na           b\n.. nodir::  c\n=========== ==\n",
+                body: "    <table>\n        <tgroup cols=\"2\">\n            <colspec colwidth=\"11\">\n            <colspec colwidth=\"2\">\n            <tbody>\n                <row>\n                    <entry>\n                        <paragraph>\n                            a\n                    <entry>\n                        <paragraph>\n                            b\n                <row>\n                    <entry>\n                        <system_message level=\"3\" line=\"4\" source=\"<SRCDIR>/index.rst\" type=\"ERROR\">\n                            <paragraph>\n                                Unknown directive type \"nodir\".\n                            <literal_block xml:space=\"preserve\">\n                                .. nodir::\n                    <entry>\n                        <paragraph>\n                            c\n",
+                warnings: &["<SRCDIR>/index.rst:4: ERROR: Unknown directive type \"nodir\".", "", ".. nodir:: [docutils]"],
+                trace: &[],
+            },
+            SphinxRead {
+                rst: "+--------------------+\n| +----------------+ |\n| | .. nodir::     | |\n| +----------------+ |\n+--------------------+\n",
+                body: "    <table>\n        <tgroup cols=\"1\">\n            <colspec colwidth=\"20\">\n            <tbody>\n                <row>\n                    <entry>\n                        <table>\n                            <tgroup cols=\"1\">\n                                <colspec colwidth=\"16\">\n                                <tbody>\n                                    <row>\n                                        <entry>\n                                            <system_message level=\"3\" line=\"5\" source=\"<SRCDIR>/index.rst\" type=\"ERROR\">\n                                                <paragraph>\n                                                    Unknown directive type \"nodir\".\n                                                <literal_block xml:space=\"preserve\">\n                                                    .. nodir::\n",
+                warnings: &["<SRCDIR>/index.rst:5: ERROR: Unknown directive type \"nodir\".", "", ".. nodir:: [docutils]"],
+                trace: &[],
+            },
+            SphinxRead {
+                rst: "+--------------+\n| .. note::    |\n|    :bogus: 1 |\n|              |\n|    body      |\n+--------------+\n",
+                body: "    <table>\n        <tgroup cols=\"1\">\n            <colspec colwidth=\"14\">\n            <tbody>\n                <row>\n                    <entry>\n                        <system_message level=\"3\" line=\"3\" source=\"<SRCDIR>/index.rst\" type=\"ERROR\">\n                            <paragraph>\n                                Error in \"note\" directive:\n                                unknown option: \"bogus\".\n                            <literal_block xml:space=\"preserve\">\n                                .. note::\n                                   :bogus: 1\n                                \n                                   body\n",
+                warnings: &["<SRCDIR>/index.rst:3: ERROR: Error in \"note\" directive:", "unknown option: \"bogus\".", "", ".. note::", "   :bogus: 1", "", "   body [docutils]"],
+                trace: &[],
+            },
+            SphinxRead {
+                rst: "+-----------+\n| para      |\n|           |\n| .. note:: |\n+-----------+\n",
+                body: "    <table>\n        <tgroup cols=\"1\">\n            <colspec colwidth=\"11\">\n            <tbody>\n                <row>\n                    <entry>\n                        <paragraph>\n                            para\n                        <system_message level=\"3\" line=\"5\" source=\"<SRCDIR>/index.rst\" type=\"ERROR\">\n                            <paragraph>\n                                Content block expected for the \"note\" directive; none found.\n                            <literal_block xml:space=\"preserve\">\n                                .. note::\n",
+                warnings: &["<SRCDIR>/index.rst:5: ERROR: Content block expected for the \"note\" directive; none found. [docutils]"],
+                trace: &[],
+            },
+            SphinxRead {
+                rst: "+-------------------+\n| .. figure:: x.png |\n|                   |\n|    .. note:: a    |\n+-------------------+\n",
+                body: "    <table>\n        <tgroup cols=\"1\">\n            <colspec colwidth=\"19\">\n            <tbody>\n                <row>\n                    <entry>\n                        <figure>\n                            <image candidates=\"{'*': 'x.png'}\" uri=\"x.png\">\n                        <system_message level=\"3\" line=\"3\" source=\"<SRCDIR>/index.rst\" type=\"ERROR\">\n                            <paragraph>\n                                Figure caption must be a paragraph or empty comment.\n                            <literal_block xml:space=\"preserve\">\n                                .. figure:: x.png\n                                \n                                   .. note:: a\n",
+                warnings: &["<SRCDIR>/index.rst:3: ERROR: Figure caption must be a paragraph or empty comment.", "", ".. figure:: x.png", "", "   .. note:: a [docutils]", "<SRCDIR>/index.rst:2: WARNING: image file not readable: x.png [image.not_readable]"],
+                trace: &[],
+            },
+            SphinxRead {
+                rst: "+------------+\n| .. image:: |\n+------------+\n",
+                body: "    <table>\n        <tgroup cols=\"1\">\n            <colspec colwidth=\"12\">\n            <tbody>\n                <row>\n                    <entry>\n                        <system_message level=\"3\" line=\"3\" source=\"<SRCDIR>/index.rst\" type=\"ERROR\">\n                            <paragraph>\n                                Error in \"image\" directive:\n                                1 argument(s) required, 0 supplied.\n                            <literal_block xml:space=\"preserve\">\n                                .. image::\n",
+                warnings: &["<SRCDIR>/index.rst:3: ERROR: Error in \"image\" directive:", "1 argument(s) required, 0 supplied.", "", ".. image:: [docutils]"],
+                trace: &[],
+            },
+            SphinxRead {
+                rst: "+---------------+\n| .. note::     |\n|               |\n|    .. nodir:: |\n+---------------+\n",
+                body: "    <table>\n        <tgroup cols=\"1\">\n            <colspec colwidth=\"15\">\n            <tbody>\n                <row>\n                    <entry>\n                        <note>\n                            <system_message level=\"3\" line=\"5\" source=\"<SRCDIR>/index.rst\" type=\"ERROR\">\n                                <paragraph>\n                                    Unknown directive type \"nodir\".\n                                <literal_block xml:space=\"preserve\">\n                                    .. nodir::\n",
+                warnings: &["<SRCDIR>/index.rst:5: ERROR: Unknown directive type \"nodir\".", "", ".. nodir:: [docutils]"],
+                trace: &[],
+            },
+            SphinxRead {
+                rst: "+------------------+\n| .. |s| nodir:: x |\n|                  |\n| |s|              |\n+------------------+\n",
+                body: "    <table>\n        <tgroup cols=\"1\">\n            <colspec colwidth=\"18\">\n            <tbody>\n                <row>\n                    <entry>\n                        <system_message level=\"3\" line=\"3\" source=\"<SRCDIR>/index.rst\" type=\"ERROR\">\n                            <paragraph>\n                                Unknown directive type \"nodir\".\n                            <literal_block xml:space=\"preserve\">\n                                nodir:: x\n                        <system_message level=\"2\" line=\"2\" source=\"<SRCDIR>/index.rst\" type=\"WARNING\">\n                            <paragraph>\n                                Substitution definition \"s\" empty or invalid.\n                            <literal_block xml:space=\"preserve\">\n                                .. |s| nodir:: x\n                        <paragraph>\n                            <problematic ids=\"id2\" refid=\"id1\">\n                                |s|\n",
+                warnings: &["<SRCDIR>/index.rst:3: ERROR: Unknown directive type \"nodir\".", "", "nodir:: x [docutils]", "<SRCDIR>/index.rst:2: WARNING: Substitution definition \"s\" empty or invalid.", "", ".. |s| nodir:: x [docutils]", "<SRCDIR>/index.rst:4: ERROR: Undefined substitution referenced: \"s\". [docutils]"],
+                trace: &[("Substitutions", "system_message", "id1", false), ("Substitutions", "problematic", "id2", true)],
+            },
+            SphinxRead {
+                rst: ".. list-table::\n\n   * - a\n   * - .. nodir::\n",
+                body: "    <table>\n        <tgroup cols=\"1\">\n            <colspec colwidth=\"100\">\n            <tbody>\n                <row>\n                    <entry>\n                        <paragraph>\n                            a\n                <row>\n                    <entry>\n                        <system_message level=\"3\" line=\"4\" source=\"<SRCDIR>/index.rst\" type=\"ERROR\">\n                            <paragraph>\n                                Unknown directive type \"nodir\".\n                            <literal_block xml:space=\"preserve\">\n                                .. nodir::\n",
+                warnings: &["<SRCDIR>/index.rst:4: ERROR: Unknown directive type \"nodir\".", "", ".. nodir:: [docutils]"],
+                trace: &[],
+            },
+            SphinxRead {
+                rst: "- para\n\n  .. nodir::\n",
+                body: "    <bullet_list bullet=\"-\">\n        <list_item>\n            <paragraph>\n                para\n            <system_message level=\"3\" line=\"3\" source=\"<SRCDIR>/index.rst\" type=\"ERROR\">\n                <paragraph>\n                    Unknown directive type \"nodir\".\n                <literal_block xml:space=\"preserve\">\n                    .. nodir::\n",
+                warnings: &["<SRCDIR>/index.rst:3: ERROR: Unknown directive type \"nodir\".", "", ".. nodir:: [docutils]"],
+                trace: &[],
+            },
+            SphinxRead {
+                rst: "para\n\n.. nodir::\n",
+                body: "    <paragraph>\n        para\n    <system_message level=\"3\" line=\"3\" source=\"<SRCDIR>/index.rst\" type=\"ERROR\">\n        <paragraph>\n            Unknown directive type \"nodir\".\n        <literal_block xml:space=\"preserve\">\n            .. nodir::\n",
+                warnings: &["<SRCDIR>/index.rst:3: ERROR: Unknown directive type \"nodir\".", "", ".. nodir:: [docutils]"],
+                trace: &[],
+            },
+        ];
+        let differences = differences(&rows);
+        assert!(differences.is_empty(), "{}", differences.join("\n\n"));
     }
 }
 

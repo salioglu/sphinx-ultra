@@ -5,6 +5,7 @@
 **Updated 2026-12-15 for M2 wave 5a-2** (PR #89, real-project reads): smart quotes, Sphinx's roles and custom roles, `rst_prolog`/`rst_epilog`, `source_suffix` discovery with Sphinx's exclusions and root check, Python's formatting of the numbering and man-page formats, the structure directives and their transforms, Sphinx's extra directives, and every input that crashes Sphinx 9.1.0 failing the build with exit 2. [The wave 5a-2 divergence list](#known-divergences-from-sphinx-910-m2-wave-5a-2) collects what is still open, by owner.
 **Updated 2026-12-22 for M2 wave 5b-1** (PR #92, templates and static files): the M1 HTML stack is deleted; every build writes Sphinx's `_static/` tree for the `alabaster` and `basic` themes and copies the project's static and extra files; the template engine renders Sphinx's own templates, with no page using it yet; the HTML configuration follows Sphinx's defaults, checks and errors; the HTML oracle was regenerated and every output file is held to it by a strict gate. Document pages were still the placeholder at that point. [The wave 5b-1 section](#known-divergences-from-sphinx-910-m2-wave-5b-1) says what a user notices.
 **Updated 2026-12-24 for M2 wave 5b-2** (document pages): every build writes Sphinx's pages, `genindex.html`, `search.html`, the domain index pages, `_sources/`, `_images/` and `_downloads/` for the `alabaster` and `basic` themes, rendered from the resolved doctree; 1,595 of the 1,688 runnable core oracle cases are equal to Sphinx in every output file and in the warning stream. What still differs is highlighted code (89 pages, wave 5b-3) and five warning streams. `build --clean` can no longer delete a project's sources. [The wave 5b-2 section](#known-divergences-from-sphinx-910-m2-wave-5b-2) says what a user notices and what is open.
+**Updated 2026-12-24 for the read-side change after M2 wave 5b-2**: five faults of the read that the wave's probes found are closed (a toctree entry with two `<`, labelled equations, the toctree option `:class:`, docutils' `Mismatch` warning, a directive's line in a table cell); `DOCTREE_FORMAT_VERSION` is 6, `ENV_VERSION` stays 7.
 Method: every status below was established by tracing call graphs from the binary's
 entry point (`src/main.rs` → `SphinxBuilder::build`), running the built binary
 against fixture projects, and — for compatibility claims — differential comparison
@@ -244,7 +245,20 @@ The sections below stay valid where they do not say otherwise.
   warning.
 - **Caches.** No format version changes in this wave. The first build after an
   upgrade from 0.8.0 or older reads every document again, because wave 5b-1
-  changed the configuration fingerprint.
+  changed the configuration fingerprint. The read-side change that followed
+  the wave has doctree format 6 (below): the first build with it reads every
+  cached document again.
+- **Five faults of the read are closed since the wave** (one change, doctree
+  format 6; each was on `main` before the wave): a toctree entry whose title
+  holds `<` (`My <b> <a>`) names its document, where it was split at the
+  first `<` and dropped with two false warnings; a label or an `.. index::`
+  directly before a labelled equation keeps its anchor and `:ref:` resolves,
+  and a labelled equation in a version change, a `py` field or a substitution
+  definition has no id of its own, as in Sphinx; the toctree option `:class:`
+  is on the wrapper; a role with a trailing `_` (``:emphasis:`x`_``) is
+  docutils' `Mismatch` warning and is not run; and a directive's message in a
+  grid- or simple-table cell names the line Sphinx names, one below the
+  directive.
 
 ### Library API
 
@@ -301,19 +315,6 @@ inside. `utils::calculate_directory_size` follows no link and never fails.
 
 **One Ruby block** (`environment_projects/highlight_language_project`) waits
 for a lexer that no wave plans yet.
-
-**The read side** (one change after this wave, with a new doctree format):
-
-- A toctree entry with more than one `<` (`My <b> <a>`) is split at the first
-  one, Sphinx splits at the last: the document drops out of the toctree with
-  two false warnings.
-- A target or an `.. index::` directly before a labelled equation loses its
-  anchor, and a `:ref:` to it warns `undefined label`, so a `-W` build fails
-  where Sphinx's passes.
-- The toctree option `:class:` has no effect.
-- No `Mismatch: both interpreted text role prefix and reference suffix`
-  warning for a role with a trailing underscore.
-- `Unknown directive type` in a table cell is located one line early.
 
 **Wave 5c** (the write set):
 

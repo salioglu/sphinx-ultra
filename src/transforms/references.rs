@@ -1253,6 +1253,95 @@ mod tests {
         assert!(mismatches.is_empty(), "{}", mismatches.join("\n\n"));
     }
 
+    /// The target of a labelled equation leaves the parse as
+    /// `MathDirective.add_target` makes it, `nodes.target('', '',
+    /// ids=[node_id])` (`SP/sphinx/directives/patches.py:177-200`), and
+    /// `PropagateTargets` gives its id to the block. So a label or an
+    /// `.. index::` before the equation reaches the block through the
+    /// equation's target; where the transform skips the target, below a
+    /// `TextElement` (`versionmodified`, the paragraph a `py` field's
+    /// content is put in) or in a figure with no caption, the target keeps
+    /// the id and the block has none; and a substitution definition that
+    /// holds one is docutils' ERROR, the block left where the definition
+    /// stood. The last two rows are the plain shape and a label used twice.
+    //
+    // oracle (Sphinx 9.1.0, docutils 0.22.4): each input read as
+    //   `index.rst` through tools/gen_read_state_fixture.py's harness
+    //   (`read_case`: `keep_warnings = True`).
+    #[test]
+    fn an_equation_target_keeps_its_id_until_propagate_targets() {
+        let rows = [
+            SphinxRead {
+                rst: ".. _tgt:\n\n.. math:: x\n   :label: e\n",
+                body: "    <target refid=\"tgt\">\n    <target refid=\"equation-e\">\n    <math_block docname=\"index\" ids=\"equation-e tgt\" label=\"e\" names=\"tgt\" no-wrap=\"0\" nowrap=\"0\" number=\"1\" xml:space=\"preserve\">\n        x\n        \n",
+                warnings: &[],
+                trace: &[("parse", "target", "tgt", true)],
+            },
+            SphinxRead {
+                rst: ".. _t1:\n.. _t2:\n\n.. math:: x\n   :label: e\n",
+                body: "    <target refid=\"t1\">\n    <target refid=\"t2\">\n    <target refid=\"equation-e\">\n    <math_block docname=\"index\" ids=\"equation-e t2 t1\" label=\"e\" names=\"t2 t1\" no-wrap=\"0\" nowrap=\"0\" number=\"1\" xml:space=\"preserve\">\n        x\n        \n",
+                warnings: &[],
+                trace: &[("parse", "target", "t1", true), ("parse", "target", "t2", true)],
+            },
+            SphinxRead {
+                rst: ".. index:: foo\n\n.. math:: x\n   :label: e\n",
+                body: "    <index entries=\"('single',\\ 'foo',\\ 'index-0',\\ '',\\ None)\" inline=\"0\">\n    <target refid=\"index-0\">\n    <target refid=\"equation-e\">\n    <math_block docname=\"index\" ids=\"equation-e index-0\" label=\"e\" no-wrap=\"0\" nowrap=\"0\" number=\"1\" xml:space=\"preserve\">\n        x\n        \n",
+                warnings: &[],
+                trace: &[],
+            },
+            SphinxRead {
+                rst: ".. versionadded:: 1\n   a\n\n   .. math:: x\n      :label: e\n",
+                body: "    <versionmodified type=\"versionadded\" version=\"1\">\n        <paragraph translatable=\"0\">\n            <inline classes=\"versionmodified added\">\n                Added in version 1: \n            a\n        <target ids=\"equation-e\">\n        <math_block docname=\"index\" label=\"e\" no-wrap=\"0\" nowrap=\"0\" number=\"1\" xml:space=\"preserve\">\n            x\n            \n",
+                warnings: &[],
+                trace: &[],
+            },
+            SphinxRead {
+                rst: ".. py:function:: f()\n\n   :returns: a\n\n             .. math:: x\n                :label: e\n",
+                body: "    <index entries=\"('pair',\\ 'built-in\\ function;\\ f()',\\ 'f',\\ '',\\ None)\">\n    <desc classes=\"py function\" desctype=\"function\" domain=\"py\" no-contents-entry=\"0\" no-index=\"0\" no-index-entry=\"0\" no-typesetting=\"0\" nocontentsentry=\"0\" noindex=\"0\" noindexentry=\"0\" objtype=\"function\">\n        <desc_signature _toc_name=\"f()\" _toc_parts=\"('f',)\" class=\"\" classes=\"sig sig-object\" fullname=\"f\" ids=\"f\" module=\"True\">\n            <desc_name classes=\"sig-name descname\" xml:space=\"preserve\">\n                f\n            <desc_parameterlist xml:space=\"preserve\">\n        <desc_content>\n            <field_list>\n                <field>\n                    <field_name>\n                        Returns\n                    <field_body>\n                        <paragraph>\n                            <paragraph>\n                                a\n                            <target ids=\"equation-e\">\n                            <math_block docname=\"index\" label=\"e\" no-wrap=\"0\" nowrap=\"0\" number=\"1\" xml:space=\"preserve\">\n                                x\n                                \n",
+                warnings: &[],
+                trace: &[],
+            },
+            SphinxRead {
+                rst: ".. |m| math:: x\n   :label: e\n\n|m|\n",
+                body: "    <math_block docname=\"index\" label=\"e\" no-wrap=\"0\" nowrap=\"0\" number=\"1\" xml:space=\"preserve\">\n        x\n        \n    <system_message level=\"3\" line=\"1\" source=\"<SRCDIR>/index.rst\" type=\"ERROR\">\n        <paragraph>\n            Targets (names and identifiers) are not supported in a substitution definition.\n        <literal_block xml:space=\"preserve\">\n            .. |m| math:: x\n               :label: e\n    <paragraph>\n        <problematic ids=\"id2\" refid=\"id1\">\n            |m|\n",
+                warnings: &["<SRCDIR>/index.rst:1: ERROR: Targets (names and identifiers) are not supported in a substitution definition.", "", ".. |m| math:: x", "   :label: e [docutils]", "<SRCDIR>/index.rst:4: ERROR: Undefined substitution referenced: \"m\". [docutils]"],
+                trace: &[("Substitutions", "system_message", "id1", false), ("Substitutions", "problematic", "id2", true)],
+            },
+            SphinxRead {
+                rst: ".. |m| math:: x\n   :name: nn\n\n|m|\n",
+                body: "    <math_block docname=\"index\" ids=\"nn\" label=\"nn\" names=\"nn\" no-wrap=\"0\" nowrap=\"0\" number=\"1\" xml:space=\"preserve\">\n        x\n        \n    <system_message level=\"3\" line=\"1\" source=\"<SRCDIR>/index.rst\" type=\"ERROR\">\n        <paragraph>\n            Targets (names and identifiers) are not supported in a substitution definition.\n        <literal_block xml:space=\"preserve\">\n            .. |m| math:: x\n               :name: nn\n    <paragraph>\n        <problematic ids=\"id2\" refid=\"id1\">\n            |m|\n",
+                warnings: &["<SRCDIR>/index.rst:1: ERROR: Targets (names and identifiers) are not supported in a substitution definition.", "", ".. |m| math:: x", "   :name: nn [docutils]", "<SRCDIR>/index.rst:4: ERROR: Undefined substitution referenced: \"m\". [docutils]"],
+                trace: &[("parse", "math_block", "nn", true), ("Substitutions", "system_message", "id1", false), ("Substitutions", "problematic", "id2", true)],
+            },
+            SphinxRead {
+                rst: ".. figure:: x.png\n\n   .. math:: x\n      :label: e\n",
+                body: "    <figure>\n        <image candidates=\"{'*': 'x.png'}\" uri=\"x.png\">\n        <target ids=\"equation-e\">\n    <system_message level=\"3\" line=\"1\" source=\"<SRCDIR>/index.rst\" type=\"ERROR\">\n        <paragraph>\n            Figure caption must be a paragraph or empty comment.\n        <literal_block xml:space=\"preserve\">\n            .. figure:: x.png\n            \n               .. math:: x\n                  :label: e\n",
+                warnings: &["<SRCDIR>/index.rst:1: ERROR: Figure caption must be a paragraph or empty comment.", "", ".. figure:: x.png", "", "   .. math:: x", "      :label: e [docutils]", "<SRCDIR>/index.rst:1: WARNING: image file not readable: x.png [image.not_readable]"],
+                trace: &[],
+            },
+            SphinxRead {
+                rst: ".. deprecated:: 1\n   a\n\n   .. math:: x\n      :name: e\n",
+                body: "    <versionmodified type=\"deprecated\" version=\"1\">\n        <paragraph translatable=\"0\">\n            <inline classes=\"versionmodified deprecated\">\n                Deprecated since version 1: \n            a\n        <target ids=\"equation-e\">\n        <math_block docname=\"index\" ids=\"e\" label=\"e\" names=\"e\" no-wrap=\"0\" nowrap=\"0\" number=\"1\" xml:space=\"preserve\">\n            x\n            \n",
+                warnings: &[],
+                trace: &[("parse", "math_block", "e", true)],
+            },
+            SphinxRead {
+                rst: ".. math:: x\n   :label: e\n",
+                body: "    <target refid=\"equation-e\">\n    <math_block docname=\"index\" ids=\"equation-e\" label=\"e\" no-wrap=\"0\" nowrap=\"0\" number=\"1\" xml:space=\"preserve\">\n        x\n        \n",
+                warnings: &[],
+                trace: &[],
+            },
+            SphinxRead {
+                rst: ".. math:: x\n   :label: e\n\n.. math:: y\n   :label: e\n",
+                body: "    <target refid=\"equation-e\">\n    <math_block docname=\"index\" ids=\"equation-e\" label=\"e\" no-wrap=\"0\" nowrap=\"0\" number=\"1\" xml:space=\"preserve\">\n        x\n        \n    <target refid=\"equation-e\">\n    <math_block docname=\"index\" ids=\"equation-e\" label=\"e\" no-wrap=\"0\" nowrap=\"0\" number=\"2\" xml:space=\"preserve\">\n        y\n        \n",
+                warnings: &["<SRCDIR>/index.rst:4: WARNING: duplicate label of equation e, other instance in index [ref.equation]", "<SRCDIR>/index.rst:3: ERROR: Duplicate ID: \"equation-e\" used by <target ids=\"equation-e\"> and <target ids=\"equation-e\"> [docutils]"],
+                trace: &[],
+            },
+        ];
+        let differences = differences(&rows);
+        assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+    }
+
     /// `AnonymousHyperlinks` (440-009, `references.py:98-160`): when the
     /// anonymous references and targets do not pair up, the transform
     /// reports the mismatch with no node, so docutils locates the message

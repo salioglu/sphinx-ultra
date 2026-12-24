@@ -4362,13 +4362,15 @@ pub(crate) mod tests {
 
     /// Sphinx's `math` directive names its node (`add_name`) as well as
     /// labelling it from `:name:` when it has no `:label:`, so the block
-    /// keeps the name and its id before the equation id
-    /// (`docutils-0514`; Sphinx 9.1.0, `keep_warnings = True`).
+    /// keeps the name and its id before the equation id, which
+    /// `PropagateTargets` appends from the equation's target
+    /// (`docutils-0514`; Sphinx 9.1.0's post-read tree,
+    /// `keep_warnings = True`).
     #[test]
     fn math_name_without_label_keeps_names() {
         let source = ".. math::\n   :class: eq\n   :name: my eq\n\n   x^2\n\n.. math::\n   :label: lab\n   :name: nm\n\n   y\n";
-        let expected = "<document source=\"<SRC>/index.rst\">\n    <target refid=\"equation-my-eq\">\n    <math_block classes=\"eq\" docname=\"index\" ids=\"my-eq equation-my-eq\" label=\"my eq\" names=\"my\\ eq\" no-wrap=\"0\" nowrap=\"0\" number=\"1\" xml:space=\"preserve\">\n        x^2\n    <target refid=\"equation-lab\">\n    <math_block docname=\"index\" ids=\"nm equation-lab\" label=\"lab\" names=\"nm\" no-wrap=\"0\" nowrap=\"0\" number=\"2\" xml:space=\"preserve\">\n        y\n";
-        assert_eq!(read_tree(source, ReadConfig::default()), expected);
+        let expected = "<document source=\"<SRC>/index.rst\" translation_progress=\"{'total': 0, 'translated': 0}\">\n    <target refid=\"equation-my-eq\">\n    <math_block classes=\"eq\" docname=\"index\" ids=\"my-eq equation-my-eq\" label=\"my eq\" names=\"my\\ eq\" no-wrap=\"0\" nowrap=\"0\" number=\"1\" xml:space=\"preserve\">\n        x^2\n    <target refid=\"equation-lab\">\n    <math_block docname=\"index\" ids=\"nm equation-lab\" label=\"lab\" names=\"nm\" no-wrap=\"0\" nowrap=\"0\" number=\"2\" xml:space=\"preserve\">\n        y\n";
+        assert_eq!(read_post(source, ReadConfig::default()), expected);
     }
 
     /// F11 ([TW §6.3]): `code-block`'s `line number spec is out of
