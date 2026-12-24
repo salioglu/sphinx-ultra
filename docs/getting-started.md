@@ -215,8 +215,10 @@ does not count as a source, but a file a project copies elsewhere does:
   does deleting the directory.
 
 The check does not see everything: a bare git repository (`x.git/`) below the
-directory, and under `clean` a document with another suffix than `.rst` and
-`.md`, are removed with it.
+directory is removed with it. So is, under `clean`, a document with another
+suffix than `.rst` and `.md`, and, under `build --clean`, a file whose suffix
+is neither `.rst` nor in `source_suffix`: a `.md` file, unless `source_suffix`
+names `.md`.
 
 `sphinx-ultra -M clean SOURCEDIR OUTPUTDIR` has none of these checks but one:
 like Sphinx's, it empties `OUTPUTDIR` whatever it holds, unless that is the
@@ -277,6 +279,10 @@ sphinx-build mode a configuration is required; pass `-c` or create one. Native
 may be neither the source directory, as in Sphinx, nor a directory above it,
 which Sphinx accepts.
 
+**`'…' is same as source directory!`**. The same mistake in the other forms:
+`sphinx-ultra build` (exit 2), and `-M html` and `-M clean` given one directory
+twice (exit 1).
+
 **`sphinx-ultra does not remove '…'`** (exit 1). `clean` or `build --clean` found
 a directory no build wrote, or one that holds a repository or sources; see
 [Cleaning](#cleaning).
@@ -324,7 +330,10 @@ not exist. The message names the line and the construct; see [page
 templates](configuration.md#page-templates).
 
 **Code is not highlighted.** That is M2 wave 5b-3. Until then a code block shows
-its plain text, and `:linenos:` and `:emphasize-lines:` have no effect.
+its plain text, and `:linenos:` and `:emphasize-lines:` have no effect. The
+lexers' warnings are missing too: `.. code-block:: nosuchlang` prints
+`Pygments lexer name 'nosuchlang' is not known` in Sphinx and nothing here, so
+a build with `-W` can pass here and fail in Sphinx.
 
 **`Sphinx cannot load this conf.py (…)`.** The file has a syntax error or a
 top-level `raise`. sphinx-ultra does not run the file and builds with what it

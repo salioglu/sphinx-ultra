@@ -7,8 +7,8 @@ only; there are no maintenance branches.
 
 | Version | Supported |
 |---|---|
-| the latest minor release | yes |
-| older | no, upgrade |
+| 0.6.x | yes |
+| < 0.6 | no, upgrade |
 
 ## Reporting a vulnerability
 
@@ -86,7 +86,8 @@ opens no socket. There is no telemetry and no update check.
 ### File system
 
 - Output is written only under the output directory, which must not equal
-  (exit 2) or contain (exit 1) the source directory. This covers pages,
+  the source directory (exit 2; exit 1 under `-M`) or contain it (exit 1).
+  This covers pages,
   `_sources/`, `_images/`, `_downloads/` and `_static/`: a name that could lead
   out of the directory, such as an `html_sourcelink_suffix` with `..`, ends the
   build, where Sphinx writes to it. Links that already exist inside the output

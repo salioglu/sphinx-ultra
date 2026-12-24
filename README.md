@@ -37,8 +37,9 @@ Parity is verified against real Sphinx 9.1 output, one oracle at a time.
 > themes, and so are the pages: each document's page, `genindex.html`,
 > `search.html` and the domain index pages come from the resolved doctree and
 > equal Sphinx's in 1,595 of 1,688 oracle projects. **Code blocks are not
-> highlighted yet**: they hold plain text in Sphinx's wrapper. There is no
-> Markdown, extension support or sphinx-needs yet. A project with any other
+> highlighted yet**: they hold plain text in Sphinx's wrapper, and the lexers'
+> warnings are missing (an unknown language prints none), so a `-W` build can
+> pass here and fail in Sphinx. There is no Markdown, extension support or sphinx-needs yet. A project with any other
 > `html_theme` is built with `alabaster` in its place, and a notice says so. See
 > [What works today](#what-works-today) and
 > [docs/IMPLEMENTATION_STATUS.md](docs/IMPLEMENTATION_STATUS.md), which is
@@ -222,8 +223,9 @@ are committed; CI needs no Python.
 | Template engine | 487 templates, 17 captured builds | Jinja2 3.1.6's output for Sphinx's template environment; Sphinx's own pages and static files from the contexts it passed |
 | **HTML output** | 1,691 core + 142 sphinx-needs projects | the whole output tree, `searchindex.js`, `objects.inv`, `needs.json`, warnings, exit class. Every test run on Linux and macOS builds the 1,688 runnable core cases and compares each output file, the warning stream and the exit status; what still differs is listed in two strict tables (89 and 5 rows). 1,595 cases are equal in everything |
 
-The test suite is 2,281 tests across 15 targets, all green on Linux, macOS and
-Windows. Regeneration commands and the exemption tables (every known gap is
+The test suite is 2,281 tests across 15 targets, green in CI on Linux and
+Windows, and on a macOS machine; the macOS CI job runs when a hosted runner is
+available. Regeneration commands and the exemption tables (every known gap is
 pinned so that fixing it fails a test until the entry is removed) are in
 [docs/testing.md](docs/testing.md).
 

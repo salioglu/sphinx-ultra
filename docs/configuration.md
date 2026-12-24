@@ -42,13 +42,14 @@ statement is skipped.
 A chained assignment of a literal (`version = release = '1.0'`) sets every
 name.
 
-Every other construct the parser cannot evaluate (`import`, function calls,
+Every other construct the parser cannot evaluate (function calls,
 `os.environ`, f-strings, `sys.path` manipulation, arithmetic, `+=`,
 `.append()`, `del`) is dropped with a notice that names the line. For a value
 the HTML build follows (`html_theme`, `release`, `copyright`, `project` and
 the like) an assignment that cannot be evaluated also says what the build
 uses instead and how to set the value; for any other name the notice names the
-statement:
+statement. An `import` is skipped without a notice, unless it binds the name of
+a value the HTML build follows (`from m import html_title`):
 
 ```
 NOTICE: conf.py:4: sphinx-ultra cannot evaluate html_theme; the build uses Sphinx's default for it; set the value with -D html_theme=<value>
@@ -81,7 +82,8 @@ matches no outer level; and a `raise` at the top level. It does not recognize:
 - a coding line Python rejects, and anything but a NUL byte in a file whose
   coding line names an encoding other than UTF-8, ASCII or Latin-1.
 
-A `conf.py` that is not UTF-8 stops the build (exit 2).
+A `conf.py` that is not UTF-8 stops the build (exit 2; exit 1 in the native
+subcommand).
 
 Two readings differ from Python's on real projects. The header of a
 top-level `if`, `try` or `else` block is dropped with a notice, and every
@@ -164,7 +166,7 @@ what the `.buildinfo` config hash is computed from (so the hash matches
 | `max_cache_size_mb`, `cache_expiration_hours` | Cache retention | 0.4 |
 | `tags` | Tags (with `-t`) that `.. only::` expressions are evaluated against, beside the builder's `html`, `format_html` and `builder_html`; also hashed into `.buildinfo` | 0.6 / wave 5a-1 |
 | `html_context` | Variables of the page and static templates; hashed into `.buildinfo`. Its `css_files` and `script_files` entries are ignored with a notice | 0.5 / wave 5b-1 |
-| `extensions` | Not loaded. The `sphinx.ext` modules it names are listed in `searchindex.js`, and their settings are accepted and type-checked | — |
+| `extensions` | Not loaded. `searchindex.js` lists those of `sphinx.ext.intersphinx`, `sphinx.ext.todo` and `sphinx.ext.viewcode` it names, the modules of Sphinx with an `env_version`, as Sphinx does; the settings of the `sphinx.ext` modules it names are accepted and type-checked | — |
 
 ### Keys that shape a page
 
@@ -250,11 +252,12 @@ Sphinx's variables and functions (`pathto`, `hasdoc`, `toctree`, …), the
 `theme_<option>` values, `html_context` and `-A`.
 
 Templates run in sphinx-ultra's own engine, not in Jinja2. A template it cannot
-render stops the build (exit 2) with an error that names the template, the line
-and the construct. The ones a project is likely to meet:
+render stops the build (exit 2; exit 1 in the native subcommand) with an error
+that names the template, the line and the construct. The ones a project is likely to meet:
 
-- the filters `center`, `filesizeformat`, `forceescape`, `random`, `tojson`,
-  `truncate`, `urlencode`, `urlize`, `wordcount`, `wordwrap` and `xmlattr`;
+- the filters `center`, `filesizeformat`, `forceescape`, `pprint`, `random`,
+  `round`, `tojson`, `truncate`, `urlencode`, `urlize`, `wordcount`, `wordwrap`
+  and `xmlattr`;
 - Python methods of strings and other values, such as `'a,b'.split(',')`;
 - `{% from 'x.html' import m %}` where the macro `m` holds a `{% block %}`;
 - a template that does not exist, which also stops Sphinx.
