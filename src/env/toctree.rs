@@ -2727,6 +2727,42 @@ mod tests {
         );
     }
 
+    /// The classes of `:class:` follow `toctree-wrapper` on the wrapper
+    /// (`classes=['toctree-wrapper', *self.options.get('class', ())]`,
+    /// `sphinx/directives/other.py:79-81`), each made an id as
+    /// `directives.class_option` makes it and none dropped; a class a
+    /// `rst-class` before the directive gives comes after them.
+    //
+    // oracle (Sphinx 9.1.0, docutils 0.22.4): each input read as
+    //   `index.rst` through tools/gen_read_state_fixture.py's harness
+    //   (`read_case`: `keep_warnings = True`).
+    #[test]
+    fn the_class_option_names_the_wrapper() {
+        use crate::transforms::test_support::{differences, SphinxRead};
+        let rows = [
+            SphinxRead {
+                rst: ".. toctree::\n   :class: k  Two_Words\n   :name: nm\n\n   self\n",
+                body: "    <compound classes=\"toctree-wrapper k two-words\" ids=\"nm\" names=\"nm\">\n        <toctree caption=\"True\" entries=\"(None,\\ 'self')\" glob=\"0\" hidden=\"0\" includefiles=\"\" includehidden=\"0\" maxdepth=\"-1\" numbered=\"0\" parent=\"index\" rawentries=\"\" titlesonly=\"0\">\n",
+                warnings: &[],
+                trace: &[("parse", "compound", "nm", true)],
+            },
+            SphinxRead {
+                rst: ".. toctree::\n   :class: toctree-wrapper k k\n\n   self\n",
+                body: "    <compound classes=\"toctree-wrapper toctree-wrapper k k\">\n        <toctree caption=\"True\" entries=\"(None,\\ 'self')\" glob=\"0\" hidden=\"0\" includefiles=\"\" includehidden=\"0\" maxdepth=\"-1\" numbered=\"0\" parent=\"index\" rawentries=\"\" titlesonly=\"0\">\n",
+                warnings: &[],
+                trace: &[],
+            },
+            SphinxRead {
+                rst: ".. rst-class:: pre\n\n.. toctree::\n   :class: k\n\n   self\n",
+                body: "    <compound classes=\"toctree-wrapper k pre\">\n        <toctree caption=\"True\" entries=\"(None,\\ 'self')\" glob=\"0\" hidden=\"0\" includefiles=\"\" includehidden=\"0\" maxdepth=\"-1\" numbered=\"0\" parent=\"index\" rawentries=\"\" titlesonly=\"0\">\n",
+                warnings: &[],
+                trace: &[],
+            },
+        ];
+        let differences = differences(&rows);
+        assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+    }
+
     #[test]
     fn reversed_flips_both_lists() {
         let found = docs(&["index", "a", "b"]);

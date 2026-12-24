@@ -19280,3 +19280,36 @@ fn a_numbered_equation_without_an_id_ends_a_numfig_build() {
         assert_eq!(stream, format!("{records}{report}"), "{row}");
     }
 }
+
+/// The toctree option `:class:` puts its classes on the wrapper `div`, after
+/// `toctree-wrapper` (`sphinx/directives/other.py:79-81`): with a name and a
+/// caption, on a hidden toctree, each class made an id (`Two_Words` is
+/// `two-words`), and one given twice written once.
+#[test]
+fn a_toctree_class_option_is_on_the_wrapper() {
+    let test = "read6-toctree-class";
+    let src = temp_source(
+        test,
+        &[
+            (
+                "index.rst",
+                "T\n=\n\n.. toctree::\n   :class: k  Two_Words\n   :name: nm\n   :caption: Cap\n\n   a\n\n\
+                 .. toctree::\n   :class: toctree-wrapper side side\n   :hidden:\n\n   b\n",
+            ),
+            ("a.rst", "A\n=\n\ntext\n"),
+            ("b.rst", "B\n=\n\ntext\n"),
+        ],
+    );
+    let out = out_dir(test);
+    let (result, stream) = warning_stream(&src, &out, &[]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert_eq!(stream, "");
+    let page = std::fs::read_to_string(out.join("index.html")).unwrap();
+    let wrappers = "<div class=\"toctree-wrapper k two-words compound\" id=\"nm\">\n\
+         <p class=\"caption\" role=\"heading\"><span class=\"caption-text\">Cap</span></p>\n\
+         <ul>\n\
+         <li class=\"toctree-l1\"><a class=\"reference internal\" href=\"a.html\">A</a></li>\n\
+         </ul>\n</div>\n\
+         <div class=\"toctree-wrapper side compound\">\n</div>\n";
+    assert!(page.contains(wrappers), "{page}");
+}

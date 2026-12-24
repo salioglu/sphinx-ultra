@@ -8050,8 +8050,13 @@ impl BlockParser {
             "titlesonly",
             AttrValue::Int(i64::from(opt_get(&input.options, "titlesonly").is_some())),
         );
+        // `classes=['toctree-wrapper', *self.options.get('class', ())]`
+        // (`directives/other.py:79-81`).
         let mut compound = Node::elem("compound", input.span);
         compound.attrs.classes.push("toctree-wrapper".to_string());
+        if let Some(OptVal::StrList(classes)) = opt_get(&input.options, "class") {
+            compound.attrs.classes.extend(classes.iter().cloned());
+        }
         compound.children.push(toctree);
         // `wrappernode` has no location of its own: `setup_child` gives it
         // the machine's position ([`DirectiveInput::current`]).
