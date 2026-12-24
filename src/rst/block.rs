@@ -7944,7 +7944,8 @@ impl BlockParser {
             // not exist (round F, env-test pin; `trim()` had resolved it).
             let t = self.sources.line_text(*l);
             raw_entries.push(t.to_string());
-            // sphinx explicit_title_re `^(.+?)\s*<(.*?)>$`: the TITLE part
+            // sphinx explicit_title_re (`sphinx/util/nodes.py:35`): the
+            // target starts after the entry's last `<`, and the TITLE part
             // must be nonempty — a bare `<foo>` entry is a literal target
             // named '<foo>' (review finding 40).
             let (title, target) = match crate::env::toctree::split_explicit_title(t) {

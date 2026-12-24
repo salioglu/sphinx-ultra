@@ -52,7 +52,7 @@ use crate::matching;
 use crate::pyformat;
 use crate::rst::LogLocation;
 use crate::transforms::tags::Tags;
-use crate::utils::py_repr_str;
+use crate::utils::{py_isspace, py_repr_str};
 
 /// Sphinx's `StandardDomain._virtual_doc_names` (`domains/std/__init__.py:784-788`):
 /// docnames that resolve even though no source file produces them.
@@ -419,20 +419,35 @@ fn matches_any(path: &str, patterns: &[String]) -> bool {
 }
 
 /// Split `Some Title <target>` into its two halves, as Sphinx's
-/// `explicit_title_re` (`^(.+?)\s*<(.*?)>$`, `util/nodes.py`) does: the
-/// **first** `<` that leaves a non-empty title wins, and the line must end
-/// with `>`. A bare `<foo>` is therefore a literal target named `<foo>`,
-/// not an empty-titled reference.
+/// `explicit_title_re` (`^(.+?)\s*(?<!\x00)<([^<]*?)>$`,
+/// `sphinx/util/nodes.py:35`) does on one line of a toctree:
+///
+/// - the entry ends with `>`, and the target starts after the **last** `<`
+///   (`[^<]*?` holds none), so a title may hold `<…>` itself
+///   (`My <b> <a>` is the document `a` titled `My <b>`);
+/// - a `<` that follows a NUL opens nothing, and no earlier one can;
+/// - the title is what stands before that `<` without the trailing
+///   characters Python's `\s` matches ([`py_isspace`], which holds
+///   `\x1c`-`\x1f`), but one character at least (`.+?`): a title of white
+///   space only is its first character, and a bare `<foo>` is a literal
+///   target named `<foo>`, not an empty-titled reference.
+///
+/// (`ReferenceRole`'s pattern of the same name, `sphinx/util/docutils.py`,
+/// splits at the first `<`; no toctree entry meets it.)
 pub fn split_explicit_title(entry: &str) -> Option<(&str, &str)> {
     let entry = entry.strip_suffix('>')?;
-    let open = entry.find('<')?;
-    if open == 0 {
+    let open = entry.rfind('<')?;
+    let before = &entry[..open];
+    if before.ends_with('\0') {
         return None;
     }
-    let title = entry[..open].trim_end();
-    if title.is_empty() {
-        return None;
-    }
+    let first = before.chars().next()?;
+    let title = before.trim_end_matches(py_isspace);
+    let title = if title.is_empty() {
+        &before[..first.len_utf8()]
+    } else {
+        title
+    };
     Some((title, &entry[open + 1..]))
 }
 
@@ -2630,6 +2645,85 @@ mod tests {
         assert_eq!(
             resolved.warnings[0].message,
             "toctree contains reference to nonexisting document '<foo>'"
+        );
+    }
+
+    /// `explicit_title_re` row by row: the target starts after the last `<`,
+    /// the title loses the whitespace Python's `\s` matches and keeps one
+    /// character at least, and a `<` after a NUL is no opening bracket.
+    //
+    // oracle: `sphinx.util.nodes.explicit_title_re.match` of Sphinx 9.1.0
+    // on each entry.
+    #[test]
+    fn an_explicit_title_ends_at_the_last_opening_bracket() {
+        for (entry, expected) in [
+            ("My <b> <a>", Some(("My <b>", "a"))),
+            (
+                "Ext & <x> <https://e.org/>",
+                Some(("Ext & <x>", "https://e.org/")),
+            ),
+            ("Vec<T> <a>", Some(("Vec<T>", "a"))),
+            ("<a> <b>", Some(("<a>", "b"))),
+            ("<a><b>", Some(("<a>", "b"))),
+            ("T <a> <>", Some(("T <a>", ""))),
+            ("T <<a>", Some(("T <", "a"))),
+            ("<<a>", Some(("<", "a"))),
+            ("> <a>", Some((">", "a"))),
+            ("T <a>>", Some(("T", "a>"))),
+            ("T <a>", Some(("T", "a"))),
+            ("T<a>", Some(("T", "a"))),
+            ("T <>", Some(("T", ""))),
+            ("T  \t<a>", Some(("T", "a"))),
+            ("T\u{1f}<a>", Some(("T", "a"))),
+            ("T\u{1f} \u{1f}<a>", Some(("T", "a"))),
+            ("T\u{85}<a>", Some(("T", "a"))),
+            ("é\u{a0}<a>", Some(("é", "a"))),
+            ("T\u{3000}<a>", Some(("T", "a"))),
+            ("T\u{200b} <a>", Some(("T\u{200b}", "a"))),
+            (" <a>", Some((" ", "a"))),
+            ("  <a>", Some((" ", "a"))),
+            ("\u{3000} <a>", Some(("\u{3000}", "a"))),
+            ("\u{1f}<a>", Some(("\u{1f}", "a"))),
+            ("<a>", None),
+            ("<>", None),
+            ("a", None),
+            ("T <a> ", None),
+            ("T <a> <b", None),
+            ("T \0<a>", None),
+            ("T <b> \0<a>", None),
+            ("\0<a>", None),
+        ] {
+            assert_eq!(split_explicit_title(entry), expected, "{entry:?}");
+        }
+    }
+
+    /// A title that holds `<` names its document: no record, and the
+    /// document is an include file of the toctree.
+    //
+    // oracle: Sphinx 9.1.0 builds `My <b> <a>` beside `a.rst` with an empty
+    // `-w` stream and links `a.html` as `My &lt;b&gt;`.
+    #[test]
+    fn an_entry_whose_title_holds_a_bracket_resolves_its_document() {
+        let found = docs(&["index", "a", "d"]);
+        let entries = lines(&["My <b> <a>", "Ext & <x> <https://e.org/>", "  <d>"]);
+        let resolved = resolve_entries(&content(&entries, "index", &found));
+        assert_eq!(resolved.warnings.len(), 0, "{:?}", resolved.warnings);
+        assert_eq!(
+            resolved.entries,
+            vec![
+                (Some("My <b>".to_string()), "a".to_string()),
+                (Some("Ext & <x>".to_string()), "https://e.org/".to_string()),
+                (Some(" ".to_string()), "d".to_string()),
+            ]
+        );
+        assert_eq!(
+            resolved.includefiles,
+            vec!["a".to_string(), "d".to_string()]
+        );
+        let standalone = entries_without_document_set(&entries, false);
+        assert_eq!(
+            standalone.entries,
+            vec![(Some("Ext & <x>".to_string()), "https://e.org/".to_string())]
         );
     }
 

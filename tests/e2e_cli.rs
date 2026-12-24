@@ -19095,3 +19095,61 @@ fn the_search_index_and_the_pages_hold_markup_characters_as_sphinx_does() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Read-side faults found beside Sphinx 9.1.0 while the document pages were
+// built (doctree format 6). Every pinned stream and every pinned page byte
+// below is Sphinx 9.1.0's own for the same project (`-q -w`, cwd = the source
+// directory).
+// ---------------------------------------------------------------------------
+
+/// A toctree entry's explicit title ends at the last `<` of the entry
+/// (`explicit_title_re`, `sphinx/util/nodes.py:35`), so a title may hold
+/// `<…>` itself: the document is in the toctree, has its relation links and
+/// no record, and the title's words are in the search index. A title that is
+/// only white space keeps its first character; the separator before `<` is
+/// what Python's `\s` matches (`\x1f` here).
+#[test]
+fn a_toctree_entry_title_may_hold_angle_brackets() {
+    let test = "read6-toctree-entry-split";
+    let page = |title: &str| format!("{title}\n=\n\ntext\n");
+    let src = temp_source(
+        test,
+        &[
+            (
+                "index.rst",
+                "T\n=\n\n.. toctree::\n\n   My <b> <a>\n   Ext & <x> <https://e.org/>\n   \
+                 Vec<T> <c>\n     <d>\n   U\u{1f}<e>\n",
+            ),
+            ("a.rst", &page("A")),
+            ("c.rst", &page("C")),
+            ("d.rst", &page("D")),
+            ("e.rst", &page("E")),
+        ],
+    );
+    let out = out_dir(test);
+    let (result, stream) = warning_stream(&src, &out, &["-W"]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert_eq!(stream, "");
+
+    let read = |name: &str| std::fs::read_to_string(out.join(name)).unwrap();
+    let index = read("index.html");
+    let wrapper = "<div class=\"toctree-wrapper compound\">\n<ul>\n\
+         <li class=\"toctree-l1\"><a class=\"reference internal\" href=\"a.html\">My &lt;b&gt;</a></li>\n\
+         <li class=\"toctree-l1\"><a class=\"reference external\" href=\"https://e.org/\">Ext &amp; &lt;x&gt;</a></li>\n\
+         <li class=\"toctree-l1\"><a class=\"reference internal\" href=\"c.html\">Vec&lt;T&gt;</a></li>\n\
+         <li class=\"toctree-l1\"><a class=\"reference internal\" href=\"d.html\"> </a></li>\n\
+         <li class=\"toctree-l1\"><a class=\"reference internal\" href=\"e.html\">U</a></li>\n\
+         </ul>\n</div>";
+    assert!(index.contains(wrapper), "{index}");
+    let a = read("a.html");
+    for link in [
+        "    <link rel=\"next\" title=\"C\" href=\"c.html\" />\n",
+        "    <link rel=\"prev\" title=\"T\" href=\"index.html\" />\n",
+    ] {
+        assert!(a.contains(link), "{link}\n{a}");
+    }
+    let terms = r#""terms":{"My":4,"b":4,"ext":4,"text":[0,1,2,3],"u":4,"vec":4,"x":4},"#;
+    let search = read("searchindex.js");
+    assert!(search.contains(terms), "{search}");
+}
