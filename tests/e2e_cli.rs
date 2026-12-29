@@ -19095,3 +19095,347 @@ fn the_search_index_and_the_pages_hold_markup_characters_as_sphinx_does() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Read-side faults found beside Sphinx 9.1.0 while the document pages were
+// built (doctree format 6). Every pinned stream and every pinned page byte
+// below is Sphinx 9.1.0's own for the same project (`-q -w`, cwd = the source
+// directory).
+// ---------------------------------------------------------------------------
+
+/// A toctree entry's explicit title ends at the last `<` of the entry
+/// (`explicit_title_re`, `sphinx/util/nodes.py:35`), so a title may hold
+/// `<…>` itself: the document is in the toctree, has its relation links and
+/// no record, and the title's words are in the search index. A title that is
+/// only white space keeps its first character; the separator before `<` is
+/// what Python's `\s` matches (`\x1f` here).
+#[test]
+fn a_toctree_entry_title_may_hold_angle_brackets() {
+    let test = "read6-toctree-entry-split";
+    let page = |title: &str| format!("{title}\n=\n\ntext\n");
+    let src = temp_source(
+        test,
+        &[
+            (
+                "index.rst",
+                "T\n=\n\n.. toctree::\n\n   My <b> <a>\n   Ext & <x> <https://e.org/>\n   \
+                 Vec<T> <c>\n     <d>\n   U\u{1f}<e>\n",
+            ),
+            ("a.rst", &page("A")),
+            ("c.rst", &page("C")),
+            ("d.rst", &page("D")),
+            ("e.rst", &page("E")),
+        ],
+    );
+    let out = out_dir(test);
+    let (result, stream) = warning_stream(&src, &out, &["-W"]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert_eq!(stream, "");
+
+    let read = |name: &str| std::fs::read_to_string(out.join(name)).unwrap();
+    let index = read("index.html");
+    let wrapper = "<div class=\"toctree-wrapper compound\">\n<ul>\n\
+         <li class=\"toctree-l1\"><a class=\"reference internal\" href=\"a.html\">My &lt;b&gt;</a></li>\n\
+         <li class=\"toctree-l1\"><a class=\"reference external\" href=\"https://e.org/\">Ext &amp; &lt;x&gt;</a></li>\n\
+         <li class=\"toctree-l1\"><a class=\"reference internal\" href=\"c.html\">Vec&lt;T&gt;</a></li>\n\
+         <li class=\"toctree-l1\"><a class=\"reference internal\" href=\"d.html\"> </a></li>\n\
+         <li class=\"toctree-l1\"><a class=\"reference internal\" href=\"e.html\">U</a></li>\n\
+         </ul>\n</div>";
+    assert!(index.contains(wrapper), "{index}");
+    let a = read("a.html");
+    for link in [
+        "    <link rel=\"next\" title=\"C\" href=\"c.html\" />\n",
+        "    <link rel=\"prev\" title=\"T\" href=\"index.html\" />\n",
+    ] {
+        assert!(a.contains(link), "{link}\n{a}");
+    }
+    let terms = r#""terms":{"My":4,"b":4,"ext":4,"text":[0,1,2,3],"u":4,"vec":4,"x":4},"#;
+    let search = read("searchindex.js");
+    assert!(search.contains(terms), "{search}");
+}
+
+/// The id of a labelled equation is its target's until `PropagateTargets`
+/// hands it on (`MathDirective.add_target`,
+/// `sphinx/directives/patches.py:177-200`). A label or an `.. index::`
+/// before the equation therefore lands on the equation's block (`tgt`,
+/// `index-0`: their anchors are on the page and `:ref:` resolves). In a
+/// version change and in a `py` field the transform passes over the target,
+/// so the target keeps the id and the equation has a number and no link. In
+/// a substitution definition the target is docutils' ERROR, and the block
+/// stays where the definition stood.
+#[test]
+fn a_labelled_equation_takes_its_id_from_its_target() {
+    let test = "read6-equation-target";
+    let index = "M\n=\n\n.. _tgt:\n\n.. math:: x\n   :label: e\n\n:ref:`t <tgt>`\n\n\
+                 .. index:: foo\n\n.. math:: y\n   :label: f\n\n\
+                 .. versionadded:: 1\n   a\n\n   .. math:: z\n      :label: g\n\n\
+                 .. py:function:: f()\n\n   :returns: a\n\n             .. math:: w\n                :label: h\n\n\
+                 .. |m| math:: v\n   :label: i\n\n|m|\n";
+    let src = temp_source(test, &[("index.rst", index)]);
+    let out = out_dir(test);
+    let (result, stream) = warning_stream(&src, &out, &[]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert_eq!(
+        stream,
+        "<SRCDIR>/index.rst:29: ERROR: Targets (names and identifiers) are not supported in a \
+         substitution definition.\n\n.. |m| math:: v\n   :label: i [docutils]\n\
+         <SRCDIR>/index.rst:32: ERROR: Undefined substitution referenced: \"m\". [docutils]\n"
+    );
+
+    let page = std::fs::read_to_string(out.join("index.html")).unwrap();
+    let body = r##"<h1>M<a class="headerlink" href="#m" title="Link to this heading">¶</a></h1>
+<div class="math notranslate nohighlight" id="equation-e">
+<span id="tgt"></span><span class="eqno">(1)<a class="headerlink" href="#equation-e" title="Link to this equation">¶</a></span>\[x\]</div>
+<p><a class="reference internal" href="#tgt"><span class="std std-ref">t</span></a></p>
+<div class="math notranslate nohighlight" id="equation-f">
+<span id="index-0"></span><span class="eqno">(2)<a class="headerlink" href="#equation-f" title="Link to this equation">¶</a></span>\[y\]</div>
+<div class="versionadded">
+<p><span class="versionmodified added">Added in version 1: </span>a</p>
+<span class="target" id="equation-g"></span><div class="math notranslate nohighlight">
+<span class="eqno">(3)</span>\[z\]</div>
+</div>
+<dl class="py function">
+<dt class="sig sig-object py" id="f">
+<span class="sig-name descname"><span class="pre">f</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="headerlink" href="#f" title="Link to this definition">¶</a></dt>
+<dd><dl class="field-list simple">
+<dt class="field-odd">Returns<span class="colon">:</span></dt>
+<dd class="field-odd"><p><p>a</p>
+<span class="target" id="equation-h"></span><div class="math notranslate nohighlight">
+<span class="eqno">(4)</span>\[w\]</div>
+</p>
+</dd>
+</dl>
+</dd></dl>
+
+<div class="math notranslate nohighlight">
+<span class="eqno">(5)</span>\[v\]</div>
+<p><a href="#id1"><span class="problematic" id="id2">|m|</span></a></p>
+</section>
+"##;
+    assert!(page.contains(body), "{page}");
+    let genindex = std::fs::read_to_string(out.join("genindex.html")).unwrap();
+    let entry = "      <li><a href=\"index.html#index-0\">foo</a>\n";
+    assert!(genindex.contains(entry), "{genindex}");
+}
+
+/// Under `numfig` the HTML writer reads the first id of a numbered equation
+/// (`get_node_equation_number`, `sphinx/util/math.py:21`), and an equation
+/// whose target kept the id has none: Sphinx 9.1.0 ends the build with
+/// `IndexError: list index out of range` and exit status 2, after the
+/// records of the read, and writes no page. `math_number_all` labels an
+/// equation the same way.
+///
+/// The last line of each report is this crate's own (Sphinx prints its
+/// traceback there); for the equation in a field it names the nearest
+/// ancestor the writer locates, the section.
+#[test]
+fn a_numbered_equation_without_an_id_ends_a_numfig_build() {
+    let substitution_records = "<SRCDIR>/index.rst:4: ERROR: Targets (names and identifiers) \
+         are not supported in a substitution definition.\n\n.. |m| math:: x\n   :label: e \
+         [docutils]\n<SRCDIR>/index.rst:7: ERROR: Undefined substitution referenced: \"m\". \
+         [docutils]\n";
+    for (row, conf, index, records, line) in [
+        (
+            "versionadded",
+            "",
+            "M\n=\n\n.. versionadded:: 1\n   a\n\n   .. math:: x\n      :label: e\n",
+            "",
+            7,
+        ),
+        (
+            "returns",
+            "",
+            "M\n=\n\n.. py:function:: f()\n\n   :returns: a\n\n             .. math:: x\n                :label: e\n",
+            "",
+            2,
+        ),
+        (
+            "substitution",
+            "",
+            "M\n=\n\n.. |m| math:: x\n   :label: e\n\n|m|\n",
+            substitution_records,
+            4,
+        ),
+        (
+            "number-all",
+            "math_number_all = True\n",
+            "M\n=\n\n.. versionadded:: 1\n   a\n\n   .. math:: x\n",
+            "",
+            7,
+        ),
+    ] {
+        let conf = format!("project = 'Temp'\nnumfig = True\n{conf}");
+        let stream = crash_stream(
+            &format!("read6-equation-numfig-{row}"),
+            &[("conf.py", conf.as_str()), ("index.rst", index)],
+            &[],
+            &[],
+        );
+        let location = format!("<SRCDIR>/index.rst:{line}");
+        let report = crash_report(
+            None,
+            "IndexError: list index out of range",
+            Some(location.as_str()),
+        );
+        assert_eq!(stream, format!("{records}{report}"), "{row}");
+    }
+}
+
+/// The toctree option `:class:` puts its classes on the wrapper `div`, after
+/// `toctree-wrapper` (`sphinx/directives/other.py:79-81`): with a name and a
+/// caption, on a hidden toctree, each class made an id (`Two_Words` is
+/// `two-words`), and one given twice written once.
+#[test]
+fn a_toctree_class_option_is_on_the_wrapper() {
+    let test = "read6-toctree-class";
+    let src = temp_source(
+        test,
+        &[
+            (
+                "index.rst",
+                "T\n=\n\n.. toctree::\n   :class: k  Two_Words\n   :name: nm\n   :caption: Cap\n\n   a\n\n\
+                 .. toctree::\n   :class: toctree-wrapper side side\n   :hidden:\n\n   b\n",
+            ),
+            ("a.rst", "A\n=\n\ntext\n"),
+            ("b.rst", "B\n=\n\ntext\n"),
+        ],
+    );
+    let out = out_dir(test);
+    let (result, stream) = warning_stream(&src, &out, &[]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert_eq!(stream, "");
+    let page = std::fs::read_to_string(out.join("index.html")).unwrap();
+    let wrappers = "<div class=\"toctree-wrapper k two-words compound\" id=\"nm\">\n\
+         <p class=\"caption\" role=\"heading\"><span class=\"caption-text\">Cap</span></p>\n\
+         <ul>\n\
+         <li class=\"toctree-l1\"><a class=\"reference internal\" href=\"a.html\">A</a></li>\n\
+         </ul>\n</div>\n\
+         <div class=\"toctree-wrapper side compound\">\n</div>\n";
+    assert!(page.contains(wrappers), "{page}");
+}
+
+/// A role with a trailing `_` or `__` is docutils' `Mismatch` WARNING,
+/// whichever side of the text the role stands on and whatever the role is
+/// (`Inliner.interpreted_or_phrase_ref`, `docutils/parsers/rst/states.py`):
+/// the construct is a `problematic`, the role never runs (no download is
+/// copied, no label is looked up, an unknown role is not reported), and the
+/// words of the construct are in the search index. A role on both sides is
+/// the `Multiple roles` WARNING, the suffix included.
+#[test]
+fn a_role_with_a_reference_suffix_is_a_mismatch() {
+    let test = "read6-role-mismatch";
+    let src = temp_source(
+        test,
+        &[
+            (
+                "index.rst",
+                "T\n=\n\n:download:`f.txt`_\n\nA :emphasis:`x`_ and `y`:strong:__ here.\n\n\
+                 * :py:func:`f`_ and :ref:`nolabel`_\n* :nope:`z`_\n\n\
+                 Both :emphasis:`a`:strong:_ end.\n\nKept `ref`_ and :emphasis:`plain`.\n\n\
+                 .. _ref: https://e.org/\n",
+            ),
+            ("f.txt", "x"),
+        ],
+    );
+    let out = out_dir(test);
+    let (result, stream) = warning_stream(&src, &out, &[]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    let prefix =
+        "WARNING: Mismatch: both interpreted text role prefix and reference suffix. [docutils]\n";
+    let suffix =
+        "WARNING: Mismatch: both interpreted text role suffix and reference suffix. [docutils]\n";
+    assert_eq!(
+        stream,
+        format!(
+            "<SRCDIR>/index.rst:4: {prefix}<SRCDIR>/index.rst:6: {prefix}<SRCDIR>/index.rst:6: \
+             {suffix}<SRCDIR>/index.rst:8: {prefix}<SRCDIR>/index.rst:8: {prefix}\
+             <SRCDIR>/index.rst:9: {prefix}<SRCDIR>/index.rst:11: WARNING: Multiple roles in \
+             interpreted text (both prefix and suffix present; only one allowed). [docutils]\n"
+        )
+    );
+
+    let page = std::fs::read_to_string(out.join("index.html")).unwrap();
+    let body = r##"<h1>T<a class="headerlink" href="#t" title="Link to this heading">¶</a></h1>
+<p><a href="#id1"><span class="problematic" id="id2">:download:`f.txt`_</span></a></p>
+<p>A <a href="#id3"><span class="problematic" id="id4">:emphasis:`x`_</span></a> and <a href="#id5"><span class="problematic" id="id6">`y`:strong:__</span></a> here.</p>
+<ul class="simple">
+<li><p><a href="#id7"><span class="problematic" id="id8">:py:func:`f`_</span></a> and <a href="#id9"><span class="problematic" id="id10">:ref:`nolabel`_</span></a></p></li>
+<li><p><a href="#id11"><span class="problematic" id="id12">:nope:`z`_</span></a></p></li>
+</ul>
+<p>Both <a href="#id13"><span class="problematic" id="id14">:emphasis:`a`:strong:_</span></a> end.</p>
+<p>Kept <a class="reference external" href="https://e.org/">ref</a> and <em>plain</em>.</p>
+</section>
+"##;
+    assert!(page.contains(body), "{page}");
+    assert!(
+        !out.join("_downloads").exists(),
+        "no role ran, so no file is copied"
+    );
+    let terms = r#""terms":{"A":0,"Both":0,"_":0,"__":0,"download":0,"emphasi":0,"end":0,"f":0,"func":0,"kept":0,"nolabel":0,"nope":0,"plain":0,"py":0,"ref":0,"strong":0,"txt":0,"x":0,"y":0,"z":0},"#;
+    let search = std::fs::read_to_string(out.join("searchindex.js")).unwrap();
+    assert!(search.contains(terms), "{search}");
+}
+
+/// docutils locates a directive's messages at the line its state machine
+/// counts, and the machine of a grid- or simple-table cell counts one high
+/// (`build_table_row` starts it at `tableline + offset`,
+/// `docutils/parsers/rst/states.py`), two high in a table in a table: an
+/// unknown directive, a directive's option error and its missing content
+/// are each reported one line below the directive there, in the stream and
+/// in the page's system messages (`keep_warnings`), and at the directive's
+/// own line outside a table.
+#[test]
+fn a_directive_message_in_a_table_cell_is_one_line_down() {
+    let test = "read6-directive-line-in-cell";
+    let index = "T\n=\n\n\
+                 +--------------------+---------------+\n\
+                 | para               | .. note::     |\n\
+                 |                    |    :bogus: 1  |\n\
+                 | .. nodir::         |               |\n\
+                 +--------------------+---------------+\n\
+                 | +----------------+ | para          |\n\
+                 | | .. nested::    | |               |\n\
+                 | +----------------+ | .. note::     |\n\
+                 +--------------------+---------------+\n\
+                 \n\
+                 ============  ==\n\
+                 a             b\n\
+                 .. simple::   c\n\
+                 ============  ==\n\
+                 \n\
+                 .. top::\n";
+    let src = temp_source(
+        test,
+        &[
+            ("conf.py", "project = 'Temp'\nkeep_warnings = True\n"),
+            ("index.rst", index),
+        ],
+    );
+    let out = out_dir(test);
+    let (result, stream) = warning_stream(&src, &out, &[]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert_eq!(
+        stream,
+        "<SRCDIR>/index.rst:8: ERROR: Unknown directive type \"nodir\".\n\n.. nodir:: [docutils]\n\
+         <SRCDIR>/index.rst:6: ERROR: Error in \"note\" directive:\nunknown option: \"bogus\".\n\n\
+         .. note::\n   :bogus: 1 [docutils]\n\
+         <SRCDIR>/index.rst:12: ERROR: Unknown directive type \"nested\".\n\n.. nested:: [docutils]\n\
+         <SRCDIR>/index.rst:12: ERROR: Content block expected for the \"note\" directive; none \
+         found. [docutils]\n\
+         <SRCDIR>/index.rst:17: ERROR: Unknown directive type \"simple\".\n\n.. simple:: [docutils]\n\
+         <SRCDIR>/index.rst:19: ERROR: Unknown directive type \"top\".\n\n.. top:: [docutils]\n"
+    );
+
+    // The end of each system message's title on the page, after the source
+    // path (which the page spells as the platform does).
+    let page = std::fs::read_to_string(out.join("index.html")).unwrap();
+    let located: Vec<&str> = page
+        .lines()
+        .filter(|line| {
+            line.starts_with("<p class=\"system-message-title\">System Message: ERROR/3 (")
+        })
+        .filter_map(|line| line.rsplit("index.rst</span>, ").next())
+        .collect();
+    let expected = [8, 6, 12, 12, 17, 19].map(|line| format!("line {line})</p>"));
+    assert_eq!(located, expected, "{page}");
+}

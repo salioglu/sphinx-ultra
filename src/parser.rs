@@ -546,6 +546,19 @@ mod tests {
         assert_eq!(t.entries[1].target, "other");
     }
 
+    /// The entry record of a toctree splits where the directive's own
+    /// entries do: at the last `<` (`explicit_title_re`).
+    #[test]
+    fn a_toctree_entry_record_ends_its_title_at_the_last_bracket() {
+        let doc = parse_doc("Title\n=====\n\n.. toctree::\n\n   My <b> <a>\n     <d>\n");
+        let entries = &doc.toctrees[0].entries;
+        let pairs: Vec<_> = entries
+            .iter()
+            .map(|entry| (entry.title.as_deref(), entry.target.as_str()))
+            .collect();
+        assert_eq!(pairs, [(Some("My <b>"), "a"), (Some(" "), "d")]);
+    }
+
     #[test]
     fn labels_and_roles_recorded() {
         let doc =
