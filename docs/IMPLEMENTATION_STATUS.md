@@ -287,6 +287,12 @@ inside. `utils::calculate_directory_size` follows no link and never fails.
   crate's words, where Sphinx prints `Theme error!` with Jinja2's.
 - **`:loading: embed`** never embeds an image; the page links it, with
   docutils' ERROR.
+- **The alt text of a video or a Flash image** is encoded inside the `<video>`
+  or `<object>` element, as docutils does since 0.23.1
+  ([GHSA-v94f-35v7-v735](https://github.com/advisories/GHSA-v94f-35v7-v735)).
+  docutils 0.22.4, the pinned reference, writes it as it stands, so markup in
+  an `:alt:` runs in the reader's browser. The URI of the link inside `<video>`
+  is encoded too, which docutils 0.23.1 does not do.
 - **Math** is written for MathJax whatever the math renderer, with a notice.
 
 ### Open divergences, by owner
