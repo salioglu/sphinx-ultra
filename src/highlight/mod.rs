@@ -9,6 +9,9 @@
 #[cfg(test)]
 mod differential;
 pub(crate) mod format_html;
+#[allow(dead_code)] // 5b-T36: the C lexer is the last to use its table
+mod generated;
+mod table;
 #[allow(dead_code)] // 5b-T37: the bridge is the first to read a type's class
 pub(crate) mod tokens;
 

@@ -5,27 +5,36 @@ Regenerate a file, or check that the committed one is what this writes, with:
 
     PYTHONNOUSERSITE=1 uv run --locked --python 3.12 \
         --project tools/oracle_profiles/core \
-        python tools/gen_pygments_lexers.py tokens [--check]
+        python tools/gen_pygments_lexers.py {tokens,tables} [--check]
 
 - `tokens` writes `src/highlight/tokens.rs`: the token types and their CSS
   classes.
-- `selftest` writes nothing. It translates every pattern of the lexer tables
-  to the syntax of the regex crate and exits 1 when Python does not read a
-  translation as it reads the pattern. Of the patterns with look-around it
-  checks that each has a rewrite, not that the rewrite matches the same.
+- `tables` writes `src/highlight/generated.rs`: the rules of the Python,
+  Python console, Python traceback and C lexers, with every pattern in the
+  syntax of the regex crate. It first runs `selftest`, then tries out that the
+  patterns that had to be rewritten match what the originals match; a fault or
+  a difference ends it with exit status 1, and no file is written. `--prove`
+  makes these proofs with longer texts, for a change to the rewrites.
+- `selftest` writes nothing. It translates every pattern and exits 1 when
+  Python does not read a translation as it reads the pattern. Of the patterns
+  with look-around it checks only that each has a rewrite.
 
 `--check` writes nothing; it exits 1 when the file is missing or differs from
-what this would write. `tokens` needs `rustfmt`, which lays the file out.
+what this would write. Both files are laid out by `rustfmt`.
 """
 
 from __future__ import annotations
 
 import argparse
+import itertools
 import keyword
+import os
+import random
 import re
 import subprocess
 import sys
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import ProcessPoolExecutor
 from functools import cache
 from importlib.metadata import version
 from pathlib import Path
@@ -36,12 +45,14 @@ from typing import NamedTuple
 assert version("pygments") == "2.21.0", version("pygments")
 
 from pygments.formatters.html import HtmlFormatter  # noqa: E402
+from pygments.lexers.c_cpp import CFamilyLexer  # noqa: E402
 from pygments.lexers.python import PythonLexer  # noqa: E402
-from pygments.token import STANDARD_TYPES, Error, Name, Text, Token, _TokenType  # noqa: E402
-from pygments_tables import TABLES, check_counts, tables  # noqa: E402
+from pygments.token import STANDARD_TYPES, Error, Name, Text, Token  # noqa: E402
+from pygments_tables import COUNTS, TABLES, Slot, check_counts, tables, unique_rules  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 TOKENS_RS = ROOT / "src" / "highlight" / "tokens.rs"
+GENERATED_RS = ROOT / "src" / "highlight" / "generated.rs"
 
 # --- tokens.rs --------------------------------------------------------------------------------
 
@@ -106,15 +117,15 @@ pub(crate) fn css_class(type_name: &str) -> String {
 """
 
 
-def constant(ttype: _TokenType) -> str:
-    """The name of a type's constant: `NAME_FUNCTION`; `TOKEN` for the root."""
-    return "_".join(ttype or ("Token",)).upper()
+def constant(ttype: str) -> str:
+    """The name of the constant of a dotted type name: `NAME_FUNCTION`; `TOKEN` for the root."""
+    return ttype.removeprefix("Token.").replace(".", "_").upper()
 
 
 def tokens_rs() -> str:
     assert len(STANDARD_TYPES) == 80, len(STANDARD_TYPES)
     types = [*STANDARD_TYPES, *OTHER_TYPES]
-    constants = [constant(ttype) for ttype in types]
+    constants = [constant(str(ttype)) for ttype in types]
     assert len(set(constants)) == len(types) == 82, constants
 
     formatter = HtmlFormatter()
@@ -313,6 +324,7 @@ class Emitter:
         self.groups = 0
         self.rewind: int | None = None
         self.multiline = False
+        self.ranges = False
 
     def sequence(self, items: Iterable[Item], last: bool = False) -> str:
         """`last`: the pattern ends where these items end."""
@@ -351,6 +363,7 @@ class Emitter:
             elif kind is sre.LITERAL:
                 text += literal(value)
             elif kind is sre.RANGE:
+                self.ranges = True
                 text += f"{literal(value[0])}-{literal(value[1])}"
             elif kind is sre.CATEGORY and value in CATEGORIES:
                 text += CATEGORIES[value]
@@ -406,6 +419,21 @@ class Emitter:
         return r"(?:([^{w}])|\z)"
 
 
+def check_spelling(text: str, boundary: str) -> None:
+    r"""Refuse an emitted text with a class or a boundary that the crate defines in its own way.
+
+    Python gives these its own meaning, so no check that runs in Python would see the difference.
+    In the texts of ANY_CHARACTER the definition does not matter; "keep" is never the crate's.
+    """
+    for any_character in ANY_CHARACTER.values():
+        text = text.replace(any_character, "")
+    refused = set(r"\d \D \s \S \w \W \b \B".split())
+    if boundary == "keep":
+        refused.remove(r"\b")
+    if found := refused.intersection(re.findall(r"\\.", text)):
+        raise Untranslatable(f"left to the crate: {', '.join(sorted(found))}")
+
+
 def emit(pattern: str, flags: int, boundary: str) -> tuple[str, int | None]:
     r"""The emitted text of a pattern, its flags included, and the group of its `\b`."""
     tree = _parser.parse(pattern, flags)
@@ -422,10 +450,12 @@ def emit(pattern: str, flags: int, boundary: str) -> tuple[str, int | None]:
             raise Untranslatable("`^` or `$` without MULTILINE")
         inline += "m"
     if flags & re.IGNORECASE:
-        # Each of these has two cases in both engines. Others have more, `k` and `s` for example.
-        if not set(filter(str.isalpha, text)) <= set("bfrt"):
-            raise Untranslatable("another letter than b, f, r and t under IGNORECASE")
+        # Each of these has two cases in both engines. Others have more, `k` and `s` for example,
+        # and a range does not show its letters.
+        if emitter.ranges or not set(filter(str.isalpha, text)) <= set("bfrt"):
+            raise Untranslatable("a range, or a letter other than b, f, r and t, under IGNORECASE")
         inline += "i"
+    check_spelling(text, boundary)
     return (f"(?{inline}){text}" if inline else text), emitter.rewind
 
 
@@ -481,17 +511,27 @@ COMMENT_MULTILINE = (
 )
 
 
-def function_rule(tail: str) -> tuple[str, str]:
-    """The rule of a C function, which holds the three parts above, and its rewrite."""
+def possible_comments(single: str, multiline: str) -> str:
+    """CFamilyLexer's `_possible_comments`."""
+    return rf"\s*(?:(?:(?:{single})|(?:{multiline}))\s*)*"
 
-    def rule(name: str, single: str, multiline: str) -> str:
-        comments = rf"(\s*(?:(?:(?:{single})|(?:{multiline}))\s*)*)"
+
+POSSIBLE_COMMENTS = (
+    possible_comments(COMMENT_SINGLE[0], COMMENT_MULTILINE[0]),
+    possible_comments(COMMENT_SINGLE[1], COMMENT_MULTILINE[1]),
+)
+
+
+def function_rule(tail: str) -> tuple[str, str]:
+    """The rule of a C function, which holds the parts above, and its rewrite."""
+
+    def rule(name: str, comments: str) -> str:
         return (
-            rf"({name}(?:[&*\s])+){comments}({name}){comments}"
-            rf"""(\([^;"\')]*?\)){comments}{tail}"""
+            rf"({name}(?:[&*\s])+)({comments})({name})({comments})"
+            rf"""(\([^;"\')]*?\))({comments}){tail}"""
         )
 
-    original, rewrite = zip(identifier("|::"), COMMENT_SINGLE, COMMENT_MULTILINE)
+    original, rewrite = zip(identifier("|::"), POSSIBLE_COMMENTS)
     return rule(*original), rule(*rewrite)
 
 
@@ -575,23 +615,48 @@ def matcher(pattern: str, flags: int) -> Matcher:
 
 # --- selftest ---------------------------------------------------------------------------------
 
-# Patterns `emit` must refuse: a boundary that no suffix can stand for, a look-around, a letter
-# whose cases differ between the engines.
+# Patterns `emit` must refuse, with their flags: a boundary that no suffix can stand for, a
+# look-around, a letter or a range whose cases differ between the engines, flags and items no
+# pattern has, and an anchor that would not be one of a line.
 REFUSED = [
-    r"\bint",
-    r"int\b;",
-    r"(?:int\b)*",
-    r"(int|long\b)",
-    r"(?:int\b|long\b)",
-    r"(?:int\b|(long))",
-    r"int\B",
-    r"x?\b",
-    r"int\s*\b",
-    r"(?:int|;)\b",
-    r"[^;]\b",
-    r"\w\b",
-    r"int(?=;)",
-    r"(?i)k",
+    (r"\bint", re.MULTILINE),
+    (r"int\b;", re.MULTILINE),
+    (r"(?:int\b)*", re.MULTILINE),
+    (r"(int|long\b)", re.MULTILINE),
+    (r"(?:int\b|long\b)", re.MULTILINE),
+    (r"(?:int\b|(long))", re.MULTILINE),
+    (r"int\B", re.MULTILINE),
+    (r"x?\b", re.MULTILINE),
+    (r"int\s*\b", re.MULTILINE),
+    (r"(?:int|;)\b", re.MULTILINE),
+    (r"[^;]\b", re.MULTILINE),
+    (r"\w\b", re.MULTILINE),
+    (r"int(?=;)", re.MULTILINE),
+    (r"(?i)k", re.MULTILINE),
+    (r"(?i)[0-_]", re.MULTILINE),
+    (r"(?s).", re.MULTILINE),
+    (r"(?i:b)", re.MULTILINE),
+    (r"a\Z", re.MULTILINE),
+    (r"\D", re.MULTILINE),
+    ("^a", 0),
+    ("a$", 0),
+]
+
+# Emitted texts `check_spelling` must refuse, and some it must not. The crate and Python would
+# read the first ones differently, and nothing that runs in Python could tell.
+MISSPELT = [
+    (r"\d", "rewind"),
+    (r"[^\S\n]", "guard"),
+    (r"[\w$]", "keep"),
+    (r"(?:([\W])|\z)", "rewind"),
+    (r"int\b", "rewind"),
+    (r"int\b", "guard"),
+    (r"[\s\S]\B", "keep"),
+]
+WELL_SPELT = [
+    (r"[\s\S]+[\w\W]", "rewind"),
+    (r"\\d[{d}]\\\\w", "guard"),
+    (r"int\b", "keep"),
 ]
 
 
@@ -626,6 +691,14 @@ def round_trips(pattern: str, flags: int) -> bool:
     anchored = holds(pattern, flags, (sre.AT, sre.AT_BEGINNING), (sre.AT, sre.AT_END))
     written = before.state.flags if anchored else before.state.flags & ~re.MULTILINE
     return repr(before) == repr(after) and written == after.state.flags
+
+
+def refuses(translate: Callable, *arguments: object) -> bool:
+    try:
+        translate(*arguments)
+    except Untranslatable:
+        return True
+    return False
 
 
 def other_trees(patterns: Iterable[tuple[str, int]]) -> list[str]:
@@ -666,17 +739,17 @@ def selftest() -> int:
     changed = other_trees(parts)
     faults += changed
     entries = len(rewrites())
-    print(f"rewrites: {entries} entries, round trip: {len(parts) - len(changed)} of {len(parts)} texts")
+    same = len(parts) - len(changed)
+    print(f"rewrites: {entries} entries, round trip: {same} of {len(parts)} texts")
 
-    accepted = []
-    for pattern in REFUSED:
-        try:
-            emit(pattern, re.MULTILINE, "rewind")
-            accepted.append(pattern)
-        except Untranslatable:
-            pass
-    faults += [f"not refused: {pattern!a}" for pattern in accepted]
-    print(f"refusals: {len(REFUSED) - len(accepted)} of {len(REFUSED)} patterns")
+    accepted = [
+        *(row for row in REFUSED if not refuses(emit, *row, "rewind")),
+        *(row for row in MISSPELT if not refuses(check_spelling, *row)),
+    ]
+    faults += [f"not refused: {text!a}" for text, _how in accepted]
+    faults += [f"refused: {row[0]!a}" for row in WELL_SPELT if refuses(check_spelling, *row)]
+    wanted = len(REFUSED) + len(MISSPELT)
+    print(f"refusals: {wanted - len(accepted)} of {wanted} texts")
 
     plain = [pattern for pattern in patterns if pattern not in look_around]
     changed = other_trees(plain)
@@ -712,6 +785,507 @@ def selftest() -> int:
     return 1 if faults else 0
 
 
+# --- the proofs -------------------------------------------------------------------------------
+#
+# `selftest` says nothing about the suffix for `\b` and the rewrites. Whether those match what the
+# original matches is tried out, before any table is written: at every position of every short
+# text over an alphabet chosen for the pattern. Python runs both sides, the translation as the
+# text the crate gets.
+
+# Characters that Python and the crate class differently, and a digit that is not ASCII.
+SUPERSCRIPT = "\u00b2"  # `\w` in Python only
+ACUTE = "\u0301"  # combining; `\w` in the crate only
+SEPARATOR = "\x1f"  # `\s` in Python only
+DIGIT = "\u0663"
+
+# What a pattern matches at a position; None or nothing where it does not match.
+Match = Callable[[str, int], object]
+
+
+class Alphabet(NamedTuple):
+    """The texts of a proof: everything that up to `most` of the tokens make in a row."""
+
+    most: int
+    tokens: list[str]
+
+
+class Proof(NamedTuple):
+    """What comparing an original with its translation gave."""
+
+    # The positions compared, and those at which the original matches.
+    pairs: int
+    matches: int
+    differing: int
+    # The first differences.
+    examples: list[str]
+
+
+def texts(alphabet: Alphabet, less: int) -> Iterator[str]:
+    """The texts of an alphabet, each once, with `less` tokens less than `most` at most."""
+    # Only with a longer token can two rows of tokens make the same text.
+    repeats = any(len(token) > 1 for token in alphabet.tokens)
+    seen = set()
+    for length in range(alphabet.most - less + 1):
+        for row in itertools.product(alphabet.tokens, repeat=length):
+            text = "".join(row)
+            if repeats:
+                if text in seen:
+                    continue
+                seen.add(text)
+            yield text
+
+
+def compare(strings: Iterable[str], original: Match, translation: Match) -> Proof:
+    pairs = matches = differing = 0
+    examples = []
+    for text in strings:
+        pairs += len(text) + 1
+        for position in range(len(text) + 1):
+            want = original(text, position)
+            got = translation(text, position)
+            if want:
+                matches += 1
+            if want != got:
+                differing += 1
+                if len(examples) < 3:
+                    examples.append(f"{text!a} at {position}: {want} is now {got}")
+    return Proof(pairs, matches, differing, examples)
+
+
+# The brute force: a pattern against what the engine holds for it.
+
+ALPHABETS = {
+    "py-builtins-0": Alphabet(5, [".", "id", "all", "x", " ", "\n", SUPERSCRIPT, ACUTE]),
+    "py-builtins-1": Alphabet(6, [".", "c", "l", "s", "x", " ", SUPERSCRIPT, ACUTE]),
+    "py-builtins-2": Alphabet(
+        5, [".", "OSError", "IOError", "Warning", "x", " ", SUPERSCRIPT, ACUTE]
+    ),
+    "py-soft-keyword": Alphabet(
+        5,
+        [" ", "\t", "\n", "case", "match", ":", "as", "x", "(", "in", "_", SUPERSCRIPT, ACUTE],
+    ),
+    "pycon-prompt-ahead": Alphabet(8, [">", " ", "\n", "x"]),
+    "pytb-file-ahead": Alphabet(6, ['  File "', "x", '"', ", line ", "1", "\n", " ", DIGIT]),
+    "c-ident": Alphabet(
+        5,
+        ["a", "1", "$", "\\", "u", r"\u1a1a", r"\U0001F600", " ", DIGIT, SUPERSCRIPT, ACUTE, ":"],
+    ),
+    "c-label": Alphabet(
+        5,
+        [" ", "\t", "\n", "public", "default", "a", "1", "$", ":", r"\u00e9", "x"]
+        + [SUPERSCRIPT, ACUTE],
+    ),
+    "c-comment-single": Alphabet(9, ["/", "\\", "\n", "a", "*"]),
+    "c-comment-multi": Alphabet(9, ["/", "*", "\\", "\n", "a"]),
+    "c-attr-open": Alphabet(9, ["[", "]", "a", "\n"]),
+    "c-case-colon": Alphabet(8, [":", "a", " "]),
+    "c-classname-gt": Alphabet(7, [" ", "\n", ">", "a", SEPARATOR]),
+    "c-if0-if": Alphabet(6, ["#if", "#endif", "\\", "\n", " ", "a", "0"]),
+    "c-if0-endif": Alphabet(6, ["#if", "#endif", "\\", "\n", " ", "a", "0"]),
+    "c-macro-contline": Alphabet(8, ["\\", "\n", "a"]),
+    "py-word-operators": Alphabet(
+        4, ["in", "is", "not", "x", " ", "_", "1", SUPERSCRIPT, ACUTE, "."]
+    ),
+    "py-expression-keywords": Alphabet(
+        4, ["yield", " from", "async for", "await", "for", "x", " ", SUPERSCRIPT, ACUTE, "if"]
+    ),
+    "py-keywords": Alphabet(
+        5, ["as", "sert", "ync", "yield", " from", "x", " ", SUPERSCRIPT, ACUTE]
+    ),
+    "py-lone-underscore": Alphabet(6, [" ", "\n", "_", "a", SUPERSCRIPT, ACUTE, ","]),
+    "py-import": Alphabet(5, [" ", "\n", "import", "x", SUPERSCRIPT, ACUTE, SEPARATOR]),
+    "c-case": Alphabet(5, ["case", "c", "a", "s", "e", " ", SUPERSCRIPT, ACUTE]),
+    "c-m128": Alphabet(5, ["__m", "128", "i", "d", "64", " ", SUPERSCRIPT, ACUTE]),
+}
+
+# The rules of a C function match nothing short. Their texts are put together from fillers, one
+# of each row, and drawn at random.
+FUNCTION_RULES = ("c-func-def", "c-func-decl")
+FUNCTION_FILLERS = [
+    ["a ", "a*", "a::b &", "1a ", "a\n"],
+    ["", " ", "/**/", "//\n", "// \\\n\n", "/* * /*/ ", "/*\\\n*/"],
+    ["f", "a::f", "1f", "$f"],
+    ["", " ", "/*/", "/**\\\n/", "//\\\n", "/*a*/*/", "\n//a\n//b\n"],
+    ["()", "(a, b)", "(;)", "()()", "(a)\n)"],
+    ["", " ", "/**/", "//\n", "// \\\n\n", "/* * /*/ ", "/*\\\n*/"],
+    ["{", ";", " x{", " x;", "/{", "", "\n{", '";'],
+]
+FUNCTION_TOKENS = ["a", " ", "\n", "*", "&", "(", ")", "{", ";", "/*", "*/", "//", "\\\n", "1"]
+FUNCTION_TOKENS += ["::", "/", '"', "'", "\\", "a ", "()"]
+
+
+def function_texts(less: int) -> Iterator[str]:
+    """The filled rows, and 300,000 draws of up to 14 tokens or `less` fewer; each text once."""
+    draw = random.Random(20261214)
+    drawn = (
+        "".join(draw.choice(FUNCTION_TOKENS) for _ in range(draw.randint(1, 14 - less)))
+        for _ in range(300_000)
+    )
+    filled = map("".join, itertools.product(*FUNCTION_FILLERS))
+    yield from dict.fromkeys(itertools.chain(filled, drawn))
+
+
+@cache
+def cases() -> dict[str, tuple[str, int]]:
+    r"""The patterns of the brute force with their flags: each that has a rewrite, and seven of
+    those of which only the `\b` changes."""
+    states = dict(tables(PythonLexer))
+    found = {rewrite.name: pattern for pattern, rewrite in rewrites().items()} | {
+        "py-word-operators": r"(in|is|and|or|not)\b",
+        "py-expression-keywords": states["expr-keywords"][0][0],
+        "py-keywords": states["keywords"][0][0],
+        "py-lone-underscore": r"(\s+)([^\n_]*)(_\b)",
+        "py-import": r"(\s+)(import)\b",
+        "c-case": r"case\b",
+        "c-m128": r"(__m(128i|128d|128|64))\b",
+    }
+    assert found.keys() == ALPHABETS.keys() | set(FUNCTION_RULES), found.keys()
+    # A pattern no table has is a KeyError here.
+    flags = dict(
+        entry[:2] for cls in TABLES.values() for _state, slots in tables(cls) for entry in slots
+    )
+    return {name: (pattern, flags[pattern]) for name, pattern in found.items()}
+
+
+def engine(held: Matcher) -> tuple[Match, int]:
+    """What the engine of the port does with a matcher, and how many groups the pattern has."""
+    core = re.compile(python_text(held.text))
+    guards = [
+        (guard.group, guard.expect, re.compile(python_text(guard.pattern)).match)
+        for guard in held.guards
+    ]
+    # The group of the suffix is the last one.
+    groups = range(1, core.groups + (held.rewind is None))
+
+    def match(text: str, position: int) -> tuple | None:
+        if held.pre:
+            kind, characters = held.pre
+            inside = position > 0 and text[position - 1] in characters
+            if inside != (kind == "OneOf"):
+                return None
+        found = core.match(text, position)
+        if not found:
+            return None
+        end = found.end()
+        if held.rewind and found[held.rewind] is not None:
+            end = found.start(held.rewind)
+        for group, expect, guard in guards:
+            start = end if group is None else found.start(group)
+            assert start >= 0, f"group {group} took no part in the match"
+            if (guard(text, start) is not None) != expect:
+                return None
+        return end, *map(found.span, groups)
+
+    return match, len(groups)
+
+
+def brute_force(name: str, less: int) -> Proof:
+    pattern, flags = cases()[name]
+    original = re.compile(pattern, flags).match
+    translation, groups = engine(matcher(pattern, flags))
+    compared = range(1, groups + 1)
+
+    def match(text: str, position: int) -> tuple | None:
+        found = original(text, position)
+        return found and (found.end(), *map(found.span, compared))
+
+    strings = function_texts(less) if name in FUNCTION_RULES else texts(ALPHABETS[name], less)
+    return compare(strings, match, translation)
+
+
+# The parts of the function rules. More pattern follows them there and can make them give up the
+# end they prefer for the next one, so a part may only be replaced by one that has the same ends in
+# the same order.
+
+COMPONENTS = {
+    "single-line comment": (COMMENT_SINGLE, Alphabet(8, ["/", "\\", "\n", "a", "*"])),
+    "multi-line comment": (COMMENT_MULTILINE, Alphabet(8, ["/", "*", "\\", "\n", "a"])),
+    "identifier with ::": (
+        identifier("|::"),
+        Alphabet(6, ["a", "1", "$", ":", r"\u1a1a", " ", SUPERSCRIPT]),
+    ),
+    "identifier": (
+        identifier(),
+        Alphabet(6, ["a", "1", "$", ":", r"\u1a1a", " ", SUPERSCRIPT]),
+    ),
+    "possible comments": (POSSIBLE_COMMENTS, Alphabet(8, ["/", "*", "\\", "\n", " "])),
+}
+
+
+def ends(pattern: str) -> Match:
+    """All the ends of a pattern's matches at a position, the one it prefers first."""
+
+    @cache
+    def next_end(known: tuple[int, ...]) -> Callable:
+        """The match that comes after those which leave so many characters of the text."""
+        others = "|".join(rf"[\s\S]{{{left}}}" for left in known)
+        return re.compile(rf"(?:{pattern})(?!(?:{others})\Z)" if known else pattern).match
+
+    def match(text: str, position: int) -> list[int]:
+        found = []
+        known = ()
+        while end := next_end(known)(text, position):
+            found.append(end.end())
+            known = tuple(sorted((*known, len(text) - end.end())))
+        return found
+
+    return match
+
+
+def ordered_ends(name: str, less: int) -> Proof:
+    (original, rewrite), alphabet = COMPONENTS[name]
+    translation, _rewind = emit(rewrite, re.MULTILINE, "rewind")
+    return compare(texts(alphabet, less), ends(original), ends(python_text(translation)))
+
+
+def run_proof(job: tuple[str, str, int]) -> Proof:
+    kind, name, less = job
+    return ordered_ends(name, less) if kind == "ordered ends" else brute_force(name, less)
+
+
+def prove(less: int, jobs: int) -> int:
+    """Run both proofs in `jobs` processes, on texts of `less` tokens less than the full size."""
+    # The component whose texts have the most ends takes longest, so the ends come first.
+    work = [("ordered ends", name, less) for name in COMPONENTS]
+    work += [("brute force", name, less) for name in cases()]
+    with ProcessPoolExecutor(jobs) as pool:
+        proofs = dict(zip(work, pool.map(run_proof, work)))
+    faults = []
+    for (kind, name, _less), proof in proofs.items():
+        if proof.differing:
+            faults.append(f"{kind}, {name}: {proof.differing} of {proof.pairs} differ")
+            faults += [f"    {example}" for example in proof.examples]
+        if not proof.matches:
+            faults.append(f"{kind}, {name}: no text the original matches")
+    brute = [proof for (kind, *_job), proof in proofs.items() if kind == "brute force"]
+    ends = [proof for (kind, *_job), proof in proofs.items() if kind == "ordered ends"]
+    print(
+        f"brute force: {len(brute)} cases, {sum(proof.pairs for proof in brute)} pairs, "
+        f"{sum(proof.differing for proof in brute)} mismatches"
+    )
+    print(
+        f"ordered ends: {len(ends)} components, "
+        f"{sum(proof.differing for proof in ends)} differing lists"
+    )
+    for fault in faults:
+        print(fault, file=sys.stderr)
+    return 1 if faults else 0
+
+
+# --- generated.rs -----------------------------------------------------------------------------
+
+GENERATED_HEAD = """\
+//! GENERATED by tools/gen_pygments_lexers.py from Pygments 2.21.0
+//! (regen: `PYTHONNOUSERSITE=1 uv run --locked --python 3.12 \\
+//!     --project tools/oracle_profiles/core \\
+//!     python tools/gen_pygments_lexers.py tables`).
+//! Do not edit by hand.
+//!
+//! The processed token tables of four of Pygments' lexers, and the type names
+//! its C lexer knows. A state's rules are copies of the table's unique rules.
+
+use std::sync::OnceLock;
+
+use super::table::{Action, Group, Guard, GuardAt, LexerTable, Next, Pre, Rule, State, Step};
+use super::tokens::Tok;
+"""
+
+# The members of Python's classes, as macros because `concat!` takes literals only.
+CLASS_MACROS = {"{d}": "digit", "{s}": "space", "{w}": "word"}
+
+# Rule patterns and guard patterns over the four tables. A pattern of several tables counts in
+# each.
+PATTERN_COUNTS = (173, 8)
+
+
+def rust_string(text: str) -> str:
+    """A text as a Rust string literal, raw where that saves escapes."""
+    assert text.isascii() and text.isprintable() and '"#' not in text, text
+    if '"' in text:
+        return f'r#"{text}"#'
+    return f'r"{text}"' if "\\" in text else f'"{text}"'
+
+
+def rust_pieces(text: str) -> list[str]:
+    """A text as Rust literals of a length rustfmt accepts, cut between its characters.
+
+    A range is not cut: a `-` that is no range has a backslash.
+    """
+    pieces = [""]
+    character = r"(?:\\x\{[0-9A-F]+\}|\\.|.)"
+    for item in re.findall(f"{character}(?:-{character})?", text):
+        if len(pieces[-1]) + len(item) > 76:
+            pieces.append("")
+        pieces[-1] += item
+    assert "".join(pieces) == text, text
+    return [rust_string(piece) for piece in pieces]
+
+
+def rust_pattern(text: str) -> str:
+    """An emitted text as an expression `concat!` or a slice of strings takes."""
+    pieces = []
+    for part in re.split(r"(\{[dsw]\})", text):
+        if part in CLASS_MACROS:
+            pieces.append(f"{CLASS_MACROS[part]}!()")
+        elif part:
+            pieces += rust_pieces(part)
+    if len(pieces) == 1:
+        return pieces[0]
+    return f"concat!({', '.join(pieces)})" if pieces else '""'
+
+
+def rust_list(items: Iterable[str]) -> str:
+    return f"&[{', '.join(items)}]"
+
+
+def rust_action(action: tuple, states: list[str], groups: int) -> str:
+    match action:
+        case ("none",):
+            return "Action::Nothing"
+        case ("token", ttype):
+            return f"Action::Token(Tok::{constant(ttype)})"
+        case ("bygroups", actions) if len(actions) <= groups:
+            return f"Action::ByGroups({rust_list(rust_group(each, states) for each in actions)})"
+    raise Untranslatable(f"the action {action}")
+
+
+def rust_group(action: tuple, states: list[str]) -> str:
+    match action:
+        case ("none",):
+            return "Group::Skip"
+        case ("token", ttype):
+            return f"Group::Token(Tok::{constant(ttype)})"
+        case ("using", "this", None):
+            return "Group::UsingThis(None)"
+        case ("using", "this", ("root", state)):
+            return f"Group::UsingThis(Some({states.index(state)}))"
+        case ("using", "PythonLexer", None):
+            return "Group::Using(&PYTHON)"
+    raise Untranslatable(f"the action {action} of a group")
+
+
+def rust_next(new_state: object, states: list[str]) -> str:
+    match new_state:
+        case None:
+            return "Next::Stay"
+        case int() if new_state < 0:
+            return f"Next::Pop({-new_state})"
+        case "#push":
+            return "Next::Push(&[Step::PushTop])"
+        case tuple():
+            steps = {"#pop": "Step::Pop", "#push": "Step::PushTop"}
+            steps |= {name: f"Step::State({number})" for number, name in enumerate(states)}
+            return f"Next::Push({rust_list(steps[name] for name in new_state)})"
+    raise Untranslatable(f"the new state {new_state!a}")
+
+
+def rust_table(name: str) -> tuple[str, int, int]:
+    """The statics of a table, and how many patterns its rules and its guards have."""
+    cls = TABLES[name]
+    # `root` first, the others in Pygments' order.
+    table = sorted(tables(cls), key=lambda state: state[0] != "root")
+    states = [state for state, _slots in table]
+    numbers = unique_rules(cls)
+    # A pattern is one with its flags. Two that come out as the same text stay two.
+    patterns = {}
+    for entry in numbers:
+        patterns.setdefault(entry[:2], len(patterns))
+    counts = (len(states), sum(len(slots) for _state, slots in table), len(patterns), len(numbers))
+    assert counts == COUNTS[name], (name, counts)
+
+    # The patterns of the rules, then those of the guards.
+    held = {pattern: matcher(*pattern) for pattern in patterns}
+    names = {text: rewrite.name for text, rewrite in rewrites().items()}
+    rows = [
+        f"// {number}{f': the rewrite {names[text]}' if text in names else ''}\n"
+        f"{rust_pattern(held[text, flags].text)},\n"
+        for (text, flags), number in patterns.items()
+    ]
+    guards = {pattern: [] for pattern in patterns}
+    for pattern, found in held.items():
+        for guard in found.guards:
+            at = "MatchEnd" if guard.group is None else f"GroupStart({guard.group})"
+            expect = "true" if guard.expect else "false"
+            guards[pattern].append(
+                f"Guard {{ at: GuardAt::{at}, expect: {expect}, pattern: {len(rows)} }}"
+            )
+            rows.append(
+                f"// {len(rows)}: a guard of {names[pattern[0]]}\n{rust_pattern(guard.pattern)},\n"
+            )
+
+    rules = []
+    for (text, flags, action, new_state), number in numbers.items():
+        found = held[text, flags]
+        pre = f"{found.pre[0]}({rust_string(found.pre[1])})" if found.pre else "Any"
+        rewind = f"Some({found.rewind})" if found.rewind else "None"
+        rules.append(
+            f"Rule {{ pattern: {patterns[text, flags]}, unique: {number}, pre: Pre::{pre}, "
+            f"rewind: {rewind}, guards: {rust_list(guards[text, flags])}, "
+            f"action: {rust_action(action, states, engine(found)[1])}, "
+            f"next: {rust_next(new_state, states)} }}"
+        )
+    static = name.replace("-", "_").upper()
+    state_rows = (
+        f'State {{ name: "{state}", '
+        f"rules: {rust_list(f'{static}_RULES[{numbers[entry]}]' for entry in slots)} }}"
+        for state, slots in table
+    )
+    source = f"""\
+static {static}_RULES: [Rule; {len(rules)}] = [{", ".join(rules)}];
+
+/// The table of `{cls.__name__}`.
+pub(crate) static {static}: LexerTable = LexerTable {{
+    name: "{name}",
+    states: {rust_list(state_rows)},
+    patterns: &[
+{"".join(rows)}],
+    unique_rules: {len(rules)},
+    compiled: OnceLock::new(),
+}};
+"""
+    return source, len(patterns), len(rows) - len(patterns)
+
+
+def generated_rs() -> str:
+    macros = "".join(
+        f"""
+/// The members of Python's `\\{part[1]}`, for use inside a class.
+macro_rules! {macro} {{
+    () => {{
+        concat!({", ".join(rust_pieces(class_text(part[1])))})
+    }};
+}}
+"""
+        for part, macro in CLASS_MACROS.items()
+    )
+    sources, rules, guards = zip(*map(rust_table, TABLES))
+    assert (sum(rules), sum(guards)) == PATTERN_COUNTS, (rules, guards)
+    sets = {
+        "STDLIB": CFamilyLexer.stdlib_types,
+        "C99": CFamilyLexer.c99_types,
+        "LINUX": CFamilyLexer.linux_types,
+        "C11_ATOMIC": CFamilyLexer.c11_atomic_types,
+    }
+    assert [len(names) for names in sets.values()] == [20, 28, 20, 37], sets
+    names = "".join(
+        f"""
+/// `CFamilyLexer.{name.lower()}_types`, sorted.
+pub(crate) static C_{name}_TYPES: &[&str] = {rust_list(map(rust_string, sorted(names)))};
+"""
+        for name, names in sets.items()
+    )
+    return "\n".join([GENERATED_HEAD + macros, *sources]) + names
+
+
+def write_tables(check: bool, full: bool, jobs: int) -> int:
+    """Write `generated.rs`, or compare it, unless a pattern or a proof has a fault."""
+    return (
+        selftest()
+        or prove(0 if full else 1, jobs)
+        or write_or_check(GENERATED_RS, generated_rs(), check)
+    )
+
+
 # ----------------------------------------------------------------------------------------------
 
 
@@ -740,12 +1314,22 @@ def write_or_check(path: Path, source: str, check: bool) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest="command", required=True)
+    check = {"action": "store_true", "help": "write nothing; exit 1 on any difference"}
     tokens = commands.add_parser("tokens", help="the token types: src/highlight/tokens.rs")
-    tokens.add_argument("--check", action="store_true", help="write nothing; exit 1 on any difference")
+    tokens.add_argument("--check", **check)
     commands.add_parser("selftest", help="translate every pattern and compare; writes nothing")
+    lexers = commands.add_parser("tables", help="the lexer tables: src/highlight/generated.rs")
+    lexers.add_argument("--check", **check)
+    lexers.add_argument("--prove", action="store_true", help="run the proofs at their full size")
+    jobs = max(2, (os.cpu_count() or 1) - 2)
+    lexers.add_argument(
+        "--jobs", type=int, default=jobs, help="processes for the proofs; the result is the same"
+    )
     args = parser.parse_args()
     if args.command == "selftest":
         return selftest()
+    if args.command == "tables":
+        return write_tables(args.check, args.prove, args.jobs)
     return write_or_check(TOKENS_RS, tokens_rs(), args.check)
 
 

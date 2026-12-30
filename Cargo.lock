@@ -1330,6 +1330,7 @@ dependencies = [
  "pulldown-cmark",
  "rayon",
  "regex",
+ "regex-automata",
  "serde",
  "serde_json",
  "sha2",
