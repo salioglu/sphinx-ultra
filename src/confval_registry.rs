@@ -114,7 +114,7 @@ pub(crate) struct ConfVal {
     pub(crate) name: &'static str,
     pub(crate) default: ConfDefault,
     /// The rebuild category: `""`, `"env"`, `"html"`, or a builder's.
-    #[allow(dead_code)] // 5b-T41: the html rebuild category of the .buildinfo hash
+    #[allow(dead_code)] // read by the_hashed_names_are_the_registrys_html_rows
     pub(crate) rebuild: &'static str,
     pub(crate) valid: ValidTypes,
     /// `None`: registered in every build. `Some(module)`: registered when

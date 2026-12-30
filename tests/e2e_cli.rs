@@ -10342,6 +10342,102 @@ fn a_non_string_language_crashes_while_translations_load() {
     );
 }
 
+/// An empty `language` ends Sphinx 9.1.0's build as docutils looks up the
+/// language of the first document it parses: after the records of the
+/// configuration, before any record of a document, with nothing written.
+/// What stops a build before that keeps its own error: a `config-inited`
+/// handler, the HTML builder's `init`, a project that has no document.
+#[test]
+fn an_empty_language_ends_the_build_before_the_read() {
+    const EMPTY: &str = "language = ''\n";
+    // Sphinx-ultra's own word on the language, outside the stream.
+    const NOTICE: &str = "NOTICE: language '' is not translated by sphinx-ultra: interface \
+                          strings, the search language and dates stay English\n";
+    let index = ("index.rst", "T\n=\n\ntext :undefined:`x`\n");
+    let crash = crash_report(None, "ValueError: Empty module name", None);
+    let stream = |row: &str, files: &[(&str, &str)], extra: &[&str]| {
+        let test = format!("t41-language-{row}");
+        let src = temp_source(&test, files);
+        let out = out_dir(&test);
+        let (result, written) = warning_stream(&src, &out, extra);
+        assert_eq!(result.status.code(), Some(2), "{row}: {written}");
+        assert_eq!(
+            srcdir_spelled(&result.stderr, &src),
+            format!("{NOTICE}{written}"),
+            "{row}"
+        );
+        if out.exists() {
+            let files: Vec<String> = output_files(&out).into_keys().collect();
+            assert!(files.is_empty(), "{row}: it wrote {files:?}");
+        }
+        written
+    };
+
+    let css = format!("{EMPTY}html_css_files = [5]\n");
+    assert_eq!(
+        stream("css", &[("conf.py", &css), index], &[]),
+        format!(
+            "{}{crash}",
+            "WARNING: invalid css_file: 5, ignored\n".repeat(2)
+        )
+    );
+    assert_eq!(
+        stream("d", &[("conf.py", ""), index], &["-D", "language="]),
+        crash
+    );
+    assert_eq!(
+        native_crash_stream("t41-language-native", &[("conf.py", EMPTY), index], &[]),
+        crash
+    );
+
+    let theme = format!("{EMPTY}html_theme = ''\n");
+    assert_eq!(
+        stream("theme", &[("conf.py", &theme), index], &[]),
+        "\nTheme error!\n\n    sphinx.errors.ThemeError: no theme named '' found (missing \
+         theme.toml?)\n"
+    );
+    let project = format!("{EMPTY}project = 5\n");
+    let written = stream("project", &[("conf.py", &project), index], &[]);
+    assert!(
+        written.contains("\n    sphinx.errors.ExtensionError: Handler <function "),
+        "{written}"
+    );
+    assert!(!written.contains("Empty module name"), "{written}");
+    assert_eq!(
+        stream("no-document", &[("conf.py", EMPTY)], &[]),
+        root_document_error(
+            "(<SRCDIR>/index.rst). The master document must be within the source directory or a \
+             subdirectory of it."
+        )
+    );
+}
+
+/// A build with an empty `language` after one without it reads every
+/// document again, as Sphinx 9.1.0's does for a changed `language`, so it
+/// ends the same way though no source changed, and leaves the pages of the
+/// first build; and so does the build after it. Without the value the next
+/// build succeeds.
+#[test]
+fn an_empty_language_ends_a_later_build_of_unchanged_sources() {
+    let test = "t41-language-later";
+    let src = temp_source(test, &[("conf.py", ""), ("index.rst", "T\n=\n\ntext\n")]);
+    let out = out_dir(test);
+    let pages = silent_build(&src, &out);
+    std::fs::write(src.join("conf.py"), "language = ''\n").unwrap();
+    for build in ["second", "third"] {
+        let (result, written) = warning_stream(&src, &out, &[]);
+        assert_eq!(result.status.code(), Some(2), "{build}: {written}");
+        assert_eq!(
+            written,
+            crash_report(None, "ValueError: Empty module name", None),
+            "{build}"
+        );
+        assert!(output_files(&out) == pages, "{build}: the output changed");
+    }
+    std::fs::write(src.join("conf.py"), "").unwrap();
+    assert!(silent_build(&src, &out).contains_key("index.html"));
+}
+
 /// A `project`, `version` or `release` that is no `str`: Sphinx 9.1.0
 /// reports its type, then crashes, on `project` in the type check itself,
 /// on `release` before it writes a page and on `version` after the pages.
@@ -10919,6 +11015,57 @@ fn html_define_values_read_through_int() {
         let out = quiet_build(test, "project = 'Fixture'\n", &extra);
         assert_eq!(buildinfo_config_hash(&out), hash, "{test}");
     }
+}
+
+/// The types a template sees in `html_context`: an `-A` value is an int
+/// where Python's `int()` reads it and a str otherwise, and a
+/// `-D html_context.name` value is a str whatever it holds. Probed.
+#[test]
+fn typed_context_values_reach_a_template() {
+    let template = "{% extends '!page.html' %}{% block body %}\
+                    [a={{ a }}|{{ a is number }}|{{ a is string }}]\
+                    [b={{ b }}|{{ b is number }}|{{ b is string }}]\
+                    [c={{ c }}]\
+                    [d={{ d }}|{{ d is string }}]\
+                    [e={{ e }}|{{ e is number }}]\
+                    [f={{ f }}|{{ f is number }}]\
+                    [g={{ g }}|{{ g is string }}]{% endblock %}";
+    let test = "t41-typed-context";
+    let src = temp_source(
+        test,
+        &[
+            (
+                "conf.py",
+                "templates_path = ['_t']\nhtml_context = {'e': 7}\nhtml_theme = 'basic'\n",
+            ),
+            ("index.rst", "T\n=\n\nx\n"),
+            ("_t/page.html", template),
+        ],
+    );
+    let out = out_dir(test);
+    let extra = [
+        "-A",
+        "a=1",
+        "-A",
+        "b=1.5",
+        "-A",
+        "c=abc",
+        "-D",
+        "html_context.d=2",
+        "-A",
+        "e=08",
+        "-A",
+        "f=-3",
+        "-A",
+        "g=",
+    ];
+    let (result, written) = warning_stream(&src, &out, &extra);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert_eq!(written, "");
+    let page = std::fs::read_to_string(out.join("index.html")).unwrap();
+    let expected = "[a=1|True|False][b=1.5|False|True][c=abc][d=2|True][e=8|True][f=-3|True]\
+                    [g=|True]";
+    assert!(page.contains(expected), "{page}");
 }
 
 /// A `conf.py` float literal whose exponent has a sign is Python's float:

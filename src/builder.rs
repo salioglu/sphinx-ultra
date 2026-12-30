@@ -1455,8 +1455,11 @@ impl SphinxBuilder {
         self.check_master_doc(&source_files)?;
         self.check_source_filetypes(&source_files)?;
 
+        let to_read = self.plan_read(&self.env, &source_files);
+        if let Some(crash) = self.first_parse_crash(&to_read) {
+            return Err(crash.into());
+        }
         let mut env = std::mem::take(&mut self.env);
-        let to_read = self.plan_read(&env, &source_files);
         let mut read_results = match self.read_phase(&source_files, &to_read) {
             Ok(read_results) => read_results,
             Err(error) => {
@@ -1825,6 +1828,23 @@ impl SphinxBuilder {
         Some(SphinxCrash::python(
             "TypeError",
             message,
+            crate::rst::LogLocation::None,
+        ))
+    }
+
+    /// The crash of an empty `language` as Sphinx parses the first of the
+    /// documents `to_read` (decision 13): docutils' `LanguageImporter`
+    /// imports the module of the document's language by its name, and
+    /// Python refuses an empty one. Sphinx has logged nothing about a
+    /// document by then, but for a `default_role` it does not know, whose
+    /// warning this build leaves out.
+    fn first_parse_crash(&self, to_read: &BTreeSet<String>) -> Option<SphinxCrash> {
+        if to_read.is_empty() || self.config.language.as_deref() != Some("") {
+            return None;
+        }
+        Some(SphinxCrash::python(
+            "ValueError",
+            "Empty module name".to_string(),
             crate::rst::LogLocation::None,
         ))
     }
@@ -5154,6 +5174,21 @@ mod tests {
                 .unwrap();
             assert_eq!(&line["config: ".len()..], expected, "{conf}");
         }
+    }
+
+    /// The names the hash covers are the values Sphinx registers in every
+    /// build with the rebuild category `html`.
+    #[test]
+    fn the_hashed_names_are_the_registrys_html_rows() {
+        let StableValue::Dict(values) = sphinx_html_config(&BuildConfig::default()) else {
+            panic!("the hashed configuration is a dict");
+        };
+        let hashed: BTreeSet<&str> = values.keys().map(String::as_str).collect();
+        let registered: BTreeSet<&str> = crate::confval_registry::registered_values(&[])
+            .filter(|row| row.rebuild == "html")
+            .map(|row| row.name)
+            .collect();
+        assert_eq!(hashed, registered);
     }
 
     #[test]
