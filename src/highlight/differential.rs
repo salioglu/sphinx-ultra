@@ -14,13 +14,17 @@ use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
 use super::format_html::{format_tokens, FormatOptions};
+use super::lang::{choose, highlight, Choice};
 use super::lexers::{tokens_recording, LexerOptions, Ported};
 use super::tokens::css_class;
-use super::LineNos;
+use super::{HighlightArgs, HighlightRequest, HighlightWarning, LineNos};
+use crate::config::literal_of_json;
+use crate::html::pytext::PyLiteral;
+use crate::python_config::{parse_python_literal, parse_python_literal_ordered};
 
 /// The groups of the fixture that are not ported yet, each with its owner. A
 /// task deletes its row.
-pub(crate) const PYGMENTS_GROUPS: &[(&str, &str)] = &[("bridge", "5b-T37")];
+pub(crate) const PYGMENTS_GROUPS: &[(&str, &str)] = &[];
 
 /// The unique rules that matched, by the table's name (`LexerTable.name`). A
 /// table without a match may be absent.
@@ -80,7 +84,6 @@ pub(crate) struct TokenCase {
 }
 
 /// One call of `PygmentsBridge.highlight_block`.
-#[allow(dead_code)] // 5b-T37
 #[derive(Debug, Deserialize)]
 pub(crate) struct BridgeCase {
     pub(crate) id: String,
@@ -110,13 +113,12 @@ pub(crate) struct BridgeCase {
 }
 
 /// What a ported bridge gives for one call.
-#[allow(dead_code)] // 5b-T37
 #[derive(Debug)]
 pub(crate) struct BridgeResult {
     /// The HTML, or the exception's class and message.
     pub(crate) html: Result<String, (String, String)>,
     pub(crate) warnings: Vec<String>,
-    /// sphinx-ultra's own NOTICE texts: the fixture has none to compare.
+    /// sphinx-ultra's own NOTICE texts, of which the fixture has none.
     pub(crate) notices: Vec<String>,
 }
 
@@ -190,9 +192,60 @@ fn lexer_options(options: &BTreeMap<String, Value>) -> LexerOptions {
     read
 }
 
+/// The cases whose options no configuration holds: this crate reads no dict
+/// with a key that is not a `str`, and says so when it reads the `conf.py`.
+const NO_CONFIGURATION: &[&str] = &["'x' 'python' opts={5: 1} force=False"];
+
+/// The options of a case, read as the configuration reads
+/// `highlight_options`: with Python's types, or from the JSON value where a
+/// part has no such type (a `bytes`, which becomes a `str`). `None` for a text
+/// that is no such value.
+fn bridge_options(case: &BridgeCase) -> Option<PyLiteral> {
+    // The `repr` of two floats that have no literal.
+    let float = match case.opts.as_str() {
+        "{'tabsize': nan}" => Some(f64::NAN),
+        "{'tabsize': inf}" => Some(f64::INFINITY),
+        _ => None,
+    };
+    if let Some(value) = float {
+        let tabsize = ("tabsize".to_string(), PyLiteral::Float(value));
+        return Some(PyLiteral::Dict(vec![tabsize]));
+    }
+    let typed = parse_python_literal_ordered(&case.opts);
+    typed
+        .or_else(|_| parse_python_literal(&case.opts).map(|value| literal_of_json(&value)))
+        .ok()
+}
+
 /// The group `bridge`.
-fn run_bridge(_case: &BridgeCase) -> Option<BridgeResult> {
-    None
+fn run_bridge(case: &BridgeCase, options: &PyLiteral) -> Option<BridgeResult> {
+    let request = HighlightRequest {
+        source: &case.source,
+        language: &case.lang,
+        options: Some(options),
+        force: case.force,
+        linenos: case.linenos,
+        args: HighlightArgs {
+            hl_lines: case.hl_lines.clone(),
+            linenostart: case.linenostart.clone(),
+        },
+    };
+    let messages = |warnings: Vec<HighlightWarning>| {
+        let messages = warnings.into_iter().map(|warning| warning.message);
+        messages.collect()
+    };
+    Some(match highlight(&request, case.nowrap) {
+        Ok(highlighted) => BridgeResult {
+            html: Ok(highlighted.html),
+            warnings: messages(highlighted.warnings),
+            notices: highlighted.notices,
+        },
+        Err(crash) => BridgeResult {
+            html: Err((crash.exception.to_string(), crash.message)),
+            warnings: messages(crash.warnings),
+            notices: Vec::new(),
+        },
+    })
 }
 
 /// Checks one group from its cases' ids and outcomes: `None` for a case the
@@ -261,7 +314,9 @@ fn matched<K: AsRef<str>>(rules: &BTreeMap<K, BTreeSet<u16>>) -> BTreeMap<&str, 
 }
 
 /// A case with `plain_html` is compared with that. The port logs nothing for
-/// it: a warning there is of a lexer error only Pygments' own lexer finds.
+/// it: a warning there is of a lexer error only Pygments' own lexer finds. But
+/// it says that it differs from Pygments, and it says nothing of the kind for a
+/// call without options that it answers as Pygments does.
 fn compare_bridge(case: &BridgeCase, result: &BridgeResult) -> Result<(), String> {
     let (html, warnings) = match (&case.plain_html, &case.html, &case.raises) {
         (Some(plain), _, None) => (Ok(plain.clone()), Vec::new()),
@@ -270,7 +325,12 @@ fn compare_bridge(case: &BridgeCase, result: &BridgeResult) -> Result<(), String
         _ => return Err("  neither one HTML nor one exception".to_string()),
     };
     compare(&html, &result.html)?;
-    compare(&warnings, &result.warnings)
+    compare(&warnings, &result.warnings)?;
+    let differs = case.plain_html.is_some();
+    if (differs || case.opts == "{}") && differs == result.notices.is_empty() {
+        return Err(format!("  notices: {:?}", result.notices));
+    }
+    Ok(())
 }
 
 #[test]
@@ -370,9 +430,53 @@ fn token_cases_match_pygments() {
 
 #[test]
 fn bridge_cases_match_sphinx() {
-    let outcomes = FIXTURE.bridge_cases.iter().map(|case| {
-        let outcome = run_bridge(case).map(|result| compare_bridge(case, &result));
-        (case.id.as_str(), outcome)
-    });
+    let mut unread = Vec::new();
+    let mut outcomes = Vec::new();
+    for case in &FIXTURE.bridge_cases {
+        let id = case.id.as_str();
+        match bridge_options(case) {
+            Some(options) => {
+                let result = run_bridge(case, &options);
+                outcomes.push((id, result.map(|result| compare_bridge(case, &result))));
+            }
+            None => unread.push(id),
+        }
+    }
+    assert_eq!(unread, NO_CONFIGURATION, "the cases without options");
     check_group("bridge", outcomes);
+}
+
+/// The lexer the bridge chooses is of the class Sphinx built, or the port has
+/// none of that class.
+#[test]
+fn the_bridge_chooses_the_lexer_sphinx_builds() {
+    let ported = [
+        "TextLexer",
+        "PythonLexer",
+        "PythonConsoleLexer",
+        "PythonTracebackLexer",
+        "CLexer",
+    ];
+    for case in &FIXTURE.bridge_cases {
+        // Building it raised.
+        let Some(built) = case.lexer.as_deref() else {
+            continue;
+        };
+        let expected = match choose(&case.lang, &case.source) {
+            Choice::Ported { lexer, .. } => match lexer {
+                Ported::Text => "TextLexer",
+                Ported::Python => "PythonLexer",
+                Ported::PythonConsole => "PythonConsoleLexer",
+                Ported::PythonTraceback => "PythonTracebackLexer",
+                Ported::C => "CLexer",
+            },
+            Choice::Unknown => "TextLexer",
+            Choice::Unported(_) => {
+                assert!(!ported.contains(&built), "{}: {built} is ported", case.id);
+                continue;
+            }
+            Choice::Guess => continue,
+        };
+        assert_eq!(built, expected, "{}", case.id);
+    }
 }

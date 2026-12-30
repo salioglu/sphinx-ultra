@@ -4,8 +4,6 @@
 //!
 //! Positions are byte offsets, where Pygments counts code points.
 
-#![allow(dead_code)] // 5b-T37: the bridge is the first to call a lexer
-
 use std::collections::{HashMap, HashSet};
 
 use regex_automata::meta::Regex;

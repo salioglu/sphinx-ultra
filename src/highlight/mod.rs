@@ -13,10 +13,10 @@ mod differential;
 mod engine;
 pub(crate) mod format_html;
 mod generated;
+mod lang;
 mod lexers;
 mod preprocess;
 mod table;
-#[allow(dead_code)] // 5b-T37: the bridge is the first to read a type's class
 pub(crate) mod tokens;
 
 use crate::html::pytext::PyLiteral;
@@ -31,15 +31,11 @@ pub(crate) struct HighlightRequest<'a> {
     /// `node.get('language', 'default')`, as the node spells it.
     pub(crate) language: &'a str,
     /// `config.highlight_options.get(lang, {})`.
-    #[allow(dead_code)] // 5b-T38
     pub(crate) options: Option<&'a PyLiteral>,
     /// `node.get('force', False)`.
-    #[allow(dead_code)] // 5b-T38
     pub(crate) force: bool,
-    #[allow(dead_code)] // 5b-T38
     pub(crate) linenos: LineNos,
     /// The node's `highlight_args`.
-    #[allow(dead_code)] // 5b-T38
     pub(crate) args: HighlightArgs,
 }
 
@@ -74,6 +70,8 @@ pub(crate) struct HighlightWarning {
 pub(crate) struct Highlighted {
     pub(crate) html: String,
     pub(crate) warnings: Vec<HighlightWarning>,
+    /// The text of each NOTICE, without a prefix, in the order they arose.
+    pub(crate) notices: Vec<String>,
 }
 
 /// What `highlight_block` returns:
@@ -86,6 +84,7 @@ pub(crate) fn highlight_block(request: &HighlightRequest<'_>) -> Highlighted {
     Highlighted {
         html: format!("<div class=\"highlight\"><pre><span></span>{code}</pre></div>\n"),
         warnings: Vec::new(),
+        notices: Vec::new(),
     }
 }
 
@@ -102,6 +101,7 @@ pub(crate) fn highlight_inline(
     Highlighted {
         html: code.trim_matches(py_isspace).to_string(),
         warnings: Vec::new(),
+        notices: Vec::new(),
     }
 }
 
@@ -215,6 +215,7 @@ mod tests {
         Highlighted {
             html: format!("<div class=\"highlight\"><pre><span></span>{inner}</pre></div>\n"),
             warnings: Vec::new(),
+            notices: Vec::new(),
         }
     }
 
@@ -296,9 +297,9 @@ mod tests {
         }
     }
 
-    // oracle: `S5b/t30a/t30a_stub.out`, section 1 (`stripnl` of the lexer
-    // each name gets). Sphinx lexes `nosuchlang` as `none`, with a record:
-    // T37.
+    // `stripnl` of the lexer Sphinx builds for each name. The stub cannot know
+    // a name without a lexer, `nosuchlang` say: it strips the newlines, which
+    // Sphinx and the bridge keep.
     #[test]
     fn the_languages_that_keep_their_newlines() {
         for language in [
@@ -308,15 +309,7 @@ mod tests {
             assert_eq!(kept, wrapped("\n\nlead\n"), "{language}");
         }
         for language in [
-            "text",
-            "ruby",
-            "rst",
-            "cpp",
-            "python2",
-            "Python",
-            "C",
-            "guess",
-            "nosuchlang",
+            "text", "ruby", "rst", "cpp", "python2", "Python", "C", "guess",
         ] {
             let stripped = block("\n\nlead\n", language);
             assert_eq!(stripped, wrapped("lead\n"), "{language}");
@@ -373,6 +366,7 @@ mod tests {
                 let expected = Highlighted {
                     html: expected.to_string(),
                     warnings: Vec::new(),
+                    notices: Vec::new(),
                 };
                 let inline = highlight_inline(source, language, None);
                 assert_eq!(inline, expected, "{language} {source:?}");

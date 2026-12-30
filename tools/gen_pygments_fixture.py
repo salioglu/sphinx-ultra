@@ -820,6 +820,97 @@ OPTION_PROBE = [
     ('echo "', "json"),
     ("{a: $}", "json"),
 ]
+ECHO = "\n\n\techo $X\n\n"
+OUTER_LINES = "\n\nx = $\n\n"
+TOO_WIDE = 2**31
+# Rows for what the lists above leave open, in their form: source, language, options, `force`.
+BRIDGE_ROWS = [
+    # Lexers the port does not have: which lose the newlines at the ends, and whose tab is widened.
+    *(
+        (ECHO, lang)
+        for lang in (
+            "bash", "console", "json", "yaml", "rst", "javascript", "toml", "udiff", "ruby",
+            "robotframework", "rest", "guess",
+        )
+    ),
+    (ECHO, "php", {"startinline": True}),
+    ("x = 1", "bazel"),
+    ("x = 1", "starlark"),
+    # The warning names the first of two error tokens.
+    ("$ ?", "python"),
+    # The retry reads the options once more, for the lexer it takes.
+    (OUTER_LINES, "Python"),
+    (OUTER_LINES, "Python", RAISE_ON_ERROR, True),
+    ("\tx = $", "default", {"tabsize": 4}),
+    ("x = $", "python", {"filters": "whitespace raiseonerror"}),
+    # Which of several refused options Pygments reads first.
+    *(
+        ("\tx", "python", opts)
+        for opts in (
+            {"tabsize": "x", "stripnl": "maybe"},
+            {"stripall": "x", "stripnl": "y"},
+            {"ensurenl": "y", "stripall": "x"},
+            {"tabsize": "z", "ensurenl": "y"},
+            {"filters": 5, "tabsize": "z"},
+            {"tabsize": TOO_WIDE, "filters": ["nosuch"]},
+        )
+    ),
+    *(
+        ("int x", "c", opts)
+        for opts in (
+            {
+                "stripnl": "e", "platformhighlighting": "d", "c11highlighting": "c",
+                "c99highlighting": "b", "stdlibhighlighting": "a",
+            },
+            {
+                "stripnl": "e", "platformhighlighting": "d", "c11highlighting": "c",
+                "c99highlighting": "b",
+            },
+            {"stripnl": "e", "platformhighlighting": "d", "c11highlighting": "c"},
+            {"stripnl": "e", "platformhighlighting": "d"},
+        )
+    ),
+    # Values of the general options.
+    ("\nx\n", "text", {"ensurenl": "off", "tabsize": "4", "stripnl": 1}),
+    ("\nx\n", "text", {"stripnl": 0}),
+    ("\nx\n", "text", {"stripnl": 10**30}),
+    ("\nx\n", "text", {"stripnl": "FALSE"}),
+    ("\nx\n", "text", {"stripnl": " no"}),
+    ("\nx\n", "text", {"stripnl": ""}),
+    ("\nx\n", "text", {"stripnl": [[1, {"a": (2,)}], "it's"]}),
+    ("\tx", "python", {"stripall": None}),
+    *(
+        ("\tx", "python", {"tabsize": value})
+        for value in (
+            None, {}, (), TOO_WIDE, float(TOO_WIDE), str(TOO_WIDE), -TOO_WIDE - 1, -(10**30), -1e300,
+        )
+    ),
+    # A tab size no C `int` holds: raised by the lexing, for every lexer that has the option.
+    ("x", "python", {"tabsize": TOO_WIDE}),
+    ("x", "python", {"tabsize": TOO_WIDE - 1}),
+    *(
+        ("\tx", lang, {"tabsize": TOO_WIDE})
+        for lang in ("nosuchlang", "ruby", "guess", "Python", "default", "robotframework")
+    ),
+    # A name that is no string, or that no dict can look up.
+    *(
+        ("\tx", "python", {"filters": value})
+        for value in (
+            [None], [True], [("a", 1.5)], [[]], [{}], [("a", [])], ["raiseonerror", "nosuch"],
+            "whitespace nosuch", ["RaiseOnError"],
+        )
+    ),
+    ("\tx", "Python", {"filters": [5]}),
+    ("\tx", "Python", {"filters": [[]]}),
+    ("\tx", "nosuchlang", {"filters": [[]]}),
+    ("\tx", "Rst", UNKNOWN_FILTER),
+    # The lexer of the second try reads the `tabsize` that the first one replaced.
+    ("\tx", "robotframework", {"tabsize": "x", "filters": ["nosuch"]}),
+    ("\tx", "robotframework", {"tabsize": 3, "filters": ["nosuch"]}),
+    # Options of another lexer are not read.
+    ("\tx", "python", {"c99highlighting": "maybe"}),
+    ("\tx", "python", {"encoding": 5, "inencoding": []}),
+]
 
 
 def probe_calls() -> list[Call]:
@@ -832,7 +923,7 @@ def probe_calls() -> list[Call]:
     for source, lang in INLINE_PROBE:
         name = f"source={source!r} lang={lang!r}"
         calls.append(Call(name, source, lang, arguments={"nowrap": True}))
-    for source, lang, *rest in OPTION_PROBE:
+    for source, lang, *rest in [*OPTION_PROBE, *BRIDGE_ROWS]:
         opts, force = (*rest, *({}, False)[len(rest) :])
         name = f"{source!r} {lang!r} opts={opts or None!r} force={force!r}"
         calls.append(Call(name, source, lang, opts, force))

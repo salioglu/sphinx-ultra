@@ -1,7 +1,5 @@
 //! The lexers of the port: `get_tokens` of each, with its options.
 
-#![allow(dead_code)] // 5b-T37: the bridge is the first to call a lexer
-
 use super::c;
 use super::delegating::console;
 #[cfg(test)]

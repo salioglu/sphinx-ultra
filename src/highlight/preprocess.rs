@@ -1,7 +1,5 @@
 //! What Pygments does to a source before it is lexed.
 
-#![allow(dead_code)] // 5b-T37: the bridge is the first to call a lexer
-
 use super::lexers::LexerOptions;
 use crate::rst::block::{py_expandtabs, py_strip};
 

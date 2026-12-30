@@ -2,7 +2,6 @@
 //! (`SP/pygments/formatters/html.py`) for the options Sphinx passes. Every
 //! other option has its default: the class `highlight`, no class prefix, a
 //! number on every line, no anchors.
-#![allow(dead_code)] // 5b-T37
 
 use std::collections::HashSet;
 
