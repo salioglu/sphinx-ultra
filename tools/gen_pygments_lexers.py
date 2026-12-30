@@ -788,9 +788,12 @@ def selftest() -> int:
 # --- the proofs -------------------------------------------------------------------------------
 #
 # `selftest` says nothing about the suffix for `\b` and the rewrites. Whether those match what the
-# original matches is tried out, before any table is written: at every position of every short
-# text over an alphabet chosen for the pattern. Python runs both sides, the translation as the
-# text the crate gets.
+# original matches is tried out for every pattern that has one, before any table is written: at
+# every position of every short text over an alphabet chosen for the pattern. Python runs both
+# sides, the translation as the text the crate gets.
+#
+# An alphabet has to show the slips a rewrite invites. So it holds a character of every class
+# that the rewrite spells out and one just outside it, and every word that the rewrite repeats.
 
 # Characters that Python and the crate class differently, and a digit that is not ASCII.
 SUPERSCRIPT = "\u00b2"  # `\w` in Python only
@@ -854,6 +857,15 @@ def compare(strings: Iterable[str], original: Match, translation: Match) -> Proo
 
 # The brute force: a pattern against what the engine holds for it.
 
+# Two escapes of an identifier, each one digit short.
+ESCAPES = [r"\u1aB", r"\U0001fB0"]
+
+
+def words(*tokens: str) -> Alphabet:
+    r"""For a list of words of which only the `\b` changes: some of them, and what may follow."""
+    return Alphabet(4, [*tokens, "_", "1", " ", SUPERSCRIPT, ACUTE])
+
+
 ALPHABETS = {
     "py-builtins-0": Alphabet(5, [".", "id", "all", "x", " ", "\n", SUPERSCRIPT, ACUTE]),
     "py-builtins-1": Alphabet(6, [".", "c", "l", "s", "x", " ", SUPERSCRIPT, ACUTE]),
@@ -865,23 +877,25 @@ ALPHABETS = {
         [" ", "\t", "\n", "case", "match", ":", "as", "x", "(", "in", "_", SUPERSCRIPT, ACUTE],
     ),
     "pycon-prompt-ahead": Alphabet(8, [">", " ", "\n", "x"]),
-    "pytb-file-ahead": Alphabet(6, ['  File "', "x", '"', ", line ", "1", "\n", " ", DIGIT]),
+    "pytb-file-ahead": Alphabet(
+        6, ['  File "', ' File "', "x", '"', ", line ", "1", "\n", " ", DIGIT]
+    ),
     "c-ident": Alphabet(
         5,
-        ["a", "1", "$", "\\", "u", r"\u1a1a", r"\U0001F600", " ", DIGIT, SUPERSCRIPT, ACUTE, ":"],
+        ["a", "_", "1", "$", "\\", "u", *ESCAPES, " ", DIGIT, SUPERSCRIPT, ACUTE, ":"],
     ),
     "c-label": Alphabet(
         5,
-        [" ", "\t", "\n", "public", "default", "a", "1", "$", ":", r"\u00e9", "x"]
-        + [SUPERSCRIPT, ACUTE],
+        [" ", "\t", "\n", "public", "private", "protected", "default", "a", "_", "1", "$", ":"]
+        + [r"\u00e9", SUPERSCRIPT, ACUTE, SEPARATOR],
     ),
     "c-comment-single": Alphabet(9, ["/", "\\", "\n", "a", "*"]),
     "c-comment-multi": Alphabet(9, ["/", "*", "\\", "\n", "a"]),
     "c-attr-open": Alphabet(9, ["[", "]", "a", "\n"]),
     "c-case-colon": Alphabet(8, [":", "a", " "]),
     "c-classname-gt": Alphabet(7, [" ", "\n", ">", "a", SEPARATOR]),
-    "c-if0-if": Alphabet(6, ["#if", "#endif", "\\", "\n", " ", "a", "0"]),
-    "c-if0-endif": Alphabet(6, ["#if", "#endif", "\\", "\n", " ", "a", "0"]),
+    "c-if0-if": Alphabet(6, ["#if", "#", "i", "f", "\\", "\n", " ", "a", SEPARATOR]),
+    "c-if0-endif": Alphabet(6, ["#endif", "#", "endi", "f", "\\", "\n", " ", "a", SEPARATOR]),
     "c-macro-contline": Alphabet(8, ["\\", "\n", "a"]),
     "py-word-operators": Alphabet(
         4, ["in", "is", "not", "x", " ", "_", "1", SUPERSCRIPT, ACUTE, "."]
@@ -896,6 +910,18 @@ ALPHABETS = {
     "py-import": Alphabet(5, [" ", "\n", "import", "x", SUPERSCRIPT, ACUTE, SEPARATOR]),
     "c-case": Alphabet(5, ["case", "c", "a", "s", "e", " ", SUPERSCRIPT, ACUTE]),
     "c-m128": Alphabet(5, ["__m", "128", "i", "d", "64", " ", SUPERSCRIPT, ACUTE]),
+    "py-constants": words("None", "True", "False"),
+    "py-import-none": words("None"),
+    "py-magic-functions": words("__get__", "__getattr__", "__getattribute__", "__init__"),
+    "py-magic-variables": words("__name__", "__file__", "__doc__"),
+    "c-reserved-keywords": words("_Generic", "_Alignas", "complex", "noreturn"),
+    "c-keywords": words("const", "constexpr", "for", "fortran", "static", "static_assert"),
+    "c-inline-keywords": words("_inline", "__inline", "inline", "thread"),
+    "c-microsoft-keywords": words("__asm", "__assume", "__try", "__w64"),
+    "c-reserved-types": words("_Bool", "_Decimal32", "_Decimal128"),
+    "c-microsoft-types": words("__int8", "__int16", "__int64", "__wchar_t"),
+    "c-types": words("int", "void", "unsigned", "_BitInt", "__int128"),
+    "c-constants": words("true", "false", "NULL", "nullptr"),
 }
 
 # The rules of a C function match nothing short. Their texts are put together from fillers, one
@@ -927,9 +953,10 @@ def function_texts(less: int) -> Iterator[str]:
 
 @cache
 def cases() -> dict[str, tuple[str, int]]:
-    r"""The patterns of the brute force with their flags: each that has a rewrite, and seven of
-    those of which only the `\b` changes."""
+    r"""The patterns of the brute force with their flags: each that has a rewrite, and each of
+    which only the `\b` changes."""
     states = dict(tables(PythonLexer))
+    c_states = dict(tables(TABLES["c"]))
     found = {rewrite.name: pattern for pattern, rewrite in rewrites().items()} | {
         "py-word-operators": r"(in|is|and|or|not)\b",
         "py-expression-keywords": states["expr-keywords"][0][0],
@@ -938,12 +965,29 @@ def cases() -> dict[str, tuple[str, int]]:
         "py-import": r"(\s+)(import)\b",
         "c-case": r"case\b",
         "c-m128": r"(__m(128i|128d|128|64))\b",
+        "py-constants": states["keywords"][1][0],
+        "py-import-none": r"None\b",
+        "py-magic-functions": states["magicfuncs"][0][0],
+        "py-magic-variables": states["magicvars"][0][0],
+        "c-reserved-keywords": c_states["keywords"][0][0],
+        "c-keywords": c_states["keywords"][3][0],
+        "c-inline-keywords": c_states["keywords"][4][0],
+        "c-microsoft-keywords": c_states["keywords"][6][0],
+        "c-reserved-types": c_states["types"][0][0],
+        "c-microsoft-types": c_states["types"][1][0],
+        "c-types": c_states["types"][2][0],
+        "c-constants": r"(true|false|NULL|nullptr)\b",
     }
     assert found.keys() == ALPHABETS.keys() | set(FUNCTION_RULES), found.keys()
-    # A pattern no table has is a KeyError here.
     flags = dict(
         entry[:2] for cls in TABLES.values() for _state, slots in tables(cls) for entry in slots
     )
+    changed = {
+        pattern
+        for pattern, flag in flags.items()
+        if pattern in rewrites() or matcher(pattern, flag).rewind is not None
+    }
+    assert changed == set(found.values()), changed ^ set(found.values())
     return {name: (pattern, flags[pattern]) for name, pattern in found.items()}
 
 
@@ -999,14 +1043,14 @@ def brute_force(name: str, less: int) -> Proof:
 
 COMPONENTS = {
     "single-line comment": (COMMENT_SINGLE, Alphabet(8, ["/", "\\", "\n", "a", "*"])),
-    "multi-line comment": (COMMENT_MULTILINE, Alphabet(8, ["/", "*", "\\", "\n", "a"])),
+    "multi-line comment": (COMMENT_MULTILINE, Alphabet(8, ["/", "*", "*/", "\\", "\n", "a"])),
     "identifier with ::": (
         identifier("|::"),
-        Alphabet(6, ["a", "1", "$", ":", r"\u1a1a", " ", SUPERSCRIPT]),
+        Alphabet(6, ["a", "_", "1", "$", ":", r"\u1a1a", " ", SUPERSCRIPT]),
     ),
     "identifier": (
         identifier(),
-        Alphabet(6, ["a", "1", "$", ":", r"\u1a1a", " ", SUPERSCRIPT]),
+        Alphabet(6, ["a", "_", "1", "$", ":", r"\u1a1a", " ", SUPERSCRIPT]),
     ),
     "possible comments": (POSSIBLE_COMMENTS, Alphabet(8, ["/", "*", "\\", "\n", " "])),
 }
