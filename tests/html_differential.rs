@@ -18,16 +18,17 @@ use std::sync::{mpsc, Arc, LazyLock, Mutex};
 use std::time::Duration;
 use support::diagnostics::{run_bounded, run_bounded_with_timeout, ExitStatusKind, ProcessOutput};
 use support::html_oracle::{
-    apply_retention, aux_component_of, body_outside_highlighting, bounded_assertion_message,
-    build_report, case_key, compare_file, compare_trees, compare_warnings,
-    compare_warnings_with_roots, diagnose_html, diagnose_inventory, diagnose_needs_json,
-    diagnose_searchindex, diagnose_warnings, exit_code_diagnostic, group_first_divergences,
-    is_document_page, load_fixture_suite, materialize_case_expected, materialize_case_inputs,
-    page_component_of, parse_inventory, parse_keep, read_record, reference_crash_diagnostics,
-    reference_crash_stream_matches, reference_html_regions, resolve_ultra_binary, status_name,
-    walk_tree, warning_diagnostics_with_roots, write_logical_file, AuxComponent, CaseRecord,
-    CaseResult, CaseStatus, Diagnostic, FixtureSuite, IndexDocument, InventoryRecord, Keep,
-    PageComponent, Policy, ProfileRecord, ReportInputs, CRASH_SENTENCE, INDEX_PAGE_PATHS,
+    apply_retention, aux_component_of, body_outside_highlighting, body_with_highlighted_text,
+    bounded_assertion_message, build_report, case_key, compare_file, compare_trees,
+    compare_warnings, compare_warnings_with_roots, diagnose_html, diagnose_inventory,
+    diagnose_needs_json, diagnose_searchindex, diagnose_warnings, exit_code_diagnostic,
+    group_first_divergences, is_document_page, load_fixture_suite, materialize_case_expected,
+    materialize_case_inputs, page_component_of, parse_inventory, parse_keep, read_record,
+    reference_crash_diagnostics, reference_crash_stream_matches, reference_html_regions,
+    resolve_ultra_binary, status_name, walk_tree, warning_diagnostics_with_roots,
+    write_logical_file, AuxComponent, CaseRecord, CaseResult, CaseStatus, Diagnostic, FixtureSuite,
+    IndexDocument, InventoryRecord, Keep, PageComponent, Policy, ProfileRecord, ReportInputs,
+    CRASH_SENTENCE, INDEX_PAGE_PATHS,
 };
 use support::text_diff::first_differing_line;
 
@@ -2267,6 +2268,10 @@ struct PageFinding {
     /// For a finding of `Body`: how the two bodies differ with their highlighted blocks blanked
     /// (`body_outside_highlighting`), as `difference_lines` prints it. `None` when they do not.
     outside_highlighting: Option<String>,
+    /// For a finding of `Body`: how the two bodies differ with their highlighted blocks reduced to
+    /// their text (`body_with_highlighted_text`), as `difference_lines` prints it. `None` when they
+    /// do not.
+    highlighted_text: Option<String>,
 }
 
 /// What the gates keep of one gate case's build.
@@ -2285,17 +2290,19 @@ fn page_findings(diagnostics: &[Diagnostic]) -> Vec<PageFinding> {
         .iter()
         .filter_map(|diagnostic| {
             let components = page_component_of(diagnostic);
+            let bodies_differ = |reduce: fn(&str) -> String| {
+                components
+                    .contains(&PageComponent::Body)
+                    .then(|| reduced_difference(reduce, &diagnostic.expected, &diagnostic.actual))
+                    .flatten()
+            };
             (!components.is_empty()).then(|| PageFinding {
                 path: diagnostic.logical_path.clone(),
                 category: diagnostic.category.clone(),
                 components,
                 first_difference: capped_first_difference(&diagnostic.expected, &diagnostic.actual),
-                outside_highlighting: components
-                    .contains(&PageComponent::Body)
-                    .then(|| {
-                        difference_outside_highlighting(&diagnostic.expected, &diagnostic.actual)
-                    })
-                    .flatten(),
+                outside_highlighting: bodies_differ(body_outside_highlighting),
+                highlighted_text: bodies_differ(body_with_highlighted_text),
             })
         })
         .collect()
@@ -2317,11 +2324,11 @@ fn difference_lines(difference: Option<&(usize, String, String)>) -> String {
     }
 }
 
-/// How the bodies of two pages differ outside their highlighted blocks; the line numbers count
-/// from the body element's first line, a blanked block being one line.
-fn difference_outside_highlighting(expected: &str, actual: &str) -> Option<String> {
-    let expected = body_outside_highlighting(expected);
-    let actual = body_outside_highlighting(actual);
+/// How the bodies of two pages differ under a reduction of their highlighted blocks; the line
+/// numbers count from the body element's first line, a blanked block being one line.
+fn reduced_difference(reduce: fn(&str) -> String, expected: &str, actual: &str) -> Option<String> {
+    let expected = reduce(expected);
+    let actual = reduce(actual);
     (expected != actual)
         .then(|| difference_lines(capped_first_difference(&expected, &actual).as_ref()))
 }
@@ -2653,9 +2660,8 @@ fn html_oracle_aux_gate() {
 
 /// Holds every output file of every core case the gates build to the oracle, strictly: the set
 /// of mismatching `(case_key, component)` pairs must equal the rows of tests/html_page_gaps.tsv,
-/// and each row's owner and features must be the census's. A `Body` row excuses highlighting
-/// only: the pages of its case must equal the reference outside their highlighted blocks
-/// (`pages_that_differ_outside_highlighting`). The gate reads the aux gate's builds
+/// and each row's owner and features must be the census's. A `Body` row excuses the `<span>`
+/// tags of highlighted blocks only (`page_gate_failures`). The gate reads the aux gate's builds
 /// (`gate_cases`); every output path belongs to exactly one of the two gates
 /// (`page_component_of`).
 #[test]
@@ -2666,24 +2672,7 @@ fn html_oracle_aux_gate() {
 fn html_oracle_page_gate() {
     let rows = parse_page_gaps(PAGE_GAPS)
         .unwrap_or_else(|error| panic!("tests/html_page_gaps.tsv: {error}"));
-    let observed = page_gate_observed(gate_cases());
-    let diff = gate_diff(
-        &observed.keys().cloned().collect(),
-        rows.iter().map(|row| (row.case.clone(), row.component)),
-    );
-    // Neither check hides the other's findings.
-    let mut failures = Vec::new();
-    if !diff.is_clean() {
-        failures.push(page_gate_failure(&diff, &observed, &rows));
-    }
-    let outside = pages_that_differ_outside_highlighting(gate_cases(), &rows);
-    if !outside.is_empty() {
-        let mut message = "pages whose Body a row of tests/html_page_gaps.tsv exempts differ from \
-             the reference outside their highlighted blocks, which no row excuses"
-            .to_string();
-        push_bounded_list(&mut message, "pages", outside.into_iter());
-        failures.push(message);
-    }
+    let failures = page_gate_failures(gate_cases(), &rows, KNOWN_HIGHLIGHT_TEXT_GAPS);
     assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 
     let profile_root = core_profile_root();
@@ -2714,27 +2703,95 @@ fn html_oracle_page_gate() {
     );
 }
 
-/// The document pages whose `Body` a row exempts and whose bodies differ from the reference
-/// outside their highlighted blocks, each with its case, its path and the first differing line.
-fn pages_that_differ_outside_highlighting(cases: &[GateCase], rows: &[PageGapRow]) -> Vec<String> {
+/// The page gate's three checks, a message for each that fails; none hides another's findings.
+///
+/// 1. The mismatching `(case_key, component)` pairs are the rows of the page table. A body no
+///    row exempts is compared here, as a whole, and by neither of the other two.
+/// 2. An exempted body equals the reference outside its highlighted blocks. No table excuses a
+///    page from it.
+/// 3. An exempted body equals the reference with its highlighted blocks reduced to their text,
+///    except for the pages of `text_rows` (`KNOWN_HIGHLIGHT_TEXT_GAPS`), which must be the pages
+///    that differ. This reduction keeps the rest of the body, so a page that differs outside its
+///    blocks fails here too, unless a row lists it: that row is why the second check stands.
+fn page_gate_failures(
+    cases: &[GateCase],
+    rows: &[PageGapRow],
+    text_rows: &[(&str, &str, &str)],
+) -> Vec<String> {
+    let mut failures = Vec::new();
+    let observed = page_gate_observed(cases);
+    let diff = gate_diff(
+        &observed.keys().cloned().collect(),
+        rows.iter().map(|row| (row.case.clone(), row.component)),
+    );
+    if !diff.is_clean() {
+        failures.push(page_gate_failure(&diff, &observed, rows));
+    }
+    let outside = pages_that_differ_outside_highlighting(cases, rows);
+    if !outside.is_empty() {
+        let mut message = "pages whose Body a row of tests/html_page_gaps.tsv exempts differ from \
+             the reference outside their highlighted blocks, which no row excuses"
+            .to_string();
+        push_bounded_list(&mut message, "pages", outside.into_iter());
+        failures.push(message);
+    }
+    let texts = pages_whose_highlighted_text_differs(cases, rows);
+    let diff = gate_diff(
+        &texts.keys().cloned().collect(),
+        text_rows
+            .iter()
+            .map(|(case, page, _owner)| (case.to_string(), *page)),
+    );
+    if !diff.is_clean() {
+        failures.push(text_gate_failure(&diff, &texts, text_rows));
+    }
+    failures
+}
+
+/// The findings of the cases whose `Body` a row exempts, each with its case's key.
+fn findings_of_exempted_bodies<'a>(
+    cases: &'a [GateCase],
+    rows: &[PageGapRow],
+) -> Vec<(String, &'a PageFinding)> {
     let exempt = rows
         .iter()
         .filter(|row| row.component == PageComponent::Body)
         .map(|row| row.case.as_str())
         .collect::<BTreeSet<_>>();
-    let mut pages = Vec::new();
-    for gate_case in cases {
-        let key = case_key(&gate_case.case);
-        if !exempt.contains(key.as_str()) {
-            continue;
-        }
-        for finding in &gate_case.page {
-            if let Some(difference) = &finding.outside_highlighting {
-                pages.push(format!("    {key} {}\n{difference}", finding.path));
-            }
-        }
-    }
-    pages
+    cases
+        .iter()
+        .map(|gate_case| (case_key(&gate_case.case), &gate_case.page))
+        .filter(|(key, _)| exempt.contains(key.as_str()))
+        .flat_map(|(key, findings)| findings.iter().map(move |finding| (key.clone(), finding)))
+        .collect()
+}
+
+/// The document pages whose `Body` a row exempts and whose bodies differ from the reference
+/// outside their highlighted blocks, each with its case, its path and the first differing line.
+fn pages_that_differ_outside_highlighting(cases: &[GateCase], rows: &[PageGapRow]) -> Vec<String> {
+    findings_of_exempted_bodies(cases, rows)
+        .into_iter()
+        .filter_map(|(key, finding)| {
+            let difference = finding.outside_highlighting.as_ref()?;
+            Some(format!("    {key} {}\n{difference}", finding.path))
+        })
+        .collect()
+}
+
+/// The document pages whose `Body` a row exempts and whose bodies differ from the reference with
+/// their highlighted blocks reduced to their text: `(case_key, path)` and the first differing
+/// line.
+fn pages_whose_highlighted_text_differs<'a>(
+    cases: &'a [GateCase],
+    rows: &[PageGapRow],
+) -> BTreeMap<(String, &'a str), &'a str> {
+    findings_of_exempted_bodies(cases, rows)
+        .into_iter()
+        .filter_map(|(key, finding)| {
+            let difference = finding.highlighted_text.as_deref()?;
+            Some(((key, finding.path.as_str()), difference))
+        })
+        .collect()
 }
 
 /// The rows of a gap table whose text besides the key (owner and features, or a reason) is not
@@ -2824,6 +2881,49 @@ fn page_gate_failure(
     push_bounded_list(
         &mut message,
         "fixed (delete these rows)",
+        diff.fixed.iter().map(table_rows),
+    );
+    message
+}
+
+/// The failure message of the page gate's text check: three bounded lists, each regression with
+/// its first differing line, each fixed or duplicate page with its rows.
+fn text_gate_failure(
+    diff: &GateDiff<&str>,
+    differences: &BTreeMap<(String, &str), &str>,
+    table: &[(&str, &str, &str)],
+) -> String {
+    let table_rows = |(case, page): &(String, &str)| {
+        table
+            .iter()
+            .filter(|(row_case, row_page, _)| row_case == case && row_page == page)
+            .map(|(case, page, owner)| format!("    ({case:?}, {page:?}, {owner:?}),"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let mut message = format!(
+        "of the pages whose Body a row of tests/html_page_gaps.tsv exempts, those that differ \
+         from the reference with their highlighted blocks reduced to their text are not \
+         KNOWN_HIGHLIGHT_TEXT_GAPS: {} regressions, {} fixed rows, {} duplicate rows",
+        diff.regressions.len(),
+        diff.fixed.len(),
+        diff.duplicate_rows.len()
+    );
+    push_bounded_list(
+        &mut message,
+        "duplicate rows (list each page once)",
+        diff.duplicate_rows.iter().map(table_rows),
+    );
+    push_bounded_list(
+        &mut message,
+        "regressions (not in KNOWN_HIGHLIGHT_TEXT_GAPS)",
+        diff.regressions
+            .iter()
+            .map(|key| format!("    {} {}\n{}", key.0, key.1, differences[key])),
+    );
+    push_bounded_list(
+        &mut message,
+        "fixed, or no Body row exempts the case (delete these rows)",
         diff.fixed.iter().map(table_rows),
     );
     message
@@ -4525,7 +4625,7 @@ fn page_with_body(content: &str) -> String {
     )
 }
 
-/// What a `Body` row does not excuse. Each pair is (what it shows, the
+/// What the blanked comparison lets a `Body` row excuse. Each row is (what it shows, the
 /// reference's content, sphinx-ultra's, whether the page passes).
 #[test]
 fn a_body_row_excuses_the_content_of_highlighted_blocks_only() {
@@ -4724,6 +4824,518 @@ fn a_page_that_differs_outside_highlighting_is_named_with_its_line() {
         ["    core/synthetic/case-1 sub/a.html
         expected line 3: \"<p>b</p>\"
         actual line 3:   \"<p class=\\\"c\\\">b</p>\""]
+    );
+}
+
+/// A gate case of one page, `path`, whose reference and output have these bodies.
+fn gate_case_with_bodies(path: &str, expected: &str, actual: &str) -> GateCase {
+    let diagnostic = Diagnostic {
+        logical_path: path.to_string(),
+        ..diagnose_html(&page_with_body(expected), &page_with_body(actual))
+    };
+    GateCase {
+        case: serde_json::from_value(minimal_case()).unwrap(),
+        aux: Vec::new(),
+        page: page_findings(&[diagnostic]),
+    }
+}
+
+/// A row of the page table that exempts `component` of the synthetic case.
+fn page_row(component: PageComponent) -> PageGapRow {
+    PageGapRow {
+        case: "core/synthetic/case-1".to_string(),
+        component,
+        owner: "5b-T38".to_string(),
+        features: "code,page".to_string(),
+    }
+}
+
+/// What the text comparison adds to the blanked one: of a highlighted block, a `Body` row
+/// excuses the `<span>` tags and nothing else. Each row is (what it shows, the reference's
+/// content, sphinx-ultra's, whether the two are equal).
+#[test]
+fn a_body_row_excuses_the_spans_of_highlighted_blocks_only() {
+    let block = |content: &str| {
+        format!(
+            "<p>a</p>\n<div class=\"highlight-c notranslate\"><div class=\"highlight\">\
+             {content}</div>\n</div>\n<p>b</p>"
+        )
+    };
+    let pre = |code: &str| block(&format!("<pre>{code}</pre>"));
+    let table = |numbers: &str, code: &str| {
+        block(&format!(
+            "<table class=\"highlighttable\"><tr><td class=\"linenos\"><div class=\"linenodiv\">\
+             <pre>{numbers}</pre></div></td><td class=\"code\"><div><pre>{code}</pre></div></td>\
+             </tr></table>"
+        ))
+    };
+    let inline = |code: &str| {
+        format!(
+            "<p><code class=\"code highlight c docutils literal highlight-c\">{code}</code></p>"
+        )
+    };
+    let tokens = "<span></span><span class=\"n\">x</span> &lt; 1\n<span class=\"n\">y</span>\n";
+    let numbers = "<span class=\"normal\">1</span>\n<span class=\"normal\">2</span>";
+    let rows = [
+        (
+            "other spans",
+            pre(tokens),
+            pre("<span></span><span class=\"k\">x</span> <span class=\"o\">&lt;</span> 1\ny\n"),
+            true,
+        ),
+        ("no spans", pre(tokens), pre("x &lt; 1\ny\n"), true),
+        (
+            "an emphasized line",
+            pre("<span></span><span class=\"hll\">x\n</span>y\n"),
+            pre("<span></span>x\ny\n"),
+            true,
+        ),
+        (
+            "other spans in a table",
+            table(numbers, tokens),
+            table("1\n2", "<span></span>x &lt; 1\ny\n"),
+            true,
+        ),
+        (
+            "other spans in an inline literal",
+            inline("<span class=\"n\">x</span> &lt; 1"),
+            inline("x &lt; 1"),
+            true,
+        ),
+        (
+            "a missing line of code",
+            pre(tokens),
+            pre("x &lt; 1\n"),
+            false,
+        ),
+        (
+            "a changed character",
+            pre(tokens),
+            pre("x &lt; 1\nz\n"),
+            false,
+        ),
+        (
+            "a character spelled as another entity",
+            pre(tokens),
+            pre("x &#60; 1\ny\n"),
+            false,
+        ),
+        (
+            "a missing blank at the end of a line",
+            pre("x \n"),
+            pre("x\n"),
+            false,
+        ),
+        (
+            "a missing line break at the end",
+            pre("x\n\n"),
+            pre("x\n"),
+            false,
+        ),
+        (
+            "a changed character in a table",
+            table(numbers, tokens),
+            table(numbers, "x &lt; 2\ny\n"),
+            false,
+        ),
+        (
+            "a changed character in an inline literal",
+            inline("<span class=\"n\">x</span>"),
+            inline("y"),
+            false,
+        ),
+        (
+            "a missing line number of a table",
+            table(numbers, tokens),
+            table("<span class=\"normal\">1</span>\n", tokens),
+            false,
+        ),
+        (
+            "a missing line number before a line",
+            pre("<span></span><span class=\"linenos\">1</span>x\n"),
+            pre("<span></span>x\n"),
+            false,
+        ),
+        (
+            "line numbers on one side only",
+            table(numbers, tokens),
+            pre(tokens),
+            false,
+        ),
+        (
+            "a second <pre>",
+            pre(tokens),
+            block(&format!("<pre>{tokens}</pre><pre>{tokens}</pre>")),
+            false,
+        ),
+        (
+            "a line of one block in the next",
+            format!("{}{}", pre("x\ny\n"), pre("z\n")),
+            format!("{}{}", pre("x\n"), pre("y\nz\n")),
+            false,
+        ),
+        // The spans of a block the reduction does not recognise are compared.
+        (
+            "other spans in a block with another tag",
+            pre("<b>x</b> <span class=\"n\">y</span>\n"),
+            pre("<b>x</b> y\n"),
+            false,
+        ),
+        (
+            "other spans outside of a block",
+            pre(tokens).replace("<p>a", "<p><span class=\"n\">a</span>"),
+            pre(tokens),
+            false,
+        ),
+    ];
+    for (shape, expected, actual, equal) in &rows {
+        let cases = [gate_case_with_bodies("index.html", expected, actual)];
+        let body_row = page_row(PageComponent::Body);
+        let differing = pages_whose_highlighted_text_differs(&cases, &[body_row]);
+        assert_eq!(differing.is_empty(), *equal, "{shape}: {differing:?}");
+        // Without a `Body` row the finding is a regression of the table's check.
+        let chrome_row = page_row(PageComponent::Chrome);
+        assert!(
+            pages_whose_highlighted_text_differs(&cases, &[chrome_row]).is_empty(),
+            "{shape}"
+        );
+    }
+
+    // A page that is not there has no block to reduce: it is taken whole.
+    let missing = Diagnostic {
+        expected: page_with_body(&pre(tokens)),
+        ..aux_diagnostic("missing-file", "index.html")
+    };
+    assert!(page_findings(&[missing])[0].highlighted_text.is_some());
+}
+
+/// Bodies built to slip through the two comparisons of an exempted page. Each row is (what it
+/// tries, the reference's content, sphinx-ultra's, whether the blanked bodies differ, whether
+/// the bodies with highlighted text do). The blanked column is what the first comparison said
+/// when it stood alone; it called a block that lost its code equal.
+#[test]
+fn the_text_comparison_survives_the_attack_list() {
+    const WRAPPER: &str = "<div class=\"highlight-python notranslate\">";
+    const OPEN: &str = "<div class=\"highlight\">";
+    const CLOSE: &str = "</div>\n</div>";
+    const TABLE: &str = "<table class=\"highlighttable\"><tr><td class=\"linenos\">\
+                         <div class=\"linenodiv\"><pre>1</pre></div></td><td class=\"code\"><div>\
+                         <pre>x\n</pre></div></td></tr></table>";
+    let block = |content: &str| format!("{WRAPPER}{OPEN}{content}{CLOSE}");
+    let captioned = |caption: &str| {
+        format!(
+            "{WRAPPER}<div class=\"code-block-caption\">{caption}</div>{OPEN}<pre>x</pre>{CLOSE}"
+        )
+    };
+    let ok = block("<pre><span></span>x\n</pre>");
+    let changed = |from: &str, to: &str| {
+        assert!(ok.contains(from), "{from:?} in {ok}");
+        ok.replace(from, to)
+    };
+    let owned = |expected: &str, actual: &str| (expected.to_string(), actual.to_string());
+    let rows = [
+        (
+            "two on one line, a change between them",
+            (format!("{ok}A{ok}"), format!("{ok}B{ok}")),
+            true,
+            true,
+        ),
+        (
+            "a table for a <pre>",
+            (block(TABLE), ok.clone()),
+            false,
+            true,
+        ),
+        (
+            "a class on the table's inner div",
+            (
+                block(&TABLE.replace(
+                    "<td class=\"code\"><div>",
+                    "<td class=\"code\"><div class=\"z\">",
+                )),
+                ok.clone(),
+            ),
+            true,
+            true,
+        ),
+        (
+            "</div> as entities, a change after the block",
+            (
+                format!("{}A", block("<pre>&lt;/div&gt;</pre>")),
+                format!("{}B", block("<pre>&lt;/div&gt;</pre>")),
+            ),
+            true,
+            true,
+        ),
+        (
+            "> in an attribute of a span",
+            (block("<pre><span class=\"a>b\">x</span></pre>"), ok.clone()),
+            false,
+            true,
+        ),
+        (
+            "</div> in an attribute of a span",
+            (
+                block("<pre><span title=\"</div>\">x</span></pre>"),
+                ok.clone(),
+            ),
+            true,
+            true,
+        ),
+        (
+            "a block of the reference only",
+            (ok.clone(), format!("{WRAPPER}x</div>")),
+            true,
+            true,
+        ),
+        (
+            "no notranslate",
+            (ok.clone(), changed(" notranslate", "")),
+            true,
+            true,
+        ),
+        (
+            "the language of the wrapper",
+            (ok.clone(), changed("python", "default")),
+            true,
+            true,
+        ),
+        (
+            "an id on the wrapper",
+            (changed("late\">", "late\" id=\"a\">"), ok.clone()),
+            true,
+            true,
+        ),
+        ("a caption", (captioned("A"), captioned("B")), true, true),
+        (
+            "a class on the inner div",
+            (ok.clone(), changed("\"highlight\"", "\"highlight z\"")),
+            true,
+            true,
+        ),
+        (
+            "a <pre> without a highlighter",
+            owned(
+                "<pre class=\"literal-block\">x</pre>",
+                "<pre class=\"literal-block\">y</pre>",
+            ),
+            true,
+            true,
+        ),
+        (
+            "markup inside of a block",
+            (
+                block("<pre><em>x</em></pre>"),
+                block("<pre><em>y</em></pre>"),
+            ),
+            true,
+            true,
+        ),
+        (
+            "the wrapper of a doctest block",
+            (
+                changed("highlight-python", "doctest highlight-default"),
+                changed("highlight-python", "highlight-default"),
+            ),
+            true,
+            true,
+        ),
+        (
+            "an emphasized line",
+            (
+                block("<pre><span class=\"hll\">x\n</span></pre>"),
+                ok.clone(),
+            ),
+            false,
+            false,
+        ),
+        (
+            "an inline literal",
+            owned(
+                "<code class=\"code highlight docutils literal highlight-py\">\
+                 <span>x</span></code>",
+                "<code class=\"code highlight docutils literal highlight-py\">x</code>",
+            ),
+            false,
+            false,
+        ),
+        (
+            "the class of an inline literal",
+            owned(
+                "<code class=\"code highlight docutils literal highlight-py\">x</code>",
+                "<code class=\"code highlight docutils literal highlight-c\">x</code>",
+            ),
+            true,
+            true,
+        ),
+        (
+            "a tag inside of an inline literal",
+            owned(
+                "<code class=\"code highlight highlight-py\"><a>x</a></code>",
+                "<code class=\"code highlight highlight-py\"><a>y</a></code>",
+            ),
+            true,
+            true,
+        ),
+        ("no block", owned("<p>x</p>", "<p>y</p>"), true, true),
+        (
+            "the code is lost",
+            (ok.clone(), block("<pre></pre>")),
+            false,
+            true,
+        ),
+        (
+            "the code is wrong",
+            (ok.clone(), block("<pre>y</pre>")),
+            false,
+            true,
+        ),
+        (
+            "spans that do not pair",
+            (ok.clone(), block("<pre></span><span>x</pre>")),
+            false,
+            true,
+        ),
+    ];
+    assert_eq!(rows.len(), 23);
+    for (attack, (expected, actual), blanked_differs, text_differs) in &rows {
+        let (expected, actual) = (page_with_body(expected), page_with_body(actual));
+        assert_eq!(
+            body_outside_highlighting(&expected) != body_outside_highlighting(&actual),
+            *blanked_differs,
+            "{attack}: the blanked bodies"
+        );
+        assert_eq!(
+            body_with_highlighted_text(&expected) != body_with_highlighted_text(&actual),
+            *text_differs,
+            "{attack}: the bodies with highlighted text"
+        );
+    }
+}
+
+#[test]
+fn the_text_table_is_well_formed() {
+    let exempt = parse_page_gaps(PAGE_GAPS)
+        .unwrap_or_else(|error| panic!("tests/html_page_gaps.tsv: {error}"))
+        .into_iter()
+        .filter(|row| row.component == PageComponent::Body)
+        .map(|row| row.case)
+        .collect::<BTreeSet<_>>();
+    let cases = &fixture_suite().profiles["core"].cases;
+    for (key, page, owner) in KNOWN_HIGHLIGHT_TEXT_GAPS {
+        assert!(
+            exempt.contains(*key),
+            "{key}: no Body row of tests/html_page_gaps.tsv exempts the case"
+        );
+        let case = cases
+            .iter()
+            .find(|case| case_key(case) == *key)
+            .unwrap_or_else(|| panic!("{key}: the core ledger has no such case"));
+        assert!(
+            is_document_page(page) && case.files.iter().any(|file| file.logical_path == *page),
+            "{key}: the reference has no document page {page:?}"
+        );
+        assert_eq!(*owner, "5b-T38", "{key} {page}");
+    }
+    let keys = KNOWN_HIGHLIGHT_TEXT_GAPS
+        .iter()
+        .map(|(key, page, _owner)| (*key, *page))
+        .collect::<Vec<_>>();
+    assert!(
+        keys.windows(2).all(|pair| pair[0] < pair[1]),
+        "rows are sorted by case, then page, each once"
+    );
+}
+
+/// Which checks of the page gate fail for one case, with and without a row of either table:
+/// code whose text differs fails in every state but the one its text row lists, so an empty
+/// text table compares more, not less. "table" is the check of tests/html_page_gaps.tsv,
+/// "outside" the blanked comparison, "text" the one of highlighted text.
+#[test]
+fn an_empty_text_table_does_not_switch_the_text_comparison_off() {
+    let content = |paragraph: &str, code: &str| {
+        format!("<p>{paragraph}</p>\n<div class=\"highlight\"><pre>{code}</pre></div>")
+    };
+    let reference = content("a", "<span></span><span class=\"n\">x</span>\n");
+    let other_spans = content("a", "<span></span>x\n");
+    let other_text = content("a", "<span></span>y\n");
+    let other_paragraph = content("b", "<span></span>x\n");
+    let text_rows: &[(&str, &str, &str)] = &[("core/synthetic/case-1", "sub/a.html", "5b-T38")];
+    let checks_that_fail = |actual: &str, body_row: bool, text_rows: &[(&str, &str, &str)]| {
+        let cases = [gate_case_with_bodies("sub/a.html", &reference, actual)];
+        let rows = if body_row {
+            vec![page_row(PageComponent::Body)]
+        } else {
+            Vec::new()
+        };
+        page_gate_failures(&cases, &rows, text_rows)
+            .iter()
+            .map(|message| match message {
+                message if message.starts_with("the page mismatch set") => "table",
+                message if message.contains("outside their highlighted blocks") => "outside",
+                message if message.contains("KNOWN_HIGHLIGHT_TEXT_GAPS") => "text",
+                message => panic!("{message}"),
+            })
+            .collect::<Vec<_>>()
+    };
+
+    // Exempted, the text table empty.
+    assert_eq!(checks_that_fail(&other_text, true, &[]), ["text"]);
+    assert!(checks_that_fail(&other_spans, true, &[]).is_empty());
+    // The blanked comparison sees the paragraph, and so does the text one: it keeps the page.
+    assert_eq!(
+        checks_that_fail(&other_paragraph, true, &[]),
+        ["outside", "text"]
+    );
+    // Not exempted, the text table empty: the whole body is the table's check, spans included.
+    for actual in [&other_text, &other_spans, &other_paragraph] {
+        assert_eq!(checks_that_fail(actual, false, &[]), ["table"]);
+    }
+    // Listed: the row excuses the text, not what stands outside, and it must be needed.
+    assert!(checks_that_fail(&other_text, true, text_rows).is_empty());
+    assert_eq!(
+        checks_that_fail(&other_paragraph, true, text_rows),
+        ["outside"]
+    );
+    assert_eq!(checks_that_fail(&other_spans, true, text_rows), ["text"]);
+    // A text row does not stand in for the `Body` row.
+    assert_eq!(
+        checks_that_fail(&other_text, false, text_rows),
+        ["table", "text"]
+    );
+}
+
+#[test]
+fn a_page_whose_highlighted_text_differs_is_named_with_its_line() {
+    let content = "<div class=\"highlight\"><pre>{}</pre></div>";
+    let cases = [gate_case_with_bodies(
+        "sub/a.html",
+        &content.replace("{}", "<span></span><span class=\"n\">x</span>\ny\n"),
+        &content.replace("{}", "<span></span>x\n"),
+    )];
+    let table = [
+        ("core/s/dup", "index.html", "5b-T38"),
+        ("core/s/dup", "index.html", "5b-T38"),
+        ("core/synthetic/case-1", "b.html", "5b-T38"),
+    ];
+    assert_eq!(
+        page_gate_failures(&cases, &[page_row(PageComponent::Body)], &table),
+        [
+            "of the pages whose Body a row of tests/html_page_gaps.tsv exempts, those that differ \
+             from the reference with their highlighted blocks reduced to their text are not \
+             KNOWN_HIGHLIGHT_TEXT_GAPS: 1 regressions, 2 fixed rows, 1 duplicate rows
+duplicate rows (list each page once): 1
+    (\"core/s/dup\", \"index.html\", \"5b-T38\"),
+    (\"core/s/dup\", \"index.html\", \"5b-T38\"),
+regressions (not in KNOWN_HIGHLIGHT_TEXT_GAPS): 1
+    core/synthetic/case-1 sub/a.html
+        expected line 3: \"y\"
+        actual line 3:   \"</pre></div>\"
+fixed, or no Body row exempts the case (delete these rows): 2
+    (\"core/s/dup\", \"index.html\", \"5b-T38\"),
+    (\"core/s/dup\", \"index.html\", \"5b-T38\"),
+    (\"core/synthetic/case-1\", \"b.html\", \"5b-T38\"),"
+        ]
     );
 }
 
@@ -5784,4 +6396,24 @@ const KNOWN_AUX_GAPS: &[(&str, AuxComponent, &str)] = &[
     ("core/sphinx_read_snippets/sphinx_read-0759", AuxComponent::Warnings, "F19: M5 (c/cpp domains)"),
     ("core/sphinx_read_snippets/sphinx_read-0761", AuxComponent::Warnings, "F19: M5 (c/cpp domains)"),
     ("core/sphinx_read_snippets/sphinx_read-0775", AuxComponent::Warnings, "F13: 5b-T38"),
+];
+
+/// Every page of a case with a `Body` row in tests/html_page_gaps.tsv whose body differs from the
+/// reference even with its highlighted blocks reduced to their text (`body_with_highlighted_text`),
+/// as `(case_key, page, owner)`, checked strictly by `html_oracle_page_gate`. A row excuses the
+/// text of the page's highlighted code and its line numbers; what stands outside the blocks stays
+/// compared. The comparison does not depend on the table: with no row in it, every exempted page
+/// must have its code right to the character.
+#[rustfmt::skip]
+const KNOWN_HIGHLIGHT_TEXT_GAPS: &[(&str, &str, &str)] = &[
+    ("core/docutils_snippets/docutils-0507", "index.html", "5b-T38"),
+    ("core/docutils_snippets/docutils-0508", "index.html", "5b-T38"),
+    ("core/environment_projects/highlight_language_project", "a.html", "5b-T38"),
+    ("core/environment_projects/inc_basic", "b.html", "5b-T38"),
+    ("core/environment_projects/inc_highlight", "index.html", "5b-T38"),
+    ("core/sphinx_read_snippets/sphinx_read-0246", "index.html", "5b-T38"),
+    ("core/sphinx_read_snippets/sphinx_read-0772", "index.html", "5b-T38"),
+    ("core/sphinx_read_snippets/sphinx_read-0773", "index.html", "5b-T38"),
+    ("core/sphinx_read_snippets/sphinx_read-0777", "index.html", "5b-T38"),
+    ("core/sphinx_read_snippets/sphinx_read-0778", "index.html", "5b-T38"),
 ];

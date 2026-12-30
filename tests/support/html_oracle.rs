@@ -2797,28 +2797,33 @@ pub fn reference_html_regions(page: &str) -> Option<(String, String)> {
     split_html_regions(&page).map(|regions| (regions.body, regions.chrome))
 }
 
-/// A page's body element as text whose highlighted blocks are blanked: what a
-/// `Body` row of the page table does not excuse. A page without Sphinx's body
-/// element (a missing page, another writer's) is taken whole.
+/// The pattern of a `<span>` tag, the start or the end.
+const SPAN_TAG: &str = r"(?:<span(?: [^<>]*)?>|</span>)";
+
+/// A page's body element with every highlighted block passed through `rewrite`,
+/// which gets the whole block, its outer tags included. A page without
+/// Sphinx's body element (a missing page, another writer's) is taken whole.
 ///
 /// Two forms are a highlighted block, each written on one side as Pygments'
-/// `HtmlFormatter` and Sphinx's writer write it, and the text between its
-/// outer tags becomes `[highlighted]`:
+/// `HtmlFormatter` and Sphinx's writer write it:
 ///
 /// - `<div class="highlight">`, then either one `<pre>` or one
 ///   `<table class="highlighttable">` with its line-number and its code cell,
-///   then the `</div>` right after it;
-/// - `<code class="… highlight … highlight-<language>">` up to its `</code>`.
+///   then the `</div>` right after it (the group `div` is its opening tag);
+/// - `<code class="… highlight … highlight-<language>">` up to its `</code>`
+///   (the group `code`).
 ///
 /// Inside a `<pre>`, a line-number cell or the `<code>`, only text and
 /// `<span>` tags count: any other tag, or a missing end tag, and the text is
-/// no highlighted block. It then stays as it is, so blanking never reaches
-/// past the block, and a block one side leaves open is a difference. Every
-/// tag around a block stays compared: the `highlight-<language>` wrapper with
-/// its classes and attributes, a caption, and the opening tags above.
-pub fn body_outside_highlighting(page: &str) -> String {
+/// no highlighted block. It then stays as it is, so `rewrite` never reaches
+/// past the block, and a block one side leaves open is a difference. What
+/// stands around a block stays as it is: the `highlight-<language>` wrapper
+/// with its classes and attributes, and a caption.
+fn rewrite_highlighted_blocks(
+    page: &str,
+    rewrite: impl Fn(&regex::Captures<'_>) -> String,
+) -> String {
     static BLOCK: LazyLock<Regex> = LazyLock::new(|| {
-        const TOKENS: &str = r"(?:[^<]|<span(?: [^<>]*)?>|</span>)*";
         Regex::new(&format!(
             concat!(
                 r#"(?P<div><div class="highlight">)(?:<pre>{tokens}</pre>"#,
@@ -2829,7 +2834,7 @@ pub fn body_outside_highlighting(page: &str) -> String {
                 r#"|(?P<code><code class="(?:[^"<>]* )?highlight (?:[^"<>]* )?highlight-[^"<>]*">)"#,
                 r#"{tokens}</code>"#,
             ),
-            tokens = TOKENS
+            tokens = format_args!("(?:[^<]|{SPAN_TAG})*")
         ))
         .expect("valid pattern")
     });
@@ -2838,15 +2843,31 @@ pub fn body_outside_highlighting(page: &str) -> String {
         None => String::from_utf8_lossy(&normalize_crlf(page.as_bytes())).into_owned(),
     };
     BLOCK
-        .replace_all(&body, |block: &regex::Captures<'_>| {
-            let (open, close) = match (block.name("div"), block.name("code")) {
-                (Some(open), _) => (open, "</div>"),
-                (None, Some(open)) => (open, "</code>"),
-                (None, None) => unreachable!("one of the two forms matched"),
-            };
-            format!("{}[highlighted]{close}", open.as_str())
-        })
+        .replace_all(&body, |block: &regex::Captures<'_>| rewrite(block))
         .into_owned()
+}
+
+/// A page's body with the text between the outer tags of every highlighted
+/// block ([`rewrite_highlighted_blocks`]) blanked to `[highlighted]`: what a
+/// page whose highlighted code is known to differ must still have right.
+pub fn body_outside_highlighting(page: &str) -> String {
+    rewrite_highlighted_blocks(page, |block| {
+        let (open, close) = match (block.name("div"), block.name("code")) {
+            (Some(open), _) => (open, "</div>"),
+            (None, Some(open)) => (open, "</code>"),
+            (None, None) => unreachable!("one of the two forms matched"),
+        };
+        format!("{}[highlighted]{close}", open.as_str())
+    })
+}
+
+/// A page's body with every highlighted block ([`rewrite_highlighted_blocks`])
+/// stripped of its `<span>` tags: the lines of code, their entities, the line
+/// numbers and the tags that hold them stay. Two bodies equal under it are
+/// equal under [`body_outside_highlighting`] too.
+pub fn body_with_highlighted_text(page: &str) -> String {
+    static SPAN: LazyLock<Regex> = LazyLock::new(|| Regex::new(SPAN_TAG).expect("valid pattern"));
+    rewrite_highlighted_blocks(page, |block| SPAN.replace_all(&block[0], "").into_owned())
 }
 
 fn split_actual_html_regions(value: &str) -> Option<HtmlRegions> {
