@@ -32,7 +32,21 @@ scripts/dev.sh check                       # fmt --check, clippy -D warnings, th
 | `tests/doctree_serde.rs`, `doctree_intern_cap.rs`, `doctree_differential.rs`, `pattern_differential.rs` | 6 | bincode round-trip, interner bound, the docutils and pattern oracles |
 
 The ignored tests are the exhaustive HTML oracle run, its diagnostics helper,
-and the censuses that print each strict table's current rows.
+the censuses that print each strict table's current rows, a measurement of the
+lexers' start-up time (`compile_time_of_each_table`), and two heavy tests of
+the lexers in `src/highlight/differential.rs`:
+
+```bash
+cargo test --release --locked --lib highlight::differential:: -- --ignored --nocapture
+```
+
+`the_locked_site_packages_lex_as_in_pygments` lexes the 1,019 files that
+`tests/fixtures/pygments_corpus_digests.tsv` lists and compares their tokens
+with Pygments' by digest. It reads them from the locked core profile
+([below](#regenerating-fixtures)), or from the site-packages directory that
+`PYGMENTS_CORPUS_ROOT` names, and prints the throughput.
+`hostile_inputs_finish` lexes long texts with strings, comments and brackets
+that are never closed, and prints the times.
 
 ## The oracles
 

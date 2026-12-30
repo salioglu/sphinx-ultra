@@ -38,5 +38,6 @@ toctree-adapters	$LP tools/gen_toctree_adapter_fixture.py --check	tests/fixtures
 imagesize-fixture	$LP tools/gen_imagesize_fixture.py --check	tests/fixtures/imagesize_units.json tests/fixtures/image_attrs.json
 pygments-fixture	$LP tools/gen_pygments_fixture.py --check	tests/fixtures/pygments_differential.json
 pygments-lexers	$LP tools/gen_pygments_lexers.py tokens --check && $LP tools/gen_pygments_lexers.py tables --check	src/highlight/tokens.rs src/highlight/generated.rs
+pygments-corpus	$LP tools/gen_pygments_corpus_digests.py --check	tests/fixtures/pygments_corpus_digests.tsv
 # Left out: tools/gen_search_english_fixture.py, whose sample is drawn from README.md, CHANGELOG.md, docs/ and tests/fixtures, so it does not reproduce tests/fixtures/search_english.tsv.
 # Left out: gen_html_oracle.py --verify --profile local_needs, whose ledger records another lock hash than the profile's uv.lock has.

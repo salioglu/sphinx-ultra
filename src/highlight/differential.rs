@@ -8,15 +8,19 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
+use std::path::PathBuf;
 use std::sync::LazyLock;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use super::format_html::{format_tokens, FormatOptions};
 use super::lang::{choose, highlight, Choice};
-use super::lexers::{tokens_recording, LexerOptions, Ported};
-use super::tokens::css_class;
+use super::lexers::{tokens, tokens_recording, LexerOptions, Ported};
+use super::tokens::{css_class, Tok};
 use super::{HighlightArgs, HighlightRequest, HighlightWarning, LineNos};
 use crate::config::literal_of_json;
 use crate::html::pytext::PyLiteral;
@@ -478,5 +482,178 @@ fn the_bridge_chooses_the_lexer_sphinx_builds() {
             Choice::Guess => continue,
         };
         assert_eq!(built, expected, "{}", case.id);
+    }
+}
+
+/// The digests of the Python files of the locked site-packages, which
+/// `tools/gen_pygments_corpus_digests.py` writes and describes.
+const CORPUS: &str = include_str!("../../tests/fixtures/pygments_corpus_digests.tsv");
+
+/// The digest of a token stream as the list has it.
+fn digest_of_tokens(tokens: &[(Tok, String)]) -> String {
+    let mut stream = Sha256::new();
+    for (tok, value) in tokens.iter().filter(|(_, value)| !value.is_empty()) {
+        let value = serde_json::to_string(value).expect("a string is JSON");
+        stream.update(format!("{}\t{value}\n", tok.name()));
+    }
+    format!("{:x}", stream.finalize())
+}
+
+/// Reads the files from the locked core profile, or from the site-packages
+/// directory that `PYGMENTS_CORPUS_ROOT` names.
+#[test]
+#[ignore = "needs the locked Python profile; run it in a release build with --nocapture"]
+fn the_locked_site_packages_lex_as_in_pygments() {
+    let root = std::env::var_os("PYGMENTS_CORPUS_ROOT").map(PathBuf::from);
+    let root = root.unwrap_or_else(|| {
+        let mut root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        root.extend(["tools", "oracle_profiles", "core", ".venv"]);
+        root.extend(["lib", "python3.12", "site-packages"]);
+        root
+    });
+    assert!(
+        root.is_dir(),
+        "no directory {}. This makes the locked one:\n  \
+         uv sync --locked --python 3.12.2 --project tools/oracle_profiles/core\n\
+         PYGMENTS_CORPUS_ROOT names the site-packages of another place.",
+        root.display()
+    );
+
+    let mut failures = Vec::new();
+    let (mut files, mut bytes, mut count) = (0, 0, 0);
+    let mut time = Duration::ZERO;
+    for line in CORPUS.lines() {
+        let fields: Vec<&str> = line.split('\t').collect();
+        let [path, lexer, stream, file] = fields[..] else {
+            panic!("not four fields: {line}");
+        };
+        let lexer = match lexer {
+            "python" => Ported::Python,
+            "c" => Ported::C,
+            _ => panic!("{path}: no such lexer: {lexer}"),
+        };
+        let mut place = root.clone();
+        place.extend(path.split('/'));
+        let data = match std::fs::read(&place) {
+            Ok(data) => data,
+            Err(error) => {
+                failures.push(format!("{path}: {error}"));
+                continue;
+            }
+        };
+        if format!("{:x}", Sha256::digest(&data)) != file {
+            failures.push(format!("{path}: not the file of the locked environment"));
+            continue;
+        }
+        let text = String::from_utf8(data).expect("the list holds UTF-8 files");
+
+        let start = Instant::now();
+        let tokens = tokens(lexer, &text, &LexerOptions::PYGMENTS);
+        time += start.elapsed();
+        files += 1;
+        bytes += text.len();
+        count += tokens.iter().filter(|(_, value)| !value.is_empty()).count();
+        if digest_of_tokens(&tokens) != stream {
+            failures.push(format!(
+                "{path}: other tokens than Pygments' (a case of tools/gen_pygments_fixture.py \
+                 with its text names the first)"
+            ));
+        }
+    }
+    let megabytes = bytes as f64 / 1e6;
+    let seconds = time.as_secs_f64();
+    println!(
+        "{files} files, {megabytes:.1} MB, {count} tokens in {seconds:.2} s: \
+         {:.0} files, {:.1} MB, {:.0} tokens per second",
+        files as f64 / seconds,
+        megabytes / seconds,
+        count as f64 / seconds,
+    );
+    assert!(
+        failures.is_empty(),
+        "{} files fail:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
+    assert!(files >= 900, "the list is cut off: {files} files");
+}
+
+/// Texts that keep a lexer busy, each a `part`-th of its full size: states
+/// that are never left, comments and strings that are never closed.
+fn hostile_texts(part: usize) -> [(&'static str, Ported, String); 6] {
+    let repeated = |unit: &str, count: usize| unit.repeat(count / part);
+    let brackets = repeated("(", 200_000) + "\n";
+    let words = "Some words of a long text.\n";
+    [
+        (
+            "lines of \"\"\"x",
+            Ported::Python,
+            repeated("\"\"\"x\n", 100_000),
+        ),
+        ("lines of /* x", Ported::C, repeated("/* x\n", 100_000)),
+        ("one line of (", Ported::Python, brackets.clone()),
+        ("one line of (", Ported::C, brackets),
+        (
+            "lines of >>> x = $",
+            Ported::PythonConsole,
+            repeated(">>> x = $\n", 50_000),
+        ),
+        (
+            "plain text",
+            Ported::Text,
+            repeated(words, 5_000_000 / words.len()),
+        ),
+    ]
+}
+
+/// The time a lexer takes for a text that ends with a line end and begins with
+/// none. The tokens hold all of it.
+fn time_of_hostile_text(name: &str, lexer: Ported, text: &str) -> Duration {
+    let start = Instant::now();
+    let tokens = tokens(lexer, text, &LexerOptions::PYGMENTS);
+    let time = start.elapsed();
+    let values: String = tokens.iter().map(|(_, value)| value.as_str()).collect();
+    assert!(values == text, "{name}: the tokens do not give the text");
+    time
+}
+
+const SMALL_PART: usize = 50;
+
+#[test]
+fn hostile_inputs_finish_small() {
+    for (name, lexer, text) in hostile_texts(SMALL_PART) {
+        time_of_hostile_text(name, lexer, &text);
+    }
+}
+
+/// Prints the time of each text at a fiftieth of its size and in full: a time
+/// that grows with the text is about fifty times the other.
+#[test]
+#[ignore = "a measurement; run it in a release build with --nocapture"]
+fn hostile_inputs_finish() {
+    const LIMIT: Duration = Duration::from_secs(60);
+    let texts = hostile_texts(SMALL_PART).into_iter().zip(hostile_texts(1));
+    for ((name, lexer, small), (_, _, full)) in texts {
+        let bytes = full.len();
+        let lexing = thread::spawn(move || {
+            // The first run compiles the lexer's patterns.
+            time_of_hostile_text(name, lexer, &small);
+            let small = time_of_hostile_text(name, lexer, &small);
+            (small, time_of_hostile_text(name, lexer, &full))
+        });
+        let start = Instant::now();
+        while !lexing.is_finished() {
+            assert!(
+                start.elapsed() < LIMIT,
+                "{name}, {lexer:?}: no end in {LIMIT:?}"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+        let (small, full) = lexing.join().expect("the tokens give the text");
+        println!(
+            "{name}, {lexer:?}, {bytes} bytes: {:.1} ms, {:.1} times a fiftieth of it",
+            full.as_secs_f64() * 1e3,
+            full.as_secs_f64() / small.as_secs_f64(),
+        );
     }
 }
