@@ -696,7 +696,7 @@ mod tests {
         elem("desc_parameter", vec![name])
     }
 
-    /// Trees no source builds.
+    /// Hand-built trees. Whether a source builds each is not claimed here.
     //
     // oracle: `S5b/t21/probe_handbuilt.out`.
     #[test]
