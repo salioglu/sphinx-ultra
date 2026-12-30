@@ -498,11 +498,12 @@ Owner: by design, where an entry does not name another.
     no extension. Without the setting, Sphinx uses such a renderer when it is the
     only one, and ends the build when two are registered; sphinx-ultra writes math
     for MathJax and prints nothing.
-  - An integer of 2^127 - 1 (39 digits) or more in `html_context`, positive or
-    negative, with which a template computes: `n + 1`, `n - 1`, `n / 2`, `n // 2`,
-    `n % 2`, `n ** 2`, `-n`, `n|abs`, `n|round`, `[n, 1]|sum`. Two forms give a wrong
-    number instead, without a message: `n * 2` repeats the digits, and `n|int` gives
-    2^127 - 1. Printing the number and comparing it work.
+  - An integer of 2^128 (39 digits) or more, or below -2^127, in `html_context` with
+    which a template computes: `n + 1`, `n - 1`, `n / 2`, `n // 2`, `n % 2`, `n ** 2`,
+    `-n`, `n|abs`, `n|round`, `[n, 1]|sum`. Two forms give a wrong number instead,
+    without a message: `n * 2` repeats the digits, and `n|int` gives 2^127 - 1, or
+    -2^127 for a negative number. Printing the number and comparing it work. From
+    2^127 - 1 on, and from -2^127 + 1 down, some of these forms fail too.
 - **A wrongly typed value.** Sphinx prints its type warning, if it has one, and then
   ends with exit 2. sphinx-ultra prints a warning or a notice, and goes on: it uses
   the default or leaves the entry out. Such values are:
@@ -641,7 +642,8 @@ Owner: by design, where an entry does not name another.
   a `SOURCE_DATE_EPOCH` that is no number, `html_sidebars = {'**': b'x.html'}`,
   `pygments_style = '__init__'`, `-D copyright.a=b` over `copyright = b'x'` or, when
   `project_copyright` is set too, over a tuple, and `-D html4_writer=x` beside a second
-  refused yes/no value such as `-D numfig=y`, of which each tool names another.
+  refused yes/no value of the core or of HTML, such as `-D numfig=y`, of which each
+  tool names another.
 - **Warnings about settings, in another order.** Sphinx lists the choices of
   `html_codeblock_linenos_style` in an order that changes from run to run; here it is
   fixed. The type warnings of two loaded extensions can change places. Sphinx prints
@@ -661,9 +663,9 @@ Owner: read-side follow-up, where an entry does not name another.
   `===`), when the title is no longer than its lines, is a section in Sphinx and a
   paragraph here. Write the title with an underline only, or make its lines four
   characters long.
-- **An enumerated list with an empty item between two blank lines, after its first
-  item** (`1. a`, blank, `2.`, blank, `3. b`) is one list in Sphinx and starts a new
-  list at the empty item here.
+- **An enumerated list in which a blank line stands before an empty item** (`1. a`,
+  blank, `2.`, blank, `3. b`, or the same without the second blank line) is one list in
+  Sphinx and starts a new list at the empty item here.
 - **An enumerated list that starts with a number above 9223372036854775807 or counts
   up to one, and such a `:widths:` value**: Sphinx takes them. Here the list, or the
   rest of it, becomes a paragraph, and the table an ERROR.
@@ -673,12 +675,12 @@ Owner: read-side follow-up, where an entry does not name another.
   | Where the fault is | Sphinx | sphinx-ultra |
   |---|---|---|
   | an unknown target (`bad_`) in the text of a `:param a:`, `:returns:`, `:rtype:`, `:var x:` or `:raises E:` field of a Python description | the field's own line, or no line when more content follows the fields | the description's first line |
-  | an error in highlighted text in the first paragraph of a `versionadded`, `versionchanged`, `versionremoved` or `deprecated` whose content also holds an `include` | a line further down, counted with the included lines, or `internal padding after <file>` when the `include` ends the content | the directive's line |
-  | an error in highlighted text, or an unknown target, in a `:param a:` field of a Python description that also holds an `include` | a line further down, counted with the included lines | line 2 for the highlighted text, the description's first line for the target |
+  | an error in highlighted text in the first paragraph of a `versionadded`, `versionchanged`, `versionremoved` or `deprecated` whose content also holds an `include` | a line further down, counted with the included lines, or `internal padding after <file>` when the `include` ends the document | the directive's line, or no line when a paragraph follows the `include` inside the directive |
+  | an error in highlighted text, or an unknown target, in a `:param a:` field of a Python description that also holds an `include` | a line further down, counted with the included lines, or `internal padding after <file>` when the `include` ends the document | line 2 for the highlighted text, the description's first line for the target |
   | an error in highlighted text, or an unknown target, in a `parsed-literal` inside an included file or in a document with an `rst_prolog` | counted from the including document, or with the lines of the prolog | the block's own line |
   | an error in highlighted text, or an unknown target, in `:type:` or `:default:` of `confval` | no line, or line 2 when the description has no content | the directive's line |
-  | an error in highlighted text, or an unknown target, in the `:header:` of a `csv-table` with `:file:`; also an undefined label, or a missing document or term, when the table ends the document | line 1 of the document | line 1 of the CSV file, or a line after the directive for the label, document or term |
-  | an error in highlighted text (under a `highlight` directive) in a file taken in by `include` with `:literal:` | the included file | the directive's line |
+  | an error in highlighted text, or an unknown target, in the `:header:` of a `csv-table` with `:file:`; also an undefined label, or a missing document, term or download, when the table ends the document | line 1 of the document | line 1 of the CSV file, or a line after the directive for the label, document, term or download |
+  | an error in highlighted text (under a `highlight` directive or with `highlight_language`) in a file taken in by `include` with `:literal:` or `:code:` | the included file with `:literal:`, no line with `:code:` | the directive's line |
   | a duplicate label from the `:name:` of an `include` with `:literal:` or `:code:` | the included file with `:literal:`, no line with `:code:` | the directive's line |
   | an error in highlighted text, an undefined label, or a missing document, image or download in what `rst_prolog` or `rst_epilog` adds; a duplicate label on code with a caption and a `:name:` at the top level | `<rst_prologue>`, `<rst_epilogue>` or `<generated text>` beside the source directory | the same name inside it |
   | an error in highlighted text, in `centered`, a Python field or a toctree title in a cell of a grid table (`centered` also in a simple table), in `centered` or such a field in an option list item (`-a  text`) that goes on after it, or in such a field in a glossary entry | line 2, or no line | the first line of the table, the option list or the glossary |
@@ -687,7 +689,7 @@ Owner: read-side follow-up, where an entry does not name another.
   | a duplicate label on a grid or simple table or a glossary with `.. _dup:` before it, outside a Python field | no line, or the start of the list item, block quote or note around it | the line of the table or glossary |
   | a duplicate label on a field list with `.. _dup:` before it, in a list item or a block quote | the start of the list item or block quote | the line of the field list |
   | a duplicate label from the `:name:` of a table or of code with a caption, in a Python field | line 2 | the description's first line |
-  | a missing document of a toctree in a `csv-table` cell | the line inside the cell; with `:file:`, the line of the CSV file | the line inside the cell, counted from the table's first row, in the document |
+  | a missing document of a toctree in a `csv-table` cell | the line inside the cell; with `:file:`, that line under the name of the CSV file | the line inside the cell, counted from the table's first row, in the document |
   | `Footnote content expected.`, `Citation content expected.` | the last blank line after it; directly below another footnote, citation, target or comment, the first line of that run; one blank line below one, that blank line | the line of the footnote or citation |
 
 - **A document that is not UTF-8**: Sphinx ends the build with `Encoding error!`
@@ -711,8 +713,8 @@ Owner: read-side follow-up, where an entry does not name another.
 - **`:lineno-start:`** of `literalinclude` above 9223372036854775807 is cut to that
   number.
 - **A NUL byte in a code block**: Sphinx drops it and writes the block without its
-  highlight wrapper; here it reaches the page, and in Python, console or C code it
-  also gives a lexer warning.
+  highlight wrapper; here it reaches the page. In Python, Python console or C code it
+  also gives a lexer warning, outside strings, comments and console output.
 - **`.. py:function:: f(a=lambda a: a)`**: Sphinx prints `lambda a: ...`,
   sphinx-ultra the whole lambda. One with several parameters (`lambda x, y: x`) is
   split at its commas.
@@ -720,7 +722,7 @@ Owner: read-side follow-up, where an entry does not name another.
   sphinx-ultra `host/a.png`; both warn that the file is not readable. When the source
   directory holds a `host/a.png`, sphinx-ultra shows it without a warning.
 - **A byte order mark with `source_encoding = 'utf-8'`, or two marks, before a title
-  that has only an underline, no longer than the title**: Sphinx keeps one mark, so
+  that has only an underline, exactly as long as the title**: Sphinx keeps one mark, so
   the title is one character longer and gets `Title underline too short.` or is a
   paragraph; sphinx-ultra does not count it.
 - **`.. rst-class:: h` with an indented `.. target-notes::`** ends Sphinx's build
@@ -810,9 +812,9 @@ Owner: by design, where an entry does not name another.
   an option name given as `bytes` is read as text, where Pygments ends the build;
   `tabsize` accepts bytes in both. (by design)
 - **The code in a warning** shows some invisible characters as they are, where Sphinx
-  prints escapes (`\u200b`, `\xad`): U+200B, U+200D, U+200F, U+00AD, U+2060, U+FEFF,
-  private-use, tag and unassigned characters. A no-break space, U+2028 and control
-  characters are escaped in both. (by design)
+  prints escapes (`\u200b`, `\xad`): all format characters (U+200B, U+200D, U+00AD,
+  U+FEFF and the rest of Unicode's category Cf), private-use and unassigned characters.
+  A no-break space, U+2028 and control characters are escaped in both. (by design)
 - **Speed on a second thread**: a thread that is not the first to use a lexer
   highlights at about half the speed (3.7 against 7.2 MB/s in one measurement).
   Pages are written on one thread today, so this matters only when they are written
@@ -857,8 +859,9 @@ of them.
   - So does one that defines such a macro, under any name, and computes the name of the
     template it extends (`{% extends base %}`).
   - When the template in the middle of a chain of three computes that name, and the
-    last one defines the first one's macro again, the page shows only the text of the
-    block, without what the macro puts around it, and there is no message.
+    last one defines the first one's macro again, with a block in it, the page shows the
+    macro of the last template, where Jinja2 runs the first one's with the block
+    replaced. There is no message.
 - **An import without `with context`**: the macros of the imported template see the
   variables of the page here, and not in Jinja2. A notice says so.
 - **An outer name that a macro uses only as the object of a slice**
@@ -906,9 +909,11 @@ of them.
   `sourcename` in `html_context`, which ends Sphinx's build at `genindex.html`.
   `toctree()` with `docname` or `builder` ends both, with other words.
 - **The variable `meta`** prints with its keys in sorted order and without `authors`;
-  Sphinx keeps the order of the document. On the first page written, when a toctree
-  names that document and it has no field list, `meta` is `None` in Sphinx and an empty
-  dict here.
+  Sphinx keeps the order of the document. On the first page written in a build without
+  `-j`, when a toctree names that document and it has no field list, `meta` is `None` in
+  Sphinx and an empty dict here. With `-j 2`, `-j 4` or `-j auto` that page has an empty
+  dict in both; the page of a root document without a field list then has an empty dict
+  in Sphinx and `None` here.
 - **A template that is not UTF-8** ends the build; Sphinx warns once per page and
   writes none. A template of a Sphinx theme that is not built in
   (`classic/layout.html`) is not found, and an `{% include %}` of it with `ignore
@@ -930,26 +935,29 @@ of them.
 
 #### Write step and files
 
-- **Which pages a build writes.** Without `-E`, `-a` or a changed template or HTML
-  setting, Sphinx writes the pages of the documents that changed; sphinx-ultra writes
-  all of them. Warnings that belong to writing a page so print again on a build where
-  nothing changed, those about highlighted code included, and `-W` exits 1 where
-  Sphinx's second build exits 0. The index entries in `searchindex.js` are those of the
-  documents written in that build in Sphinx, and those of all documents here. (5c)
+- **Which pages a build writes.** Without `-E`, `-a`, or a changed template or setting
+  that enters the pages (`html_title` or `project`, not `nitpicky`), Sphinx writes the
+  pages of the documents that changed; sphinx-ultra writes all of them. Warnings that
+  belong to writing a page so print again on a build where nothing changed, those about
+  highlighted code included, and `-W` exits 1 where Sphinx's second build exits 0. The
+  index entries in `searchindex.js` are those of the documents written in that build in
+  Sphinx, and those of all documents here. (5c)
 - **`.buildinfo.bak`** is not written when a setting that enters the hash has changed.
   When such a build then ends with an error in a document or a template, the old
   `.buildinfo` stays, where Sphinx has already written the new one. An old `.buildinfo`
   that holds something else gets no warning here (`Failed to read build info file` in
-  Sphinx); one that is empty or has only its first line ends Sphinx's build with an
-  `IndexError`. (5c)
-- **Modification times**: images, downloads, sources, the logo and the files copied
-  from `html_static_path` and `html_extra_path` have the time of the build in the
-  output; Sphinx keeps that of the source file. (5c)
+  Sphinx); one that is empty or has only its first one, two or three lines ends
+  Sphinx's build with an `IndexError`. (5c)
+- **Modification times**: images, downloads, sources, the logo, the favicon, the files
+  copied from `html_static_path` and `html_extra_path`, and a theme's static files that
+  are no templates (`doctools.js`, `file.png`) have the time of the build in the output;
+  Sphinx keeps that of the source file. (5c)
 - **The words of a file error** are the system's when a page, `.buildinfo`, a static or
-  extra file or the logo cannot be read or written: `Permission denied (os error 13)`
-  for Python's `PermissionError(13, 'Permission denied')`. A file of a theme is named by
-  its place in the binary (`sphinx-9.1.0/themes/basic/static/basic.css.jinja`), not by
-  the path of an installed package. (by design)
+  extra file, the logo or the favicon cannot be read or written:
+  `Permission denied (os error 13)` for Python's
+  `PermissionError(13, 'Permission denied')`. A file of a theme is named by its place in
+  the binary (`sphinx-9.1.0/themes/basic/static/basic.css.jinja`), not by the path of an
+  installed package. (by design)
 - **A read-only `searchindex.js`** in the output ends the build; Sphinx replaces the
   file. A `basic.css`, `alabaster.css`, `pygments.css` or `documentation_options.js` in
   the output's `_static/` that may be written but not read ends Sphinx's build and not
@@ -970,8 +978,8 @@ of them.
   it. *Not probed.* (by design)
 - **A named pipe** that an `include`, a `literalinclude` or a `:file:` option names,
   or that is itself a document, blocks the build, as in Sphinx. An `image` or `figure`
-  with `:scale:` that names one, without `:width:` and `:height:`, blocks only Sphinx's.
-  (by design)
+  with `:scale:` that names one blocks only Sphinx's, unless it has both `:width:` and
+  `:height:`. (by design)
 
 #### Command line
 
