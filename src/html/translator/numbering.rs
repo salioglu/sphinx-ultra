@@ -112,7 +112,7 @@ pub(crate) fn add_fignumber(tr: &mut Translator<'_>) -> Result<(), SphinxCrash> 
 fn percent(tr: &Translator<'_>, format: &str, number: &str) -> Result<String, SphinxCrash> {
     pyformat::percent(format, number).map_err(|error| match error {
         FormatError::TypeError(crash) | FormatError::Crash(crash) => {
-            crash.rendered_at(tr.node_location())
+            crash.rendered_at(tr.crash_location())
         }
         _ => unreachable!("`percent` formats a `str` by position"),
     })

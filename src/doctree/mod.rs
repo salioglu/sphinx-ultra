@@ -126,8 +126,8 @@ impl Uid {
 ///
 /// Two halves:
 /// - tree data, persisted with the doctree and compared by [`Node`]'s
-///   `PartialEq`: [`rawsource`](Self::rawsource) and
-///   [`pending`](Self::pending);
+///   `PartialEq`: [`rawsource`](Self::rawsource),
+///   [`pending`](Self::pending) and [`stamped`](Self::stamped);
 /// - read-stage data, neither persisted nor compared:
 ///   [`uid`](Self::uid) and [`raw`](Self::raw).
 ///
@@ -157,13 +157,30 @@ pub struct NodeExt {
     /// The transform a `pending` node defers and its details; set on
     /// `kind == "pending"` only.
     pub pending: Option<Box<pending::Pending>>,
+    /// Where docutils locates the node, when its [`Span`] and its parent do
+    /// not tell. Set at the end of the read transforms, on the few nodes
+    /// that need it; `None` leaves the node to the span.
+    pub stamped: Option<Stamped>,
 }
 
 impl NodeExt {
     /// Whether any field the doctree persists is set.
-    fn has_tree_data(&self) -> bool {
-        self.rawsource.is_some() || self.pending.is_some()
+    pub(crate) fn has_tree_data(&self) -> bool {
+        self.rawsource.is_some() || self.pending.is_some() || self.stamped.is_some()
     }
+}
+
+/// docutils' `(node.source, node.line)` of a node, as a doctree keeps it
+/// ([`NodeExt::stamped`]).
+///
+/// With neither, docutils gives the node no location, and its parent is
+/// asked. A line 0 is no line: docutils and Sphinx test both halves for
+/// truth.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stamped {
+    /// The entry of [`Doctree::sources`].
+    pub source: Option<u16>,
+    pub line: Option<u32>,
 }
 
 /// One doctree node. Element nodes have `text == None`; text leaves have
@@ -197,9 +214,9 @@ fn serialize_ext<S: Serializer>(
 
 /// Equality over everything a doctree persists: kind, span, text,
 /// attributes, children and the side-car's tree data (`rawsource`,
-/// `pending`). The side-car's read-stage data (`uid`, `raw`) never takes
-/// part, and a missing side-car equals an empty one, so a tree read back
-/// from the cache equals the tree its parse produced.
+/// `pending`, `stamped`). The side-car's read-stage data (`uid`, `raw`)
+/// never takes part, and a missing side-car equals an empty one, so a tree
+/// read back from the cache equals the tree its parse produced.
 impl PartialEq for Node {
     fn eq(&self, other: &Node) -> bool {
         self.kind == other.kind
@@ -208,6 +225,7 @@ impl PartialEq for Node {
             && self.attrs == other.attrs
             && self.rawsource() == other.rawsource()
             && self.pending() == other.pending()
+            && self.stamped() == other.stamped()
             && self.children == other.children
     }
 }
@@ -286,8 +304,8 @@ impl Node {
     /// docutils `Element.copy()`: same kind, span and attributes, but **no
     /// children** (`deepcopy` is the one that takes the subtree). Like
     /// docutils' `copy()`, it keeps `rawsource`, a `pending` node's
-    /// transform and details, and a Text's data; the copy is a new object,
-    /// so it has no `uid`.
+    /// transform and details, its location ([`NodeExt::stamped`]) and a
+    /// Text's data; the copy is a new object, so it has no `uid`.
     pub fn shallow_copy(&self) -> Node {
         let ext = self.ext.as_deref().and_then(|ext| {
             let copy = NodeExt {
@@ -317,6 +335,16 @@ impl Node {
 
     pub fn set_uid(&mut self, uid: Uid) {
         self.ext_mut().uid = Some(uid);
+    }
+
+    /// Where docutils locates the node, when the read recorded it
+    /// ([`NodeExt::stamped`]).
+    pub fn stamped(&self) -> Option<Stamped> {
+        self.ext.as_deref().and_then(|ext| ext.stamped)
+    }
+
+    pub fn set_stamped(&mut self, stamped: Stamped) {
+        self.ext_mut().stamped = Some(stamped);
     }
 
     /// docutils `node.rawsource` ([`NodeExt::rawsource`]); `None` is `''`.
@@ -1167,9 +1195,10 @@ Escaped letter "\a" and \`backtick\` done.
 
     /// Decision 10: `uid` and `raw` are read-stage metadata, so a side-car
     /// holding only them — or nothing — compares equal to no side-car,
-    /// at any depth; `rawsource` and `pending` are tree data and count.
+    /// at any depth; `rawsource`, `pending` and `stamped` are tree data and
+    /// count.
     #[test]
-    fn node_ext_is_ignored_by_equality_except_rawsource_and_pending() {
+    fn node_ext_is_ignored_by_equality_except_its_tree_data() {
         let plain = Node::text_node("a*b", Span::ZERO);
 
         let mut with_uid = plain.clone();
@@ -1220,5 +1249,27 @@ Escaped letter "\a" and \`backtick\` done.
             pending.order = 1;
         }
         assert_ne!(other_order, with_pending);
+    }
+
+    /// A location docutils gives a node is persisted with it, one of no
+    /// source and no line too, counts in a comparison and follows a copy.
+    #[test]
+    fn a_stamp_is_kept_in_the_cache_and_by_a_copy() {
+        let bare = Node::elem(kinds::PARAGRAPH, Span::ZERO);
+        assert_eq!(bare.stamped(), None);
+        for (source, line) in [(Some(1), Some(9)), (Some(0), None), (None, None)] {
+            let stamp = Stamped { source, line };
+            let mut node = bare.clone();
+            node.set_stamped(stamp);
+            assert_ne!(node, bare);
+            assert_eq!(node.shallow_copy().stamped(), Some(stamp));
+            let doctree = Doctree {
+                root: node,
+                sources: default_sources(),
+            };
+            let read_back = from_bincode(&to_bincode(&doctree)).unwrap();
+            assert_eq!(read_back, doctree);
+            assert_eq!(read_back.root.stamped(), Some(stamp));
+        }
     }
 }

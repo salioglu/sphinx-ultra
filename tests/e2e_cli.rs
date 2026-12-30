@@ -19439,3 +19439,76 @@ fn a_directive_message_in_a_table_cell_is_one_line_down() {
     let expected = [8, 6, 12, 12, 17, 19].map(|line| format!("line {line})</p>"));
     assert_eq!(located, expected, "{page}");
 }
+
+/// The bytes of an image no reader knows, in a cell of a csv table: the two
+/// records of the writer and the message in the page are located on the
+/// line of the cell, as docutils counts it, not of the document.
+//
+// oracle (Sphinx 9.1.0): the `-w` stream and the page of the same project.
+#[test]
+fn an_image_in_a_csv_cell_is_located_in_the_cell() {
+    let test = "t25cr-csv-image";
+    let src = temp_source(
+        test,
+        &[
+            ("conf.py", "project = 'P'\n"),
+            (
+                "index.rst",
+                "T\n=\n\n.. csv-table:: Cap\n   :header: \"h1\", \"h2\"\n\n   \"e\", \".. image:: bad.png\n      :scale: 50\"\n",
+            ),
+            ("bad.png", "x"),
+        ],
+    );
+    let out = out_dir(test);
+    let (result, stream) = warning_stream(&src, &out, &[]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert_eq!(stream, CSV_IMAGE_RECORDS);
+    let page = std::fs::read_to_string(out.join("index.html")).unwrap();
+    let root = sphinx_ultra::utils::canonicalize_simplified(&src).unwrap();
+    let place = format!("{}</span>, line 1)</p>", root.join("index.rst").display());
+    assert!(page.contains(&place), "{place}\n{page}");
+}
+
+/// The writer's records of the image in a csv cell of `index.rst` in
+/// [`an_image_in_a_csv_cell_is_located_in_the_cell`] and
+/// [`a_page_written_from_the_cache_has_the_locations_of_the_first_build`].
+const CSV_IMAGE_RECORDS: &str = "\
+<SRCDIR>/index.rst:1: WARNING: Could not obtain image size. :scale: option is ignored.
+<SRCDIR>/index.rst:1: WARNING: Cannot scale image!
+  Could not get size from \"_images/bad.png\":
+  Requires Python Imaging Library. [docutils]
+";
+
+/// A page written again because another document changed is written from the
+/// doctree of the cache: `index` is not read again, as its read record is
+/// not printed, and the writer's records have the locations of the first
+/// build.
+#[test]
+fn a_page_written_from_the_cache_has_the_locations_of_the_first_build() {
+    let test = "t25cr-warm";
+    let src = temp_source(
+        test,
+        &[
+            ("conf.py", "project = 'P'\n"),
+            (
+                "index.rst",
+                "T\n=\n\nSee *this.\n\n.. csv-table:: Cap\n   :header: \"h1\", \"h2\"\n\n   \"e\", \".. image:: bad.png\n      :scale: 50\"\n\n.. toctree::\n\n   b\n",
+            ),
+            ("b.rst", "Before\n======\n\ntext\n"),
+            ("bad.png", "x"),
+        ],
+    );
+    let out = out_dir(test);
+    let read_record = "<SRCDIR>/index.rst:4: WARNING: Inline emphasis start-string without \
+                       end-string. [docutils]\n";
+    let (cold, stream) = warning_stream(&src, &out, &[]);
+    assert_eq!(cold.status.code(), Some(0), "{}", stderr_of(&cold));
+    assert_eq!(stream, format!("{read_record}{CSV_IMAGE_RECORDS}"));
+
+    std::fs::write(src.join("b.rst"), "After it\n========\n\ntext\n").unwrap();
+    let (warm, stream) = warning_stream(&src, &out, &[]);
+    assert_eq!(warm.status.code(), Some(0), "{}", stderr_of(&warm));
+    assert_eq!(stream, CSV_IMAGE_RECORDS);
+    let page = std::fs::read_to_string(out.join("index.html")).unwrap();
+    assert!(page.contains("After it"), "{page}");
+}

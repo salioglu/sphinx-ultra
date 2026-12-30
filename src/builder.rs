@@ -104,7 +104,12 @@ const DOCTREE_MAGIC: &[u8; 4] = b"SUDT";
 /// version-5 blob holds the old read of each: its document is read again,
 /// which also renews what the environment and the document cache hold of
 /// it.
-const DOCTREE_FORMAT_VERSION: u32 = 6;
+///
+/// Version 7: wave 5b's locations of write-time records — `NodeExt` gained
+/// `stamped`, docutils' location of a node whose span does not give it (the
+/// first paragraph of a version change, the nodes of a csv-table cell), so
+/// version-6 blobs no longer decode as written.
+const DOCTREE_FORMAT_VERSION: u32 = 7;
 
 /// Bytes of the [`DOCTREE_MAGIC`] + [`DOCTREE_FORMAT_VERSION`] header.
 const DOCTREE_HEADER_LEN: usize = DOCTREE_MAGIC.len() + std::mem::size_of::<u32>();
@@ -4821,12 +4826,19 @@ mod tests {
         assert!(builder.load_doctree("index").is_none());
     }
 
-    /// Format 6: a doctree of format 5 has the shape of today's and the
-    /// old read's meaning (a toctree entry split at its first `<`, the id
-    /// of a labelled equation on its block), so it is a miss: its document
-    /// is read again, and the file is written anew in format 6.
+    /// A doctree of format 5 has the old read's meaning (a toctree entry
+    /// split at its first `<`, the id of a labelled equation on its block),
+    /// one of format 6 has no locations beside its spans. Each is a miss:
+    /// its document is read again, and the file is written anew in today's
+    /// format.
     #[test]
-    fn a_doctree_of_format_5_is_read_again() {
+    fn a_doctree_of_an_older_format_is_read_again() {
+        for old in [5u32, 6] {
+            assert_read_again(old);
+        }
+    }
+
+    fn assert_read_again(old: u32) {
         let tmp = TempDir::new().unwrap();
         let source_dir = tmp.path().join("source");
         let output_dir = tmp.path().join("build");
@@ -4836,20 +4848,20 @@ mod tests {
         let path = builder.doctree_path("index");
         let version = DOCTREE_MAGIC.len()..DOCTREE_HEADER_LEN;
         let mut bytes = std::fs::read(&path).unwrap();
-        bytes[version.clone()].copy_from_slice(&5u32.to_le_bytes());
+        bytes[version.clone()].copy_from_slice(&old.to_le_bytes());
         std::fs::write(&path, &bytes).unwrap();
         assert!(
             builder.load_doctree("index").is_none(),
-            "a format-5 doctree must not be trusted"
+            "a format-{old} doctree must not be trusted"
         );
 
         let (stats, rebuilt) = build_incrementally(&source_dir, &output_dir);
         assert_eq!(
             stats.cache_hits, 1,
-            "the document whose doctree is of format 5 must be re-read"
+            "the document whose doctree is of format {old} must be re-read"
         );
         let bytes = std::fs::read(rebuilt.doctree_path("index")).unwrap();
-        assert_eq!(bytes[version], 6u32.to_le_bytes());
+        assert_eq!(bytes[version], DOCTREE_FORMAT_VERSION.to_le_bytes());
     }
 
     #[test]

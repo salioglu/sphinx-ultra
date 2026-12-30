@@ -814,6 +814,7 @@ pub(crate) fn read_transforms_with(
         );
     }
     tag_trace(&mut tree, &mut state);
+    location::stamp_locations(&mut tree, &state);
     let mut doctree = tree.into_doctree();
     smartquotes::clear_raw(&mut doctree.root);
     ReadOutcome {

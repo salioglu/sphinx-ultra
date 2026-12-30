@@ -151,12 +151,14 @@ pub(crate) fn post_process_images(
                 file
             }
             Err(message) => {
+                // An image has a location of its own: no ancestor is asked.
+                let at = messages::nearest_location(image, std::iter::empty());
                 sink.push_next(Diagnostic {
                     location: LogLocation::render_node(
                         &doctree.sources,
                         srcdir,
-                        image.span.source,
-                        image.span.line,
+                        at.source.unwrap_or(0),
+                        at.line.unwrap_or(0),
                     ),
                     severity: Severity::Warning,
                     message,
@@ -555,6 +557,19 @@ mod tests {
         ] {
             assert!(body.contains(part), "{part}\n{body}");
         }
+    }
+
+    /// An image of a csv-table cell is on its line of the cell.
+    //
+    // oracle (Sphinx 9.1.0): the stream of the same document.
+    #[test]
+    fn the_image_pass_locates_an_image_in_a_csv_cell_by_the_line_of_the_cell() {
+        let rst = "T\n=\n\n.. csv-table:: Cap\n\n   \"f\", \"x\n\n   .. image:: only.*\"\n";
+        let translated = translate_project(rst, "", &[("only.pdf", b"x")]).unwrap();
+        assert_eq!(
+            rendered(&translated.records),
+            ["<SRCDIR>/index.rst:3: WARNING: a suitable image for html builder not found: ['application/pdf'] (only.*)"]
+        );
     }
 
     // oracle: `S5b/t25a/cx-verbose.out`, "types out of order": the candidates

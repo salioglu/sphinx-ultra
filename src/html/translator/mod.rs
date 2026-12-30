@@ -341,6 +341,15 @@ impl<'t> Translator<'t> {
         }
     }
 
+    /// Where a crash at the node being visited is reported
+    /// ([`messages::markup_location`]).
+    pub(crate) fn crash_location(&self) -> Location {
+        match self.path.last() {
+            Some((node, _)) => messages::markup_location(self, node).logger(self.cx),
+            None => Location::None,
+        }
+    }
+
     /// `logger.warning(message, location=node)` for the node being visited.
     pub(crate) fn warn_at_node(&mut self, message: String, category: Category) {
         let location = self.node_location();
@@ -368,7 +377,8 @@ impl<'t> Translator<'t> {
 
     /// A Python exception raised at the node being visited.
     pub(crate) fn crash(&self, exception: &'static str, message: String) -> SphinxCrash {
-        SphinxCrash::python(exception, message, LogLocation::None).rendered_at(self.node_location())
+        SphinxCrash::python(exception, message, LogLocation::None)
+            .rendered_at(self.crash_location())
     }
 }
 
