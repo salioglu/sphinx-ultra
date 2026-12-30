@@ -793,7 +793,8 @@ def selftest() -> int:
 # sides, the translation as the text the crate gets.
 #
 # An alphabet has to show the slips a rewrite invites. So it holds a character of every class
-# that the rewrite spells out and one just outside it, and every word that the rewrite repeats.
+# that the rewrite spells out and one just outside it, every word that the rewrite repeats, and
+# the word of the other rule where two rules differ in one word only.
 
 # Characters that Python and the crate class differently, and a digit that is not ASCII.
 SUPERSCRIPT = "\u00b2"  # `\w` in Python only
@@ -882,20 +883,23 @@ ALPHABETS = {
     ),
     "c-ident": Alphabet(
         5,
-        ["a", "_", "1", "$", "\\", "u", *ESCAPES, " ", DIGIT, SUPERSCRIPT, ACUTE, ":"],
+        ["a", "_", "1", "$", "\\", "u", r"\u1a1a", r"\U0001F600", *ESCAPES, " ", ":"]
+        + [DIGIT, SUPERSCRIPT, ACUTE],
     ),
     "c-label": Alphabet(
         5,
         [" ", "\t", "\n", "public", "private", "protected", "default", "a", "_", "1", "$", ":"]
-        + [r"\u00e9", SUPERSCRIPT, ACUTE, SEPARATOR],
+        + [r"\u00e9", "x", SUPERSCRIPT, ACUTE, SEPARATOR],
     ),
     "c-comment-single": Alphabet(9, ["/", "\\", "\n", "a", "*"]),
     "c-comment-multi": Alphabet(9, ["/", "*", "\\", "\n", "a"]),
     "c-attr-open": Alphabet(9, ["[", "]", "a", "\n"]),
     "c-case-colon": Alphabet(8, [":", "a", " "]),
     "c-classname-gt": Alphabet(7, [" ", "\n", ">", "a", SEPARATOR]),
-    "c-if0-if": Alphabet(6, ["#if", "#", "i", "f", "\\", "\n", " ", "a", SEPARATOR]),
-    "c-if0-endif": Alphabet(6, ["#endif", "#", "endi", "f", "\\", "\n", " ", "a", SEPARATOR]),
+    "c-if0-if": Alphabet(6, ["#if", "#endif", "#", "i", "f", "\\", "\n", " ", "a", "0", SEPARATOR]),
+    "c-if0-endif": Alphabet(
+        6, ["#if", "#endif", "#", "endi", "f", "\\", "\n", " ", "a", "0", SEPARATOR]
+    ),
     "c-macro-contline": Alphabet(8, ["\\", "\n", "a"]),
     "py-word-operators": Alphabet(
         4, ["in", "is", "not", "x", " ", "_", "1", SUPERSCRIPT, ACUTE, "."]
