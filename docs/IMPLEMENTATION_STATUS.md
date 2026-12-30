@@ -173,9 +173,9 @@ files; 5b-2 (PR #94) the pages; 5b-3 highlighted code. This section describes
 the state after all three. It says what a user of the CLI notices, what changed
 in the library, what differs from Sphinx on purpose, and what is still open.
 Each difference was found by building the same input with Sphinx 9.1.0 from the
-locked oracle profile, and was built again at the end of the wave, except where an
-entry says otherwise. The wave 5a and wave 4.5 sections below stay valid where they
-do not say otherwise.
+locked oracle profile. Those a small project can show were built again at the end
+of the wave. The wave 5a and wave 4.5 sections below stay valid where they do not
+say otherwise.
 
 ### What a user notices
 
@@ -283,8 +283,8 @@ do not say otherwise.
   before a statement that uses `exec`, `eval`, `compile`, `__import__`,
   `globals` or the like as code (`re.compile(...)` counts) is not checked.
 - **Builds that now end with exit 2, as Sphinx's do.** *Settings:* a `project`,
-  `version`, `release` or `copyright` that is a number or bytes; an `author` that
-  is no string; a `language` that is a true value and no string;
+  `version` or `release` that is a number or bytes; a `copyright` that is a number;
+  an `author` that is no string; a `language` that is a true value and no string;
   `html_static_path` or `html_extra_path` as `None`, an int or bytes; a string in
   `html_sidebars`; `html4_writer = True`; an unknown `html_math_renderer` or
   `pygments_style`; an `html_last_updated_fmt` with `%U` or `%W`, or one used with
@@ -393,22 +393,28 @@ caller sets them with `apply_override`, not through the typed fields.
 
 ### Deliberate differences
 
-- **A traceback line on which Pygments never ends** (a `File` line of a `pytb`
-  block with other text after the line number, such as `File "a", line 1?`) hangs
-  Sphinx's build. sphinx-ultra goes on and gives that line without styling.
-- **Only one input is slower to highlight here than with Pygments**: `{a[` repeated
-  thousands of times in a Python string, up to 1.9 times. A few other shapes take time
-  with the square of their length in both tools: many lines that hold only a space,
-  `/*` or `/* x */` again and again on one line of a C macro, `\N{` again and again in
-  a Python string, long traceback text without a colon.
+- **A traceback on which Pygments never ends** hangs Sphinx's build: a `File` line
+  with other text after the line number, indented deeper than another line of the
+  block, and no later line with a colon. An example is a `pytb` block of the three
+  lines `Traceback (most recent call last):`, `  File "a", line 1?` and
+  `KeyboardInterrupt`. sphinx-ultra goes on and gives the `File` line without
+  styling; for the example it prints the warning about an error in the code.
+- **Of the hostile texts measured, one is slower to highlight here than with
+  Pygments**: `{a[` repeated thousands of times in a Python string, up to 1.9 times.
+  A few other shapes take time with the square of their length in both tools: many
+  lines that hold only a space, `/*` or `/* x */` again and again on one line of a C
+  macro, `\N{` again and again in a Python string, long traceback text without a
+  colon.
 - **Tabs are expanded to at most 2^28 spaces in one block**; beyond that the build
   ends with a `MemoryError`. Python stops only when its memory is used up.
 - **`clean` and `build --clean` refuse** a directory that does not look like a
   build's output, or that holds a repository or sources. Sphinx's `-M clean`
   refuses only the source directory and a directory around it, and so does
   sphinx-ultra's.
-- **An output directory that contains the source directory** is refused;
-  Sphinx builds.
+- **An output directory that contains the source directory** is refused (exit 1);
+  Sphinx builds. So are `-M html SRC SRC` and `-M html . .`, where Sphinx writes
+  into `SRC/html`. Name a directory below the sources, such as `SRC/_build`, or
+  beside them. `sphinx-ultra SRC SRC` ends both.
 - **An output name with `..`, a root or a drive** (`html_sourcelink_suffix =
   '/../x.txt'`) ends the build, also when it would stay inside the output
   directory; Sphinx writes there. So does a name that ends with `/`
@@ -445,12 +451,14 @@ caller sets them with `apply_override`, not through the typed fields.
   docutils 0.22.4, the pinned reference, writes it as it stands, so markup in
   an `:alt:` runs in the reader's browser. The URI of the link inside `<video>`
   is encoded too, which docutils 0.23.1 does not do.
-- **Math** is written for MathJax whatever the math renderer, with a notice.
+- **Math** is written for MathJax, with a notice, when the project uses another
+  renderer of Sphinx's own (`imgmath`). For a renderer of an extension from outside
+  Sphinx, see the first entry of "Configuration" below.
 - **Themes, template bridges, other Pygments styles, math renderers other
   than MathJax, languages other than English, and the settings that print a
   notice** (above) are not supported. A dotted `pygments_style`
   (`pygments.styles.monokai.MonokaiStyle`) is not imported: the theme's style is
-  used, with a notice.
+  used, with a notice. When its module does not exist, Sphinx ends the build.
 - **`html_context['css_files']` and `['script_files']`** are ignored with a
   notice; in Sphinx they replace the style sheets and scripts of a page.
 - **The warning stream is the same for every `-j`.** Sphinx's order depends on
@@ -461,6 +469,7 @@ caller sets them with `apply_override`, not through the typed fields.
 Each entry names its owner at the end or, for a whole group, at the start:
 
 - **post-5b (lexers)**: more of Pygments' lexers, after the HTML writer.
+- **M4**: the milestone that brings Sphinx's extensions.
 - **M5 (c/cpp domains)**: the milestone that brings the C and C++ domains.
 - **5c**: the last part of wave 5, with Sphinx's rule for which pages a build
   writes.
@@ -473,37 +482,73 @@ Each entry names its owner at the end or, for a whole group, at the start:
 
 Owner: by design, where an entry does not name another.
 
-- **A wrongly typed value.** `highlight_language = 5`, `highlight_options = 5`,
-  `html_secnumber_suffix = None`, `html_last_updated_fmt = 5`, `math_numsep = 5`,
-  `mathjax_display = 5`, `html_domain_indices = 1`, `copyright = {'a': 1}`,
-  `epub_copyright = 5`, `html_css_files = None`, `html_additional_pages = None`,
-  `numfig_format = 5`, `locale_dirs = 5` or `html_static_path = {1: 2}`: Sphinx prints
-  its type warning, if it has one, and then ends with exit 2. sphinx-ultra prints the
-  warning and builds with the default.
-- **Seven values without any message**: `html_sidebars = {'**': 5}`, `{'**': None}`
-  and `{'**': ['localtoc.html', 5]}`, `templates_path = [5]`,
-  `exclude_patterns = [5]`, `html_domain_indices = 5`, `html_style = ['a.css', 5]`.
-  Sphinx ends with exit 2; sphinx-ultra builds and says nothing. (read-side
-  follow-up)
+- **Inputs that stop a project Sphinx builds.** Each of these ends the build here
+  with exit 2:
+  - `source_suffix`, `rst_prolog` or `rst_epilog` bound together with another name:
+    `source_suffix = s = '.rst'`, `rst_epilog = version = ''`. Write one statement
+    for each name, or set the value with `-D`. Other settings may be chained.
+  - An entry of the wrong type that a later statement takes out again:
+    `html_static_path = p = [5]`, then `p.clear()`. sphinx-ultra does not run the
+    second statement and reports the first value.
+  - `release = None`, bound again under a name that `conf.py` computes
+    (`sys._getframe().f_globals[k] = '1'`, or `app.config._raw_config[k] = '1'` in
+    `setup()`). Set `-D release=1`.
+  - `html_math_renderer` that names a renderer of an extension from outside Sphinx:
+    the error is `Unknown math_renderer '...' is given.`, because sphinx-ultra loads
+    no extension. Without the setting, Sphinx uses such a renderer when it is the
+    only one, and ends the build when two are registered; sphinx-ultra writes math
+    for MathJax and prints nothing.
+  - An integer outside 128 bits (about 39 digits) in `html_context` with which a
+    template computes. The template gets it as text.
+- **A wrongly typed value.** Sphinx prints its type warning, if it has one, and then
+  ends with exit 2. sphinx-ultra prints a warning or a notice, and goes on: it uses
+  the default or leaves the entry out. Such values are:
+  - `highlight_options = 5`, `html_last_updated_fmt = 5`,
+    `html_domain_indices = 1.5`, `html_additional_pages = None`,
+    `html_sidebars = []`, `html_context = b'x'`, `smartquotes_action = 5`,
+    `numfig_format = 5`, `locale_dirs = 5`, `html_css_files = None`,
+    `copyright = {'a': 1}`, `epub_copyright = 5` or `None`, and
+    `html_title = str(5)` with `-D html_title.x=1`;
+  - a value the project uses: `highlight_language = 5` with a code block,
+    `html_secnumber_suffix = None` with a section or figure number,
+    `math_numsep = 5` with a numbered equation, `mathjax_display = 5` with a formula,
+    `suppress_warnings = 5` or `None` with any later warning;
+  - `html_static_path` or `html_extra_path` as `{1: 2}` or as an integer outside 64
+    bits, or with an entry that holds a NUL character or is a link to itself.
+- **Values without any message**: `html_sidebars = {'**': 5}`, `{'**': None}` and
+  `{'**': ['localtoc.html', 5]}`, `templates_path = [5]` and `[('a',)]`,
+  `exclude_patterns = [5]`, `html_domain_indices = 1` and `[[1]]`,
+  `html_style = ['a.css', 5]`. Sphinx ends with exit 2; sphinx-ultra builds and says
+  nothing. (read-side follow-up)
 - **`highlight_language = None`**: Sphinx writes the class `highlight-None` and
   warns `Pygments lexer name None is not known`. sphinx-ultra uses `default` and
   does not warn.
+- **`html_codeblock_linenos_style = None` or `['table']`**: Sphinx writes the line
+  numbers in a table column, sphinx-ultra before each line. (read-side follow-up)
 - **`mathjax_inline = 'ab'`** (a string for a list): Sphinx takes its first two
-  characters; sphinx-ultra uses the default.
+  characters; sphinx-ultra uses the default. `mathjax_display` is the same.
 - **`numfig = 1` or `'yes'`**: Sphinx numbers figures. sphinx-ultra reads it as
   off and prints `numfig is disabled` for each `:numref:`. `math_numfig = 0` or
   `None` numbers an equation `(1)` in Sphinx and `(1.1)` here. A negative
   `numfig_secnum_depth` numbers at every depth in Sphinx and is 0 here. (read-side
   follow-up)
 - **The type check sees less than Sphinx's.** A value bound in a block
-  (`if True: html_title = 5`), by `+=`, or before a statement that could change it
-  gets no type warning here, though Sphinx warns. A value that code changes
-  through another name of `exec` or `getattr` can get a warning Sphinx does not
-  print. (read-side follow-up)
-- **`bytes`** are read as text: `html_title = b'x'` is `b'x'` on Sphinx's pages and
-  `x` here. As `logo_url`, a `numfig_format` entry, `html_secnumber_suffix`, a
-  `mathjax_*` value or an entry of `html_css_files` they end Sphinx's build or are
-  dropped with a warning; here they are used.
+  (`if True: html_title = 5`), by `+=`, before a statement that could change it, or
+  before a statement that only names it gets no type warning here, though Sphinx
+  warns. A value that code changes through another name of `getattr` can get a
+  warning Sphinx does not print. (read-side follow-up)
+- **`bytes`** are read as text.
+  - `html_title = b'x'` is `b'x'` on Sphinx's pages and `x` here, and so is a value
+    in `html_context`. `.buildinfo` has another hash.
+  - These end Sphinx's build and are used as text here: `logo_url`, `html_baseurl`,
+    `html_last_updated_fmt`, an entry of `html_static_path`, `templates_path` or
+    `exclude_patterns`, and, where a page needs them, a `numfig_format` entry,
+    `html_secnumber_suffix`, `mathjax_path`, `mathjax_inline` and a value in
+    `mathjax3_config` or `mathjax_options`.
+  - `copyright` and `project_copyright` as `b'x'`, or as a list that holds bytes, end
+    Sphinx's build and are used here. `copyright = b''` gives Sphinx's page `b''` and
+    a type warning; here the page has an empty copyright and no warning is printed.
+  - `html_css_files = [b'a.css']` is dropped with a warning in Sphinx and linked here.
 - **`numfig_format` as a list of pairs** is a dict for Sphinx and is not read here.
   (read-side follow-up)
 - **`needs_sphinx`, `needs_extensions` and an extension that cannot be imported**:
@@ -513,10 +558,14 @@ Owner: by design, where an entry does not name another.
   extensions are not in it; with the last two, `_static/graphviz.css` and its link
   are missing too. The hash and the `envversion` of `searchindex.js` also differ
   for an extension that `setup()` loads or that is not part of Sphinx.
-- **MathJax settings.** `mathjax3_config` with a key that is no string, with
-  `2**70`, `1e999` or a set is not evaluated and gives a notice. `mathjax_config`
-  and `mathjax2_config`: Sphinx warns that they do nothing with MathJax 4;
-  sphinx-ultra prints a notice. `mathjax_config_path` is ignored with a notice.
+- **`autosectionlabel`, `githubpages` and `duration`** have no effect here: their
+  labels, `.nojekyll` and `sphinx-reading-durations.json` are missing. (M4)
+- **MathJax settings.** `mathjax3_config` with a key that is no string, or with
+  `2**70`, `1e999` or a set, is not evaluated and gives a notice; a set ends Sphinx's
+  build on a page with a formula. `mathjax_config` and `mathjax2_config`: Sphinx
+  warns that they do nothing with MathJax 4; sphinx-ultra prints a notice. With a
+  `mathjax_path` of MathJax 2, Sphinx writes them into the page and sphinx-ultra does
+  not. `mathjax_config_path` is ignored with a notice.
 - **`language`**: `'_'` and `'-x'` (`ValueError`) and `'.x'` (`TypeError`) end
   Sphinx's build and build here with a notice. With a language Babel does not know
   and a `html_last_updated_fmt`, Sphinx also warns `Invalid Babel locale`.
@@ -530,38 +579,74 @@ Owner: by design, where an entry does not name another.
   where Sphinx prints their warnings first, and for `version` also writes pages.
   Beside `root_doc = 'nope'`, `source_suffix = [5]` or `rst_epilog = 5` Sphinx
   reports that key and sphinx-ultra `release`.
-- **Entries of `html_css_files` and `html_js_files`.** A `media` that is a number,
-  `{'async': True}`, an attribute named `filename` or `self`, a `priority` that is
-  a string, a script body that is a list, and `(0, {})` end Sphinx's build and are
-  written or dropped here. A priority of `1e400` or NaN drops the whole list, with
-  a notice. `-A css_files=x` links a sheet per character in Sphinx, and
-  `-A css_files=7` ends it; both are ignored here. `epub_css_files =
-  html_css_files` prints a warning less.
-- **How `conf.py` is read.** `sys.exit()`, a `raise`, a syntax error and an import
-  that fails end Sphinx's build and not this one; a file that is not UTF-8 ends
-  both, with other words; a coding line that names another encoding is ignored
-  here. `ctx['a'] = 2` after `html_context = ctx = {...}`, or a list changed
-  through its other name, keeps the first value; a chained assignment to
-  `rst_prolog` ends the build. `version = 1.0` followed by a statement that binds
-  or reads it again can build where Sphinx exits 2. An integer outside 64 bits is
-  text inside a list or a dict. (M5 replaces the reader with a Python bridge;
-  until then by design)
-- **`-D`.** `-D name` and `-D =x` are usage errors here and a warning in Sphinx;
-  `-D extensions=`, `-D nitpick_ignore_regex=a,b`, `-D intersphinx_timeout=5` and
-  `-D maximum_signature_line_length=5` end Sphinx's build and not this one;
-  `-D latex_elements.x=1` lacks Sphinx's warning; an unknown name gives a notice
-  instead of a warning when an extension could define it. `-D language.a=b` and
-  `-D copyright.a=b` over a value that is no dict end both, with another type in
-  the message.
+- **Entries of `html_css_files` and `html_js_files`.**
+  - These end Sphinx's build and are written or dropped here: a `media` that is a
+    number, `{'async': True}`, an attribute named `filename` or `self`, an attribute
+    whose key is no string, a `priority` that is a string, a script body that is a
+    list or a dict, a name that is a number or bytes (`(5, {})`), and in
+    `html_css_files` also `(None, {})`.
+  - A priority of `1e400` or NaN drops the whole list, with a notice.
+  - `-A css_files=x` links a sheet per character in Sphinx, and `-A css_files=7` ends
+    it; both are ignored here. `-A script_files` is the same.
+  - `epub_css_files = html_css_files` prints a warning less.
+  - A template that prints `{{ css_files }}` as a whole shows memory addresses in
+    Sphinx and the names here.
+- **How `conf.py` is read.** (M5 replaces the reader with a Python bridge; until then
+  by design)
+  - `sys.exit()`, a `raise`, a syntax error and an import that fails end Sphinx's
+    build and not this one. A file that is not UTF-8 ends both, with other words. A
+    coding line that names another encoding is ignored here.
+  - `ctx['a'] = 2` after `html_context = ctx = {...}`, or a list changed through its
+    other name, keeps the first value.
+  - `version = 1.0` ends both, but sphinx-ultra builds when `version += 1`,
+    `print(version)` or a block such as `if True: version = 1.0` follows, and for
+    `version = '1.0',`. After `version = str(version)` the version is empty here.
+  - An integer outside 128 bits is text for a template. `10**60` in
+    `html_context` makes the whole setting unreadable, with a notice.
+  - Nothing `setup()` does takes effect, and a notice names each statement:
+    `app.add_css_file()`, `app.add_directive()`,
+    `app.set_html_assets_policy('always')`, which loads MathJax on every page in
+    Sphinx.
+- **`-D`.**
+  - `-D name` and `-D =x` are usage errors here (exit 2) and a warning in Sphinx.
+  - `-D extensions=` ends Sphinx's build and not this one.
+  - `-D nitpick_ignore_regex=a,b` ends Sphinx's build when the build is nitpicky and
+    a reference does not resolve; here the reference is reported.
+  - `-D maximum_signature_line_length=5` ends Sphinx's build when a document
+    describes a function or another object with a signature; here it has no effect.
+  - `-D intersphinx_timeout=5` stops Sphinx from fetching an inventory over HTTP: it
+    warns `failed to reach any of the inventories`, and the references into that
+    project stay unlinked. sphinx-ultra fetches the inventory and links them. Set the
+    number in `conf.py` for both.
+  - `-D latex_elements.x=1` lacks Sphinx's warning.
+  - An unknown name gives a notice instead of a warning when an extension could
+    define it.
+  - `-D language.a=b` over `language = None` ends both, with another type in the
+    message. `-D copyright.a=b` ends Sphinx's build when no `copyright` is set; here
+    it gives a type warning.
 - **`exclude_patterns`** such as `_build` do not match below an entry of
   `html_extra_path` or `html_static_path`, as in Sphinx; `**/_build` does. Without
   it, two output directories in one source tree copy each other.
 - **`%Z`** in `html_last_updated_fmt`, without `SOURCE_DATE_EPOCH`: a zone with
-  offset zero is always `UTC` here, and `EST`, `MST` and `HST` print their offset
-  where Sphinx prints the name.
-- **A `null` in a YAML or JSON file** is an unset value for some keys and an
-  error for others (`html_static_path`, `html_css_files`, `html_context`):
-  leave such a key out.
+  offset zero is always `UTC` here, where Sphinx prints `GMT` (London) or `+0000`
+  (Lisbon). A zone abbreviated `EST`, `MST` or `HST` (New York, Denver, Honolulu)
+  prints its offset, such as `-0500`, where Sphinx prints the abbreviation.
+- **Other words for the same end.** In both tools these end the build with exit 2,
+  with another message: a tuple as `language` or in `html_static_path`
+  (sphinx-ultra calls it a `list`), `language = 5` beside `locale_dirs = 5` or beside
+  a `SOURCE_DATE_EPOCH` that is no number, `html_sidebars = {'**': b'x.html'}`,
+  `pygments_style = '__init__'`, `-D copyright.a=b` over a tuple or bytes, and two
+  refused `-D` values, of which each tool names another.
+- **Warnings about settings, in another order.** Sphinx lists the choices of
+  `html_codeblock_linenos_style` in an order that changes from run to run; here it is
+  fixed. The type warnings of two loaded extensions can change places. Sphinx prints
+  its warnings about `source_encoding` and `html_css_files` before it refuses a `-D`
+  value; here they are missing. `applehelp_codesign_identity = 5` gets no warning
+  here when the variable `CODE_SIGN_IDENTITY` is set.
+- **A `null` in a YAML or JSON file** is an unset value for some keys
+  (`html_title`, `html_theme`, `release`) and an error for others
+  (`html_static_path`, `html_css_files`, `html_context`, `exclude_patterns`,
+  `templates_path`, `extensions`, `numfig`): leave such a key out.
 
 #### Read side
 
@@ -580,18 +665,19 @@ Owner: read-side follow-up, where an entry does not name another.
 
   | Where the fault is | Sphinx | sphinx-ultra |
   |---|---|---|
-  | in a field of a Python description (`:param a:`, `:returns:`) | the field's own line, or no line when more content follows | the description's first line |
-  | in the text of a `versionadded` whose content holds an `include`, or in such a field beside an `include` | a line further down, counted with the included lines | the directive's line, a line of the included file, or none |
+  | an unknown target (`bad_`) in a field of a Python description (`:param a:`, `:returns:`) | the field's own line, or no line when more content follows the fields | the description's first line |
+  | in the first paragraph of a `versionadded`, or in a field of a Python description, whose content also holds an `include` | a line further down, counted with the included lines, or `internal padding after <file>` | the directive's line, line 2, or none |
   | in `parsed-literal` inside an included file, or in a document with an `rst_prolog` | counted from the including document | the block's own line |
-  | in `:type:` or `:default:` of `confval` | no line | the directive's line |
-  | in the `:header:` of a `csv-table` with `:file:` | line 1 of the document | line 1 of the CSV file |
+  | an error in highlighted text, or an unknown target, in `:type:` or `:default:` of `confval` | no line, or line 2 when the description has no content | the directive's line |
+  | in the `:header:` of a `csv-table` with `:file:` | line 1 of the document | line 1 of the CSV file, or a line after the directive for an undefined label |
   | in a file taken in by `include` with `:literal:` or `:code:` | the included file, or no line | the directive's line |
-  | in a block that `rst_prolog` adds | `<rst_prologue>` beside the source directory | `<rst_prologue>` inside it |
-  | in a Python field, `centered` or a toctree title inside a table cell, an option's text or a glossary entry | line 2, or no line | the line of the text |
-  | an undefined label in an overlined title, or in the argument of a `versionadded` | one line later | the line of the title or directive |
-  | a duplicate label on a table, a field list or a glossary, at the top level or in a list item, or on a table or captioned code in a Python field | the start of the container, or no line | the line of the table or the description |
-  | a missing document of a toctree in a `csv-table` cell; an unknown target of `centered` there | a line of the cell's own count | the line of the cell |
-  | `Footnote content expected.`, `Citation content expected.` | one line later | the line of the footnote |
+  | in a block that `rst_prolog` adds, or a duplicate label on code with a caption | `<rst_prologue>` or `<generated text>` beside the source directory | the same name inside it |
+  | an error in highlighted text, in `centered`, a Python field or a toctree title in a cell of a grid table (`centered` also in a simple table), in `centered` or such a field in an option list item (`-a  text`) that goes on after it, or in such a field in a glossary entry | line 2, or no line | the first line of the table, the option list or the glossary |
+  | an unknown target in `centered`, in a cell of a grid or simple table or in an option list item that goes on after it | line 2, or no line | the first line of the table or the option list |
+  | an undefined label in an overlined title, in the argument of a `versionadded`, or in a cell of a grid or simple table | one line later | the line of the title, directive or text |
+  | a duplicate label on a table or a glossary at the top level or in a list item, on a field list in a list item, or on a table or captioned code in a Python field | the start of the container, or no line | the line of the table, list or description |
+  | a missing document of a toctree in a `csv-table` cell | the line inside the cell | the line inside the cell, counted from the table's first row |
+  | `Footnote content expected.`, `Citation content expected.` | the blank line after it, or the line before it when it follows another empty one | the line of the footnote or citation |
 
 - **A document that is not UTF-8**: Sphinx ends the build with `Encoding error!`
   (exit 2). sphinx-ultra reports an error for that document, builds the others and
@@ -602,6 +688,10 @@ Owner: read-side follow-up, where an entry does not name another.
   (`<span class="name">`); here the numbered code is plain, and the other is
   highlighted as a code block. The port of Pygments does not change this: docutils'
   own markup was left out of wave 5b.
+- **`include` with `:parser:`** is refused for every parser, `rst` too: the page
+  holds a `CRITICAL` message in place of the file. Sphinx reads the file with that
+  parser, and ends with a `KeyError` when the file holds an automatic footnote
+  (`[#]_` or `[*]_`). (wave 6, which brings MyST)
 - **`literalinclude` with `:pyobject:`** on a file that is not valid Python: Sphinx
   warns and leaves the block out. sphinx-ultra looks for the object's text and
   shows it, if it can.
@@ -645,13 +735,24 @@ Owner: by design, where an entry does not name another.
 - **An image's type comes from a built-in list**, not from the system's
   `/etc/mime.types` and the like: on a host where Python knows them, `.ogv` or
   `.mp4v` is a `<video>` in Sphinx and an `<img>` here.
+- **A title without text** (`\ `, or an image alone): Sphinx leaves the document out
+  of `searchindex.js`, and ends the build with a `ValueError` when no document has a
+  title with text. sphinx-ultra lists it, with the image's name or nothing as its
+  title, and goes on.
+- **An AVIF file that names its brand only in a second `ftyp` box**, used with
+  `:scale:`: Sphinx reads the size. sphinx-ultra warns `Could not obtain image size`
+  and `Cannot scale image!`.
 - **`:loading: embed`** prints docutils' ERROR with another second line, because
   the image is never embedded.
 - **Column widths whose sum exceeds 2^53** are rounded differently in the last
   digit.
-- **A message about a file in a directory below the source directory** names it
-  relative to the source directory in the page and in the warning; Sphinx names it
-  relative to the working directory.
+- **A docutils message about an included file** (`.. include:: q.inc`) names the file
+  relative to the source directory, in the page and in the warning. Sphinx names it
+  relative to the working directory, so both agree when the build starts in the
+  source directory.
+- **A `download` of the source directory itself** (`/` or `.`) has another
+  directory name under `_downloads/` in the link. Both tools warn that a directory
+  cannot be copied, and the link leads nowhere.
 - **A `download` role in a title, and a toctree cycle** end the build as in Sphinx,
   but in the first case the error can be named after the page, and in the second
   Sphinx adds a hint about Python's recursion limit.
@@ -680,12 +781,14 @@ Owner: by design, where an entry does not name another.
   passes here, and `raiseonerror` has no effect. (post-5b (lexers))
 - **`python3: False` for `pycon`, and filters other than `raiseonerror`,** change
   Sphinx's page and sometimes its warnings; sphinx-ultra does not apply them and
-  prints a notice. A name Pygments itself does not know gives a notice here and
-  nothing in Sphinx; that holds for the old form `highlight_options = {'python': 5}`
+  prints a notice. An option name Pygments itself does not know gives a notice here
+  and nothing in Sphinx; that holds for the old form `highlight_options = {'python': 5}`
   too. (by design)
-- **Option names that clash with Python's own parameters** (`self`; `_alias`;
-  `_text` under `guess`; `_needle`, `_root_lexer` and `_language_lexer` for a console)
-  end Sphinx's build with a `TypeError`; here they give a notice. A value given as
+- **Option names that clash with Python's own parameters** end Sphinx's build with a
+  `TypeError`; here they give a notice. They are `self` for every language, `_alias`
+  for a language Sphinx looks up in Pygments (`text`, `pytb`, `ruby`, not `python`,
+  `c` or `pycon`), `_text` under `guess`, and `_needle`, `_root_lexer` and
+  `_language_lexer` for a console. A value given as
   `bytes` is read as text, where Pygments refuses most. (by design)
 - **The code in a warning** shows invisible characters such as U+200B or U+00AD as
   they are; Sphinx prints them as escapes (`\u200b`, `\xad`). (by design)
@@ -703,57 +806,94 @@ behave as Jinja2; these are the limits of that layer. Those with a case in
 of them.
 
 - **Valid Jinja2 that ends the build here** (exit 2, an error that names the
-  construct): Python methods such as `'a b'.split()`, `[1].append(2)` or
-  `(1, 2).count(1)`; the filters `urlencode`, `truncate`, and `tojson` on a tuple;
-  `first`, `last` or `items` of an undefined name; `'x'|float`; a default for `int`,
-  a count for `replace`, `sum(start=)`, `dictsort(false, 'value')` and keywords of
-  `join`, `trim` and `batch`; `{{ +1 }}`, `{% print x %}`, `{% for a in 1, 2 %}` and
-  `{{ 1, 2 }}`; a `%` before a word in a `{% trans %}` with variables; `pathto` with
-  `baseuri` or two positional arguments; `slice` into more than 1,000,000 columns or
-  a negative number of them.
+  construct). For a syntax the engine lacks, the error adds `Sphinx 9.1.0 fails on
+  this template too`, which is wrong for these:
+  - Python methods of a string or a list (`'a b'.split()`, `'a'.upper()`,
+    `[1].append(2)`, `(1, 2).count(1)`), `update` of a dict, and `'a%s' % 1`. The dict
+    methods `get`, `items`, `keys` and `values` work.
+  - The filters `tojson`, `urlencode`, `truncate` and the others of the list in
+    [configuration.md](configuration.md#page-templates), and the functions `lipsum`,
+    `joiner` and `cycler`.
+  - Some arguments of a filter that works otherwise: `replace` with a count or with
+    keywords, `sum(start=)`, `dictsort(false, 'value')`, a default for `int` or
+    `float`, `join(attribute=)`, `trim(chars=)`, `batch(linecount=)` and
+    `slice(slices=)`. The same arguments by position work for `trim` and `batch`.
+  - `'x'|int` and `'x'|float`, where the text is no number; `first`, `last` or `items`
+    of an undefined name; `slice` into more than 1,000,000 columns or a negative
+    number of them.
+  - `{{ +1 }}`, `{% print 1 %}`, `{% for a in 1, 2 %}`, `{{ 1, 2 }}`, an integer
+    outside 128 bits, and a `%` before a word in a `{% trans %}` with variables.
+  - `pathto` with `baseuri`, `otheruri=` or a third positional argument.
+  - Outside the blocks of a template that extends another: `{{ nope.x }}` of an
+    undefined name, and a macro whose default calls a block (`a=self.footer()`).
 - **Macros that hold a `{% block %}`** cannot be imported: `{% from %}` ends the
   build with an error that names the macro, and after `{% import %}` its name is
   unset and a call fails, with a notice. One called before its definition, or
   defined in a branch that is not taken, prints its body where Jinja2 says it is
-  undefined.
+  undefined. A template that defines such a macro again under the name it has in the
+  template it extends ends the build; when the name of the extended template is
+  computed, the page shows the wrong text.
+- **An import without `with context`**: the macros of the imported template see the
+  variables of the page here, and not in Jinja2. A notice says so.
 - **An outer name that a macro uses only as the object of a slice**
-  (`{% macro m() %}{{ t[:3] }}{% endmacro %}`) is empty inside the macro. This is a
-  fault of minijinja; use the name once more in the macro.
+  (`{% macro m() %}{{ t[:3] }}{% endmacro %}`) is undefined inside the macro, which
+  prints `[]`. This is a fault of minijinja; use the name once more in the macro.
 - **Scope**: a variable set in an included template is visible to the template
   that includes it, and one set in a child's block to the parent's block that
-  `super()` runs; a macro's default cannot name an earlier parameter;
-  `{% with a=1, b=a %}` sees the new `a`.
+  `super()` runs. A block inside a loop or inside another block sees the loop's
+  variable and those the outer block sets, where Jinja2 needs `scoped`. A macro's
+  default cannot name an earlier parameter. `{% with a=1, b=a %}` sees the new `a`.
 - **Escaping**: a literal joined to an escaped value (`"<h1>" + title|e`) is not
   escaped again, where Jinja2 escapes the literal; text joined to a safe string is
   not escaped either.
-- **Values that print or compare differently**: a tuple prints as a list and equals
-  one; a list or a dict through `|lower` has double quotes; `range(3)` prints as a
-  list; a string with U+200B or U+00AD prints it raw inside a list; `//` and `%` by a
-  negative number round differently; `loop.last` over a string is never true, and
-  `loop|length` is 1; `x[1.0]` finds an item; `'x'.title is defined` is false; the
-  escapes `\/`, `\a` and `\v` and a backslash before a line end; `indent` of a text
-  that ends in a newline; `capitalize` of `ǆ`; `groupby` when keys differ only in
-  case; the keyword of `map('default', default_value='x')`.
+- **Values that print or compare differently.**
+  - A tuple prints as a list and equals one. `range(3)`, `{{ loop }}`, a namespace, a
+    macro and the result of a dict's `items()` or `keys()` print in another form.
+  - A list or a dict that becomes text through `~` or a filter such as `|lower` has
+    double quotes. A string with U+200B or U+00AD prints it raw inside a list.
+  - `//` and `%` by a negative number round differently. `x[1.0]` finds an item.
+    `none[:2]` prints `[]`.
+  - `loop.last` over a string is never true, and `loop|length` is always 11.
+  - `'x'.title is defined` is false. `{'a': 1}|attr('a')` finds the entry.
+  - The escapes `\/`, `\a` and `\v` and a backslash before a line end; `indent` of a
+    text that ends in a newline; `capitalize` of `ǆ`; `groupby` when keys differ only
+    in case.
+  - The keyword of `map('default', default_value='x')` is lost, and `batch` and
+    `slice` with `fill_with='z'` fill with the text `{'fill_with': 'z'}`. Give both by
+    position.
 - **`{% trans %}`** with a count that changes something each time it is read
   reads it twice.
-- **A block inside a top-level `{% with %}` or `{% filter %}`** of a template that
-  extends another: Jinja2 prints it once more before the page.
+- **What stands outside the blocks of a template that extends another**: a block
+  inside a top-level `{% with %}` or `{% filter %}` is printed once more before the
+  page by Jinja2 and not here. A call of `warning()` there prints its warning here, and
+  one of `accesskey()` uses up the key. `accesskey()` in an included template uses up
+  the key of the page too.
 - **Templates Jinja2 rejects and sphinx-ultra renders**: `{% for x in none %}`,
-  `{{ none < 1 }}`, `{{ 5 / 0 }}`, `{% include [] %}`, `{{ nope|int }}`,
-  `{{ none|join(',') }}`, `{% include "i" without context ignore missing %}`,
-  `toctree(maxdepth=1e400)`, and `sourcename` in `html_context`, which ends Sphinx's
-  build at `genindex.html`. `toctree()` with `docname` or `builder` ends both, with
-  other words.
+  `{{ none < 1 }}`, `{{ 1 < 'a' }}`, `{{ 5 / 0 }}`, `{% include [] %}`,
+  `{{ nope|int }}`, `{{ none|join(',') }}`, `{{ none|list }}`, `(self).name()`,
+  `{% include "i" without context ignore missing %}`, `toctree(maxdepth=1e400)`, and
+  `sourcename` in `html_context`, which ends Sphinx's build at `genindex.html`.
+  `toctree()` with `docname` or `builder` ends both, with other words.
 - **The variable `meta`** prints with its keys in sorted order and without `authors`;
   Sphinx keeps the order of the document.
 - **A template that is not UTF-8** ends the build; Sphinx warns once per page and
   writes none. A template of a Sphinx theme that is not built in
-  (`classic/layout.html`) is not found.
-- **Static templates** (`html_static_path`): Sphinx warns and goes on when one cannot
-  be rendered. So does sphinx-ultra for a syntax error and an undefined name, in its
-  own words; one that uses valid Jinja2 this engine lacks ends the build.
-- **`batch`, `indent` and `format` with absurd counts** run for a very long time and
-  can fill the memory, as in Sphinx.
+  (`classic/layout.html`) is not found, and an `{% include %}` of it with `ignore
+  missing` prints nothing.
+- **Static templates** (`html_static_path`). Sphinx warns when one cannot be
+  rendered, leaves its file out and goes on.
+  - sphinx-ultra does the same, in its own words, for a syntax error, an undefined
+    name, an unknown filter and a template that is not found.
+  - It also leaves out a file whose template uses a syntax the engine lacks
+    (`{% print 1 %}`, `{{ 1, 2 }}`, `{{ +1 }}`), which Sphinx writes.
+  - A method or a filter the engine lacks ends the build. So do `{{ 5 // 0 }}`,
+    `{{ none|length }}`, `{{ {}.get() }}` and `{% include nope %}` of an undefined
+    name, where Sphinx only warns.
+  - `{{ 5 / 0 }}` is written here, and Sphinx warns.
+- **Absurd counts** in `indent` and `batch` (`{{ 'a'|indent(100000000000000) }}`) end
+  sphinx-ultra with an abort when it asks for the memory. Sphinx runs on for `indent`
+  and ends with a `MemoryError` for `batch`. A width such as `%1000000000000d` in
+  `format` runs for a very long time in both.
 
 #### Write step and files
 
@@ -777,6 +917,9 @@ of them.
   sorted keys; Sphinx keeps the order of the file. (by design)
 - **When a theme's static file cannot be written**, Sphinx skips the project's static
   files, the logo and the favicon; sphinx-ultra copies them. (by design)
+- **An entry of `html_static_path` or `html_extra_path` that is a link to an output
+  directory that does not exist yet** gets the warning `does not exist` here; Sphinx
+  says `is placed inside outdir`. Both skip it. (by design)
 - **A theme of the project named `basic`** replaces Sphinx's for Sphinx and is ignored
   here, with the notice about `html_theme_path`. (by design)
 - **A file whose name is not UTF-8** (Linux) is skipped with a warning; Sphinx copies
@@ -788,10 +931,13 @@ of them.
 
 Owner: by design, where an entry does not name another.
 
-- **Naming single documents** (`sphinx-ultra SRC OUT a.rst`) builds the whole project,
-  with a warning; Sphinx builds those documents. (5c)
-- **Builders other than `html`, and the options `-C`, `-Q`, `-N`, `--color` and
-  `--no-color`**, are refused with exit 2.
+- **Naming single documents** (`sphinx-ultra SRC OUT SRC/a.rst`) builds the whole
+  project, with a warning; Sphinx builds those documents, and ends with exit 2
+  when a name does not exist. (5c)
+- **Refused with exit 2**: builders other than `html`, targets of `-M` other than
+  `html` and `clean` (`help` too), and the options `-C` (`--isolated`), `-Q`
+  (`--silent`), `-N` (`--no-color`), `-P` (`--pdb`), `--color` and
+  `--exception-on-warning`. `--define` and `--html-define` work only as `-D` and `-A`.
 - **`-j` with a number past 64 bits** is refused; Sphinx takes it.
 - **An output path that is a file, or a directory that cannot be written**, ends both
   builds; the message here does not name the path.
@@ -804,7 +950,8 @@ Owner: by design, where an entry does not name another.
 - **`build --clean` with a setting that ends the build after the configuration is
   read** (`language = ''`) has already removed the old output.
 - **With a link from the sources into the output directory and an `.rst` file offered
-  as a download**, the second `build --clean` exits 1; no source is lost.
+  as a download**, every `build --clean` after the first exits 1, unless
+  `exclude_patterns` names the link; no source is lost.
 - **`sphinx-ultra stats`** follows links to directories. A link to a directory
   around it makes it count the same files again and again until the path is too
   long; with two such links that takes practically for ever.

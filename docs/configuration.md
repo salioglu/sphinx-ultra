@@ -190,8 +190,8 @@ Read since M2 wave 5b-2, with Sphinx's effect:
 | `html_secnumber_suffix` | The text after a section number. A `%` conversion in it stops the build at the first numbered link, as it crashes Sphinx |
 | `html_scaled_image_link` | Whether a scaled image links to the file |
 | `mathjax_path`, `mathjax_options`, `mathjax_inline`, `mathjax_display`, `mathjax3_config`, `mathjax4_config` | Math for MathJax: the script a page with math loads (a name without `://` is looked up under `_static/`), the attributes of its tag, the delimiters (two strings each) and the configuration written before it. An empty `mathjax_path`, a list of fewer than two delimiters or an option that is no string stops the build, as in Sphinx |
-| `html_math_renderer` | Math is written for MathJax whatever it names, with a notice; a name nothing registers stops the build |
-| `html_codeblock_linenos_style` | Where the line numbers of a code block stand: `inline` (the default), before each line, or `table`, in a column of their own. Another value prints Sphinx's warning and is read as `table` (wave 5b-3) |
+| `html_math_renderer` | `mathjax` is the only renderer. Another one of Sphinx's own (`imgmath`, with `sphinx.ext.imgmath` loaded) gives a notice, and math is written for MathJax. Any other name stops the build, also that of a renderer an extension from outside Sphinx registers |
+| `html_codeblock_linenos_style` | Where the line numbers of a code block stand: `inline` (the default), before each line, or `table`, in a column of their own. Another string prints Sphinx's warning and is read as `table`; a number stops the build, as in Sphinx (wave 5b-3) |
 | `html_output_encoding` | UTF-8 only: another value prints a notice and pages are written as UTF-8 |
 
 The `download` role copies its file to `_downloads/<hash of the path>/<name>`,
@@ -238,7 +238,8 @@ builders' and those of the `sphinx.ext` modules in `extensions` included, as
 setting then has its default, or the value itself where Sphinx prints it (a
 title). The check covers values that `conf.py` sets with a top-level literal.
 It is silent, although Sphinx may warn, for a value set in a block or by `+=`,
-and for a value set before a statement that uses `exec`, `eval`, `compile`,
+for a value that a later statement only names (`print(html_title)`), and for a
+value set before a statement that uses `exec`, `eval`, `compile`,
 `__import__`, `globals` or the like as code: in a file with `re.compile(...)` or
 `__import__('pkg').__version__`, only the values after that line are checked.
 
@@ -254,7 +255,7 @@ highlighted as Sphinx 9.1.0 does it with Pygments 2.21.0, for these languages:
 | Code | Names |
 |---|---|
 | Python | `python`, `py`, `python3`, `py3`, `default`; `sage`, `bazel`, `starlark`, `pyi` |
-| Python console session | `pycon`, `pycon3`, `python-console`; also a block in one of the first five names above that starts with `>>>` |
+| Python console session | `pycon`, `pycon3`, `python-console`; also a block in one of the first five names above, in lower case, that starts with `>>>` |
 | Python traceback | `pytb`, `py3tb` |
 | C | `c` |
 | plain text | `text`, `none` |
@@ -275,7 +276,8 @@ highlighted as Sphinx 9.1.0 does it with Pygments 2.21.0, for these languages:
 Both warnings have the type `misc.highlighting_failure`. They count for `-W`;
 `suppress_warnings = ['misc.highlighting_failure']` silences them. `default`,
 `pycon3`, `none` and `guess` are Sphinx's own names and must be in lower case; upper
-and lower case are the same in all others.
+and lower case are the same in all others, but `Python` does not switch to the
+console session for a block that starts with `>>>`.
 
 `highlight_options` holds a dict of options for each language. The old form, one
 dict of options without a language, belongs to `highlight_language`, as in Sphinx.
@@ -290,7 +292,10 @@ These options have an effect:
 A value that Pygments refuses (`'tabsize': 'x'`) stops the build with exit 2 at the
 first block of that language, as in Sphinx. Any other option has no effect and
 prints a notice, `sphinx-ultra ignores the lexer option '...'`; `python3: False` of
-`pycon` and Pygments' other filters are among them.
+`pycon` and Pygments' other filters are among them. No notice is printed for
+`encoding` and `inencoding`, for `python3` of another language than `pycon`, which
+change nothing in Sphinx either, and for the options of a language without a lexer
+here, whose own notice is printed instead.
 
 ### Page templates
 
@@ -306,7 +311,9 @@ that names the template, the line and the construct. The ones a project is likel
 - the filters `center`, `filesizeformat`, `forceescape`, `pprint`, `random`,
   `round`, `tojson`, `truncate`, `urlencode`, `urlize`, `wordcount`, `wordwrap`
   and `xmlattr`;
-- Python methods of strings and other values, such as `'a,b'.split(',')`;
+- the functions `lipsum`, `joiner` and `cycler`;
+- Python methods of strings and lists, such as `'a,b'.split(',')`;
+- a syntax the engine lacks: `{% print x %}`, `{{ +1 }}`, `{{ 1, 2 }}`;
 - `{% from 'x.html' import m %}` where the macro `m` holds a `{% block %}`;
 - a template that does not exist, which also stops Sphinx.
 
@@ -326,11 +333,11 @@ built-in themes.
 Templates run in sphinx-ultra's own engine, not in Jinja2. In a directory, a
 template with a syntax error, or one that includes a template that does not
 exist, prints Sphinx's `Failed to copy a file in html_static_file` warning
-and the build goes on. A template with a construct that Jinja2 renders and
-sphinx-ultra cannot (a filter of the list above, a Python method as in
-`{{ project.startswith('P') }}`) stops the build with an error that names the
-template, the line and the construct. A few constructs render differently;
-they are listed in
+and the build goes on without the file. This holds for a syntax the engine lacks
+too, though Sphinx writes such a file. A template with a filter, a function or a
+Python method that sphinx-ultra lacks (`{{ project.startswith('P') }}`) stops the
+build with an error that names the template, the line and the construct. A few
+constructs render differently; they are listed in
 [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md#known-divergences-from-sphinx-910-m2-wave-5b).
 
 ### What the copy leaves out
