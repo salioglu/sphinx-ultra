@@ -132,13 +132,15 @@ what the `.buildinfo` config hash is computed from (so the hash matches
 
 | Key | Effect | Since |
 |---|---|---|
-| `project`, `version`, `release`, `copyright`, `author`, `language` | Metadata; `project`/`version` go into `objects.inv`'s header. A project without a name is `Project name not set`, and `version` and `release` default to empty, as in Sphinx, in both CLI modes. A number as `project`, `version`, `release` or `copyright` in `conf.py` stops the build with exit 2, as it crashes Sphinx. `language = None` prints Sphinx's warning and falls back to `en`; any other language than `en` prints a notice, because interface strings, the search language and dates stay English. `language` picks image language variants (`figure_language_filename` at its default) and `\|today\|`'s format, which is English-only | 0.1 / 0.6 / wave 5a-1 |
+| `project`, `version`, `release`, `copyright`, `author`, `language` | Metadata; `project`/`version` go into `objects.inv`'s header. A project without a name is `Project name not set`, and `version` and `release` default to empty, as in Sphinx, in both CLI modes. A number as `project`, `version`, `release` or `copyright` in `conf.py` stops the build with exit 2, as it crashes Sphinx. `language = None` prints Sphinx's warning and falls back to `en`; an empty `language` stops the build with exit 2 (`ValueError: Empty module name`), as in Sphinx; any other language than `en` prints a notice, because interface strings, the search language and dates stay English. `language` picks image language variants (`figure_language_filename` at its default) and `\|today\|`'s format, which is English-only | 0.1 / 0.6 / wave 5a-1 |
 | `today`, `today_fmt` | The `\|today\|` substitution: `today` verbatim, else the date formatted with `today_fmt`. `SOURCE_DATE_EPOCH` is read as Python's `float()` and `int()` read it; a value Sphinx cannot read, and `%U` or `%W` in `today_fmt`, stop the build with exit 2, as Sphinx crashes | wave 5a-1 / 5a-2 |
-| `suppress_warnings` | Warning types (`ref`, `ref.ref`, `docutils`, `toc.not_included`, …) whose records are dropped before they are printed or counted, as in Sphinx | wave 5a-1 |
+| `suppress_warnings` | Warning types (`ref`, `ref.ref`, `docutils`, `toc.not_included`, `misc.highlighting_failure`, …) whose records are dropped before they are printed or counted, as in Sphinx | wave 5a-1 |
 | `show_warning_types` | Print the ` [type.subtype]` suffix on records that have one (default on) | wave 5a-1 |
 | `keep_warnings` | Keep docutils' `system_message`s in the doctree, as `FilterSystemMessages` does | wave 5a-1 |
 | `primary_domain` | The domain bare object directives and roles resolve in (default `py`) | wave 5a-1 |
-| `highlight_language`, `trim_doctest_flags` | The `literal_block` language stamp (`HighlightLanguageTransform`) and the doctest-flag trimming | wave 5a-1 |
+| `highlight_language` | The language of a code block that names none (default `default`: Python, or plain text where the code does not read as Python). Which names are highlighted: [below](#highlighted-languages) | wave 5a-1 / 5b-3 |
+| `highlight_options` | Options of the lexers, by language: `{'python': {'tabsize': 4}}` ([below](#highlighted-languages)) | wave 5b-3 |
+| `trim_doctest_flags` | Whether comments such as `# doctest: +SKIP` are left out of the page (default on) | wave 5a-1 |
 | `smartquotes`, `smartquotes_action`, `smartquotes_excludes` | Sphinx's `SmartQuotes` transform: on by default (only `False` turns it off), what it educates (default `qDe`), and the languages and builders it skips (default `ja`, `zh_CN`, `zh_TW`; `man`, `text`, matched as substrings as Sphinx matches them) | wave 5a-2 |
 | `default_role` | The role of bare interpreted text in every document, as `.. default-role::` sets it per document | wave 5a-2 |
 | `rst_prolog`, `rst_epilog` | Text read before and after every document, as Sphinx inserts it; must be string literals (above) | wave 5a-2 |
@@ -189,7 +191,7 @@ Read since M2 wave 5b-2, with Sphinx's effect:
 | `html_scaled_image_link` | Whether a scaled image links to the file |
 | `mathjax_path`, `mathjax_options`, `mathjax_inline`, `mathjax_display`, `mathjax3_config`, `mathjax4_config` | Math for MathJax: the script a page with math loads (a name without `://` is looked up under `_static/`), the attributes of its tag, the delimiters (two strings each) and the configuration written before it. An empty `mathjax_path`, a list of fewer than two delimiters or an option that is no string stops the build, as in Sphinx |
 | `html_math_renderer` | Math is written for MathJax whatever it names, with a notice; a name nothing registers stops the build |
-| `html_codeblock_linenos_style` | Checked and hashed; no effect until line numbers are written (wave 5b-3) |
+| `html_codeblock_linenos_style` | Where the line numbers of a code block stand: `inline` (the default), before each line, or `table`, in a column of their own. Another value prints Sphinx's warning and is read as `table` (wave 5b-3) |
 | `html_output_encoding` | UTF-8 only: another value prints a notice and pages are written as UTF-8 |
 
 The `download` role copies its file to `_downloads/<hash of the path>/<name>`,
@@ -244,6 +246,52 @@ and for a value set before a statement that uses `exec`, `eval`, `compile`,
 documents is already inside is not followed: `NOTICE: document discovery:
 '<path>' is a link to a directory that is being read and is not followed`.
 
+### Highlighted languages
+
+Code blocks, doctest blocks, `literalinclude` and the `code` role are
+highlighted as Sphinx 9.1.0 does it with Pygments 2.21.0, for these languages:
+
+| Code | Names |
+|---|---|
+| Python | `python`, `py`, `python3`, `py3`, `default`; `sage`, `bazel`, `starlark`, `pyi` |
+| Python console session | `pycon`, `pycon3`, `python-console`; also a block in one of the first five names above that starts with `>>>` |
+| Python traceback | `pytb`, `py3tb` |
+| C | `c` |
+| plain text | `text`, `none` |
+
+- **`default`** highlights a block as Python if Pygments' lexer finds no error in
+  it, and shows it as plain text without a warning if it does. A block that names
+  `python` and holds such an error prints `Lexing literal_block '...' as "python" resulted in an
+  error at token: '...'. Retrying in relaxed mode.` and is highlighted as far as
+  possible.
+- **Any other language Pygments has** (`bash`, `json`, `yaml`, `cpp`, …) shows
+  plain text, and a `NOTICE:` line names it once per build. Line numbers,
+  emphasized lines and captions work. The code is not checked, so a warning Sphinx
+  prints about an error in it is missing.
+- **`guess`** shows plain text with a notice: sphinx-ultra does not guess.
+- **A name Pygments does not have** shows plain text and prints Sphinx's warning
+  `Pygments lexer name '...' is not known`.
+
+Both warnings have the type `misc.highlighting_failure`. They count for `-W`;
+`suppress_warnings = ['misc.highlighting_failure']` silences them. `default`,
+`pycon3`, `none` and `guess` are Sphinx's own names and must be in lower case; upper
+and lower case are the same in all others.
+
+`highlight_options` holds a dict of options for each language. The old form, one
+dict of options without a language, belongs to `highlight_language`, as in Sphinx.
+These options have an effect:
+
+- `stripnl`, `stripall`, `ensurenl` and `tabsize`, for every language;
+- `filters: ['raiseonerror']`, in a highlighted language: an error in the code stops
+  the build;
+- for `c`: `stdlibhighlighting`, `c99highlighting`, `c11highlighting` and
+  `platformhighlighting`.
+
+A value that Pygments refuses (`'tabsize': 'x'`) stops the build with exit 2 at the
+first block of that language, as in Sphinx. Any other option has no effect and
+prints a notice, `sphinx-ultra ignores the lexer option '...'`; `python3: False` of
+`pycon` and Pygments' other filters are among them.
+
 ### Page templates
 
 A template in `templates_path` with the name of a theme template replaces it,
@@ -283,7 +331,7 @@ sphinx-ultra cannot (a filter of the list above, a Python method as in
 `{{ project.startswith('P') }}`) stops the build with an error that names the
 template, the line and the construct. A few constructs render differently;
 they are listed in
-[IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md#known-divergences-from-sphinx-910-m2-wave-5b-1).
+[IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md#known-divergences-from-sphinx-910-m2-wave-5b).
 
 ### What the copy leaves out
 
@@ -385,6 +433,7 @@ show_warning_types: true
 keep_warnings: false
 primary_domain: "py"          # null: no default domain
 highlight_language: "default"
+highlight_options: {}         # {python: {tabsize: 4}}
 trim_doctest_flags: true
 today: ""
 today_fmt: null               # default: "%b %d, %Y"
@@ -461,7 +510,9 @@ directory. Any change to a content-bearing key empties the cache and triggers
 a full read, once the build's set-up succeeded; the cache deletes only the
 entries it wrote, and keeps the intersphinx inventory cache, as Sphinx keeps
 it. The first build with wave 5a-2 is such a change for every project, and so
-is the first build with wave 5b-1. A `copyright` that holds `%Y` changes with
+is the first build with wave 5b-1. A new version of sphinx-ultra can also change
+the format of the saved doctrees and environment, as wave 5b-3 did; the first build
+with it reads every document again. A `copyright` that holds `%Y` changes with
 the year, so such a project is read in full once each January.
 `-W`/`fail_on_warning`, `-n`/`nitpicky` and the order of `html_context`
 entries are excluded from the fingerprint, because they change diagnostics,

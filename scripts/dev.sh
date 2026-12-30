@@ -50,8 +50,9 @@ Documentation and oracles
   docs           Build the API docs (cargo doc) and open them
   pages          Build the GitHub Pages tree into target/pages (what docs.yml deploys)
   oracle [FILTER]
-                 Run the HTML differential against the release binary; red by design
-                 until the HTML writer lands. FILTER narrows to matching cases.
+                 Run the HTML differential against the release binary and fail on a
+                 difference. FILTER selects cases (default: core/); local_needs/ is
+                 expected to fail until sphinx-needs is supported.
 
 Other
   install        cargo install --path . --locked --force
@@ -198,15 +199,15 @@ EOF
 
 cmd_oracle() {
     require_cargo
-    local filter="${1:-}"
-    if [ -n "$filter" ]; then
-        info "HTML differential, filter: $filter"
-        HTML_ORACLE_FILTER="$filter" cargo test --release --test html_differential html_oracle_exhaustive -- --ignored --nocapture || true
-    else
-        info "HTML differential, every runnable case (red by design until the HTML writer)"
-        cargo test --release --test html_differential html_oracle_exhaustive -- --ignored --nocapture || true
-    fi
+    local filter="${1:-core/}" status=0
+    info "HTML differential, filter: $filter"
+    HTML_ORACLE_FILTER="$filter" cargo test --release --test html_differential html_oracle_exhaustive -- --ignored --nocapture || status=$?
     info "report: target/html-oracle/report.md"
+    case "$filter" in
+        # Fails until sphinx-ultra supports sphinx-needs.
+        local_needs*) return 0 ;;
+    esac
+    return "$status"
 }
 
 cmd="${1:-help}"

@@ -17,7 +17,10 @@ a reference file.
 
 1. Run the exhaustive diff, optionally narrowed:
    `HTML_ORACLE_FILTER=<substring> cargo test --release --test html_differential html_oracle_exhaustive -- --ignored --nocapture`.
-   It is **red** by design until parity; nonzero exit is the normal signal.
+   Over `core/` it must be **green**: the only cases that may differ are those of
+   `tests/html_page_gaps.tsv` and `KNOWN_AUX_GAPS`, which it reports as allowed.
+   Over `local_needs/` it fails until Ultra supports sphinx-needs, and so does a
+   run without a filter.
    On a branch that doesn't contain the oracle, build Ultra there and run
    the test from an oracle checkout with `HTML_ORACLE_ULTRA_BIN=<path to
    sphinx-ultra>`.

@@ -10,8 +10,9 @@ today. For the status of every subsystem see
 > cross-references, Sphinx's warnings and docutils' diagnostics, and the
 > `searchindex.js` / `objects.inv` / `.buildinfo` artifacts are real and
 > verified against Sphinx 9.1.0, and so are the HTML pages of the two built-in
-> themes, with one gap: code blocks are not highlighted yet and show plain
-> text.
+> themes. Code is highlighted in Python, Python console sessions, Python
+> tracebacks, C and plain text. Code in any other language is shown as plain
+> text, and a notice names the language.
 >
 > Only the themes `alabaster` (Sphinx's default) and `basic` are built in. A
 > project with another `html_theme`, such as furo or the Read the Docs theme,
@@ -200,8 +201,9 @@ delete it yourself, for example with `rm -r DIR`.
 
 `build` also refuses an output directory that is the source directory or
 contains it, with and without `--clean`. `build --clean` keeps the old output
-when the configuration stops the build before it starts. An error that shows
-only while the build runs (a template that fails, a toctree cycle) comes after
+when the configuration cannot be read or one of its values is refused at once,
+such as an unknown `source_suffix` type. An error that shows only when the build
+has started (`language = ''`, a template that fails, a toctree cycle) comes after
 the old output is gone.
 
 What a build puts in the `_sources` and `_downloads` at the top of its output
@@ -261,9 +263,10 @@ warm `-W` build with a dangling reference fails where Sphinx's passes. A
 `-t` tag, a configuration change Sphinx does not rebuild the environment for,
 `-a`, and cache entries older than `cache_expiration_hours` re-read documents
 Sphinx would keep. Both differences go with the builder work of M2 wave 5c.
+Every page is written on every build, whether its document changed or not.
 Upgrading to a version with a new cache format makes the next build a cold
-one, and so do the first build with M2 wave 5a-2 and the first with wave
-5b-1, whose configuration fingerprints differ for every project.
+one: it reads every document again. That holds for the first build with each part
+of M2 wave 5, highlighted code included. Nothing has to be deleted by hand.
 
 ## Troubleshooting
 
@@ -337,11 +340,29 @@ sphinx-ultra's template engine does not have, or names a template that does
 not exist. The message names the line and the construct; see [page
 templates](configuration.md#page-templates).
 
-**Code is not highlighted.** That is M2 wave 5b-3. Until then a code block shows
-its plain text, and `:linenos:` and `:emphasize-lines:` have no effect. The
-lexers' warnings are missing too: `.. code-block:: nosuchlang` prints
-`Pygments lexer name 'nosuchlang' is not known` in Sphinx and nothing here, so
-a build with `-W` can pass here and fail in Sphinx.
+**`NOTICE: highlighting: sphinx-ultra has no '...' lexer; code in that language
+is not highlighted`.** Sphinx highlights this language and sphinx-ultra cannot yet;
+[the languages it highlights](configuration.md#highlighted-languages) are Python,
+its console sessions and tracebacks, C and plain text. The page shows the code as
+plain text, with line numbers, emphasized lines and caption. The notice comes once
+per language and build, does not count for `-W`, and cannot be switched off. An
+error in such code gives no warning here, so a build with `-W` can pass here and
+fail in Sphinx. `guess` is not supported either and has a notice of its own.
+
+**`Pygments lexer name '...' is not known`.** The language of a `code-block`, a
+`highlight` directive or a `code` role is one that Pygments does not have, often a
+misspelling. Sphinx prints the same warning. Correct the name, or write `text` for
+code that needs no colours.
+
+**`Lexing literal_block '...' as "python" resulted in an error at token: '...'.
+Retrying in relaxed mode.`** The code is not valid in the language it is given,
+for example a shell session in a block of Python. Sphinx prints the same warning.
+Name the right language. This warning and the one above count for `-W`, so a build
+that passed with an older sphinx-ultra can fail now; `suppress_warnings =
+['misc.highlighting_failure']` silences both.
+
+**`ValueError: Empty module name`** (exit 2). `language` is an empty string. Remove
+the setting or write `language = 'en'`. Sphinx ends with the same error.
 
 **`Sphinx cannot load this conf.py (…)`.** The file has a syntax error or a
 top-level `raise`. sphinx-ultra does not run the file and builds with what it
@@ -379,7 +400,7 @@ source_suffix=.rst` in sphinx-build mode.
 `source_suffix` are documents, `.rst` by default, as in Sphinx.
 
 The open divergences are listed in
-[IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md#known-divergences-from-sphinx-910-m2-wave-5b-2).
+[IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md#known-divergences-from-sphinx-910-m2-wave-5b).
 
 ## Next steps
 
