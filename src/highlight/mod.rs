@@ -8,6 +8,9 @@
 
 #[cfg(test)]
 mod differential;
+pub(crate) mod format_html;
+#[allow(dead_code)] // 5b-T37: the bridge is the first to read a type's class
+pub(crate) mod tokens;
 
 use crate::html::pytext::PyLiteral;
 use crate::utils::py_isspace;
@@ -36,12 +39,11 @@ pub(crate) struct HighlightRequest<'a> {
 /// `linenos` as `HtmlFormatter` reads it: `Off` for a node without line
 /// numbers; else `Inline` when `html_codeblock_linenos_style` is `'inline'`
 /// and `Table` for any other value, the empty one included.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum LineNos {
+    #[default]
     Off,
-    #[allow(dead_code)] // 5b-T38
     Inline,
-    #[allow(dead_code)] // 5b-T38
     Table,
 }
 

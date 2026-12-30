@@ -13,12 +13,13 @@ use std::sync::LazyLock;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
+use super::format_html::{format_tokens, FormatOptions};
+use super::tokens::css_class;
 use super::LineNos;
 
 /// The groups of the fixture that are not ported yet, each with its owner. A
 /// task deletes its row.
 pub(crate) const PYGMENTS_GROUPS: &[(&str, &str)] = &[
-    ("format", "5b-T31"),
     ("token:text", "5b-T33"),
     ("token:python", "5b-T34"),
     ("token:pycon", "5b-T35"),
@@ -53,7 +54,6 @@ pub(crate) struct Coverage {
 }
 
 /// `HtmlFormatter.format` of a token stream, as Sphinx builds the formatter.
-#[allow(dead_code)] // 5b-T31
 #[derive(Debug, Deserialize)]
 pub(crate) struct FormatCase {
     pub(crate) id: String,
@@ -139,8 +139,21 @@ fn linenos<'de, D: Deserializer<'de>>(deserializer: D) -> Result<LineNos, D::Err
 }
 
 /// The group `format`.
-fn run_format(_case: &FormatCase) -> Option<String> {
-    None
+fn run_format(case: &FormatCase) -> Option<String> {
+    let classes: Vec<String> = case
+        .tokens
+        .iter()
+        .map(|(name, _)| css_class(name))
+        .collect();
+    let values = case.tokens.iter().map(|(_, value)| value.as_str());
+    let options = FormatOptions {
+        linenos: case.linenos,
+        hl_lines: case.hl_lines.as_deref(),
+        linenostart: case.linenostart.as_deref(),
+        nowrap: case.nowrap,
+    };
+    let tokens = classes.iter().map(String::as_str).zip(values);
+    Some(format_tokens(tokens, &options))
 }
 
 /// The groups `token:*`: the `(type name, value)` pairs and the unique rules
