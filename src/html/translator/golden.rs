@@ -128,6 +128,26 @@ fn below_srcdir(location: Location, dir: &Path) -> Location {
     }
 }
 
+/// The crash that ends the translation of `rst`, as [`translate_source`] makes
+/// it, and the records before it. Panics when nothing ends it.
+pub(crate) fn crashed(rst: &str, conf: &str) -> (SphinxCrash, Vec<Diagnostic>) {
+    let (dir, config) = test_config(&format!("{ORACLE_CONF}{conf}"), &[]);
+    let source_path = "<SRCDIR>/index.rst";
+    let (read, resolved) = resolved_document(rst, source_path, "index", &config, None).unwrap();
+    let mut sink = DiagnosticSink::default();
+    let page = on_page(
+        &WriterConfig::new(&HtmlConfig::new(&config, dir.path()), &config),
+        "index",
+        &resolved.doctree,
+        &read.source_path,
+        &read.source_dir,
+        &resolved.env,
+        &mut sink,
+        translate,
+    );
+    (page.unwrap_err(), sink.into_ordered())
+}
+
 /// The translation of `rst` as `index.rst` under [`ORACLE_CONF`] followed by
 /// `conf`.
 pub(crate) fn translate_source(rst: &str, conf: &str) -> Result<Translated, SphinxCrash> {
@@ -177,15 +197,18 @@ pub(crate) fn translate_with(
 pub(crate) fn partial(conf: &str, node: &Node) -> Result<(String, Vec<Diagnostic>), SphinxCrash> {
     let (dir, config) = test_config(&format!("{ORACLE_CONF}{conf}"), &[]);
     let (read, resolved) = resolved_document("", "<SRCDIR>/index.rst", "index", &config, None)?;
-    on_page(
+    let mut sink = DiagnosticSink::default();
+    let html = on_page(
         &WriterConfig::new(&HtmlConfig::new(&config, dir.path()), &config),
         "index",
         &resolved.doctree,
         &read.source_path,
         &read.source_dir,
         &resolved.env,
+        &mut sink,
         |cx, sink| render_partial(cx, node, sink),
-    )
+    )?;
+    Ok((html, sink.into_ordered()))
 }
 
 /// The translation of a tree built by hand, its `sources` the one file
@@ -269,25 +292,27 @@ pub(crate) fn translate_doctree(
     srcdir: &Path,
     env: &BuildEnvironment,
 ) -> Result<Translated, SphinxCrash> {
-    let page = on_page(
+    let mut sink = DiagnosticSink::default();
+    let mut output = on_page(
         config,
         docname,
         doctree,
         source_path,
         srcdir,
         env,
+        &mut sink,
         translate,
-    );
-    let (mut output, records) = page?;
+    )?;
     Ok(Translated {
         notices: std::mem::take(&mut output.notices),
         output,
-        records,
+        records: sink.into_ordered(),
     })
 }
 
-/// What `render` returns for the page of `doctree`, after its image pass,
-/// with the records of both.
+/// What `render` returns for the page of `doctree`, after its image pass.
+/// Both log to `sink`.
+#[allow(clippy::too_many_arguments)] // what a page is made of
 fn on_page<T>(
     config: &WriterConfig,
     docname: &str,
@@ -295,12 +320,12 @@ fn on_page<T>(
     source_path: &Path,
     srcdir: &Path,
     env: &BuildEnvironment,
+    sink: &mut DiagnosticSink,
     render: impl FnOnce(&WriteCx<'_>, &mut DiagnosticSink) -> Result<T, SphinxCrash>,
-) -> Result<(T, Vec<Diagnostic>), SphinxCrash> {
+) -> Result<T, SphinxCrash> {
     let uris = UriPolicy::new(BuilderKind::Html);
     let page = uris.target_uri(docname);
     let imgpath = relative_uri(&page, "_images");
-    let mut sink = DiagnosticSink::default();
     let mut copied = BuilderImages::default();
     let plans = post_process_images(
         doctree,
@@ -309,7 +334,7 @@ fn on_page<T>(
         &mut copied,
         &imgpath,
         config.html_scaled_image_link,
-        &mut sink,
+        sink,
     );
     let cx = WriteCx {
         config,
@@ -322,8 +347,7 @@ fn on_page<T>(
         images: &PageImages::new(&copied, plans),
         dlpath: &relative_uri(&page, "_downloads"),
     };
-    let rendered = render(&cx, &mut sink)?;
-    Ok((rendered, sink.into_ordered()))
+    render(&cx, sink)
 }
 
 /// One line per case of `cases` whose page `index` is not the reference's

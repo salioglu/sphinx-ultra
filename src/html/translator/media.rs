@@ -241,13 +241,6 @@ pub(crate) enum ImageMessage<'a> {
     CannotEmbed { uri: &'a str },
 }
 
-/// The state of the translator this file keeps.
-#[derive(Debug, Default)]
-pub(crate) struct State {
-    /// The NOTICE texts of the walk, repeated ones too.
-    pub(crate) notices: Vec<String>,
-}
-
 /// `SX:771-797`, then `B:1153-1217`.
 pub(crate) fn visit_image<'t>(
     tr: &mut Translator<'t>,
@@ -372,7 +365,7 @@ fn size_of(
         match measured {
             Measured::Size(..) => {}
             Measured::NoSize => image_message(tr, node, ImageMessage::ScaleIgnored),
-            Measured::Unported(family) => tr.media.notices.push(format!(
+            Measured::Unported(family) => tr.notice(format!(
                 "image '{file}': sphinx-ultra does not read the size of a {} file, so :scale: \
                  scales only a :width: or :height: the directive gives",
                 family.label()

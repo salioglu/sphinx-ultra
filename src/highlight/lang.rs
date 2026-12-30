@@ -106,7 +106,6 @@ impl OptionCrash {
 
 /// `PygmentsBridge.highlight_block` with the arguments of `request`, and
 /// `nowrap=True` for the inline call.
-#[allow(dead_code)] // 5b-T38
 pub(crate) fn highlight(
     request: &HighlightRequest<'_>,
     nowrap: bool,

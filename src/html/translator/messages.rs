@@ -77,7 +77,12 @@ pub(crate) fn written_location(tr: &Translator<'_>, node: &Node) -> WriteLoc {
 /// nothing like. Unlike [`written_location`], it points at the markup also
 /// where docutils knows no line, or counts it in a csv-table cell.
 pub(crate) fn markup_location(tr: &Translator<'_>, node: &Node) -> WriteLoc {
-    nearest(node, tr.ancestors(), |node, parent| {
+    nearest_markup(node, tr.ancestors())
+}
+
+/// [`markup_location`] of a node with these ancestors, the parent first.
+fn nearest_markup<'t>(node: &'t Node, ancestors: impl Iterator<Item = &'t Node>) -> WriteLoc {
+    nearest(node, ancestors, |node, parent| {
         ruled(node, parent).filter(|at| at.line.is_some())
     })
 }
@@ -101,24 +106,32 @@ fn ruled(node: &Node, parent: Option<&Node>) -> Option<Stamped> {
 }
 
 /// The first location `own` gives `node` or one of its ancestors, each with
-/// its parent. One with neither a source nor a line is none.
+/// its parent. One with neither a source nor a line is none. In a resolved
+/// toctree the search begins at the `compound` around it.
 fn nearest<'t>(
-    mut node: &'t Node,
-    mut ancestors: impl Iterator<Item = &'t Node>,
+    node: &'t Node,
+    ancestors: impl Iterator<Item = &'t Node>,
     own: impl Fn(&Node, Option<&Node>) -> Option<Stamped>,
 ) -> WriteLoc {
-    loop {
-        let parent = ancestors.next();
+    let path: Vec<_> = std::iter::once(node).chain(ancestors).collect();
+    let toctree = path.iter().rposition(|node| is_resolved_toctree(node));
+    let start = toctree.map_or(0, |toctree| toctree + 1);
+    for (index, node) in path.iter().enumerate().skip(start) {
+        let parent = path.get(index + 1).copied();
         if let Some(Stamped { source, line }) = own(node, parent) {
             if source.is_some() || line.is_some() {
                 return WriteLoc { source, line };
             }
         }
-        match parent {
-            Some(parent) => node = parent,
-            None => return WriteLoc::default(),
-        }
     }
+    WriteLoc::default()
+}
+
+/// Whether `node` is what the resolve puts in the place of a `toctree`. Sphinx
+/// builds it without locations around copies of the titles, whose inline nodes
+/// have none either; here a copy keeps the lines of the title's own document.
+fn is_resolved_toctree(node: &Node) -> bool {
+    node.kind == kinds::COMPACT_PARAGRAPH && attrs::flag(node, "toctree")
 }
 
 /// Logs the record of `message`, located at `node`, and queues the system
@@ -273,7 +286,7 @@ mod tests {
     use super::super::media::NO_IMAGES;
     use super::*;
     use crate::doctree::messages::system_message;
-    use crate::doctree::{Doctree, Span};
+    use crate::doctree::{AttrValue, Doctree, Span};
     use crate::env::BuildEnvironment;
     use crate::html::config::{HtmlConfig, WriterConfig};
     use crate::html::context::test_config;
@@ -1376,6 +1389,86 @@ mod tests {
                 misplaced.push(format!("{rst}\n{printed:?}, Sphinx {expected:?}"));
             }
         }
+        assert!(misplaced.is_empty(), "{}", misplaced.join("\n\n"));
+    }
+
+    /// Puts what the resolve makes of an entry in the place of each toctree
+    /// below `node`: a title of another document, whose nodes have the lines
+    /// of that document, 18 here. True when there was one.
+    fn resolve_toctrees(node: &mut Node) -> bool {
+        let line_18 = |kind, children| {
+            let span = Span {
+                line: 18,
+                ..Span::ZERO
+            };
+            let mut node = Node::elem(kind, span);
+            node.children = children;
+            node
+        };
+        let mut found = false;
+        for child in &mut node.children {
+            if child.kind == kinds::TOCTREE {
+                let title = vec![Node::text_node("$ T", Span::ZERO)];
+                let mut entry = line_18("literal", title);
+                for kind in ["reference", "compact_paragraph", "list_item", "bullet_list"] {
+                    entry = line_18(kind, vec![entry]);
+                }
+                let mut resolved = Node::elem("compact_paragraph", Span::ZERO);
+                resolved.set("toctree", AttrValue::Int(1));
+                resolved.children = vec![entry];
+                *child = resolved;
+                found = true;
+            } else {
+                found |= resolve_toctrees(child);
+            }
+        }
+        found
+    }
+
+    // oracle (Sphinx 9.1.0): a project of each source and of `b.rst`, whose
+    // title holds a code role with a lexing error on line 13.
+    #[test]
+    fn nodes_below_a_toctree_wrapper_have_no_location() {
+        let part = b"Inc.\n\n.. toctree::\n\n   b\n\nEnd of inc.\n";
+        let files: [(&str, &[u8]); 2] = [("b.rst", b"B\n=\n\nx\n"), ("part.inc", part)];
+        for (rst, expected) in [
+            (".. toctree::\n\n   b\n\nAfter.\n", "index.rst:7"),
+            // The wrapper has neither a source nor a line: the note answers.
+            (
+                ".. note::\n\n   .. toctree::\n\n      b\n\nAfter.\n",
+                "index.rst:4",
+            ),
+            (
+                ".. toctree::\n   :maxdepth: 1\n\n   b\n\nAfter.\n",
+                "index.rst:",
+            ),
+            (".. include:: part.inc\n\nAfter.\n", "part.inc:6"),
+            (
+                ".. compound::\n   :class: toctree-wrapper\n\n   Para.\n\n   .. toctree::\n\n      b\n\nAfter.\n",
+                "index.rst:4",
+            ),
+        ] {
+            let mut doctree = post_read_beside(&format!("Root\n====\n\n{rst}"), &files);
+            assert!(resolve_toctrees(&mut doctree.root), "{rst}");
+            assert_eq!(printed_in(&doctree, &code("$ T")), expected, "{rst}");
+            // The report of a crash looks for a line of this document too.
+            let (node, ancestors) = find(&doctree.root, &code("$ T")).unwrap();
+            let crash = nearest_markup(node, ancestors.into_iter().rev());
+            assert_ne!(crash.line, Some(18), "{rst}");
+            assert!(crash.line.is_some(), "{rst}");
+        }
+    }
+
+    /// A `compound` of the wrapper's class that is no toctree's: its nodes
+    /// keep their locations.
+    //
+    // oracle (Sphinx 9.1.0): a project of the source.
+    #[test]
+    fn a_compound_with_the_class_of_a_wrapper_is_no_wrapper() {
+        let rst = ".. compound::\n   :class: toctree-wrapper\n\n   a :pyc:`$ A`\n\n   .. code-block:: python\n\n      b = $\n";
+        let rows: [(&str, &[(&str, &str)]); 1] =
+            [(rst, &[("$ A", "index.rst:10"), ("b = $", "index.rst:12")])];
+        let misplaced = misplaced(&[], &rows);
         assert!(misplaced.is_empty(), "{}", misplaced.join("\n\n"));
     }
 

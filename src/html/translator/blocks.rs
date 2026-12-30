@@ -8,11 +8,10 @@
 use super::escape::push_encoded;
 use super::inline::has_class;
 use super::tag::Atts;
-use super::{attrs, Close, Translator};
+use super::{attrs, code, Close, Translator};
 use crate::diagnostics::Category;
 use crate::doctree::kinds as node_kinds;
 use crate::doctree::Node;
-use crate::highlight::{highlight_block, parse_highlight_args, HighlightRequest, LineNos};
 use crate::rst::SphinxCrash;
 
 /// `admonitionlabels` (`SP/sphinx/locale/__init__.py:228-239`); `None` for
@@ -245,19 +244,10 @@ pub(crate) fn visit_literal_block<'t>(
         return plain_block(tr, node);
     }
     let language = attrs::text(node, "language").unwrap_or("default");
-    let args = attrs::text(node, "highlight_args").and_then(parse_highlight_args);
-    // 5b-T38: highlight_options_of(language), the line-number style, the warnings
-    let highlighted = highlight_block(&HighlightRequest {
-        source: node.rawsource().unwrap_or(""),
-        language,
-        options: None,
-        force: attrs::flag(node, "force"),
-        linenos: LineNos::Off,
-        args: args.unwrap_or_default(),
-    });
+    let code = code::block(tr, node, language)?;
     let class = format!("highlight-{language} notranslate");
     tr.starttag(node, "div", "", Atts::new().class(&class));
-    tr.body.push_str(&highlighted.html);
+    tr.body.push_str(&code);
     tr.body.push_str("</div>\n");
     Ok(Close::Skip)
 }
@@ -577,12 +567,19 @@ mod tests {
         }
     }
 
+    /// The highlighted block of a page that begins with `start`.
+    fn block_of<'p>(page: &'p str, start: &str) -> &'p str {
+        let end = "</pre></div>\n</div>\n";
+        let from = page.find(start).unwrap_or_else(|| panic!("no {start}"));
+        let length = page[from..].find(end).unwrap() + end.len();
+        &page[from..from + length]
+    }
+
     /// The path of each producer of a block, and the `rawsource` it stores:
     /// a highlighted block prints its source.
     //
-    // oracle: `S5b/plan5b2/probes/p05_rawsource.out` and `p05_pins.out`; what
-    // is inside `<pre>` is the plain text of `crate::highlight`, not
-    // Sphinx's bytes.
+    // oracle: the reference pages; for the doctest block, a project of its
+    // source under Sphinx 9.1.0.
     #[test]
     fn the_six_producers_choose_their_path() {
         for name in [
@@ -598,13 +595,15 @@ mod tests {
 
         assert_eq!(
             body_of(">>> print(1)\n1\n", ""),
-            "<div class=\"doctest highlight-default notranslate\"><div class=\"highlight\"><pre><span></span>&gt;&gt;&gt; print(1)\n1\n</pre></div>\n</div>\n"
+            "<div class=\"doctest highlight-default notranslate\"><div class=\"highlight\"><pre><span></span><span class=\"gp\">&gt;&gt;&gt; </span><span class=\"nb\">print</span><span class=\"p\">(</span><span class=\"mi\">1</span><span class=\"p\">)</span>\n<span class=\"go\">1</span>\n</pre></div>\n</div>\n"
         );
 
-        let literalinclude = translated("core/environment_projects/inc_highlight", "index");
-        let block = "<div class=\"highlight-python notranslate\"><div class=\"highlight\"><pre><span></span>\"\"\"Example module.\"\"\"\n\nCONST = 1\n</pre></div>\n</div>\n";
-        let body = literalinclude.output.body;
-        assert!(body.contains(block), "{body}");
+        let literalinclude = "core/environment_projects/inc_highlight";
+        let reference = reference_body(literalinclude, "index");
+        let block = block_of(&reference, "<div class=\"highlight-python notranslate\">");
+        assert!(block.contains("Example module."), "{block}");
+        let body = translated(literalinclude, "index").output.body;
+        assert!(body.contains(block), "{block}\nis not in\n{body}");
 
         let include = "core/environment_projects/inc_basic";
         let reference = reference_body(include, "b");
@@ -622,9 +621,10 @@ mod tests {
         );
         let body = translated(include, "b").output.body;
         for block in [
-            "<div class=\"highlight-default notranslate\" id=\"lit-block\"><div class=\"highlight\"><pre><span></span>Literal alpha.\nLiteral beta.\n</pre></div>\n</div>\n",
-            "<div class=\"highlight-default notranslate\"><div class=\"highlight\"><pre><span></span> 1 num one\n 2 num two\n",
-            "<div class=\"code highlight-default notranslate\"><div class=\"highlight\"><pre><span></span>plain code line\nsecond code line\n</pre></div>\n</div>\n",
+            // A literal block, a `literalinclude` and an `include` with `:code:`.
+            block_of(&reference, "<div class=\"highlight-default notranslate\" id=\"lit-block\">"),
+            block_of(&reference, "<div class=\"highlight-default notranslate\"><div class=\"highlight\"><pre><span></span> <span class=\"mi\">1</span>"),
+            block_of(&reference, "<div class=\"code highlight-default notranslate\">"),
             numbered.as_str(),
         ] {
             assert!(body.contains(block), "{block}\nis not in\n{body}");

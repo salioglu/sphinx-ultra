@@ -6391,11 +6391,9 @@ fixed (delete these rows): 1
 /// one line and a grep for an owner shows whole rows.
 #[rustfmt::skip]
 const KNOWN_AUX_GAPS: &[(&str, AuxComponent, &str)] = &[
-    ("core/sphinx_read_snippets/sphinx_read-0590", AuxComponent::Warnings, "F13: 5b-T38"),
     ("core/sphinx_read_snippets/sphinx_read-0758", AuxComponent::Warnings, "F19: M5 (c/cpp domains)"),
     ("core/sphinx_read_snippets/sphinx_read-0759", AuxComponent::Warnings, "F19: M5 (c/cpp domains)"),
     ("core/sphinx_read_snippets/sphinx_read-0761", AuxComponent::Warnings, "F19: M5 (c/cpp domains)"),
-    ("core/sphinx_read_snippets/sphinx_read-0775", AuxComponent::Warnings, "F13: 5b-T38"),
 ];
 
 /// Every page of a case with a `Body` row in tests/html_page_gaps.tsv whose body differs from the
@@ -6405,15 +6403,4 @@ const KNOWN_AUX_GAPS: &[(&str, AuxComponent, &str)] = &[
 /// compared. The comparison does not depend on the table: with no row in it, every exempted page
 /// must have its code right to the character.
 #[rustfmt::skip]
-const KNOWN_HIGHLIGHT_TEXT_GAPS: &[(&str, &str, &str)] = &[
-    ("core/docutils_snippets/docutils-0507", "index.html", "5b-T38"),
-    ("core/docutils_snippets/docutils-0508", "index.html", "5b-T38"),
-    ("core/environment_projects/highlight_language_project", "a.html", "5b-T38"),
-    ("core/environment_projects/inc_basic", "b.html", "5b-T38"),
-    ("core/environment_projects/inc_highlight", "index.html", "5b-T38"),
-    ("core/sphinx_read_snippets/sphinx_read-0246", "index.html", "5b-T38"),
-    ("core/sphinx_read_snippets/sphinx_read-0772", "index.html", "5b-T38"),
-    ("core/sphinx_read_snippets/sphinx_read-0773", "index.html", "5b-T38"),
-    ("core/sphinx_read_snippets/sphinx_read-0777", "index.html", "5b-T38"),
-    ("core/sphinx_read_snippets/sphinx_read-0778", "index.html", "5b-T38"),
-];
+const KNOWN_HIGHLIGHT_TEXT_GAPS: &[(&str, &str, &str)] = &[];

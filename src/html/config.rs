@@ -527,10 +527,8 @@ pub(crate) struct WriterConfig {
     /// docutils' setting `compact_lists` of a page.
     pub(crate) html_compact_lists: bool,
     pub(crate) html_scaled_image_link: bool,
-    #[allow(dead_code)] // 5b-T38
     pub(crate) html_codeblock_linenos_style: String,
     /// By language: the items of the configured dict.
-    #[allow(dead_code)] // 5b-T38
     pub(crate) highlight_options: Vec<(String, PyLiteral)>,
     pub(crate) numfig: bool,
     /// The configured entries over the default ones. An entry may be `None`.
@@ -562,7 +560,6 @@ impl WriterConfig {
 
     /// `config.highlight_options.get(language, {})`; `None` is the empty
     /// dict.
-    #[allow(dead_code)] // 5b-T38
     pub(crate) fn highlight_options_of(&self, language: &str) -> Option<&PyLiteral> {
         self.highlight_options
             .iter()

@@ -4,6 +4,7 @@
 
 pub(crate) mod attrs;
 pub(crate) mod blocks;
+pub(crate) mod code;
 pub(crate) mod core;
 pub(crate) mod desc;
 pub(crate) mod escape;
@@ -50,11 +51,14 @@ pub(crate) struct WriteCx<'a> {
     pub(crate) dlpath: &'a str,
 }
 
-/// The docutils settings that differ between a page and a partial render.
+/// What differs between a page and a partial render: two docutils settings,
+/// and which of the two it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Settings {
     pub(crate) cloak_email_addresses: bool,
     pub(crate) compact_lists: bool,
+    /// Whether the translation is a partial render.
+    pub(crate) partial: bool,
 }
 
 impl Settings {
@@ -63,6 +67,7 @@ impl Settings {
         Settings {
             cloak_email_addresses: true,
             compact_lists: config.html_compact_lists,
+            partial: false,
         }
     }
 
@@ -71,6 +76,7 @@ impl Settings {
         Settings {
             cloak_email_addresses: false,
             compact_lists: true,
+            partial: true,
         }
     }
 }
@@ -105,7 +111,7 @@ pub(crate) fn translate(
         body: tr.body,
         metatags: format!("{VIEWPORT_META}{}", tr.meta),
         has_maths: tr.has_maths,
-        notices: tr.media.notices,
+        notices: tr.notices,
     })
 }
 
@@ -197,6 +203,8 @@ pub(crate) struct Translator<'t> {
     pub(crate) has_maths: bool,
     /// `section_level`: 0 outside any section.
     pub(crate) section_level: usize,
+    /// The NOTICE texts of the walk, repeated ones too.
+    notices: Vec<String>,
     /// `in_mailto`: inside a reference whose address is cloaked.
     pub(crate) in_mailto: bool,
     /// Sphinx's `protect_literal_text`, a counter.
@@ -204,7 +212,6 @@ pub(crate) struct Translator<'t> {
     pub(crate) lists: lists::State,
     pub(crate) desc: desc::State,
     pub(crate) tables: tables::State,
-    pub(crate) media: media::State,
     pub(crate) messages: messages::Queue,
     /// From the root to the node being visited, each node with its index
     /// among its parent's children.
@@ -226,12 +233,12 @@ impl<'t> Translator<'t> {
             title: String::new(),
             has_maths: false,
             section_level: 0,
+            notices: Vec::new(),
             in_mailto: false,
             protect_literal_text: 0,
             lists: lists::State::default(),
             desc: desc::State::default(),
             tables: tables::State::default(),
-            media: media::State::default(),
             messages: messages::Queue::default(),
             path: Vec::new(),
             sink,
@@ -333,8 +340,12 @@ impl<'t> Translator<'t> {
     }
 
     /// `get_node_location(node)` of the node being visited
-    /// ([`messages::written_location`]).
+    /// ([`messages::written_location`]); in a partial render, that of its
+    /// document, whatever the node.
     pub(crate) fn node_location(&self) -> Location {
+        if self.settings.partial {
+            return partial_location();
+        }
         match self.path.last() {
             Some((node, _)) => messages::written_location(self, node).logger(self.cx),
             None => Location::None,
@@ -375,11 +386,31 @@ impl<'t> Translator<'t> {
         self.sink.push_next(record);
     }
 
+    /// Keeps a NOTICE for the page. A partial render keeps none: what it
+    /// renders is on a page too, which gives the same ones.
+    pub(crate) fn notice(&mut self, text: String) {
+        if !self.settings.partial {
+            self.notices.push(text);
+        }
+    }
+
     /// A Python exception raised at the node being visited.
     pub(crate) fn crash(&self, exception: &'static str, message: String) -> SphinxCrash {
         SphinxCrash::python(exception, message, LogLocation::None)
             .rendered_at(self.crash_location())
     }
+}
+
+/// Where Sphinx locates a record of a partial render: at the source of the
+/// document `render_partial` makes (`new_document('<partial node>')`), a
+/// relative path that the logger joins to the working directory, with no line.
+fn partial_location() -> Location {
+    let source = Path::new("<partial node>");
+    let source = match std::env::current_dir() {
+        Ok(dir) => dir.join(source),
+        Err(_) => source.to_path_buf(),
+    };
+    Location::Verbatim(format!("{}:", source.display()))
 }
 
 /// What the writer does with a kind.
@@ -679,16 +710,20 @@ mod tests {
     // oracle: `S5b/plan5b2/probes/p02_settings.out`, section 1.
     #[test]
     fn settings_of_a_page_and_of_a_partial() {
-        let settings = |cloak_email_addresses, compact_lists| Settings {
+        let settings = |cloak_email_addresses, compact_lists, partial| Settings {
             cloak_email_addresses,
             compact_lists,
+            partial,
         };
-        assert_eq!(Settings::page(&writer_config("")), settings(true, true));
+        assert_eq!(
+            Settings::page(&writer_config("")),
+            settings(true, true, false)
+        );
         assert_eq!(
             Settings::page(&writer_config("html_compact_lists = False\n")),
-            settings(true, false)
+            settings(true, false, false)
         );
-        assert_eq!(Settings::partial(), settings(false, true));
+        assert_eq!(Settings::partial(), settings(false, true, true));
 
         let doctree = index_tree(at_line("document", 0, vec![]));
         let records = with_translator(&doctree, |tr, root| {
@@ -697,6 +732,55 @@ mod tests {
             assert_eq!(sink.into_ordered(), []);
         });
         assert_eq!(records, []);
+    }
+
+    // oracle (Sphinx 9.1.0): the records of a title in the relation bars, the
+    // page title, the local toc and the sidebar toctree.
+    #[test]
+    fn a_partial_render_is_located_at_the_partial_node() {
+        let mut literal = at_line("literal", 7, vec![Node::text_node("z", Span::ZERO)]);
+        literal.attrs.classes = vec!["code".to_string()];
+        literal.set("language", AttrValue::Str("nosuch".to_string()));
+        let title = at_line("title", 7, vec![literal]);
+        let doctree = index_tree(at_line("document", 0, vec![]));
+        let page_records = with_translator(&doctree, |tr, _| {
+            let mut sink = DiagnosticSink::default();
+            let html = render_partial(tr.cx, &title, &mut sink).unwrap();
+            assert_eq!(
+                html,
+                "<code class=\"code docutils literal highlight highlight-nosuch\">z</code>"
+            );
+            let place = std::env::current_dir().unwrap().join("<partial node>");
+            assert_eq!(
+                sink.into_ordered(),
+                [Diagnostic {
+                    location: Location::Verbatim(format!("{}:", place.display())),
+                    severity: Severity::Warning,
+                    message: "Pygments lexer name 'nosuch' is not known".to_string(),
+                    category: Category::TypeSub(
+                        "misc".to_string(),
+                        "highlighting_failure".to_string()
+                    ),
+                }]
+            );
+        });
+        assert_eq!(page_records, []);
+    }
+
+    /// The page's own render gives each notice; a partial render of a part
+    /// of it gives none.
+    #[test]
+    fn a_partial_render_has_no_notices() {
+        let doctree = index_tree(at_line("document", 0, vec![]));
+        with_translator(&doctree, |tr, _| {
+            tr.notice("n".to_string());
+            tr.notice("n".to_string());
+            assert_eq!(tr.notices, ["n", "n"]);
+            let mut sink = DiagnosticSink::default();
+            let mut partial = Translator::new(tr.cx, Settings::partial(), &mut sink);
+            partial.notice("n".to_string());
+            assert!(partial.notices.is_empty());
+        });
     }
 
     #[test]
