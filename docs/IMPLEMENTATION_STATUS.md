@@ -688,8 +688,8 @@ Owner: read-side follow-up, where an entry does not name another.
   (`<span class="name">`); here the numbered code is plain, and the other is
   highlighted as a code block. The port of Pygments does not change this: docutils'
   own markup was left out of wave 5b.
-- **`include` with `:parser:`** is refused for every parser, `rst` too: the page
-  holds a `CRITICAL` message in place of the file. Sphinx reads the file with that
+- **`include` with `:parser:`** is refused for every parser, `rst` too: a `CRITICAL`
+  message is printed, and the page lacks the file. Sphinx reads the file with that
   parser, and ends with a `KeyError` when the file holds an automatic footnote
   (`[#]_` or `[*]_`). (wave 6, which brings MyST)
 - **`literalinclude` with `:pyobject:`** on a file that is not valid Python: Sphinx
@@ -737,8 +737,8 @@ Owner: by design, where an entry does not name another.
   `.mp4v` is a `<video>` in Sphinx and an `<img>` here.
 - **A title without text** (`\ `, or an image alone): Sphinx leaves the document out
   of `searchindex.js`, and ends the build with a `ValueError` when no document has a
-  title with text. sphinx-ultra lists it, with the image's name or nothing as its
-  title, and goes on.
+  title with text. sphinx-ultra lists it, with the image's alternative text or
+  nothing as its title, and goes on.
 - **An AVIF file that names its brand only in a second `ftyp` box**, used with
   `:scale:`: Sphinx reads the size. sphinx-ultra warns `Could not obtain image size`
   and `Cannot scale image!`.
@@ -806,8 +806,8 @@ behave as Jinja2; these are the limits of that layer. Those with a case in
 of them.
 
 - **Valid Jinja2 that ends the build here** (exit 2, an error that names the
-  construct). For a syntax the engine lacks, the error adds `Sphinx 9.1.0 fails on
-  this template too`, which is wrong for these:
+  construct). For some of these the error adds `Sphinx 9.1.0 fails on this template
+  too`, which is wrong: Sphinx renders all of them.
   - Python methods of a string or a list (`'a b'.split()`, `'a'.upper()`,
     `[1].append(2)`, `(1, 2).count(1)`), `update` of a dict, and `'a%s' % 1`. The dict
     methods `get`, `items`, `keys` and `values` work.
