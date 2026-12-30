@@ -6,6 +6,9 @@
 //! or `none` source without line numbers, emphasized lines and options,
 //! unhighlighted for every other language.
 
+#[cfg(test)]
+mod differential;
+
 use crate::html::pytext::PyLiteral;
 use crate::utils::py_isspace;
 
