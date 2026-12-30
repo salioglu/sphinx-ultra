@@ -6,6 +6,7 @@
 //! a `text` or `none` source without line numbers, emphasized lines and
 //! options, unhighlighted for every other language.
 
+mod delegating;
 #[cfg(test)]
 mod differential;
 mod engine;

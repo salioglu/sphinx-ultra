@@ -2,12 +2,13 @@
 
 #![allow(dead_code)] // 5b-T37: the bridge is the first to call a lexer
 
+use super::delegating::console;
 #[cfg(test)]
 use super::differential::RuleHits;
 use super::engine::lex;
 #[cfg(test)]
 use super::engine::lex_recording;
-use super::generated::PYTHON;
+use super::generated::{PYTB, PYTHON};
 use super::preprocess::preprocess;
 use super::table::LexerTable;
 use super::tokens::Tok;
@@ -96,21 +97,21 @@ fn tokens_with(
     lex_table: &mut Lex<'_>,
 ) -> Vec<(Tok, String)> {
     let text = preprocess(text, options);
-    let table = match lexer {
-        Ported::Text => return vec![(Tok::TEXT, text)],
-        Ported::Python => &PYTHON,
-        // 5b-T35
-        Ported::PythonConsole => unreachable!("the Python console lexer is not ported"),
-        // 5b-T35
-        Ported::PythonTraceback => unreachable!("the Python traceback lexer is not ported"),
+    let mut tokens_of = |table: &'static LexerTable, text: &str| {
+        let mut tokens = Vec::new();
+        lex_table(table, text, &mut |_, tok, value| {
+            tokens.push((tok, value.to_string()));
+        });
+        tokens
+    };
+    match lexer {
+        Ported::Text => vec![(Tok::TEXT, text)],
+        Ported::Python => tokens_of(&PYTHON, &text),
+        Ported::PythonConsole => console(&text, &mut tokens_of),
+        Ported::PythonTraceback => tokens_of(&PYTB, &text),
         // 5b-T36
         Ported::C => unreachable!("the C lexer is not ported"),
-    };
-    let mut tokens = Vec::new();
-    lex_table(table, &text, &mut |_, tok, value| {
-        tokens.push((tok, value.to_string()));
-    });
-    tokens
+    }
 }
 
 /// The type a token keeps.
@@ -152,13 +153,13 @@ mod tests {
             ),
             // The mark U+0301 stays in its name.
             (
-                "x\u{301} = café + 1\n",
+                "x\u{301} = cafe\u{301} + 1\n",
                 &[
                     (NAME, "x\u{301}"),
                     (TEXT, " "),
                     (OP, "="),
                     (TEXT, " "),
-                    (NAME, "café"),
+                    (NAME, "cafe\u{301}"),
                     (TEXT, " "),
                     (OP, "+"),
                     (TEXT, " "),
@@ -216,6 +217,30 @@ mod tests {
                 .map(|(tok, value)| (*tok, value.as_str()))
                 .collect();
             assert_eq!(actual, expected, "{text:?}");
+        }
+    }
+
+    /// A `File` line with something behind its number that no rule reads.
+    /// `PythonTracebackLexer` of Pygments 2.21.0 never ends on it, nor does a
+    /// Sphinx build: a look-ahead enters the state for frames, which has no
+    /// rule for the line and is left again, without a character read. The port
+    /// differs on purpose, because a build must not hang on a user's text: it
+    /// takes the next rule, the one for lines outside a traceback.
+    #[test]
+    fn the_traceback_lexer_ends_where_pygments_does_not() {
+        for text in [
+            "  File \"a\", line 1?\n",
+            "  File \"a\", line 1 \n",
+            "  File \"a\", line 1, in\n",
+        ] {
+            let expected = [
+                (Tok::GENERIC_TRACEBACK, String::new()),
+                (Tok::OTHER, text.to_string()),
+            ];
+            for lexer in [Ported::PythonTraceback, Ported::PythonConsole] {
+                let actual = tokens(lexer, text, &LexerOptions::PYGMENTS);
+                assert_eq!(actual, expected, "{lexer:?} {text:?}");
+            }
         }
     }
 }
