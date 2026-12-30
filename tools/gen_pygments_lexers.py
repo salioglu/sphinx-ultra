@@ -9,23 +9,36 @@ Regenerate a file, or check that the committed one is what this writes, with:
 
 - `tokens` writes `src/highlight/tokens.rs`: the token types and their CSS
   classes.
+- `selftest` writes nothing. It translates every pattern of the lexer tables
+  to the syntax of the regex crate and exits 1 when Python does not read a
+  translation as it reads the pattern. Of the patterns with look-around it
+  checks that each has a rewrite, not that the rewrite matches the same.
 
 `--check` writes nothing; it exits 1 when the file is missing or differs from
-what this would write. Both need `rustfmt`, which lays the file out.
+what this would write. `tokens` needs `rustfmt`, which lays the file out.
 """
 
 from __future__ import annotations
 
 import argparse
+import keyword
+import re
 import subprocess
 import sys
+from collections.abc import Iterable, Iterator
+from functools import cache
 from importlib.metadata import version
 from pathlib import Path
+from re import _constants as sre
+from re import _parser
+from typing import NamedTuple
 
 assert version("pygments") == "2.21.0", version("pygments")
 
 from pygments.formatters.html import HtmlFormatter  # noqa: E402
+from pygments.lexers.python import PythonLexer  # noqa: E402
 from pygments.token import STANDARD_TYPES, Error, Name, Text, Token, _TokenType  # noqa: E402
+from pygments_tables import TABLES, check_counts, tables  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 TOKENS_RS = ROOT / "src" / "highlight" / "tokens.rs"
@@ -136,10 +149,7 @@ static TYPES: [(&str, &str); {len(types)}] = [
 // them, so some constants are never read.
 #[allow(dead_code)]
 impl Tok {{
-{numbers}
-/// The name Pygments itself uses for `Token.Text.Whitespace`.
-pub(crate) const WHITESPACE: Tok = Tok::TEXT_WHITESPACE;
-}}
+{numbers}}}
 
 {TOKENS_BODY}
 #[cfg(test)]
@@ -157,7 +167,7 @@ mod tests {{
         }}
         assert_eq!(Tok::from_name("Token.Name.Other.X"), None);
         assert_eq!(Tok::TOKEN.name(), "Token");
-        assert_eq!(Tok::WHITESPACE.name(), "Token.Text.Whitespace");
+        assert_eq!(Tok::TEXT_WHITESPACE.name(), "Token.Text.Whitespace");
         assert_eq!(Tok::OTHER_TRACEBACK.name(), "Token.Other.Traceback");
     }}
 
@@ -170,6 +180,536 @@ mod tests {{
     }}
 }}
 """
+
+
+# --- the patterns -----------------------------------------------------------------------------
+#
+# The port searches with the regex crate. That has no look-around, and its `\d`, `\s`, `\w` and
+# `\b` follow another Unicode version and other definitions than Python's. So no pattern is
+# copied: `emit` writes each one again from the tree Python's own parser makes of it.
+#
+# An emitted text is in the crate's syntax, with one addition: `{d}`, `{s}` and `{w}`, always
+# inside a class, stand for the members of Python's `\d`, `\s` and `\w`. A brace of the pattern
+# itself is always escaped, so nothing else in a text looks like them. The rest of a text means
+# the same in both engines, so Python can check it (`python_text`).
+
+# How many code points `\d`, `\s` and `\w` match in CPython 3.12.2, and in how many ranges.
+CLASS_SIZES = {"d": (680, 64), "s": (29, 10), "w": (137_936, 748)}
+
+# The categories the patterns use, as members of a class.
+CATEGORIES = {
+    sre.CATEGORY_DIGIT: "{d}",
+    sre.CATEGORY_SPACE: "{s}",
+    sre.CATEGORY_NOT_SPACE: "[^{s}]",
+    sre.CATEGORY_WORD: "{w}",
+    sre.CATEGORY_NOT_WORD: "[^{w}]",
+}
+# These match any character, which needs no ranges.
+ANY_CHARACTER = {"[{s}[^{s}]]": r"[\s\S]", "[{w}[^{w}]]": r"[\w\W]"}
+
+# Written with a backslash, which the crate accepts in a class and outside one.
+SYNTAX = frozenset(r"\.+*?()|[]{}^$#&-~")
+ASCII_WORD = frozenset(b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz")
+
+
+class Untranslatable(Exception):
+    """A pattern holds something the engine of the port cannot match as Python does."""
+
+
+def runs(char_class: str) -> list[tuple[int, int]]:
+    """The code points a class of Python's `re` matches, as ranges with both ends included."""
+    everything = "".join(map(chr, range(sys.maxunicode + 1)))
+    return [(run.start(), run.end() - 1) for run in re.finditer(f"{char_class}+", everything)]
+
+
+@cache
+def class_ranges(letter: str) -> list[tuple[int, int]]:
+    r"""The members of Python's `\d`, `\s` or `\w`."""
+    ranges = runs(f"\\{letter}")
+    size = (sum(last - first + 1 for first, last in ranges), len(ranges))
+    assert size == CLASS_SIZES[letter], (letter, size)
+    return ranges
+
+
+def class_text(letter: str) -> str:
+    """What `{d}`, `{s}` or `{w}` stands for, in the crate's syntax."""
+    return "".join(
+        literal(first) if first == last else f"{literal(first)}-{literal(last)}"
+        for first, last in class_ranges(letter)
+    )
+
+
+def literal(code_point: int) -> str:
+    char = chr(code_point)
+    if char in SYNTAX:
+        return f"\\{char}"
+    if char == "\n":
+        return r"\n"
+    if char.isascii() and char.isprintable():
+        return char
+    if 0xD800 <= code_point <= 0xDFFF:
+        raise Untranslatable(f"the surrogate {code_point:#x}")
+    return f"\\x{{{code_point:X}}}"
+
+
+def python_text(text: str) -> str:
+    r"""An emitted text in Python's syntax.
+
+    Only the spelling of single items changes, so what Python makes of the result holds for the
+    text itself: `[^{w}]` is `\W`, `{w}` is `\w`, `\x{1F600}` is `\U0001F600`, `\z` is `\Z`.
+    """
+
+    def spelled(escape: re.Match) -> str:
+        if escape[1]:
+            return f"\\U{int(escape[1], 16):08X}"
+        return r"\Z" if escape[0] == r"\z" else escape[0]
+
+    text = re.sub(r"\[\^\{([dsw])\}\]", lambda found: f"\\{found[1].upper()}", text)
+    text = re.sub(r"\{([dsw])\}", r"\\\1", text)
+    return re.sub(r"\\(?:x\{([0-9A-F]+)\}|.)", spelled, text)
+
+
+Item = tuple[int, object]
+
+
+def ends_in_ascii_word(items: list[Item]) -> bool:
+    """Whether every text `items` match ends in an ASCII word character; False when in doubt."""
+    for op, value in reversed(items):
+        if op is sre.LITERAL:
+            return value in ASCII_WORD
+        if op is sre.IN:
+            return all(
+                (kind is sre.LITERAL and member in ASCII_WORD)
+                or (kind is sre.RANGE and ASCII_WORD.issuperset(range(member[0], member[1] + 1)))
+                for kind, member in value
+            )
+        if op is sre.SUBPATTERN:
+            return ends_in_ascii_word(list(value[3]))
+        if op is sre.BRANCH:
+            return all(ends_in_ascii_word(list(branch)) for branch in value[1])
+        if op not in (sre.MAX_REPEAT, sre.MIN_REPEAT) or not ends_in_ascii_word(list(value[2])):
+            return False
+        if value[0] > 0:
+            return True
+        # The repeated part may be left out: what stands before it counts too.
+    return False
+
+
+class Emitter:
+    r"""Writes the tree of one pattern.
+
+    Python's `\b` after an ASCII word character says that no word character follows. At the end
+    of a pattern a suffix can say the same by reading one character more. `boundary` chooses
+    what becomes of it:
+
+    - "rewind": `(?:([^{w}])|\z)`. Where the suffix's group takes part, the match ends at the
+      start of that group; `rewind` is its number.
+    - "guard": `(?:[^{w}]|\z)`, for a pattern that is only asked whether it matches.
+    - "keep": `\b` as it stands, for a comparison with the tree of the original.
+    """
+
+    def __init__(self, boundary: str) -> None:
+        self.boundary = boundary
+        self.groups = 0
+        self.rewind: int | None = None
+        self.multiline = False
+
+    def sequence(self, items: Iterable[Item], last: bool = False) -> str:
+        """`last`: the pattern ends where these items end."""
+        items = list(items)
+        return "".join(
+            self.item(op, value, items[:index], last and index == len(items) - 1)
+            for index, (op, value) in enumerate(items)
+        )
+
+    def item(self, op: int, value: object, before: list[Item], last: bool) -> str:
+        if op is sre.LITERAL:
+            return literal(value)
+        if op is sre.NOT_LITERAL:
+            return f"[^{literal(value)}]"
+        if op is sre.ANY:
+            return "."
+        if op is sre.IN:
+            return self.char_class(value)
+        if op is sre.BRANCH:
+            return f"(?:{'|'.join(self.sequence(branch, last) for branch in value[1])})"
+        if op is sre.SUBPATTERN:
+            return self.group(*value, last)
+        if op is sre.MAX_REPEAT:
+            return self.repeat(*value)
+        if op is sre.MIN_REPEAT:
+            return f"{self.repeat(*value)}?"
+        if op is sre.AT:
+            return self.position(value, before, last)
+        raise Untranslatable(str(op))
+
+    def char_class(self, members: list[Item]) -> str:
+        text = ""
+        for kind, value in members:
+            if kind is sre.NEGATE:
+                text += "^"
+            elif kind is sre.LITERAL:
+                text += literal(value)
+            elif kind is sre.RANGE:
+                text += f"{literal(value[0])}-{literal(value[1])}"
+            elif kind is sre.CATEGORY and value in CATEGORIES:
+                text += CATEGORIES[value]
+            else:
+                raise Untranslatable(f"{kind} {value}")
+        return ANY_CHARACTER.get(f"[{text}]", f"[{text}]")
+
+    def group(
+        self, number: int | None, add_flags: int, del_flags: int, body: Iterable[Item], last: bool
+    ) -> str:
+        if number is None:
+            raise Untranslatable("flags for a part of a pattern")
+        self.groups += 1
+        body = list(body)
+        if last and body[-1:] == [(sre.AT, sre.AT_BOUNDARY)] and self.boundary != "keep":
+            # The suffix goes after the group, whose own text stays what it was.
+            return f"({self.sequence(body[:-1])}){self.end_of_word(body[:-1])}"
+        return f"({self.sequence(body)})"
+
+    def repeat(self, low: int, high: int, body: Iterable[Item]) -> str:
+        body = list(body)
+        text = self.sequence(body)
+        if len(body) != 1 or body[0][0] in (sre.AT, sre.MAX_REPEAT, sre.MIN_REPEAT):
+            text = f"(?:{text})"
+        short = {(0, 1): "?", (0, sre.MAXREPEAT): "*", (1, sre.MAXREPEAT): "+"}
+        if (low, high) in short:
+            return text + short[low, high]
+        if low == high:
+            return f"{text}{{{low}}}"
+        return f"{text}{{{low},{'' if high is sre.MAXREPEAT else high}}}"
+
+    def position(self, where: int, before: list[Item], last: bool) -> str:
+        if where is sre.AT_BEGINNING_STRING:
+            return r"\A"
+        if where in (sre.AT_BEGINNING, sre.AT_END):
+            self.multiline = True
+            return "^" if where is sre.AT_BEGINNING else "$"
+        if where is sre.AT_BOUNDARY and self.boundary == "keep":
+            return r"\b"
+        if where is sre.AT_BOUNDARY and last:
+            return self.end_of_word(before)
+        raise Untranslatable(f"{where} inside a pattern")
+
+    def end_of_word(self, before: list[Item]) -> str:
+        if not ends_in_ascii_word(before):
+            raise Untranslatable(r"a \b after what may not be an ASCII word character")
+        if self.boundary == "guard":
+            return r"(?:[^{w}]|\z)"
+        if self.rewind is not None:
+            raise Untranslatable(r"a second \b")
+        self.groups += 1
+        self.rewind = self.groups
+        return r"(?:([^{w}])|\z)"
+
+
+def emit(pattern: str, flags: int, boundary: str) -> tuple[str, int | None]:
+    r"""The emitted text of a pattern, its flags included, and the group of its `\b`."""
+    tree = _parser.parse(pattern, flags)
+    flags = tree.state.flags
+    if flags & ~(re.UNICODE | re.MULTILINE | re.IGNORECASE) or tree.state.groupdict:
+        raise Untranslatable("a flag or a named group no pattern has")
+    emitter = Emitter(boundary)
+    text = emitter.sequence(tree, last=True)
+    if emitter.rewind not in (None, emitter.groups):
+        raise Untranslatable(r"a group after the \b, whose number would change")
+    inline = ""
+    if emitter.multiline:
+        if not flags & re.MULTILINE:
+            raise Untranslatable("`^` or `$` without MULTILINE")
+        inline += "m"
+    if flags & re.IGNORECASE:
+        # Each of these has two cases in both engines. Others have more, `k` and `s` for example.
+        if not set(filter(str.isalpha, text)) <= set("bfrt"):
+            raise Untranslatable("another letter than b, f, r and t under IGNORECASE")
+        inline += "i"
+    return (f"(?{inline}){text}" if inline else text), emitter.rewind
+
+
+# --- the patterns with look-around ------------------------------------------------------------
+
+
+class Guard(NamedTuple):
+    """One more search, made once the core has matched."""
+
+    # Where it is made: at the start of this group, or at the end of the match for None.
+    group: int | None
+    # The rule matches only if this says whether `pattern` matches there.
+    expect: bool
+    pattern: str
+
+
+class Rewrite(NamedTuple):
+    """What the engine matches in place of a pattern with look-around."""
+
+    name: str
+    # The pattern without its look-around, in Python's syntax.
+    core: str
+    # A test of the character before the match: ("OneOf", characters), which fails at the start
+    # of the text, or ("NoneOf", characters), which passes there.
+    pre: tuple[str, str] | None = None
+    guards: tuple[Guard, ...] = ()
+
+
+def identifier(more: str = "") -> tuple[str, str]:
+    r"""CFamilyLexer's `_ident`, and with `|::` its `_namespaced_ident`; then the rewrite.
+
+    The look-ahead is about the first character alone, so the rewrite spells that one out:
+    a word character that is no digit, or one of the alternatives that no digit begins.
+    """
+    others = r"\\u[0-9a-fA-F]{4}|\\U[0-9a-fA-F]{8}" + more
+    return (
+        rf"(?!\d)(?:[\w$]|{others})+",
+        rf"(?:[^\W\d]|\$|{others})(?:[\w$]|{others})*",
+    )
+
+
+# `_comment_single`. A newline goes on with the comment only after a backslash: the rewrite reads
+# the two as one, and first, so that it prefers the longer comment as the original does.
+COMMENT_SINGLE = (r"//(?:.|(?<=\\)\n)*\n", r"//(?:\\\n|.)*\n")
+
+# `_comment_multiline`. After a run of stars, `/` or `\<newline>/` ends the comment, a star after
+# `\` or `\<newline>` goes on with the run, and anything else goes back to the comment's text.
+# There is one way to read any comment, as in the original.
+STARS = r"[*]+(?:\\\n?[*]+)*"
+COMMENT_MULTILINE = (
+    r"/(?:\\\n)?[*](?:[^*]|[*](?!(?:\\\n)?/))*[*](?:\\\n)?/",
+    rf"/(?:\\\n)?[*](?:[^*]|{STARS}(?:[^*/\\]|\\[^\n*]|\\\n[^/*]))*{STARS}(?:\\\n)?/",
+)
+
+
+def function_rule(tail: str) -> tuple[str, str]:
+    """The rule of a C function, which holds the three parts above, and its rewrite."""
+
+    def rule(name: str, single: str, multiline: str) -> str:
+        comments = rf"(\s*(?:(?:(?:{single})|(?:{multiline}))\s*)*)"
+        return (
+            rf"({name}(?:[&*\s])+){comments}({name}){comments}"
+            rf"""(\([^;"\')]*?\)){comments}{tail}"""
+        )
+
+    original, rewrite = zip(identifier("|::"), COMMENT_SINGLE, COMMENT_MULTILINE)
+    return rule(*original), rule(*rewrite)
+
+
+@cache
+def rewrites() -> dict[str, Rewrite]:
+    """The rewrite of each pattern with look-around, by the pattern's text."""
+    states = dict(tables(PythonLexer))
+
+    # Three lists of names, which are no builtins after a dot.
+    found = {
+        pattern: Rewrite(
+            f"py-builtins-{number}", pattern.removeprefix(r"(?<!\.)"), pre=("NoneOf", ".")
+        )
+        for number, (pattern, *_rest) in enumerate(states["builtins"])
+    }
+
+    # `match` and `case`, if nothing follows that makes them a name. The look-ahead holds the
+    # keywords of the running interpreter.
+    ((soft_keyword, *_rest),) = states["soft-keywords"]
+    core = r"(^[ \t]*)(match|case)\b"
+    ahead = soft_keyword.removeprefix(f"{core}(?!").removesuffix(")")
+    assert soft_keyword == f"{core}(?!{ahead})", soft_keyword
+    found[soft_keyword] = Rewrite("py-soft-keyword", core, guards=(Guard(None, False, ahead),))
+
+    ident, ident_rewrite = identifier()
+    function_definition = function_rule(r"""([^;{/"\']*)(\{)""")
+    function_declaration = function_rule(r"""([^;/"\']*)(;)""")
+    return found | {
+        # Only a look-ahead: the match is empty. The original's group is lost with it; the
+        # rule's action does not read it.
+        r"(?=>>>( |$))": Rewrite(
+            "pycon-prompt-ahead", "", guards=(Guard(None, True, r">>>( |$)"),)
+        ),
+        r'^(?=  File "[^"]+", line \d+)': Rewrite(
+            "pytb-file-ahead", "^", guards=(Guard(None, True, r'  File "[^"]+", line \d+'),)
+        ),
+        ident: Rewrite("c-ident", ident_rewrite),
+        rf"(^[ \t]*)(?!(?:public|private|protected|default)\b)({ident})(\s*)(:)(?!:)": Rewrite(
+            "c-label",
+            rf"(^[ \t]*)({ident_rewrite})(\s*)(:)",
+            guards=(
+                Guard(2, False, r"(?:public|private|protected|default)\b"),
+                Guard(None, False, ":"),
+            ),
+        ),
+        COMMENT_SINGLE[0]: Rewrite("c-comment-single", COMMENT_SINGLE[1]),
+        COMMENT_MULTILINE[0]: Rewrite("c-comment-multi", COMMENT_MULTILINE[1]),
+        r"\[\[(?=[^\[\]]*\]\])": Rewrite(
+            "c-attr-open", r"\[\[", guards=(Guard(None, True, r"[^\[\]]*\]\]"),)
+        ),
+        r"(?<!:)(:)(?!:)": Rewrite(
+            "c-case-colon", "(:)", pre=("NoneOf", ":"), guards=(Guard(None, False, ":"),)
+        ),
+        r"\s*(?=>)": Rewrite("c-classname-gt", r"\s*", guards=(Guard(None, True, ">"),)),
+        # `.` reads no newline, so both look-behinds are about the last character of one line.
+        r"^\s*#if.*?(?<!\\)\n": Rewrite("c-if0-if", r"^\s*#if(?:.*[^\\\n])?\n"),
+        r"^\s*#endif.*?(?<!\\)\n": Rewrite("c-if0-endif", r"^\s*#endif(?:.*[^\\\n])?\n"),
+        r"(?<=\\)\n": Rewrite("c-macro-contline", r"\n", pre=("OneOf", "\\")),
+        function_definition[0]: Rewrite("c-func-def", function_definition[1]),
+        function_declaration[0]: Rewrite("c-func-decl", function_declaration[1]),
+    }
+
+
+class Matcher(NamedTuple):
+    """What the engine holds for one pattern; the texts are emitted ones."""
+
+    text: str
+    rewind: int | None
+    pre: tuple[str, str] | None
+    guards: tuple[Guard, ...]
+
+
+def matcher(pattern: str, flags: int) -> Matcher:
+    rewrite = rewrites().get(pattern) or Rewrite("", pattern)
+    text, rewind = emit(rewrite.core, flags, "rewind")
+    guards = (
+        guard._replace(pattern=emit(guard.pattern, flags, "guard")[0]) for guard in rewrite.guards
+    )
+    return Matcher(text, rewind, rewrite.pre, tuple(guards))
+
+
+# --- selftest ---------------------------------------------------------------------------------
+
+# Patterns `emit` must refuse: a boundary that no suffix can stand for, a look-around, a letter
+# whose cases differ between the engines.
+REFUSED = [
+    r"\bint",
+    r"int\b;",
+    r"(?:int\b)*",
+    r"(int|long\b)",
+    r"(?:int\b|long\b)",
+    r"(?:int\b|(long))",
+    r"int\B",
+    r"x?\b",
+    r"int\s*\b",
+    r"(?:int|;)\b",
+    r"[^;]\b",
+    r"\w\b",
+    r"int(?=;)",
+    r"(?i)k",
+]
+
+
+def walk(items: Iterable[Item]) -> Iterator[Item]:
+    """Every item of a tree, at every depth."""
+    for op, value in items:
+        yield op, value
+        if op is sre.BRANCH:
+            for branch in value[1]:
+                yield from walk(branch)
+        elif isinstance(value, tuple) and isinstance(value[-1], _parser.SubPattern):
+            yield from walk(value[-1])
+
+
+def holds(pattern: str, flags: int, *wanted: Item) -> bool:
+    """Whether the tree has an item with one of these operators and, if given, its value."""
+    return any(
+        op is operator and argument in (None, value)
+        for op, value in walk(_parser.parse(pattern, flags))
+        for operator, argument in wanted
+    )
+
+
+def round_trips(pattern: str, flags: int) -> bool:
+    """Whether Python reads the emitted text as it reads the pattern."""
+    before = _parser.parse(pattern, flags)
+    try:
+        after = _parser.parse(python_text(emit(pattern, flags, "keep")[0]))
+    except (Untranslatable, re.error):
+        return False
+    # MULTILINE means nothing without `^` and `$`, and is not written then.
+    anchored = holds(pattern, flags, (sre.AT, sre.AT_BEGINNING), (sre.AT, sre.AT_END))
+    written = before.state.flags if anchored else before.state.flags & ~re.MULTILINE
+    return repr(before) == repr(after) and written == after.state.flags
+
+
+def other_trees(patterns: Iterable[tuple[str, int]]) -> list[str]:
+    return [f"another tree: {text!a}" for text, flags in patterns if not round_trips(text, flags)]
+
+
+def check_input() -> None:
+    """Fail when the tables are not those of Pygments 2.21.0 under CPython 3.12."""
+    check_counts()
+    # A rule of PythonLexer holds the interpreter's keywords, without True, False and None.
+    lower = [word for word in keyword.kwlist if word[0].islower()]
+    assert len(lower) == 32, lower
+
+
+def selftest() -> int:
+    check_input()
+    by_table = {
+        name: dict.fromkeys(entry[:2] for _state, slots in tables(cls) for entry in slots)
+        for name, cls in TABLES.items()
+    }
+    patterns = dict.fromkeys(pattern for table in by_table.values() for pattern in table)
+    look_around = {
+        pattern
+        for pattern in patterns
+        if holds(*pattern, (sre.ASSERT, None), (sre.ASSERT_NOT, None))
+    }
+    faults = []
+
+    # The rewrites are for the patterns with look-around, and for nothing else.
+    texts = {text for text, _flags in look_around}
+    faults += [f"no rewrite: {text!a}" for text in sorted(texts - rewrites().keys())]
+    faults += [f"a rewrite of no pattern: {text!a}" for text in sorted(rewrites().keys() - texts)]
+    parts = [
+        (part, re.MULTILINE)
+        for rewrite in rewrites().values()
+        for part in (rewrite.core, *(guard.pattern for guard in rewrite.guards))
+    ]
+    changed = other_trees(parts)
+    faults += changed
+    entries = len(rewrites())
+    print(f"rewrites: {entries} entries, round trip: {len(parts) - len(changed)} of {len(parts)} texts")
+
+    accepted = []
+    for pattern in REFUSED:
+        try:
+            emit(pattern, re.MULTILINE, "rewind")
+            accepted.append(pattern)
+        except Untranslatable:
+            pass
+    faults += [f"not refused: {pattern!a}" for pattern in accepted]
+    print(f"refusals: {len(REFUSED) - len(accepted)} of {len(REFUSED)} patterns")
+
+    plain = [pattern for pattern in patterns if pattern not in look_around]
+    changed = other_trees(plain)
+    faults += changed
+    print(f"round trip: {len(plain) - len(changed)} of {len(plain)} patterns")
+
+    sizes = []
+    for letter in CLASS_SIZES:
+        ranges = class_ranges(letter)
+        if runs(f"[{python_text(class_text(letter))}]") != ranges:
+            faults.append(f"the ranges of \\{letter} as text are other ranges")
+        sizes.append(f"\\{letter} {sum(b - a + 1 for a, b in ranges)}/{len(ranges)}")
+    print(f"class ranges: {', '.join(sizes)}")
+
+    suffixes = 0
+    refused = []
+    for pattern in patterns:
+        try:
+            suffixes += matcher(*pattern).rewind is not None
+        except Untranslatable as reason:
+            refused.append(f"refused: {pattern[0]!a}: {reason}")
+    faults += refused
+    boundaries = sum(holds(*pattern, (sre.AT, sre.AT_BOUNDARY)) for pattern in patterns)
+    print(f"word boundaries: {boundaries} patterns, {suffixes} suffixes, {len(refused)} refused")
+
+    counts = ", ".join(
+        f"{len(look_around.intersection(table))} {name}" for name, table in by_table.items()
+    )
+    print(f"look-around: {len(look_around)} patterns ({counts})")
+
+    for fault in faults:
+        print(fault, file=sys.stderr)
+    return 1 if faults else 0
 
 
 # ----------------------------------------------------------------------------------------------
@@ -202,7 +742,10 @@ def main() -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     tokens = commands.add_parser("tokens", help="the token types: src/highlight/tokens.rs")
     tokens.add_argument("--check", action="store_true", help="write nothing; exit 1 on any difference")
+    commands.add_parser("selftest", help="translate every pattern and compare; writes nothing")
     args = parser.parse_args()
+    if args.command == "selftest":
+        return selftest()
     return write_or_check(TOKENS_RS, tokens_rs(), args.check)
 
 

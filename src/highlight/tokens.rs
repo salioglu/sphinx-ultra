@@ -187,9 +187,6 @@ impl Tok {
     pub(crate) const GENERIC_TRACEBACK: Tok = Tok(79);
     pub(crate) const OTHER_CODE: Tok = Tok(80);
     pub(crate) const OTHER_TRACEBACK: Tok = Tok(81);
-
-    /// The name Pygments itself uses for `Token.Text.Whitespace`.
-    pub(crate) const WHITESPACE: Tok = Tok::TEXT_WHITESPACE;
 }
 
 impl Tok {
@@ -246,7 +243,7 @@ mod tests {
         }
         assert_eq!(Tok::from_name("Token.Name.Other.X"), None);
         assert_eq!(Tok::TOKEN.name(), "Token");
-        assert_eq!(Tok::WHITESPACE.name(), "Token.Text.Whitespace");
+        assert_eq!(Tok::TEXT_WHITESPACE.name(), "Token.Text.Whitespace");
         assert_eq!(Tok::OTHER_TRACEBACK.name(), "Token.Other.Traceback");
     }
 
