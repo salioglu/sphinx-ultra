@@ -2,13 +2,14 @@
 
 #![allow(dead_code)] // 5b-T37: the bridge is the first to call a lexer
 
+use super::c;
 use super::delegating::console;
 #[cfg(test)]
 use super::differential::RuleHits;
 use super::engine::lex;
 #[cfg(test)]
 use super::engine::lex_recording;
-use super::generated::{PYTB, PYTHON};
+use super::generated::{C, PYTB, PYTHON};
 use super::preprocess::preprocess;
 use super::table::LexerTable;
 use super::tokens::Tok;
@@ -66,8 +67,8 @@ impl LexerOptions {
 /// `lexer.get_tokens(text)`: the tokens of the preprocessed text in order,
 /// empty values included.
 pub(crate) fn tokens(lexer: Ported, text: &str, options: &LexerOptions) -> Vec<(Tok, String)> {
-    tokens_with(lexer, text, options, &mut |table, text, emit| {
-        lex(table, text, &[0], &as_it_is, emit);
+    tokens_with(lexer, text, options, &mut |table, text, retype, emit| {
+        lex(table, text, &[0], retype, emit);
     })
 }
 
@@ -80,15 +81,18 @@ pub(crate) fn tokens_recording(
     options: &LexerOptions,
     hits: &mut RuleHits,
 ) -> Vec<(Tok, String)> {
-    tokens_with(lexer, text, options, &mut |table, text, emit| {
-        lex_recording(table, text, &[0], &as_it_is, emit, hits);
+    tokens_with(lexer, text, options, &mut |table, text, retype, emit| {
+        lex_recording(table, text, &[0], retype, emit, hits);
     })
 }
 
+/// What [`lex`] calls `retype` and `emit`.
+type Retype<'a> = dyn Fn(Tok, &str) -> Tok + 'a;
+type Emit<'a, 't> = dyn FnMut(usize, Tok, &'t str) + 'a;
+
 /// Lexes a text with a table from its state `root`: [`lex`] or
 /// `lex_recording`.
-type Lex<'a> =
-    dyn for<'t> FnMut(&'static LexerTable, &'t str, &mut dyn FnMut(usize, Tok, &'t str)) + 'a;
+type Lex<'a> = dyn for<'t> FnMut(&'static LexerTable, &'t str, &Retype<'_>, &mut Emit<'_, 't>) + 'a;
 
 fn tokens_with(
     lexer: Ported,
@@ -97,20 +101,21 @@ fn tokens_with(
     lex_table: &mut Lex<'_>,
 ) -> Vec<(Tok, String)> {
     let text = preprocess(text, options);
-    let mut tokens_of = |table: &'static LexerTable, text: &str| {
+    let mut tokens_of = |table: &'static LexerTable, text: &str, retype: &Retype<'_>| {
         let mut tokens = Vec::new();
-        lex_table(table, text, &mut |_, tok, value| {
+        lex_table(table, text, retype, &mut |_, tok, value| {
             tokens.push((tok, value.to_string()));
         });
         tokens
     };
     match lexer {
         Ported::Text => vec![(Tok::TEXT, text)],
-        Ported::Python => tokens_of(&PYTHON, &text),
-        Ported::PythonConsole => console(&text, &mut tokens_of),
-        Ported::PythonTraceback => tokens_of(&PYTB, &text),
-        // 5b-T36
-        Ported::C => unreachable!("the C lexer is not ported"),
+        Ported::Python => tokens_of(&PYTHON, &text, &as_it_is),
+        Ported::PythonConsole => {
+            console(&text, &mut |table, text| tokens_of(table, text, &as_it_is))
+        }
+        Ported::PythonTraceback => tokens_of(&PYTB, &text, &as_it_is),
+        Ported::C => tokens_of(&C, &text, &|tok, value| c::retype(&options.c, tok, value)),
     }
 }
 
@@ -242,5 +247,24 @@ mod tests {
                 assert_eq!(actual, expected, "{lexer:?} {text:?}");
             }
         }
+        // Between two prompts. The empty token is lost where a prompt is put
+        // into the tokens of the traceback lexer.
+        let text = ">>> f(1)\n  File \"a\", line 1?\n>>> 2\n";
+        let expected = [
+            (Tok::GENERIC_PROMPT, ">>> "),
+            (Tok::NAME, "f"),
+            (Tok::PUNCTUATION, "("),
+            (Tok::LITERAL_NUMBER_INTEGER, "1"),
+            (Tok::PUNCTUATION, ")"),
+            (Tok::TEXT_WHITESPACE, "\n"),
+            (Tok::OTHER, "  File \"a\", line 1?\n"),
+            (Tok::TEXT, ""),
+            (Tok::GENERIC_PROMPT, ">>> "),
+            (Tok::LITERAL_NUMBER_INTEGER, "2"),
+            (Tok::TEXT_WHITESPACE, "\n"),
+        ];
+        let expected = expected.map(|(tok, value)| (tok, value.to_string()));
+        let actual = tokens(Ported::PythonConsole, text, &LexerOptions::PYGMENTS);
+        assert_eq!(actual, expected, "{text:?}");
     }
 }

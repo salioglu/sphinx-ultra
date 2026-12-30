@@ -121,8 +121,9 @@ impl<'t> Run<'_, 't> {
     /// `bygroups(…)`: a group that took no part in the match gives nothing. An
     /// empty one gives no token, but a lexer runs over it.
     ///
-    /// `using(…)` recurses. That ends, because every rule of the port's tables
-    /// with a `using(…)` group also reads characters outside that group.
+    /// `using(…)` recurses. That ends, because every rule with a `using(…)`
+    /// group also reads characters outside that group: the tables' generator
+    /// refuses any other.
     fn by_groups(
         &mut self,
         table: &'static LexerTable,
@@ -253,7 +254,7 @@ fn pop(stack: &mut Vec<u16>, count: usize) {
 /// Pygments ends has no such match, so its tokens are the same.
 ///
 /// The guard is for a loop that comes back to a stack. It does not end one in
-/// which the stack grows for ever; no table of the port has such rules.
+/// which the stack grows for ever; the tables' generator refuses such rules.
 ///
 /// A stack has a number here, equal for equal stacks and for no others, so
 /// that no match copies the stack. The stack of the first match and the parts

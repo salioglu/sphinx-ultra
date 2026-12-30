@@ -17,7 +17,8 @@ Regenerate a file, or check that the committed one is what this writes, with:
   makes these proofs with longer texts, for a change to the rewrites.
 - `selftest` writes nothing. It translates every pattern and exits 1 when
   Python does not read a translation as it reads the pattern. Of the patterns
-  with look-around it checks only that each has a rewrite.
+  with look-around it checks only that each has a rewrite. It also exits 1 for
+  a table on which the engine of the port might not end, or might panic.
 
 `--check` writes nothing; it exits 1 when the file is missing or differs from
 what this would write. Both files are laid out by `rustfmt`.
@@ -36,6 +37,7 @@ import sys
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ProcessPoolExecutor
 from functools import cache
+from graphlib import CycleError, TopologicalSorter
 from importlib.metadata import version
 from pathlib import Path
 from re import _constants as sre
@@ -604,8 +606,23 @@ class Matcher(NamedTuple):
     guards: tuple[Guard, ...]
 
 
+def check_guards(rewrite: Rewrite, flags: int) -> None:
+    """Refuse a guard at the start of a group that may take no part in a match: the engine would
+    have no place for its search, and would panic.
+
+    A group counts as one of every match when it stands in the pattern itself, not inside of
+    something.
+    """
+    tree = _parser.parse(rewrite.core, flags)
+    always = {value[0] for op, value in tree if op is sre.SUBPATTERN}
+    for guard in rewrite.guards:
+        if guard.group is not None and guard.group not in always:
+            raise Untranslatable(f"a guard at group {guard.group}, which a match may not have")
+
+
 def matcher(pattern: str, flags: int) -> Matcher:
     rewrite = rewrites().get(pattern) or Rewrite("", pattern)
+    check_guards(rewrite, flags)
     text, rewind = emit(rewrite.core, flags, "rewind")
     guards = (
         guard._replace(pattern=emit(guard.pattern, flags, "guard")[0]) for guard in rewrite.guards
@@ -659,6 +676,37 @@ WELL_SPELT = [
     (r"int\b", "keep"),
 ]
 
+# Tables `check_table` must refuse, and some it must not: the states as `tables` gives them.
+NOTHING = ("none",)
+WORD = ("token", "Token.Name")
+THIS = ("using", "this", None)
+REFUSED_TABLES = [
+    # Empty matches that push for ever: the state itself, and two states each other.
+    [("root", [("", 0, NOTHING, "#push")])],
+    [("root", [("a", 0, WORD, ("s",))]), ("s", [("b*", 0, WORD, ("t", "#push"))])],
+    [
+        ("root", [("a|", 0, WORD, ("s", "t"))]),
+        ("s", [("(?=b)", 0, NOTHING, ("root",))]),
+        ("t", [("", 0, NOTHING, -1)]),
+    ],
+    # A group that can be all the text its rule reads.
+    [("root", [("(a+)", 0, ("bygroups", (THIS,)), None)])],
+    [("root", [("(b?)(a+)(b*)", 0, ("bygroups", (WORD, THIS, WORD)), None)])],
+    [("root", [("(?:b|(a+))c*", 0, ("bygroups", (THIS,)), None)])],
+    [("root", [("(a+)", 0, ("bygroups", (("using", "PythonLexer", None),)), None)])],
+]
+ACCEPTED_TABLES = [
+    # The loop reads a character, or an empty match pushes a state that pushes nothing.
+    [("root", [("a", 0, WORD, "#push")])],
+    [("root", [("", 0, NOTHING, ("s",))]), ("s", [("a", 0, WORD, ("root",)), ("", 0, WORD, -1)])],
+    [("root", [("(b?)(a+)(c)", 0, ("bygroups", (WORD, THIS, WORD)), None)])],
+]
+
+# The core of a rewrite and the group its guard begins at. `matcher` must refuse the first ones:
+# the group is not in every match.
+REFUSED_GUARDS = [("(a)?b", 1), ("(?:(a)|b)", 1), ("(?:(a)b)*", 1), ("(a)|(b)", 2), ("(a)b", 2)]
+ACCEPTED_GUARDS = [("(a)b", 1), ("a?(b*)", 1), ("(a|b)(c)", 2)]
+
 
 def walk(items: Iterable[Item]) -> Iterator[Item]:
     """Every item of a tree, at every depth."""
@@ -680,6 +728,38 @@ def holds(pattern: str, flags: int, *wanted: Item) -> bool:
     )
 
 
+def holds_group(item: Item, number: int) -> bool:
+    return any(op is sre.SUBPATTERN and value[0] == number for op, value in walk([item]))
+
+
+def check_table(table: list[tuple[str, list[Slot]]]) -> None:
+    """Refuse a table on which the engine might not end.
+
+    - States that push each other by matches that read no character: the stack would grow for
+      ever at one position. The engine's own guard only ends a loop that comes back to a stack.
+    - A `using(...)` group that can be all that its rule reads: the lexer would run again on the
+      same text, inside itself, until the program's stack is full.
+    """
+    pushes = {state: set() for state, _slots in table}
+    for state, slots in table:
+        for pattern, flags, action, new_state in slots:
+            tree = _parser.parse(pattern, flags)
+            if tree.getwidth()[0] == 0 and not isinstance(new_state, int | None):
+                steps = (new_state,) if isinstance(new_state, str) else new_state
+                names = (state if step == "#push" else step for step in steps)
+                pushes[state].update(name for name in names if name != "#pop")
+            for number, group in enumerate(action[1] if action[0] == "bygroups" else (), 1):
+                if group[0] != "using":
+                    continue
+                others = [item for item in tree if not holds_group(item, number)]
+                if _parser.SubPattern(tree.state, others).getwidth()[0] == 0:
+                    raise Untranslatable(f"using(...) of all that {pattern!a} reads")
+    try:
+        TopologicalSorter(pushes).prepare()
+    except CycleError as cycle:
+        raise Untranslatable(f"a loop of pushes that read nothing: {cycle.args[1]}") from None
+
+
 def round_trips(pattern: str, flags: int) -> bool:
     """Whether Python reads the emitted text as it reads the pattern."""
     before = _parser.parse(pattern, flags)
@@ -699,6 +779,10 @@ def refuses(translate: Callable, *arguments: object) -> bool:
     except Untranslatable:
         return True
     return False
+
+
+def guarded(core: str, group: int) -> Rewrite:
+    return Rewrite("", core, guards=(Guard(group, True, "a"),))
 
 
 def other_trees(patterns: Iterable[tuple[str, int]]) -> list[str]:
@@ -745,11 +829,21 @@ def selftest() -> int:
     accepted = [
         *(row for row in REFUSED if not refuses(emit, *row, "rewind")),
         *(row for row in MISSPELT if not refuses(check_spelling, *row)),
+        *(row for row in REFUSED_GUARDS if not refuses(check_guards, guarded(*row), 0)),
     ]
     faults += [f"not refused: {text!a}" for text, _how in accepted]
     faults += [f"refused: {row[0]!a}" for row in WELL_SPELT if refuses(check_spelling, *row)]
-    wanted = len(REFUSED) + len(MISSPELT)
+    faults += [
+        f"refused: {row[0]!a}" for row in ACCEPTED_GUARDS if refuses(check_guards, guarded(*row), 0)
+    ]
+    wanted = len(REFUSED) + len(MISSPELT) + len(REFUSED_GUARDS)
     print(f"refusals: {wanted - len(accepted)} of {wanted} texts")
+
+    accepted = [table for table in REFUSED_TABLES if not refuses(check_table, table)]
+    faults += [f"not refused: {table}" for table in accepted]
+    faults += [f"refused: {table}" for table in ACCEPTED_TABLES if refuses(check_table, table)]
+    wanted = len(REFUSED_TABLES)
+    print(f"refusals: {wanted - len(accepted)} of {wanted} tables")
 
     plain = [pattern for pattern in patterns if pattern not in look_around]
     changed = other_trees(plain)
@@ -763,6 +857,12 @@ def selftest() -> int:
             faults.append(f"the ranges of \\{letter} as text are other ranges")
         sizes.append(f"\\{letter} {sum(b - a + 1 for a, b in ranges)}/{len(ranges)}")
     print(f"class ranges: {', '.join(sizes)}")
+
+    for name, cls in TABLES.items():
+        try:
+            check_table(tables(cls))
+        except Untranslatable as reason:
+            faults.append(f"refused: the table {name}: {reason}")
 
     suffixes = 0
     refused = []

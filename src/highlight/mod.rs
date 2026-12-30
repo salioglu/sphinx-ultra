@@ -6,12 +6,12 @@
 //! a `text` or `none` source without line numbers, emphasized lines and
 //! options, unhighlighted for every other language.
 
+mod c;
 mod delegating;
 #[cfg(test)]
 mod differential;
 mod engine;
 pub(crate) mod format_html;
-#[allow(dead_code)] // 5b-T36: the C lexer is the last to use its table
 mod generated;
 mod lexers;
 mod preprocess;

@@ -20,7 +20,7 @@ use super::LineNos;
 
 /// The groups of the fixture that are not ported yet, each with its owner. A
 /// task deletes its row.
-pub(crate) const PYGMENTS_GROUPS: &[(&str, &str)] = &[("token:c", "5b-T36"), ("bridge", "5b-T37")];
+pub(crate) const PYGMENTS_GROUPS: &[(&str, &str)] = &[("bridge", "5b-T37")];
 
 /// The unique rules that matched, by the table's name (`LexerTable.name`). A
 /// table without a match may be absent.
@@ -157,6 +157,7 @@ fn run_tokens(case: &TokenCase) -> Option<(Vec<(String, String)>, RuleHits)> {
         "python" => Ported::Python,
         "pycon" => Ported::PythonConsole,
         "pytb" => Ported::PythonTraceback,
+        "c" => Ported::C,
         _ => return None,
     };
     let mut hits = RuleHits::new();
