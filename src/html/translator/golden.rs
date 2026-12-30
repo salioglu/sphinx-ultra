@@ -387,7 +387,7 @@ fn difference(case: &str, output: &Output, body: &str, metatags: &str) -> Option
 mod tests {
     use super::*;
 
-    // oracle: `S5b/plan5b2/probes/p02_markers.out`.
+    // oracle: Sphinx 9.1.0.
     #[test]
     fn reference_pages_are_cut_as_measured() {
         let body = |id: &str| reference_body(&format!("core/{id}"), "index");
@@ -424,6 +424,7 @@ mod tests {
             metatags: metatags.to_string(),
             has_maths: false,
             notices: Vec::new(),
+            unvisited: None,
         };
         let differs = |output: Output| difference("c", &output, "a\nb\n", "m");
         assert_eq!(differs(output("a\nb\n", "m")), None);

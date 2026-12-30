@@ -2,9 +2,7 @@
 //! 9.1.0: `tests/fixtures/pygments_differential.json`, which
 //! `tools/gen_pygments_fixture.py` writes and describes.
 //!
-//! Each group of cases has one runner, `None` until the group is ported. A
-//! group in [`PYGMENTS_GROUPS`] must be unported; every other group must have
-//! no mismatch.
+//! Each group of cases has one runner. No case of a group may differ.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
@@ -25,10 +23,6 @@ use super::{HighlightArgs, HighlightRequest, HighlightWarning, LineNos};
 use crate::config::literal_of_json;
 use crate::html::pytext::PyLiteral;
 use crate::python_config::{parse_python_literal, parse_python_literal_ordered};
-
-/// The groups of the fixture that are not ported yet, each with its owner. A
-/// task deletes its row.
-pub(crate) const PYGMENTS_GROUPS: &[(&str, &str)] = &[];
 
 /// The unique rules that matched, by the table's name (`LexerTable.name`). A
 /// table without a match may be absent.
@@ -138,7 +132,7 @@ fn linenos<'de, D: Deserializer<'de>>(deserializer: D) -> Result<LineNos, D::Err
 }
 
 /// The group `format`.
-fn run_format(case: &FormatCase) -> Option<String> {
+fn run_format(case: &FormatCase) -> String {
     let classes: Vec<String> = case
         .tokens
         .iter()
@@ -152,26 +146,26 @@ fn run_format(case: &FormatCase) -> Option<String> {
         nowrap: case.nowrap,
     };
     let tokens = classes.iter().map(String::as_str).zip(values);
-    Some(format_tokens(tokens, &options))
+    format_tokens(tokens, &options)
 }
 
 /// The groups `token:*`: the `(type name, value)` pairs and the unique rules
 /// that matched.
-fn run_tokens(case: &TokenCase) -> Option<(Vec<(String, String)>, RuleHits)> {
+fn run_tokens(case: &TokenCase) -> (Vec<(String, String)>, RuleHits) {
     let lexer = match case.lexer.as_str() {
         "text" => Ported::Text,
         "python" => Ported::Python,
         "pycon" => Ported::PythonConsole,
         "pytb" => Ported::PythonTraceback,
         "c" => Ported::C,
-        _ => return None,
+        lexer => panic!("{}: no such lexer: {lexer}", case.id),
     };
     let mut hits = RuleHits::new();
     let tokens = tokens_recording(lexer, &case.text, &lexer_options(&case.options), &mut hits);
     let named = tokens
         .into_iter()
         .map(|(tok, value)| (tok.name().to_string(), value));
-    Some((named.collect(), hits))
+    (named.collect(), hits)
 }
 
 /// The options of a case over Pygments' defaults.
@@ -222,7 +216,7 @@ fn bridge_options(case: &BridgeCase) -> Option<PyLiteral> {
 }
 
 /// The group `bridge`.
-fn run_bridge(case: &BridgeCase, options: &PyLiteral) -> Option<BridgeResult> {
+fn run_bridge(case: &BridgeCase, options: &PyLiteral) -> BridgeResult {
     let request = HighlightRequest {
         source: &case.source,
         language: &case.lang,
@@ -238,7 +232,7 @@ fn run_bridge(case: &BridgeCase, options: &PyLiteral) -> Option<BridgeResult> {
         let messages = warnings.into_iter().map(|warning| warning.message);
         messages.collect()
     };
-    Some(match highlight(&request, case.nowrap) {
+    match highlight(&request, case.nowrap) {
         Ok(highlighted) => BridgeResult {
             html: Ok(highlighted.html),
             warnings: messages(highlighted.warnings),
@@ -249,25 +243,18 @@ fn run_bridge(case: &BridgeCase, options: &PyLiteral) -> Option<BridgeResult> {
             warnings: messages(crash.warnings),
             notices: Vec::new(),
         },
-    })
+    }
 }
 
-/// Checks one group from its cases' ids and outcomes: `None` for a case the
-/// runner does not know, `Err` with both sides for a mismatch.
-fn check_group<'a>(
-    group: &str,
-    outcomes: impl IntoIterator<Item = (&'a str, Option<Result<(), String>>)>,
-) {
-    let listed = PYGMENTS_GROUPS.iter().any(|(name, _)| *name == group);
+/// Checks one group from its cases' ids and outcomes, `Err` with both sides
+/// for a mismatch.
+fn check_group<'a>(group: &str, outcomes: impl IntoIterator<Item = (&'a str, Result<(), String>)>) {
     let mut cases = 0;
     let mut mismatches = Vec::new();
     for (id, outcome) in outcomes {
         cases += 1;
-        match outcome {
-            None => assert!(listed, "the group {group} is not ported: {id}"),
-            Some(_) if listed => panic!("the group {group} is ported: delete its row"),
-            Some(Ok(())) => {}
-            Some(Err(difference)) => mismatches.push(format!("{id}\n{difference}")),
+        if let Err(difference) = outcome {
+            mismatches.push(format!("{id}\n{difference}"));
         }
     }
     assert!(cases > 0, "the group {group} has no case");
@@ -360,34 +347,12 @@ fn the_fixture_is_not_truncated() {
     }
 }
 
-/// Holds whatever rows are left: a group that lost its row too early fails
-/// its own test, because its runner gives `None`.
-#[test]
-fn the_group_table_names_each_group_once() {
-    let groups = [
-        "format",
-        "token:text",
-        "token:python",
-        "token:pycon",
-        "token:pytb",
-        "token:c",
-        "bridge",
-    ];
-    let owners = ["5b-T31", "5b-T33", "5b-T34", "5b-T35", "5b-T36", "5b-T37"];
-    let mut named = BTreeSet::new();
-    for (group, owner) in PYGMENTS_GROUPS {
-        assert!(groups.contains(group), "no such group: {group}");
-        assert!(named.insert(group), "two rows for {group}");
-        assert!(owners.contains(owner), "{group}: no such owner: {owner}");
-    }
-}
-
 #[test]
 fn format_cases_match_pygments() {
-    let outcomes = FIXTURE.format_cases.iter().map(|case| {
-        let outcome = run_format(case).map(|html| compare(&case.html, &html));
-        (case.id.as_str(), outcome)
-    });
+    let outcomes = FIXTURE
+        .format_cases
+        .iter()
+        .map(|case| (case.id.as_str(), compare(&case.html, &run_format(case))));
     check_group("format", outcomes);
 }
 
@@ -408,9 +373,8 @@ fn token_cases_match_pygments() {
     }
     for lexer in lexers {
         let outcomes = cases_of(lexer).map(|case| {
-            let outcome =
-                run_tokens(case).map(|(tokens, hits)| compare_tokens(case, &tokens, &hits));
-            (case.id.as_str(), outcome)
+            let (tokens, hits) = run_tokens(case);
+            (case.id.as_str(), compare_tokens(case, &tokens, &hits))
         });
         check_group(&format!("token:{lexer}"), outcomes);
     }
@@ -440,8 +404,7 @@ fn bridge_cases_match_sphinx() {
         let id = case.id.as_str();
         match bridge_options(case) {
             Some(options) => {
-                let result = run_bridge(case, &options);
-                outcomes.push((id, result.map(|result| compare_bridge(case, &result))));
+                outcomes.push((id, compare_bridge(case, &run_bridge(case, &options))));
             }
             None => unread.push(id),
         }

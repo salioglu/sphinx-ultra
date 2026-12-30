@@ -43,6 +43,29 @@ pub struct Diagnostic {
     pub detail: String,
 }
 
+/// What the exhaustive run makes of a case.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum CaseOutcome {
+    /// Nothing differs, and no row of a gap table names the case.
+    Passed,
+    /// The case differs as these rows of the gap tables say, and in nothing
+    /// else.
+    Allowed(Vec<String>),
+    /// The case differs and no row names it, or a row names it and these
+    /// checks fail.
+    Failed(Vec<String>),
+}
+
+impl CaseOutcome {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Passed => "passed",
+            Self::Allowed(_) => "allowed",
+            Self::Failed(_) => "failed",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CaseResult {
     pub profile: String,
@@ -51,7 +74,7 @@ pub struct CaseResult {
     pub html_status: String,
     pub exception_type: Option<String>,
     pub needs_status: Option<String>,
-    pub passed: bool,
+    pub outcome: CaseOutcome,
     pub run_dir: String,
     pub rerun_filter: String,
     pub common_mismatch_count: usize,
@@ -2102,7 +2125,15 @@ fn report_case_value(result: &CaseResult) -> Value {
         "html_status": result.html_status,
         "exception_type": result.exception_type,
         "needs_status": result.needs_status,
-        "passed": result.passed,
+        "outcome": result.outcome.name(),
+        "allowed_by": match &result.outcome {
+            CaseOutcome::Allowed(rows) => rows.as_slice(),
+            _ => &[],
+        },
+        "failed_checks": match &result.outcome {
+            CaseOutcome::Failed(checks) => checks.as_slice(),
+            _ => &[],
+        },
         "run_dir": result.run_dir,
         "rerun_filter": result.rerun_filter,
         "common_mismatch_count": result.common_mismatch_count,
@@ -2356,7 +2387,8 @@ fn failing_cases_by_file_kind(results: &[CaseResult]) -> BTreeMap<String, usize>
         .into_iter()
         .map(|kind| (kind.to_string(), 0usize))
         .collect::<BTreeMap<_, _>>();
-    for result in results.iter().filter(|result| !result.passed) {
+    let failed = |result: &&CaseResult| matches!(result.outcome, CaseOutcome::Failed(_));
+    for result in results.iter().filter(failed) {
         let mut seen = BTreeSet::new();
         for diagnostic in &result.diagnostics {
             if let Some(kind) = file_kind(diagnostic) {
@@ -2399,6 +2431,26 @@ impl Default for ReportInputs<'_> {
     }
 }
 
+/// How many cases a run scheduled, and how many of them have each outcome.
+#[derive(Debug, Default)]
+struct OutcomeCounts {
+    scheduled: usize,
+    passed: usize,
+    allowed: usize,
+    failed: usize,
+}
+
+impl OutcomeCounts {
+    fn add(&mut self, outcome: &CaseOutcome) {
+        self.scheduled += 1;
+        match outcome {
+            CaseOutcome::Passed => self.passed += 1,
+            CaseOutcome::Allowed(_) => self.allowed += 1,
+            CaseOutcome::Failed(_) => self.failed += 1,
+        }
+    }
+}
+
 pub fn build_report(inputs: &ReportInputs<'_>) -> (Value, String) {
     let ReportInputs {
         total_cases,
@@ -2411,32 +2463,22 @@ pub fn build_report(inputs: &ReportInputs<'_>) -> (Value, String) {
     } = *inputs;
     let mut results = results.to_vec();
     results.sort_by(case_result_order);
-    let passed_cases = results.iter().filter(|result| result.passed).count();
-    let failed_cases = results.len() - passed_cases;
 
-    let mut summary = BTreeMap::<(String, String), (usize, usize, usize)>::new();
-    let mut counts_by_source_set = BTreeMap::<String, (usize, usize, usize)>::new();
+    let mut total = OutcomeCounts::default();
+    let mut summary = BTreeMap::<(String, String), OutcomeCounts>::new();
+    let mut counts_by_source_set = BTreeMap::<String, OutcomeCounts>::new();
     let mut counts_by_category = BTreeMap::<String, usize>::new();
     let mut all_diagnostics = Vec::new();
     for result in &results {
-        let summary_entry = summary
+        total.add(&result.outcome);
+        summary
             .entry((result.profile.clone(), result.source_set.clone()))
-            .or_default();
-        summary_entry.0 += 1;
-        if result.passed {
-            summary_entry.1 += 1;
-        } else {
-            summary_entry.2 += 1;
-        }
-        let source_entry = counts_by_source_set
+            .or_default()
+            .add(&result.outcome);
+        counts_by_source_set
             .entry(result.source_set.clone())
-            .or_default();
-        source_entry.0 += 1;
-        if result.passed {
-            source_entry.1 += 1;
-        } else {
-            source_entry.2 += 1;
-        }
+            .or_default()
+            .add(&result.outcome);
         for diagnostic in &result.diagnostics {
             *counts_by_category
                 .entry(diagnostic.category.clone())
@@ -2458,34 +2500,37 @@ pub fn build_report(inputs: &ReportInputs<'_>) -> (Value, String) {
     }
     let summary_json = summary
         .iter()
-        .map(|((profile, source_set), (scheduled, passed, failed))| {
+        .map(|((profile, source_set), counts)| {
             serde_json::json!({
                 "profile": profile,
                 "source_set": source_set,
-                "scheduled": scheduled,
-                "passed": passed,
-                "failed": failed,
+                "scheduled": counts.scheduled,
+                "passed": counts.passed,
+                "allowed": counts.allowed,
+                "failed": counts.failed,
             })
         })
         .collect::<Vec<_>>();
     let source_counts_json = counts_by_source_set
         .iter()
-        .map(|(source_set, (scheduled, passed, failed))| {
+        .map(|(source_set, counts)| {
             (
                 source_set.clone(),
                 serde_json::json!({
-                    "scheduled": scheduled,
-                    "passed": passed,
-                    "failed": failed,
+                    "scheduled": counts.scheduled,
+                    "passed": counts.passed,
+                    "allowed": counts.allowed,
+                    "failed": counts.failed,
                 }),
             )
         })
         .collect::<serde_json::Map<_, _>>();
     let report = serde_json::json!({
         "total_cases": total_cases,
-        "scheduled_cases": results.len(),
-        "passed_cases": passed_cases,
-        "failed_cases": failed_cases,
+        "scheduled_cases": total.scheduled,
+        "passed_cases": total.passed,
+        "allowed_cases": total.allowed,
+        "failed_cases": total.failed,
         "excluded_cases": excluded_cases,
         "reference_crash_cases": reference_crash_cases,
         "counts_by_source_set": source_counts_json,
@@ -2568,6 +2613,30 @@ fn render_report_markdown(
         report["excluded_cases"],
         report["reference_crash_cases"]
     ));
+    let allowed = results
+        .iter()
+        .filter_map(|result| match &result.outcome {
+            CaseOutcome::Allowed(rows) => Some((result, rows)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    if !allowed.is_empty() {
+        output.push_str(&format!(
+            "## Allowed cases\n\nScheduled, neither passed nor failed: {}. Each differs as its \
+             rows of the gap tables say, and in nothing else.\n\n| case | rows |\n| --- | --- |\n",
+            allowed.len()
+        ));
+        for (result, rows) in allowed {
+            output.push_str(&format!(
+                "| {}/{}/{} | {} |\n",
+                result.profile,
+                result.source_set,
+                result.case_id,
+                rows.join("; ")
+            ));
+        }
+        output.push('\n');
+    }
     if let Some(platforms) = report["reference_platforms"].as_object() {
         if !platforms.is_empty() {
             output.push_str("## Reference platform\n\n");
@@ -2702,10 +2771,15 @@ fn render_report_markdown(
         };
         output.push_str(&format!(
             "- result: {}\n- status: {status}\n- run directory: {}\n- rerun: HTML_ORACLE_FILTER={} HTML_ORACLE_KEEP=all cargo test --test html_differential html_oracle_exhaustive -- --ignored --nocapture\n",
-            if result.passed { "passed" } else { "failed" },
+            result.outcome.name(),
             result.run_dir,
             result.rerun_filter
         ));
+        if let CaseOutcome::Failed(checks) = &result.outcome {
+            for check in checks {
+                output.push_str(&format!("\n```text\n{}\n```\n", cap_text(check)));
+            }
+        }
         if result.common_mismatch_count > 0 {
             output.push_str(&format!(
                 "+{} common mismatches (see Common mismatches)\n",
@@ -2801,8 +2875,9 @@ pub fn reference_html_regions(page: &str) -> Option<(String, String)> {
 const SPAN_TAG: &str = r"(?:<span(?: [^<>]*)?>|</span>)";
 
 /// A page's body element with every highlighted block passed through `rewrite`,
-/// which gets the whole block, its outer tags included. A page without
-/// Sphinx's body element (a missing page, another writer's) is taken whole.
+/// which gets the whole block, its outer tags included, and its language
+/// ([`language_of_block`]). A page without Sphinx's body element (a missing
+/// page, another writer's) is taken whole.
 ///
 /// Two forms are a highlighted block, each written on one side as Pygments'
 /// `HtmlFormatter` and Sphinx's writer write it:
@@ -2811,7 +2886,7 @@ const SPAN_TAG: &str = r"(?:<span(?: [^<>]*)?>|</span>)";
 ///   `<table class="highlighttable">` with its line-number and its code cell,
 ///   then the `</div>` right after it (the group `div` is its opening tag);
 /// - `<code class="… highlight … highlight-<language>">` up to its `</code>`
-///   (the group `code`).
+///   (the group `code`, and `language` in it).
 ///
 /// Inside a `<pre>`, a line-number cell or the `<code>`, only text and
 /// `<span>` tags count: any other tag, or a missing end tag, and the text is
@@ -2821,7 +2896,7 @@ const SPAN_TAG: &str = r"(?:<span(?: [^<>]*)?>|</span>)";
 /// with its classes and attributes, and a caption.
 fn rewrite_highlighted_blocks(
     page: &str,
-    rewrite: impl Fn(&regex::Captures<'_>) -> String,
+    rewrite: impl Fn(&regex::Captures<'_>, Option<&str>) -> String,
 ) -> String {
     static BLOCK: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(&format!(
@@ -2831,7 +2906,7 @@ fn rewrite_highlighted_blocks(
                 r#"<td class="linenos"><div class="linenodiv"><pre>{tokens}</pre></div></td>"#,
                 r#"<td class="code"><div><pre>{tokens}</pre></div></td>"#,
                 r#"</tr></table>)</div>"#,
-                r#"|(?P<code><code class="(?:[^"<>]* )?highlight (?:[^"<>]* )?highlight-[^"<>]*">)"#,
+                r#"|(?P<code><code class="(?:[^"<>]* )?highlight (?:[^"<>]* )?highlight-(?P<language>[^"<>]*)">)"#,
                 r#"{tokens}</code>"#,
             ),
             tokens = format_args!("(?:[^<]|{SPAN_TAG})*")
@@ -2843,15 +2918,34 @@ fn rewrite_highlighted_blocks(
         None => String::from_utf8_lossy(&normalize_crlf(page.as_bytes())).into_owned(),
     };
     BLOCK
-        .replace_all(&body, |block: &regex::Captures<'_>| rewrite(block))
+        .replace_all(&body, |block: &regex::Captures<'_>| {
+            rewrite(block, language_of_block(block, &body))
+        })
         .into_owned()
+}
+
+/// The language Sphinx's writer names for a highlighted block of `body`: an
+/// inline literal's last class, or the class before `notranslate` in the tag
+/// right before a `<div class="highlight">`. The document's own classes come
+/// first there, whatever they are. `None` for a block without such a tag.
+fn language_of_block<'a>(block: &regex::Captures<'a>, body: &'a str) -> Option<&'a str> {
+    static WRAPPER: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"^<div class="(?:[^"]* )?highlight-([^" ]+) notranslate"[^<>]*>$"#)
+            .expect("valid pattern")
+    });
+    if let Some(language) = block.name("language") {
+        return Some(language.as_str());
+    }
+    let before = &body[..block.get(0)?.start()];
+    let tag = &before[before.rfind('<')?..];
+    Some(WRAPPER.captures(tag)?.get(1)?.as_str())
 }
 
 /// A page's body with the text between the outer tags of every highlighted
 /// block ([`rewrite_highlighted_blocks`]) blanked to `[highlighted]`: what a
 /// page whose highlighted code is known to differ must still have right.
 pub fn body_outside_highlighting(page: &str) -> String {
-    rewrite_highlighted_blocks(page, |block| {
+    rewrite_highlighted_blocks(page, |block, _language| {
         let (open, close) = match (block.name("div"), block.name("code")) {
             (Some(open), _) => (open, "</div>"),
             (None, Some(open)) => (open, "</code>"),
@@ -2862,12 +2956,19 @@ pub fn body_outside_highlighting(page: &str) -> String {
 }
 
 /// A page's body with every highlighted block ([`rewrite_highlighted_blocks`])
-/// stripped of its `<span>` tags: the lines of code, their entities, the line
-/// numbers and the tags that hold them stay. Two bodies equal under it are
-/// equal under [`body_outside_highlighting`] too.
-pub fn body_with_highlighted_text(page: &str) -> String {
+/// of a language without a lexer stripped of its `<span>` tags: the lines of
+/// code, their entities, the line numbers and the tags that hold them stay. A
+/// block of a language `has_lexer` holds for, or of none, stays whole. Two
+/// bodies equal under it are equal under [`body_outside_highlighting`] too.
+pub fn body_with_highlighted_text(page: &str, has_lexer: fn(&str) -> bool) -> String {
     static SPAN: LazyLock<Regex> = LazyLock::new(|| Regex::new(SPAN_TAG).expect("valid pattern"));
-    rewrite_highlighted_blocks(page, |block| SPAN.replace_all(&block[0], "").into_owned())
+    rewrite_highlighted_blocks(page, |block, language| {
+        if language.is_none_or(has_lexer) {
+            block[0].to_string()
+        } else {
+            SPAN.replace_all(&block[0], "").into_owned()
+        }
+    })
 }
 
 fn split_actual_html_regions(value: &str) -> Option<HtmlRegions> {
@@ -3261,7 +3362,7 @@ pub fn warning_diagnostics_with_roots(
 pub const CRASH_SENTENCE: &str =
     "Sphinx 9.1.0 crashes on this input; sphinx-ultra stops the build as it does.\n";
 
-/// The stream rule of a reference-crash case [GS §2.3]: Ultra's normalized
+/// The stream rule of a reference-crash case: Ultra's normalized
 /// stream is the reference's, a line feed, an optional `<location>: ` (one or
 /// more characters, none a line feed) and [`CRASH_SENTENCE`].
 pub fn reference_crash_stream_matches(reference: &str, actual: &str) -> bool {

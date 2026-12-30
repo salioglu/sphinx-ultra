@@ -290,7 +290,7 @@ mod tests {
     use crate::doctree::{Node, Span};
     use crate::html::translator::golden::{mismatches, translate_source, translate_tree};
 
-    // oracle: `S5b/plan5b2/probes/p02_goldens.out`, section A: the built
+    // oracle: Sphinx 9.1.0's output for the built
     // snippet cases whose resolved tree holds only the kinds of this file.
     #[rustfmt::skip]
     const CORE_BLOCK_CASES: [&str; 206] = [
@@ -401,7 +401,7 @@ mod tests {
 
     /// The lines added to `conf.py`, the source and the body.
     //
-    // oracle: `S5b/plan5b2/probes/p02_rows.out`, section T15a.
+    // oracle: Sphinx 9.1.0.
     #[rustfmt::skip]
     const ROWS: &[(&str, &str, &str)] = &[
           // permalinks off
@@ -484,7 +484,7 @@ mod tests {
             assert!(body.contains(title), "{body}");
         }
 
-        // oracle: `S5b/t15a/probe_paragraph.out`, the last row.
+        // oracle: Sphinx 9.1.0.
         let body = body_of(contents, "html_permalinks = False\n");
         let title =
             "<h1><a class=\"toc-backref\" href=\"#id1\" role=\"doc-backlink\">First</a></h1>\n";
@@ -502,25 +502,31 @@ mod tests {
     }
 
     #[test]
-    fn an_unported_parent_renders_its_children() {
+    fn a_parent_renders_its_children() {
         let paragraph = elem("paragraph", vec![text("x")]);
-        let root = elem("document", vec![elem("only", vec![paragraph])]);
+        let root = elem("document", vec![elem("compound", vec![paragraph])]);
         let translated = translate_tree(root).unwrap();
-        assert_eq!(translated.output.body, "<p>x</p>\n");
+        assert_eq!(
+            translated.output.body,
+            "<div class=\"compound\">\n<p>x</p>\n</div>\n"
+        );
         assert_eq!(translated.records, []);
     }
 
     #[test]
     fn a_title_outside_the_ported_contexts_prints_its_text() {
         // A parent `visit_title` has no arm for.
-        let only = elem("only", vec![elem("title", vec![text("T")])]);
-        let translated = translate_tree(elem("document", vec![only])).unwrap();
-        assert_eq!(translated.output.body, "T");
+        let compound = elem("compound", vec![elem("title", vec![text("T")])]);
+        let translated = translate_tree(elem("document", vec![compound])).unwrap();
+        assert_eq!(
+            translated.output.body,
+            "<div class=\"compound\">\nT</div>\n"
+        );
     }
 
     /// What Sphinx writes inside the element that holds the paragraph.
     //
-    // oracle: `S5b/t15a/probe_paragraph.out`.
+    // oracle: Sphinx 9.1.0.
     #[test]
     fn a_paragraph_alone_in_an_item_or_an_entry_ends_without_a_newline() {
         let p = |content| elem("paragraph", vec![text(content)]);

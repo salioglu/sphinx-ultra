@@ -1362,9 +1362,7 @@ mod tests {
         BuildDate::Date(chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap())
     }
 
-    // oracle: `S5b/plan5b1/probes/ws_localtime_probe.out`; the crashes,
-    // `S5b/design/revision_probe2.out` (the year) and
-    // `S5b/t12a/context_values.out` (`%U`, `%W`).
+    // oracle: Sphinx 9.1.0, the crashes (the year, `%U` and `%W`) included.
     #[test]
     fn last_updated_follows_sphinx() {
         let now = "2023-11-15T07:13:20+09:00";
@@ -1514,8 +1512,7 @@ mod tests {
     /// The names the builder sets, in Sphinx's order, with the texts they
     /// print by default; `None` for the lists of assets.
     //
-    // oracle: `S5b/plan5b1/probes/review_steps_probe.out` (the names) and
-    // `S5b/t12a/context_values.out` (the texts).
+    // oracle: Sphinx 9.1.0.
     const DEFAULTS: [(&str, Option<&str>); 33] = [
         ("embedded", Some("False")),
         ("project", Some("Project name not set")),
@@ -1555,9 +1552,7 @@ mod tests {
         ("html5_doctype", Some("True")),
     ];
 
-    // oracle: `ws_docopts_probe.out` (the release), `write_step_probe.out`
-    // (`-A` and `-D`), both in `S5b/plan5b1/probes/`, and
-    // `S5b/t12a/context_values.out` (the ints outside `i64`).
+    // oracle: Sphinx 9.1.0.
     #[test]
     fn global_context_named_rows() {
         let context = global("");
@@ -1660,7 +1655,7 @@ mod tests {
     /// `css_files` and `script_files` of `html_context` never replace the
     /// lists of assets, wherever they come from: a documented divergence.
     //
-    // Sphinx's pages: `S5b/t12a/fix1/probe_keys.out`.
+    // oracle: Sphinx 9.1.0's pages.
     #[test]
     fn html_context_does_not_replace_the_asset_lists() {
         let assets = |context: &Context| {
@@ -1730,7 +1725,7 @@ mod tests {
         }
     }
 
-    // oracle: `S5b/plan5b1/probes/ws_docopts_probe.out`.
+    // oracle: Sphinx 9.1.0.
     #[test]
     fn show_search_summary_changes_the_documentation_options_checksum() {
         let path = "sphinx-9.1.0/themes/basic/static/documentation_options.js.jinja";
@@ -1748,7 +1743,7 @@ mod tests {
         assert!(options("language = 'de'\n").contains("    LANGUAGE: 'de',"));
     }
 
-    // oracle: `S5b/plan5b2/probes/p01_view_values.out`.
+    // oracle: Sphinx 9.1.0.
     #[test]
     fn the_global_context_holds_values_of_another_type() {
         let context = global("html_title = 5\nhtml_copy_source = 1\n");
@@ -1891,6 +1886,7 @@ mod tests {
             metatags: String::new(),
             has_maths: false,
             notices: Vec::new(),
+            unvisited: None,
         };
         let mut sink = DiagnosticSink::default();
         let context = document_context(&build.cx(write.docname), write, &output, &mut sink);
@@ -1898,8 +1894,7 @@ mod tests {
         context.unwrap()
     }
 
-    // oracle: `S5b/plan5b2/probes/p03_title_partial.out` and
-    // `S5b/plan5b2/probes/p03_escaping.out`, section 1.
+    // oracle: Sphinx 9.1.0.
     #[test]
     fn titles_are_partial_renders() {
         let project = "project = 'P <i>&</i> \"Q\"'\nrelease = '1.0 <&>'\n\
@@ -1953,7 +1948,7 @@ mod tests {
         }
     }
 
-    // oracle: `S5b/plan5b2/probes/p08_localtoc.out`, D.
+    // oracle: Sphinx 9.1.0.
     #[test]
     fn a_title_directive_keeps_the_page_title_unnumbered() {
         let index = "Index\n=====\n\n.. toctree::\n   :numbered:\n\n   y\n   z\n";
@@ -2103,9 +2098,8 @@ mod tests {
         assert_eq!(named.len(), 5, "{named:?}");
     }
 
-    // oracle: `S5b/plan5b2/probes/p08_localtoc.out`, A and D; `S5b/t27/smart.out`
-    // for `mark` (the harness educates quotes, which project B of the former
-    // turns off).
+    // oracle: Sphinx 9.1.0; for `mark` with `smartquotes` on, as this harness
+    // has it.
     #[test]
     fn local_toc_named_rows() {
         let check = |build: &ProjectBuild, docname: &str, html: &str, display: bool| {
@@ -2209,7 +2203,7 @@ mod tests {
         check(&build, "z", html, false);
     }
 
-    // oracle: `S5b/t28/smart_off.out`. The harness of the projects educates
+    // oracle: Sphinx 9.1.0. The harness of the projects educates
     // quotes whatever the `conf.py` says: this document is read on its own.
     #[test]
     fn a_local_toc_keeps_a_straight_quote_without_smartquotes() {
@@ -2231,8 +2225,7 @@ mod tests {
         assert_eq!(sink.into_ordered(), []);
     }
 
-    // oracle: `S5b/plan5b2/probes/p08_secnum.out`, B, and
-    // `S5b/plan5b2/probes/p08_k07.out`, 4; the location is this crate's.
+    // oracle: Sphinx 9.1.0; the location is this crate's.
     #[test]
     fn local_toc_crashes_as_sphinx_does() {
         let crash = |build: &ProjectBuild, docname: &str| {
@@ -2327,8 +2320,7 @@ mod tests {
         keywords(&[("includehidden", true.into()), ("collapse", true.into())])
     }
 
-    // oracle: `S5b/plan5b2/probes/p08_sidebar.out`, G; `S5b/t28/q_call.out` for
-    // `tags` beside another name and for the empty containers.
+    // oracle: Sphinx 9.1.0.
     #[test]
     fn toctree_options_follow_python() {
         const D: GlobalToctreeOptions = GlobalToctreeOptions {
@@ -2520,7 +2512,7 @@ mod tests {
         assert_eq!(named.len(), 3, "{named:?}");
     }
 
-    // oracle: `S5b/plan5b2/probes/p08_sidebar.out`, H.
+    // oracle: Sphinx 9.1.0.
     #[test]
     fn relations_follow_sphinx() {
         let index = "Index\n=====\n\n.. toctree::\n   :numbered:\n\n   intro\n   guide/index\n   \
@@ -2622,7 +2614,7 @@ mod tests {
         }
     }
 
-    // oracle: `S5b/t28/q_rel.out`; the location is this crate's.
+    // oracle: Sphinx 9.1.0; the location is this crate's.
     #[test]
     fn rellinks_of_html_context_keep_their_type() {
         let alone = [("index", "Index\n=====\n")];
@@ -2659,9 +2651,7 @@ mod tests {
         assert_eq!(printed(&context, "rellinks"), expected);
     }
 
-    // oracle: `S5b/plan5b2/probes/p08_secnum.out`, C, `p08_k07.out`, 3, and
-    // `p08_sidebar.out`, K; `S5b/t28/q_callnone.out` for the arguments without
-    // a toctree.
+    // oracle: Sphinx 9.1.0.
     #[test]
     fn sidebar_errors_are_reprs() {
         let sidebar = |build: &ProjectBuild, pagename: &str, kwargs: &[(String, Value)]| {
@@ -2719,7 +2709,7 @@ mod tests {
         }
     }
 
-    // oracle: `S5b/plan5b2/probes/p03_page_context.out`, E1 and E2.
+    // oracle: Sphinx 9.1.0.
     #[test]
     fn sourcename_follows_the_two_options() {
         let documents = [("index", "Doc\n===\n"), ("sub/page", "Doc\n===\n")];
@@ -2749,7 +2739,7 @@ mod tests {
         assert_eq!(printed(&context, "page_source_suffix"), ".txt");
     }
 
-    // oracle: `S5b/plan5b2/probes/p03_page_context.out`, G1.
+    // oracle: Sphinx 9.1.0.
     #[test]
     fn meta_follows_ruling_q16b_1() {
         const DOC: &str = "Doc\n===\n";
@@ -2798,8 +2788,7 @@ mod tests {
         (result, scripts.split_off(known))
     }
 
-    // oracle: `S5b/plan5b2/probes/p06_mathjax.out`; the values of another
-    // type, `S5b/t24/probe_types.out`.
+    // oracle: Sphinx 9.1.0, for the values of another type too.
     #[test]
     fn mathjax_scripts_rows() {
         type Attribute<'a> = (&'a str, PyLiteral);
@@ -2947,8 +2936,7 @@ mod tests {
         }
     }
 
-    // The exit status is Sphinx's (`S5b/t24/probe_imgmath.out`), the scripts
-    // are this crate's own.
+    // The exit status is Sphinx 9.1.0's, the scripts are this crate's own.
     #[test]
     fn mathjax_scripts_under_another_renderer() {
         const DEFAULT: (&str, &[(&str, &str)]) = (MATHJAX, &[("defer", "defer")]);
@@ -3000,8 +2988,7 @@ mod tests {
         }
     }
 
-    // oracle: `S5b/plan5b2/probes/p06_c8.out`, `p06_c8b.out`,
-    // `S5b/t24/probe_types.out`.
+    // oracle: Sphinx 9.1.0.
     #[test]
     fn mathjax_errors_follow_sphinx() {
         // Before it looks for math.
