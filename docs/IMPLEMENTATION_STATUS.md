@@ -569,7 +569,7 @@ Owner: by design, where an entry does not name another.
   empty are ignored with a notice. On a page with a formula Sphinx writes them into
   the page (`MathJax.Hub.Config(...)`) and loads MathJax with `async` in place of
   `defer`; with MathJax 4 it also warns that they do nothing. `mathjax_config_path`
-  is ignored with a notice; Sphinx writes the text of that file into the page.
+  is ignored with a notice; Sphinx writes the text of that file into such a page.
 - **`language`**: `'_'` and `'-x'` (`ValueError`) and `'.x'` (`TypeError`) end
   Sphinx's build and build here with a notice. With a language Babel does not know
   and a `html_last_updated_fmt`, Sphinx also warns `Invalid Babel locale`.
@@ -895,9 +895,10 @@ of them.
   inside a top-level `{% with %}` or `{% filter %}` is printed once more before the
   page by Jinja2 and not here. A call of `warning()` there prints its warning here, and
   one of `accesskey()` uses up the key. `accesskey()` in an included template uses up
-  the key of the page too. `{% set r = (self).q() %}` there gives nothing, without a
-  message; Sphinx gives the text of the block `q`, or ends the build when no block has
-  that name. `{% set r = self.q() %}` there ends the build here and works in Sphinx.
+  the key of the page too. Outside the blocks, `{% set r = (self).q() %}` gives
+  nothing, without a message; Sphinx gives the text of the block `q`, or ends the build
+  when no block has that name. `{% set r = self.q() %}` outside the blocks ends the
+  build here and works in Sphinx.
 - **Templates Jinja2 rejects and sphinx-ultra renders**: `{% for x in none %}`,
   `{{ none < 1 }}`, `{{ 1 < 'a' }}`, `{{ 5 / 0 }}`, `{% include [] %}`,
   `{{ nope|int }}`, `{{ none|join(',') }}`, `{{ none|list }}`,
@@ -941,9 +942,9 @@ of them.
   that holds something else gets no warning here (`Failed to read build info file` in
   Sphinx); one that is empty or has only its first line ends Sphinx's build with an
   `IndexError`. (5c)
-- **Modification times**: images, downloads, sources, the logo and the files of
-  `html_static_path` and `html_extra_path` have the time of the build in the output;
-  Sphinx keeps that of the source file. (5c)
+- **Modification times**: images, downloads, sources, the logo and the files copied
+  from `html_static_path` and `html_extra_path` have the time of the build in the
+  output; Sphinx keeps that of the source file. (5c)
 - **The words of a file error** are the system's when a page, `.buildinfo`, a static or
   extra file or the logo cannot be read or written: `Permission denied (os error 13)`
   for Python's `PermissionError(13, 'Permission denied')`. A file of a theme is named by
