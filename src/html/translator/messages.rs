@@ -646,9 +646,10 @@ mod tests {
     /// Six lines that define a code role, before each source below.
     const HEADER: &str = "I\n=\n\n.. role:: pyc(code)\n   :language: python\n\n";
 
-    /// Whether a node is the `literal` of the code role over `text`.
+    /// Whether a node is the `literal` of the code role over `text`, or the
+    /// literal block of `text`.
     fn code(text: &'static str) -> impl Fn(&Node) -> bool {
-        move |node: &Node| node.kind == "literal" && node.astext() == text
+        move |node: &Node| matches!(node.kind, "literal" | "literal_block") && node.astext() == text
     }
 
     /// [`written_location`] of the first node of `doctree` that `is` accepts.
@@ -1042,11 +1043,195 @@ mod tests {
                     ("m = $", "index.rst:9"),
                 ],
             ),
-            // The nodes of a Python field list have no location, nor has the
-            // description around it: the section answers.
+            // The text of a Python field whose body is one paragraph goes into
+            // a paragraph without a location, and the description around it
+            // has none either: the section answers.
             (
                 ".. py:function:: f(a)\n\n   :param a: text :pyc:`p = $`\n   :returns: r :pyc:`r = $`\n",
                 &[("p = $", "index.rst:2"), ("r = $", "index.rst:2")],
+            ),
+        ];
+        let misplaced = misplaced(&files, rows);
+        assert!(misplaced.is_empty(), "{}", misplaced.join("\n\n"));
+    }
+
+    /// Sphinx puts the body of a Python field into a paragraph of its own: the
+    /// inline nodes of a body of one paragraph, else the blocks as they are,
+    /// each where docutils parsed it.
+    //
+    // oracle (Sphinx 9.1.0): `get_node_location` of each code role and literal
+    //   block after `get_and_resolve_doctree`.
+    #[test]
+    fn written_locations_in_a_python_field_follow_docutils() {
+        let rows: &[(&str, &[(&'static str, &str)])] = &[
+            (
+                ".. py:function:: f(a)\n\n   :returns: t :pyc:`$ A`\n\n      .. code-block:: python\n\n         $ C\n",
+                &[("$ A", "index.rst:9"), ("$ C", "index.rst:11")],
+            ),
+            (
+                ".. py:function:: f(a)\n\n   :returns:\n      .. code-block:: python\n\n         $ C\n",
+                &[("$ C", "index.rst:10")],
+            ),
+            (
+                ".. py:function:: f(a)\n\n   :param a: t :pyc:`$ A`\n\n      u :pyc:`$ B`\n      v\n\n      w :pyc:`$ C`\n",
+                &[("$ A", "index.rst:9"), ("$ B", "index.rst:11"), ("$ C", "index.rst:14")],
+            ),
+            (
+                ".. py:function:: f(a)\n\n   :param a: t :pyc:`$ A`\n      u :pyc:`$ B`\n   :returns:\n      r :pyc:`$ C`\n",
+                &[("$ A", "index.rst:2"), ("$ B", "index.rst:2"), ("$ C", "index.rst:2")],
+            ),
+            (
+                ".. py:function:: f(a)\n\n   :raises E: t\n\n      ::\n\n        $ L\n\n      - i :pyc:`$ A`\n\n      last :pyc:`$ B`\n",
+                &[("$ L", "index.rst:13"), ("$ A", "index.rst:15"), ("$ B", "index.rst:17")],
+            ),
+            (
+                ".. csv-table::\n\n   \"a\", \"x\n\n   .. py:function:: f(a)\n\n      :returns: t :pyc:`$ A`\n\n         .. code-block:: python\n\n            $ C\"\n",
+                &[("$ A", "index.rst:5"), ("$ C", "index.rst:7")],
+            ),
+        ];
+        let misplaced = misplaced(&[], rows);
+        assert!(misplaced.is_empty(), "{}", misplaced.join("\n\n"));
+        // docutils gives these blocks no location there: the section answers.
+        for (kind, block) in [
+            (kinds::TABLE, "== ==\n      a  b\n      == ==\n"),
+            (kinds::COMMENT, ".. A comment.\n"),
+        ] {
+            let rst = format!("{HEADER}.. py:function:: f(a)\n\n   :returns: t\n\n      {block}");
+            let doctree = resolved_beside(&rst, &[]);
+            let printed = printed_in(&doctree, &|node: &Node| node.kind == kind);
+            assert_eq!(printed, "index.rst:2", "{rst}");
+        }
+    }
+
+    /// The machine that reads a version change stops on the last line of the
+    /// directive's block, and the blank lines after it are the block's, also
+    /// where the change ends a list item or another container. Only the
+    /// content of a directive ends before them.
+    //
+    // oracle (Sphinx 9.1.0): `get_node_location` of each code role after
+    //   `get_and_resolve_doctree`.
+    #[test]
+    fn a_version_change_that_ends_its_container_is_located_after_the_blank_lines() {
+        let files: [(&str, &[u8]); 1] = [(
+            "item.inc",
+            b"- a\n\n  .. versionadded:: 1.0\n     Arg :pyc:`$ A`.\n",
+        )];
+        let rows: &[(&str, &[(&'static str, &str)])] = &[
+            (
+                "- .. versionadded:: 1.0\n     Arg :pyc:`$ A`.\n\nnext\n",
+                &[("$ A", "index.rst:9")],
+            ),
+            (
+                "* a\n\n  .. versionadded:: 1.0\n     Arg :pyc:`$ A`.\n\n\n\nnext\n",
+                &[("$ A", "index.rst:13")],
+            ),
+            (
+                "- .. versionadded:: 1.0\n     Arg :pyc:`$ A`.",
+                &[("$ A", "index.rst:8")],
+            ),
+            (
+                "- .. versionadded:: 1.0\n     Arg :pyc:`$ A`.\n\n\n",
+                &[("$ A", "index.rst:10")],
+            ),
+            (
+                "term\n   Def.\n\n   .. versionadded:: 1.0\n      Arg :pyc:`$ A`.\n\nnext\n",
+                &[("$ A", "index.rst:12")],
+            ),
+            (
+                "P.\n\n   Q.\n\n   .. versionadded:: 1.0\n      Arg :pyc:`$ A`.\n\nnext\n",
+                &[("$ A", "index.rst:13")],
+            ),
+            (
+                "P.\n\n   Q.\n\n   .. versionadded:: 1.0\n      Arg :pyc:`$ A`.\n\n   -- Me\n\nnext\n",
+                &[("$ A", "index.rst:13")],
+            ),
+            (
+                "- a\n\n  .. note::\n\n     b\n\n     .. versionadded:: 1.0\n        Arg :pyc:`$ A`.\n\nnext\n",
+                &[("$ A", "index.rst:14")],
+            ),
+            (
+                ".. note::\n\n   - a\n\n     .. versionadded:: 1.0\n        Arg :pyc:`$ A`.\n\nnext\n",
+                &[("$ A", "index.rst:12")],
+            ),
+            (
+                ".. note::\n\n   - a\n\n     .. versionadded:: 1.0\n        Arg :pyc:`$ A`.\n\n   more\n\nnext\n",
+                &[("$ A", "index.rst:13")],
+            ),
+            (
+                ".. note:: - a\n\n     .. versionadded:: 1.0\n        Arg :pyc:`$ A`.\n\n   more\n\nnext\n",
+                &[("$ A", "index.rst:11")],
+            ),
+            (
+                ".. include:: item.inc\n\nnext\n",
+                &[("$ A", "item.inc:5")],
+            ),
+            (
+                "- x\n\n  .. include:: item.inc\n\nnext\n",
+                &[("$ A", "item.inc:5")],
+            ),
+            (
+                ".. note::\n   .. include:: item.inc\n\nnext\n",
+                &[("$ A", "item.inc:5")],
+            ),
+            // In a csv-table cell, a table cell and a glossary definition the
+            // lines are not the document's.
+            (
+                ".. csv-table:: Cap\n\n   \"a\", \"- b\n\n     .. versionadded:: 1.0\n        Arg :pyc:`$ A`.\n\n   more\"\n",
+                &[("$ A", "index.rst:5")],
+            ),
+            (
+                ".. csv-table:: Cap\n\n   \"a\", \"- b\n\n     .. versionadded:: 1.0\n        Arg :pyc:`$ A`.\"\n",
+                &[("$ A", "index.rst:4")],
+            ),
+            (
+                ".. csv-table:: Cap\n\n   \"a\", \".. include:: item.inc\n\n   more\"\n",
+                &[("$ A", "item.inc:5")],
+            ),
+            (
+                "+------------------------------+\n| - a                          |\n|                              |\n|   .. versionadded:: 1.0      |\n|      Arg :pyc:`$ A`.         |\n|                              |\n| more                         |\n+------------------------------+\n",
+                &[("$ A", "index.rst:12")],
+            ),
+            // The first change ends a definition, the last the directive.
+            (
+                ".. glossary::\n\n   te\n      d\n\n      .. versionadded:: 1.0\n         Arg :pyc:`$ A`.\n\n\n   tf\n      - e\n\n        .. versionadded:: 1.0\n           Arg :pyc:`$ B`.\n\n      m\n\n   tg\n      - e\n\n        .. versionadded:: 1.0\n           Arg :pyc:`$ C`.\n\nnext\n",
+                &[("$ A", "index.rst:15"), ("$ B", "index.rst:21"), ("$ C", "index.rst:28")],
+            ),
+        ];
+        let misplaced = misplaced(&files, rows);
+        assert!(misplaced.is_empty(), "{}", misplaced.join("\n\n"));
+    }
+
+    /// A section stands on its underline, with an overline too, and so do its
+    /// title and the text of a Python field below it.
+    //
+    // oracle (Sphinx 9.1.0): `get_node_location` of each code role after
+    //   `get_and_resolve_doctree`.
+    #[test]
+    fn written_locations_at_a_section_are_on_its_underline() {
+        let files: [(&str, &[u8]); 1] = [(
+            "over.inc",
+            b"x\n\n====\nUUUU\n====\n\n.. py:function:: f(a)\n\n   :param a: t :pyc:`$ A`\n",
+        )];
+        let rows: &[(&str, &[(&'static str, &str)])] = &[
+            (
+                "====================\nU :pyc:`$ A`\n====================\n\nx\n",
+                &[("$ A", "index.rst:9")],
+            ),
+            (
+                "U :pyc:`$ A`\n====================\n\nx\n",
+                &[("$ A", "index.rst:8")],
+            ),
+            (
+                "====\nUUUU\n====\n\n.. py:function:: f(a)\n\n   :param a: t :pyc:`$ A`\n   :returns: r :pyc:`$ B`\n\n.. versionadded:: 1.0\n   Arg :pyc:`$ C`.\n\nnext\n",
+                &[("$ A", "index.rst:9"), ("$ B", "index.rst:9"), ("$ C", "index.rst:18")],
+            ),
+            (
+                "UUUU\n====\n\n.. py:function:: f(a)\n\n   :param a: t :pyc:`$ A`\n   :returns: r :pyc:`$ B`\n\n.. versionadded:: 1.0\n   Arg :pyc:`$ C`.\n\nnext\n",
+                &[("$ A", "index.rst:8"), ("$ B", "index.rst:8"), ("$ C", "index.rst:17")],
+            ),
+            (
+                ".. include:: over.inc\n",
+                &[("$ A", "over.inc:5")],
             ),
         ];
         let misplaced = misplaced(&files, rows);

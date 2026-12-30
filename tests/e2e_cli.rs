@@ -19226,8 +19226,8 @@ fn a_labelled_equation_takes_its_id_from_its_target() {
 /// equation the same way.
 ///
 /// The last line of each report is this crate's own (Sphinx prints its
-/// traceback there); for the equation in a field it names the nearest
-/// ancestor the writer locates, the section.
+/// traceback there). It names the line docutils gives the equation, in a
+/// Python field too.
 #[test]
 fn a_numbered_equation_without_an_id_ends_a_numfig_build() {
     let substitution_records = "<SRCDIR>/index.rst:4: ERROR: Targets (names and identifiers) \
@@ -19247,7 +19247,7 @@ fn a_numbered_equation_without_an_id_ends_a_numfig_build() {
             "",
             "M\n=\n\n.. py:function:: f()\n\n   :returns: a\n\n             .. math:: x\n                :label: e\n",
             "",
-            2,
+            8,
         ),
         (
             "substitution",

@@ -20,6 +20,7 @@
 //! [`span_rule`], all the writer has, gives another.
 
 use crate::doctree::{is_text_element, kinds, Span, Stamped};
+use crate::rst::block::is_inline_kind;
 use crate::transforms::state::{DocLoc, DocumentState, SourceRef};
 use crate::transforms::tree::{TxId, TxTree};
 
@@ -58,6 +59,17 @@ pub(crate) const UNLOCATED: &[&str] = &[
     kinds::DESCRIPTION,
 ];
 
+/// The body elements docutils makes without a location of their own and
+/// locates only where their container is in the document, which the body of
+/// a field is not while it is filled.
+const UNLOCATED_IN_A_FIELD: &[&str] = &[
+    kinds::TABLE,
+    kinds::COMMENT,
+    kinds::FIELD_LIST,
+    "glossary",
+    "highlightlang",
+];
+
 /// Where docutils locates a node of kind `kind` at `span`, a child of
 /// `parent`, as far as those three tell: what the writer takes for a node
 /// without a stamp, and what [`stamp_locations`] compares the read's
@@ -93,8 +105,13 @@ fn span_places(kind: &str, parent: Option<&str>) -> bool {
     if kind == kinds::IMAGE {
         return true;
     }
-    let inline_position =
-        parent.is_some_and(|parent| is_text_element(parent) && parent != "versionmodified");
+    let inline_position = parent.is_some_and(|parent| match parent {
+        "versionmodified" => false,
+        kinds::PARAGRAPH => {
+            is_inline_kind(kind) || kind == kinds::TEXT || UNLOCATED_IN_A_FIELD.contains(&kind)
+        }
+        _ => is_text_element(parent),
+    });
     !inline_position
         && !matches!(kind, kinds::TEXT | kinds::FIELD_NAME | kinds::CLASSIFIER)
         && !UNLOCATED.contains(&kind)
@@ -205,10 +222,13 @@ pub fn freeze_workaround(tree: &mut TxTree, id: TxId, state: &mut DocumentState)
 ///    they need overrides before anything relies on their location, as
 ///    the `download` role records one for each `download_reference`, which
 ///    the `DownloadFileCollector`'s warnings are located at. The
-///    children of a `versionmodified` are not in inline position: it is
-///    the one `TextElement` that holds body elements, the content its
-///    directive parses (`SP/sphinx/domains/changeset.py:82`), and they
-///    stand where that parse puts them;
+///    children of a `versionmodified` are not in inline position: it
+///    holds body elements, the content its directive parses
+///    (`SP/sphinx/domains/changeset.py:82`), and they stand where that
+///    parse puts them. Nor are the body elements in the `paragraph` Sphinx
+///    makes of a Python field's body of more than one paragraph
+///    (`SP/sphinx/util/docfields.py`), but for those docutils leaves
+///    without a location there ([`UNLOCATED_IN_A_FIELD`]);
 /// 2. so has a node of a kind docutils never locates ([`UNLOCATED`]);
 /// 3. so has a node docutils makes without a location and puts in a
 ///    parent that is not yet in the document, where `setup_child` does
@@ -968,6 +988,15 @@ mod tests {
         }
     }
 
+    /// The location and the severity of each record.
+    fn located(records: &[String]) -> Vec<&str> {
+        let end = |record: &str| record.match_indices(": ").nth(1).map(|(end, _)| end);
+        records
+            .iter()
+            .map(|record| &record[..end(record).unwrap_or(record.len())])
+            .collect()
+    }
+
     /// The location the parse records for a node of a csv-table cell counts
     /// in the cell, as a span does, and the csv source of a table in a cell
     /// is the outer one's. A download's line is one of the document.
@@ -998,14 +1027,39 @@ mod tests {
         ];
         for (rst, expected) in rows {
             let records = read_beside(&rst, &[("d.csv", nested)]);
-            let located: Vec<_> = records
-                .iter()
-                .map(|record| match record.match_indices(": ").nth(1) {
-                    Some((end, _)) => &record[..end],
-                    None => record.as_str(),
-                })
-                .collect();
-            assert_eq!(located, expected, "{rst}");
+            assert_eq!(located(&records), expected, "{rst}");
+        }
+    }
+
+    /// The read's own records at a section are on its underline, and those in
+    /// the blocks of a Python field on the lines of the blocks.
+    //
+    // oracle (Sphinx 9.1.0): the `-w` stream of each source.
+    #[test]
+    fn a_record_at_a_section_or_in_a_block_of_a_field_is_where_sphinx_has_it() {
+        const FIELD: &str = "T\n=\n\n.. py:function:: f()\n\n   :returns: t bad_\n\n";
+        for (rst, expected) in [
+            (
+                "=========\nUUUU bad_\n=========\n\nx\n".to_string(),
+                &["<SRCDIR>/index.rst:3: ERROR"][..],
+            ),
+            (
+                "UUUU bad_\n=========\n\nx\n".to_string(),
+                &["<SRCDIR>/index.rst:2: ERROR"],
+            ),
+            (
+                format!("{FIELD}      worse_\n"),
+                &["<SRCDIR>/index.rst:6: ERROR", "<SRCDIR>/index.rst:8: ERROR"],
+            ),
+            (
+                format!("{FIELD}      .. [#f] note\n"),
+                &[
+                    "<SRCDIR>/index.rst:8: WARNING",
+                    "<SRCDIR>/index.rst:6: ERROR",
+                ],
+            ),
+        ] {
+            assert_eq!(located(&read_beside(&rst, &[])), expected, "{rst}");
         }
     }
 
