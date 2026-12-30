@@ -552,6 +552,13 @@ pub struct DocumentState {
     /// A node the parse discards keeps its entry only inside a subtree
     /// [`Self::detached`] keeps.
     pub loc_overrides: HashMap<Uid, DocLoc>,
+    /// The locations of the nodes that stand elsewhere in the doctree
+    /// Sphinx pickles than while its read transforms report about them, by
+    /// identity: [`Self::loc_overrides`] or the span locates the read's
+    /// records, this one the writer's. So far the first paragraph of a
+    /// version change, which RemoveTranslatableInline (999) leaves with
+    /// the location of the paragraph Sphinx's directive makes for it.
+    pub pickled_locs: HashMap<Uid, DocLoc>,
     /// The source-table entries whose nodes docutils locates elsewhere than
     /// their spans say, with where: the lines of a csv-table cell, which
     /// docutils parses as `StringList(cell.splitlines(), source=source)`
@@ -842,6 +849,7 @@ impl DocumentState {
                 }
                 for uid in &uids {
                     self.loc_overrides.remove(uid);
+                    self.pickled_locs.remove(uid);
                 }
             }
             note_id_holders(&node, &mut self.parse.dropped_id_holders);
@@ -962,15 +970,17 @@ impl DocumentState {
         misplaced
     }
 
-    /// How many [`Self::loc_overrides`] entries name a node neither the tree
-    /// under `root` nor [`Self::detached`] holds. None at the end of a
-    /// parse: `Self::detach` drops a dropped node's override with it, so
-    /// an override always has its node. One that had not would be inert,
-    /// since nothing reaches it, but it is state the parse lost track of.
+    /// How many [`Self::loc_overrides`] and [`Self::pickled_locs`] entries
+    /// name a node neither the tree under `root` nor [`Self::detached`]
+    /// holds. None at the end of a parse: `Self::detach` drops a dropped
+    /// node's override with it, so an override always has its node. One that
+    /// had not would be inert, since nothing reaches it, but it is state the
+    /// parse lost track of.
     pub fn unreachable_overrides(&self, root: &Node) -> usize {
         let reached = Reached::of(root, &self.detached);
         self.loc_overrides
             .keys()
+            .chain(self.pickled_locs.keys())
             .filter(|&&uid| reached.count(uid) == 0)
             .count()
     }

@@ -354,7 +354,7 @@ fn set_text_data(node: &mut TxNode, data: String) {
 pub fn clear_raw(node: &mut Node) {
     if let Some(ext) = node.ext.as_deref_mut() {
         ext.raw = None;
-        if ext.uid.is_none() && ext.rawsource.is_none() && ext.pending.is_none() {
+        if ext.uid.is_none() && !ext.has_tree_data() {
             node.ext = None;
         }
     }
@@ -369,7 +369,7 @@ mod tests {
 
     use super::*;
     use crate::config::SmartquotesExcludes;
-    use crate::doctree::{Doctree, Span};
+    use crate::doctree::{Doctree, Span, Stamped};
     use crate::read::ReadSettings;
     use crate::transforms::reporter::render_records;
     use crate::transforms::state::DocumentState;
@@ -1118,11 +1118,21 @@ mod tests {
     fn clear_raw_drops_the_escape_data() {
         let mut target = element(kinds::TARGET, vec![]);
         target.set_rawsource("_`x`");
+        let stamp = Stamped {
+            source: Some(0),
+            line: None,
+        };
+        let mut image = element(kinds::IMAGE, vec![]);
+        image.set_stamped(stamp);
         let mut root = element(
             kinds::DOCUMENT,
             vec![element(
                 kinds::PARAGRAPH,
-                vec![Node::text_node_escaped("a\u{0} b", Span::ZERO), target],
+                vec![
+                    Node::text_node_escaped("a\u{0} b", Span::ZERO),
+                    target,
+                    image,
+                ],
             )],
         );
         clear_raw(&mut root);
@@ -1130,5 +1140,6 @@ mod tests {
         assert!(paragraph.children[0].ext.is_none(), "the side-car goes");
         assert_eq!(paragraph.children[0].text_data(), "ab");
         assert_eq!(paragraph.children[1].rawsource(), Some("_`x`"));
+        assert_eq!(paragraph.children[2].stamped(), Some(stamp));
     }
 }

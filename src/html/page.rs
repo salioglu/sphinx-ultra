@@ -606,8 +606,7 @@ mod tests {
     use crate::html::translator::{translate, Output, WriteCx};
     use crate::html::HtmlError;
 
-    // oracle: `S5b/plan5b2/probes/p03_encoding.out` and
-    // `S5b/t16b/probe_encoding_names.out`.
+    // oracle: Sphinx 9.1.0.
     #[test]
     fn utf8_spellings_follow_cpython() {
         for name in [
@@ -654,7 +653,7 @@ mod tests {
         assert_eq!(encoding_notice("UTF-8"), None);
     }
 
-    // oracle: `S5b/plan5b2/probes/p03_sidebars.out`.
+    // oracle: Sphinx 9.1.0.
     #[test]
     fn sidebars_follow_sphinx() {
         let strings = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
@@ -742,6 +741,7 @@ mod tests {
             metatags: String::new(),
             has_maths: false,
             notices: Vec::new(),
+            unvisited: None,
         }
     }
 
@@ -790,7 +790,7 @@ mod tests {
 
     const DOC: &str = "Doc\n===\n";
 
-    // oracle: `S5b/plan5b2/probes/p03_page_context.out`, B1.
+    // oracle: Sphinx 9.1.0.
     #[test]
     fn a_page_below_a_subdirectory_has_relative_uris() {
         let build = project_build(
@@ -895,7 +895,7 @@ mod tests {
         assert_line(&text, "      <a href=\"_sources/sp ace.rst.txt\"");
     }
 
-    // oracle: `S5b/plan5b2/probes/p03_page_context.out`, B2.
+    // oracle: Sphinx 9.1.0.
     #[test]
     fn pageurl_joins_as_posixpath() {
         for (base, pageurl, href) in [
@@ -931,7 +931,7 @@ mod tests {
         assert!(!text.contains("rel=\"canonical\""), "{text}");
     }
 
-    // oracle: `S5b/plan5b2/probes/p03_page_context.out`, I1 to I3.
+    // oracle: Sphinx 9.1.0.
     #[test]
     fn hooks_follow_sphinx() {
         let shown = |conf_py: &str| {
@@ -973,7 +973,7 @@ mod tests {
     /// `'://' in value` and `'_static/' + value` of the hook, for each type a
     /// `conf.py` can give.
     //
-    // oracle: `S5b/t16c/probe_context_crashes.out`.
+    // oracle: Sphinx 9.1.0.
     #[test]
     fn a_logo_that_is_no_str_crashes_as_in_sphinx() {
         let crash = |html_context: &str, pagename: &str| {
@@ -1025,7 +1025,7 @@ mod tests {
 
     /// `self.globalcontext['rellinks'][:]` of a document's page.
     //
-    // oracle: `S5b/t16c/probe_context_crashes.out`.
+    // oracle: Sphinx 9.1.0.
     #[test]
     fn rellinks_that_cannot_be_sliced_crash_as_in_sphinx() {
         let document_context = |value: &str| {
@@ -1066,7 +1066,7 @@ mod tests {
         }
     }
 
-    // oracle: `S5b/plan5b2/probes/p03_page_context.out`, J1.
+    // oracle: Sphinx 9.1.0.
     #[test]
     fn page_keys_beat_html_context() {
         let build = project_build(
@@ -1266,6 +1266,7 @@ mod tests {
             metatags: text("metatags"),
             has_maths: captured(page, "has_maths_elements").as_bool().unwrap(),
             notices: Vec::new(),
+            unvisited: None,
         };
         let cx = build.cx(&page.pagename);
         document_context(&cx, &build.write(&page.pagename), &output, sink).unwrap()
@@ -1375,7 +1376,7 @@ mod tests {
         (text, sink.into_ordered())
     }
 
-    // oracle: `S5b/plan5b2/probes/p03_tag_errors.out`.
+    // oracle: Sphinx 9.1.0.
     #[test]
     fn a_tag_failure_is_sphinx_theme_error() {
         const DIRECTORY: &str = "IsADirectoryError(21, 'Is a directory')";
@@ -1420,7 +1421,7 @@ mod tests {
         assert!(text.contains("<script></script>"), "{text}");
     }
 
-    // Sphinx: `S5b/plan5b2/probes/fallback_missing_templates.out`, 12.
+    // Sphinx 9.1.0 fails as well, with an error of its own.
     #[test]
     fn a_missing_sidebar_is_this_crate_s_error() {
         let conf_py = "html_sidebars = {'b': ['nosuch.html']}\n";
@@ -1639,8 +1640,7 @@ mod tests {
         (result, sink.into_ordered())
     }
 
-    // oracle: `S5b/plan5b2/probes/p03_encoding.out` and
-    // `S5b/plan5b2/probes/p03_page_context.out`, E1.
+    // oracle: Sphinx 9.1.0.
     #[test]
     fn render_page_writes_the_page_and_its_source() {
         let bytes = "\u{feff}T\u{ef}tle\r\n=====\r\n".as_bytes();
@@ -1671,7 +1671,7 @@ mod tests {
         }
     }
 
-    // oracle: `S5b/plan5b2/probes/p03_write_failures.out`; the two errors are
+    // oracle: Sphinx 9.1.0; the two errors are
     // this crate's own.
     #[test]
     fn a_page_that_cannot_be_written_is_a_record() {

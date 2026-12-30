@@ -749,6 +749,9 @@ impl TxTree {
             if let Some(&loc) = state.loc_overrides.get(&original) {
                 state.loc_overrides.insert(uid, loc);
             }
+            if let Some(&loc) = state.pickled_locs.get(&original) {
+                state.pickled_locs.insert(uid, loc);
+            }
         }
         copy
     }

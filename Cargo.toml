@@ -57,6 +57,9 @@ tempfile = "3.0"
 
 # String processing and templating
 regex = "1.0"
+# The engine under `regex`, for searches that are anchored at a position and see the text before
+# it. The features are those `regex` turns on, so it is built once.
+regex-automata = { version = "0.4", default-features = false, features = ["std", "syntax", "meta", "nfa-pikevm", "nfa-backtrack", "hybrid", "dfa-onepass", "perf-inline", "perf-literal", "unicode"] }
 pulldown-cmark = "0.13"
 unicode-normalization = "0.1"
 unicode-width = "0.2"
@@ -117,3 +120,18 @@ strip = true
 
 [profile.dev]
 debug = 2
+
+# The two gates of tests/html_differential.rs start one process per case and have 120 s together on
+# a CI runner. A process that highlights code compiles its lexer's patterns first; these four crates
+# do that, and take about nine times as long without optimization.
+[profile.dev.package.regex-automata]
+opt-level = 3
+
+[profile.dev.package.regex-syntax]
+opt-level = 3
+
+[profile.dev.package.aho-corasick]
+opt-level = 3
+
+[profile.dev.package.memchr]
+opt-level = 3

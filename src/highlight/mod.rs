@@ -1,13 +1,25 @@
 //! Code highlighting: the calls Sphinx's HTML writer makes of
 //! `PygmentsBridge` (`SP/sphinx/highlighting.py`).
 //!
-//! No lexer is ported yet. Both functions give what Pygments gives for a
-//! lexer that emits its whole input as one `Text` token: exact for a `text`
-//! or `none` source without line numbers, emphasized lines and options,
-//! unhighlighted for every other language.
+//! The port has the lexers of Python, its console sessions and tracebacks, C
+//! and plain text. Code in another language that Pygments knows is written
+//! without highlighting, and a notice says so.
+
+mod c;
+mod delegating;
+#[cfg(test)]
+mod differential;
+mod engine;
+pub(crate) mod format_html;
+mod generated;
+mod lang;
+mod lexers;
+mod preprocess;
+mod table;
+pub(crate) mod tokens;
 
 use crate::html::pytext::PyLiteral;
-use crate::utils::py_isspace;
+pub(crate) use lang::OptionCrash;
 
 /// One call of `PygmentsBridge.highlight_block` for a block
 /// (`SP/sphinx/writers/html5.py:604-630`).
@@ -18,27 +30,22 @@ pub(crate) struct HighlightRequest<'a> {
     /// `node.get('language', 'default')`, as the node spells it.
     pub(crate) language: &'a str,
     /// `config.highlight_options.get(lang, {})`.
-    #[allow(dead_code)] // 5b-T38
     pub(crate) options: Option<&'a PyLiteral>,
     /// `node.get('force', False)`.
-    #[allow(dead_code)] // 5b-T38
     pub(crate) force: bool,
-    #[allow(dead_code)] // 5b-T38
     pub(crate) linenos: LineNos,
     /// The node's `highlight_args`.
-    #[allow(dead_code)] // 5b-T38
     pub(crate) args: HighlightArgs,
 }
 
 /// `linenos` as `HtmlFormatter` reads it: `Off` for a node without line
 /// numbers; else `Inline` when `html_codeblock_linenos_style` is `'inline'`
 /// and `Table` for any other value, the empty one included.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum LineNos {
+    #[default]
     Off,
-    #[allow(dead_code)] // 5b-T38
     Inline,
-    #[allow(dead_code)] // 5b-T38
     Table,
 }
 
@@ -62,71 +69,34 @@ pub(crate) struct HighlightWarning {
 pub(crate) struct Highlighted {
     pub(crate) html: String,
     pub(crate) warnings: Vec<HighlightWarning>,
+    /// The text of each NOTICE, without a prefix, in the order they arose.
+    pub(crate) notices: Vec<String>,
 }
 
-/// What `highlight_block` returns:
-/// `<div class="highlight"><pre><span></span>…</pre></div>\n`.
-///
-/// Reads `source` and `language` only: line numbers, emphasized lines,
-/// options and `force` have no effect yet.
-pub(crate) fn highlight_block(request: &HighlightRequest<'_>) -> Highlighted {
-    let code = escape(&lexer_input(request.source, request.language));
-    Highlighted {
-        html: format!("<div class=\"highlight\"><pre><span></span>{code}</pre></div>\n"),
-        warnings: Vec::new(),
-    }
+/// `PygmentsBridge.highlight_block` for a block:
+/// `<div class="highlight"><pre><span></span>…</pre></div>\n`, or the table of
+/// [`LineNos::Table`]. The error is the exception that ends Sphinx's build.
+pub(crate) fn highlight_block(request: &HighlightRequest<'_>) -> Result<Highlighted, OptionCrash> {
+    lang::highlight(request, false)
 }
 
-/// `highlight_block(node.astext(), lang, opts=opts, location=node,
-/// nowrap=True).strip()` (`SP/sphinx/writers/html5.py:690-700`). `options`
-/// has no effect yet.
-#[allow(dead_code)] // 5b-T38
+/// `highlight_block(source, language, opts=options, nowrap=True)`, the call
+/// for an inline literal (`SP/sphinx/writers/html5.py:689-692`): the lines
+/// alone, with the white space at their ends, which the writer strips.
 pub(crate) fn highlight_inline(
     source: &str,
     language: &str,
-    _options: Option<&PyLiteral>,
-) -> Highlighted {
-    let code = escape(&lexer_input(source, language));
-    Highlighted {
-        html: code.trim_matches(py_isspace).to_string(),
-        warnings: Vec::new(),
-    }
-}
-
-/// The text a lexer gets: `Lexer._preprocess_lexer_input`
-/// (`SP/pygments/lexer.py:206-251`) under the default options, for the lexer
-/// Sphinx takes for `language`.
-fn lexer_input(source: &str, language: &str) -> String {
-    let text = source.strip_prefix('\u{feff}').unwrap_or(source);
-    let text = text.replace("\r\n", "\n").replace('\r', "\n");
-    let text = if keeps_newlines(language) {
-        text.as_str()
-    } else {
-        text.trim_matches('\n')
-    };
-    let end = if text.ends_with('\n') { "" } else { "\n" };
-    format!("{text}{end}")
-}
-
-/// Whether Sphinx makes the lexer of `language` with `stripnl=False`: the
-/// names of its `lexer_classes` and those `get_lexer` maps to one of them
-/// (`SP/sphinx/highlighting.py:44-50`, `:148-155`). The names are case
-/// sensitive. A name Pygments does not know, which Sphinx lexes as `none`,
-/// is not told from the others.
-fn keeps_newlines(language: &str) -> bool {
-    matches!(
+    options: Option<&PyLiteral>,
+) -> Result<Highlighted, OptionCrash> {
+    let request = HighlightRequest {
+        source,
         language,
-        "none"
-            | "python"
-            | "pycon"
-            | "rest"
-            | "c"
-            | "py"
-            | "py3"
-            | "python3"
-            | "default"
-            | "pycon3"
-    )
+        options,
+        force: false,
+        linenos: LineNos::Off,
+        args: HighlightArgs::default(),
+    };
+    lang::highlight(&request, true)
 }
 
 /// The escape of `HtmlFormatter`: quotes stay.
@@ -195,7 +165,7 @@ mod tests {
     }
 
     fn block(source: &str, language: &str) -> Highlighted {
-        highlight_block(&request(source, language))
+        highlight_block(&request(source, language)).unwrap()
     }
 
     /// The block Sphinx writes around the escaped lines `inner`.
@@ -203,13 +173,13 @@ mod tests {
         Highlighted {
             html: format!("<div class=\"highlight\"><pre><span></span>{inner}</pre></div>\n"),
             warnings: Vec::new(),
+            notices: Vec::new(),
         }
     }
 
-    // oracle: the reference pages; `S5b/plan5b2/probes/p02_highlight.out`,
-    // section 1, lists them.
+    // oracle: the reference pages.
     #[test]
-    fn the_stub_matches_the_reference_text_and_none_blocks() {
+    fn text_and_none_blocks_match_the_reference_pages() {
         let html = block("   deep text\nshallow text", "text").html;
         assert_eq!(html, wrapped("   deep text\nshallow text\n").html);
         let page = reference_body("core/sphinx_read_snippets/sphinx_read-0777", "index");
@@ -220,7 +190,7 @@ mod tests {
             force: true,
             ..request("plain", "none")
         };
-        let html = highlight_block(&forced).html;
+        let html = highlight_block(&forced).unwrap().html;
         let expected = format!("<div class=\"highlight-none notranslate\">{html}</div>\n");
         for (case, page) in [
             ("core/sphinx_read_snippets/sphinx_read-0569", "index"),
@@ -231,10 +201,10 @@ mod tests {
         }
     }
 
-    // oracle: `S5b/plan5b2/probes/p02_highlight.out`, section 2; from the
-    // row of three newlines on, `S5b/t30a/t30a_stub.out`, section 2.
+    // oracle (Sphinx 9.1.0, Pygments 2.21.0): `highlight_block(source,
+    // language)`.
     #[test]
-    fn stub_rows() {
+    fn text_and_none_rows() {
         for (source, text, none) in [
             ("x = 1", "x = 1\n", "x = 1\n"),
             ("x = 1\n", "x = 1\n", "x = 1\n"),
@@ -284,36 +254,9 @@ mod tests {
         }
     }
 
-    // oracle: `S5b/t30a/t30a_stub.out`, section 1 (`stripnl` of the lexer
-    // each name gets). Sphinx lexes `nosuchlang` as `none`, with a record:
-    // T37.
+    // oracle (Pygments 2.21.0): `highlight_block(token, 'none')`.
     #[test]
-    fn the_languages_that_keep_their_newlines() {
-        for language in [
-            "none", "python", "pycon", "rest", "c", "py", "py3", "python3", "default", "pycon3",
-        ] {
-            let kept = block("\n\nlead\n", language);
-            assert_eq!(kept, wrapped("\n\nlead\n"), "{language}");
-        }
-        for language in [
-            "text",
-            "ruby",
-            "rst",
-            "cpp",
-            "python2",
-            "Python",
-            "C",
-            "guess",
-            "nosuchlang",
-        ] {
-            let stripped = block("\n\nlead\n", language);
-            assert_eq!(stripped, wrapped("lead\n"), "{language}");
-        }
-    }
-
-    // oracle: `S5b/plan5b2/probes/p02_highlight.out`, section 2.
-    #[test]
-    fn the_stub_escapes_as_pygments_does() {
+    fn code_is_escaped_as_pygments_does() {
         for (token, expected) in [
             ("&", "&amp;"),
             ("<", "&lt;"),
@@ -332,44 +275,40 @@ mod tests {
         }
     }
 
-    // oracle: `S5b/plan5b2/probes/p02_highlight.out`, section 3; from the
-    // row of U+2028 on, `S5b/t30a/t30a_stub.out`, section 3.
+    /// An inline call is the block call without the tags around the lines,
+    /// and with its error tokens and its options.
+    //
+    // oracle (Sphinx 9.1.0): `highlight_block(source, language, opts=options,
+    // nowrap=True)`.
     #[test]
-    fn inline_stub_rows() {
-        for (source, expected) in [
-            ("a <b> & \"c\" @d", "a &lt;b&gt; &amp; \"c\" @d"),
-            ("x", "x"),
-            ("a\nb", "a\nb"),
-            ("a  b ", "a  b"),
-            ("\u{a0}x\u{a0}", "x"),
-            ("", ""),
-            ("\u{2028}x\u{2029}", "x"),
-            ("\u{1c}x\u{1d}", "x"),
-            ("\u{1e}x\u{1f}", "x"),
-            ("\u{85}x\u{3000}", "x"),
-            ("\tx\ty\t", "x\ty"),
-            ("\n\nx\n\n", "x"),
-            ("a\r\nb\r", "a\nb"),
-            ("\u{a0}", ""),
-            ("\u{200b}x\u{200b}", "\u{200b}x\u{200b}"),
-            ("\u{1b}x", "\u{1b}x"),
-            // The mark goes only from the very start, before the trim.
-            ("\u{feff} x", "x"),
-            (" \u{feff}x", "\u{feff}x"),
-        ] {
-            for language in ["text", "none"] {
-                let expected = Highlighted {
-                    html: expected.to_string(),
-                    warnings: Vec::new(),
-                };
-                let inline = highlight_inline(source, language, None);
-                assert_eq!(inline, expected, "{language} {source:?}");
+    fn an_inline_call_has_the_lines_alone() {
+        let inline = highlight_inline("x = $\n", "python", None).unwrap();
+        let spans =
+            "<span class=\"n\">x</span> <span class=\"o\">=</span> <span class=\"err\">$</span>\n";
+        assert_eq!(inline.html, spans);
+        assert_eq!(
+            inline.warnings,
+            [HighlightWarning {
+                message: "Lexing literal_block 'x = $\\n' as \"python\" resulted in an error at token: '$'. Retrying in relaxed mode.".to_string()
+            }]
+        );
+        assert_eq!(
+            block("x = $\n", "python"),
+            Highlighted {
+                html: wrapped(spans).html,
+                ..inline
             }
-        }
+        );
+
+        let options = PyLiteral::Dict(vec![(
+            "stripnl".to_string(),
+            PyLiteral::Str("maybe".to_string()),
+        )]);
+        let refused = highlight_inline("x", "python", Some(&options)).unwrap_err();
+        assert_eq!(refused.exception, "pygments.util.OptionError");
     }
 
-    // The values of the committed trees
-    // (`S5b/plan5b2/probes/p02_highlight.out`, section 4) and the edges.
+    // The values of the committed trees and the edges.
     #[test]
     fn highlight_args_rows() {
         let args = |hl_lines: Option<&[i64]>, linenostart: Option<&str>| {

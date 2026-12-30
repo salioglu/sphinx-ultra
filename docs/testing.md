@@ -12,16 +12,16 @@ for the sphinx-needs profile `sphinx-needs==8.5.0` at commit `58bcb59` with
 ## Running the suite
 
 ```bash
-cargo test --locked --all-features        # what CI runs: 2,281 tests (+7 ignored), 15 targets
+cargo test --locked --all-features        # what CI runs: 2,393 tests (+10 ignored), 15 targets
 scripts/dev.sh check                       # fmt --check, clippy -D warnings, then the suite
 ```
 
 | Target | Tests | What it pins |
 |---|---|---|
-| lib unit tests (`src/`) | 1,714 | parser, read transforms, environment, domains, search, inventory, config, the conf.py reader; over their unit fixtures: smart quotes, Python formatting and text functions, the HTML configuration, Sphinx's type check and `-D` conversion, the template engine and Sphinx's captured template contexts, image sizes, page fragments of the HTML oracle; the hashes of the vendored files |
+| lib unit tests (`src/`) | 1,804 (+3 ignored) | parser, read transforms, environment, domains, search, inventory, config, the conf.py reader; over their unit fixtures: smart quotes, Python formatting and text functions, the HTML configuration, Sphinx's type check and `-D` conversion, the template engine and Sphinx's captured template contexts, image sizes, page fragments of the HTML oracle, the lexers and the formatter against Pygments; the hashes of the vendored files |
 | bin unit tests (`src/main.rs`) | 7 | argument-mode dispatch |
-| `tests/e2e_cli.rs` | 346 | the real binary against fixture projects: exit codes, the warning stream on stderr and `-w`, record order at `-j 1` and `-j 4`, output trees, `--config` routing, incremental rebuilds, the three Sphinx artifacts, every input that crashes Sphinx 9.1.0 in both CLI modes, conf.py reading, `-D`/`-A`, discovery and the root check, the theme's and the project's static files, the notices, pages and index pages, images and downloads, what `clean` removes and refuses |
-| `tests/html_differential.rs` | 102 (+4 ignored) | the HTML oracle harness: ledger schema, comparators, diagnostics, report, and the two strict gates (pages and other output files; warnings, exit status, inventory and search index) over every runnable core case |
+| `tests/e2e_cli.rs` | 362 | the real binary against fixture projects: exit codes, the warning stream on stderr and `-w`, record order at `-j 1` and `-j 4`, output trees, `--config` routing, incremental rebuilds, the three Sphinx artifacts, every input that crashes Sphinx 9.1.0 in both CLI modes, conf.py reading, `-D`/`-A`, discovery and the root check, the theme's and the project's static files, the notices, pages and index pages, images and downloads, highlighted code with its warnings and notices, what `clean` removes and refuses |
+| `tests/html_differential.rs` | 108 (+4 ignored) | the HTML oracle harness: ledger schema, comparators, diagnostics, report, and the two strict gates (pages and other output files; warnings, exit status, inventory and search index) over every runnable core case |
 | `tests/env_differential.rs` | 64 | the environment oracle, one test per compared key group |
 | `tests/rst_proptest.rs` | 17 | the parser never panics on arbitrary input, signatures, annotations, include options; nor do the conf.py reader, the smart-quotes read and Python formatting |
 | `tests/pattern_compatibility_tests.rs` | 10 | hand-written Sphinx 9.1 pattern semantics |
@@ -32,7 +32,21 @@ scripts/dev.sh check                       # fmt --check, clippy -D warnings, th
 | `tests/doctree_serde.rs`, `doctree_intern_cap.rs`, `doctree_differential.rs`, `pattern_differential.rs` | 6 | bincode round-trip, interner bound, the docutils and pattern oracles |
 
 The ignored tests are the exhaustive HTML oracle run, its diagnostics helper,
-and the censuses that print each strict table's current rows.
+the censuses that print each strict table's current rows, a measurement of the
+lexers' start-up time (`compile_time_of_each_table`), and two heavy tests of
+the lexers in `src/highlight/differential.rs`:
+
+```bash
+cargo test --release --locked --lib highlight::differential:: -- --ignored --nocapture
+```
+
+`the_locked_site_packages_lex_as_in_pygments` lexes the 1,019 files that
+`tests/fixtures/pygments_corpus_digests.tsv` lists and compares their tokens
+with Pygments' by digest. It reads them from the locked core profile
+([below](#regenerating-fixtures)), or from the site-packages directory that
+`PYGMENTS_CORPUS_ROOT` names, and prints the throughput.
+`hostile_inputs_finish` lexes long texts with strings, comments and brackets
+that are never closed, and prints the times.
 
 ## The oracles
 
@@ -62,18 +76,21 @@ and the censuses that print each strict table's current rows.
 | Theme files, Pygments style sheets, licence texts | `vendor/` | 57 files and `PROVENANCE.json` | `tools/gen_pygments_styles.py`, then `tools/vendor_theme_files.py` | embedded; hashes checked by a unit test |
 | Unicode tables | `src/rst/digits.rs`, `src/rst/punctuation.rs` | generated source | `tools/gen_digit_tables.py`, `tools/gen_punctuation_tables.py` | compiled in |
 | Pygments lexer aliases | `src/rst/pygments_aliases.rs` | generated source | `tools/gen_pygments_aliases.py` | compiled in |
+| Pygments and Sphinx's `PygmentsBridge` (token streams, formatted HTML, whole calls with their warnings and exceptions) | `tests/fixtures/pygments_differential.json` | 977 (464 token streams, 142 formatter calls, 371 bridge calls), CPython 3.12.2 | `tools/gen_pygments_fixture.py` | `src/highlight/differential.rs` |
+| Pygments' token types and the rules of its Python, console, traceback and C lexers | `src/highlight/tokens.rs`, `src/highlight/generated.rs` | generated source | `tools/gen_pygments_lexers.py tokens`, `tables` | compiled in |
+| Pygments over the source files of the locked environment | `tests/fixtures/pygments_corpus_digests.tsv` | 1,019 files, two digests each | `tools/gen_pygments_corpus_digests.py` | an ignored test of `src/highlight/differential.rs` ([above](#running-the-suite)) |
 
 ### Exemption tables
 
 Every known gap is pinned in a strict, self-cleaning table: a listed case
 that stops diverging fails the test, and so does an unlisted case that
 diverges, so the tables are an accurate list of what is left. A row owned by
-a finished task is refused too. As of M2 wave 5b-2:
+a finished task is refused too. At the end of M2 wave 5b:
 
 | Table | Rows | Owner |
 |---|---|---|
-| `KNOWN_AUX_GAPS` (`tests/html_differential.rs`): warning stream, exit status, `objects.inv`, `searchindex.js` of the 1,688 runnable core HTML-oracle cases, and warning stream, exit status and files of the 3 that crash Sphinx | 5 | highlighting (5b-3): 2; the C and C++ domains (M5): 3 |
-| `tests/html_page_gaps.tsv` (`tests/html_differential.rs`): every other output file of the 1,687 built core cases, one row per case and part of the output (page body, page frame, index pages, `_sources/`, images and downloads) | 89, all page bodies | highlighting (5b-3): 88; 1 row waits for a Ruby lexer. A row excuses the content of highlighted blocks only: the rest of its pages is compared |
+| `KNOWN_AUX_GAPS` (`tests/html_differential.rs`): warning stream, exit status, `objects.inv`, `searchindex.js` of the 1,688 runnable core HTML-oracle cases, and warning stream, exit status and files of the 3 that crash Sphinx | 3 | the C and C++ domains (M5) |
+| `tests/html_page_gaps.tsv` (`tests/html_differential.rs`): every other output file of the 1,687 built core cases, one row per case and part of the output (page body, page frame, index pages, `_sources/`, images and downloads) | 1, a page body | the Ruby lexer, which no wave plans yet. The row excuses only the token spans of code in a language without a lexer here: the text of that code and the rest of the page are compared |
 | `KNOWN_READ_STATE_GAPS` (`tests/read_state_differential.rs`) | 0 | — |
 | `KNOWN_POST_READ_GAPS`, `KNOWN_RESOLVED_STANDALONE_GAPS` (`tests/sphinx_doctree_differential.rs`) | 0 | — |
 | `KNOWN_TOC_GAPS`, `KNOWN_STD_GAPS`, `KNOWN_WARNING_GAPS`, `KNOWN_RESOLVED_GAPS`, `KNOWN_INERT_CONF` (`tests/env_differential.rs`) | 0 | — |
@@ -119,6 +136,10 @@ run tools/gen_pygments_styles.py && run tools/vendor_theme_files.py
 run tools/gen_confval_registry.py --out
 run tools/gen_toctree_adapter_fixture.py --out tests/fixtures/toctree_adapters.json
 run tools/gen_imagesize_fixture.py
+run tools/gen_pygments_lexers.py tokens
+run tools/gen_pygments_lexers.py tables
+run tools/gen_pygments_fixture.py
+run tools/gen_pygments_corpus_digests.py
 PYTHONNOUSERSITE=1 uv run --python 3.12.2 python tools/gen_digit_tables.py && cargo fmt --all
 ```
 
@@ -128,11 +149,22 @@ the held-out cases.
 `python3 tools/check_generators.py` checks that every committed file is what
 its generator writes, and hashes the licence texts. It reads
 `tools/generators.list`, one check per line (`--only NAME` runs some of them),
-leaves the tree as it was, and takes about a minute. The CI job
+leaves the tree as it was, and takes about two minutes on eight cores. The CI job
 `Generators and licences` runs it. Two checks are left out, with the reason in
 the list: the English search terms and the `local_needs` profile of the HTML
 oracle. A new generator adds its line to the list. Files under `vendor/` are
 exact copies: never edit one.
+
+`gen_pygments_lexers.py tables` translates Pygments' patterns into the syntax of the
+`regex` crate. Patterns with look-around are rewritten by hand in
+`tools/pygments_tables.py`, and the generator tries out that each rewrite matches
+what the original matches before it writes a file. After a change to a rewrite, run
+the longer proof as well; it takes about half a minute and writes nothing if the
+committed table is up to date:
+
+```bash
+run tools/gen_pygments_lexers.py tables --prove
+```
 
 ### The HTML oracle corpus
 
@@ -154,22 +186,26 @@ Windows skips them): `html_oracle_page_gate` (every output file) and
 `searchindex.js`). They fail on any difference their tables do not list, and
 on any row that no longer differs.
 
-The exhaustive comparison has no exemption table. It is `#[ignore]`d and **red
-by design** while the tables above have rows; a nonzero exit is the normal
-signal. At the end of wave 5b-2, 1,595 of the 1,688 runnable core cases pass; the
-93 others are the cases of the two tables.
-It runs every runnable case through the real binary and writes a report:
+The exhaustive comparison runs every runnable case through the real binary and
+writes a report. It is `#[ignore]`d because it takes long in a debug build and
+writes much. Over the core profile it passes: 1,684 of the 1,688 runnable cases
+are equal to Sphinx in everything, and the 4 others are the cases of the two tables,
+which it counts as allowed. **A failure there is a regression.** Without a filter it
+also runs the sphinx-needs profile, whose 89 cases fail until that extension is
+supported, so the run as a whole ends with an error:
 
 ```bash
-cargo test --release --test html_differential html_oracle_exhaustive -- --ignored --nocapture
+HTML_ORACLE_FILTER=core/ cargo test --release --test html_differential html_oracle_exhaustive -- --ignored --nocapture
+cargo test --release --test html_differential html_oracle_exhaustive -- --ignored --nocapture    # with sphinx-needs
 HTML_ORACLE_FILTER=core/sphinx_read_snippets/<case> cargo test --release --test html_differential html_oracle_exhaustive -- --ignored --nocapture
 HTML_ORACLE_ULTRA_BIN=/path/to/sphinx-ultra ...     # compare a binary built elsewhere
 HTML_ORACLE_KEEP=all ...                            # keep run directories of passing cases too
 ```
 
 `target/html-oracle/report.md` (and `report.json`) lists per-source-set
-pass/fail counts, the mismatches shared by the most cases, the most common
-first divergences, and a rerun filter per case; each failing case leaves
+counts of equal, allowed and failed cases, the mismatches shared by the most cases, the most common
+first divergences, and a rerun filter per case (in `report.json` each case has an
+`outcome`); each failing case leaves
 `expected/` and `actual/` trees under `target/html-oracle/runs/` for a plain
 `diff -r`.
 

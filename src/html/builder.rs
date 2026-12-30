@@ -360,6 +360,11 @@ impl HtmlWriteStep {
             dlpath: &dlpath,
         };
         let mut output = translate(&write, sink)?;
+        if let Some((kind, reason)) = &output.unvisited {
+            return Err(HtmlError::Config(ConfigError(format!(
+                "sphinx-ultra internal error: a '{kind}' node reached the HTML writer ({reason})"
+            ))));
+        }
         for text in std::mem::take(&mut output.notices) {
             build.notice_once(text, &notice);
         }
@@ -645,12 +650,65 @@ pub(crate) fn prepared_with(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::doctree::{Node, Span};
     use crate::html::config::config_inited;
     use crate::html::context::{captured_case_config, test_config};
     use crate::html::jinja::capture::{capture, reference_file};
     use crate::html::jinja::globals::py_str_value;
     use crate::html::page::testing::{project_build, ProjectBuild, INDEXED};
     use crate::transforms::test_support::merge_project;
+
+    /// A kind without a visitor below the document ends the write of the page
+    /// before its file is made. The same document without the node is
+    /// written.
+    #[test]
+    fn the_write_step_refuses_a_page_with_an_unvisited_kind() {
+        let write = |kind: Option<&'static str>| {
+            let source = "T\n=\n";
+            let files: [(&str, &[u8]); 1] = [("index.rst", source.as_bytes())];
+            let mut build = project_build("project = 'P'\n", &files, &[("index", source)]);
+            let (_, doctree) = &mut build.project.doctrees[0];
+            let node = kind.map(|kind| Node::elem(kind, Span::ZERO));
+            doctree.root.children.extend(node);
+            let search_index = Mutex::new(SphinxIndexBuilder::for_extensions(&[]));
+            let source_path = build.dir.path().join("index.rst");
+            let page = PageInput {
+                docname: "index",
+                source_path: &source_path,
+                doctree: &build.project.doctrees[0].1,
+                env: &build.project.env,
+                title: "T",
+                filename: "index.rst",
+                search_index: &search_index,
+            };
+            let mut sink = DiagnosticSink::default();
+            let result = build.step.write_doc(&page, &mut sink);
+            assert_eq!(sink.into_ordered(), []);
+            (result, at(&build.outdir(), "index.html").exists())
+        };
+        for (kind, reason) in [
+            (
+                "only",
+                "OnlyNodeTransform removes it (src/transforms/post.rs)",
+            ),
+            ("nosuchkind", "no row in KINDS"),
+        ] {
+            let (result, page_exists) = write(Some(kind));
+            let Err(HtmlError::Config(ConfigError(message))) = result else {
+                panic!("{kind}: {result:?}");
+            };
+            assert_eq!(
+                message,
+                format!(
+                    "sphinx-ultra internal error: a '{kind}' node reached the HTML writer ({reason})"
+                )
+            );
+            assert!(!page_exists, "{kind}");
+        }
+        let (result, page_exists) = write(None);
+        result.unwrap();
+        assert!(page_exists);
+    }
 
     /// What the entry points lend to the thread they render on.
     #[test]
@@ -719,8 +777,8 @@ mod tests {
             .collect()
     }
 
-    // oracle: `S5b/design/revision_probe.out` ("last_updated %W", "language
-    // xx + last_updated").
+    // oracle: Sphinx 9.1.0 with `html_last_updated_fmt = '%W'`, and with it
+    // and `language = 'xx'`.
     #[test]
     fn prepare_returns_the_date_crashes_before_the_theme_record() {
         let options = "html_theme_options = {'nosuch': 1}\n";
@@ -750,7 +808,7 @@ mod tests {
         assert!(entries(&outdir).is_empty());
     }
 
-    // oracle: `S5b/t18a/traverse.out`; the chains hold more documents than
+    // oracle: Sphinx 9.1.0; the chains hold more documents than
     // Python's recursion limit lets Sphinx walk.
     #[test]
     fn the_root_reaches_a_toctree_cycle() {
@@ -829,7 +887,7 @@ mod tests {
         assert!(toctree_cycle(&chain, "d0"));
     }
 
-    // oracle: `S5b/plan5b2/probes/p04_cycles.out`, 8 and 9.
+    // oracle: Sphinx 9.1.0.
     #[test]
     fn prepare_ends_a_cyclic_project_before_the_theme_record() {
         let env = env_of("index", &[("index", &["a"]), ("a", &["b"]), ("b", &["a"])]);
@@ -868,7 +926,7 @@ mod tests {
         assert_eq!(messages, ["Invalid Babel locale: 'en'."]);
     }
 
-    // oracle: `S5b/t18a/traverse.out`, the last row.
+    // oracle: Sphinx 9.1.0.
     #[test]
     fn prepare_collects_the_relations() {
         let (_dir, config, dirs) = project("");
@@ -894,7 +952,7 @@ mod tests {
         assert_eq!(*relations, collect_relations(&env));
     }
 
-    // oracle: `S5b/plan5b2/probes/p07_e2e.out`, E4; the text after the last
+    // oracle: Sphinx 9.1.0; the text after the last
     // colon is this platform's.
     #[test]
     fn image_files_are_copied_in_the_order_the_pages_met_them() {
@@ -932,7 +990,7 @@ mod tests {
         assert_eq!(pic.unwrap(), "pic");
     }
 
-    // oracle: `S5b/t25a/cx.out`, "directory": `pathlib` drops a `.` and writes the
+    // oracle: Sphinx 9.1.0; `pathlib` drops a `.` and writes the
     // platform's separator.
     #[test]
     fn an_image_that_cannot_be_copied_is_named_as_a_path() {
@@ -954,7 +1012,7 @@ mod tests {
         }
     }
 
-    // oracle: `S5b/plan5b2/probes/p08_downloads.out`, A.
+    // oracle: Sphinx 9.1.0.
     #[test]
     fn dlpath_counts_the_directories() {
         let uris = UriPolicy::new(BuilderKind::Html);
@@ -968,7 +1026,7 @@ mod tests {
         }
     }
 
-    // oracle: `S5b/plan5b2/probes/p08_downloads.out`, B and D. Sphinx copies
+    // oracle: Sphinx 9.1.0. Sphinx copies
     // in the order the documents name the files; the text after the last
     // colon is this platform's.
     #[test]
@@ -1125,9 +1183,8 @@ mod tests {
         assert_eq!(py_str_value(global.get("last_updated").unwrap()), "2030");
     }
 
-    // oracle: the order and the texts, `S5b/plan5b1/probes/ws_init_probe.out`;
-    // the empty theme name, `S5b/t12d/empty_order.out`; the bridge is this
-    // crate's own error.
+    // oracle: Sphinx 9.1.0, for the order, the texts and the empty theme
+    // name; the bridge is this crate's own error.
     #[test]
     fn init_errors_come_in_sphinx_order() {
         let error = |conf_py: &str| {
@@ -1250,7 +1307,7 @@ mod tests {
         }
     }
 
-    // oracle: the checksums, `S5b/plan5b1/probes/ws_docopts_probe.out`.
+    // oracle: Sphinx 9.1.0, for the checksums.
     #[test]
     fn default_static_set_equals_oracle_blobs() {
         const ALABASTER_ONLY: [&str; 3] = ["alabaster.css", "custom.css", "github-banner.svg"];
@@ -1459,8 +1516,7 @@ mod tests {
         }
     }
 
-    // oracle: `S5b/plan5b1/probes/ws_static_probe.out`, and
-    // `write_step_probe2.out` for `templates_path`.
+    // oracle: Sphinx 9.1.0.
     #[test]
     fn entry_shapes_follow_sphinx() {
         let text = |out: &Path, name: &str| std::fs::read_to_string(at(out, name)).unwrap();
@@ -1589,7 +1645,7 @@ mod tests {
         }
     }
 
-    // oracle: `S5b/plan5b1/probes/ws_static_probe.out`, "overwrite order".
+    // oracle: Sphinx 9.1.0.
     #[test]
     fn a_second_copy_replaces_files_and_keeps_them_writable() {
         let (dir, config) = test_config(
@@ -1637,9 +1693,8 @@ mod tests {
         copy("second-changed{}\n", "two\n", "6ebea61a");
     }
 
-    // oracle: what Sphinx does, `S5b/plan5b1/probes/ws_static_probe.out` and
-    // `review_coverage_static_do_probe.out`; the errors that end the build
-    // are this crate's own.
+    // oracle: Sphinx 9.1.0; the errors that end the build are this crate's
+    // own.
     #[test]
     fn static_template_failures_follow_c20() {
         let copy = |name: &str, template: &[u8]| {
@@ -1702,7 +1757,7 @@ mod tests {
         }
     }
 
-    // oracle: `S5b/t12c/copies.out`.
+    // oracle: Sphinx 9.1.0.
     #[test]
     fn copy_failures_print_sphinx_fixed_text() {
         let (dir, out, _step, result, records) = copied(
@@ -1758,7 +1813,7 @@ mod tests {
     /// A walk goes into a link to a directory and reads one to a file. A
     /// link to nothing is left out, a named pipe is a record, and a
     /// directory without files is made.
-    // oracle: `S5b/t12c/copies.out`.
+    // oracle: Sphinx 9.1.0.
     #[cfg(unix)]
     #[test]
     fn a_walk_follows_links_and_reads_no_pipe() {
@@ -1796,7 +1851,7 @@ mod tests {
 
     /// An entry that is a file-system root is left out with a NOTICE; the
     /// entries after it, the logo and the favicon are copied. Sphinx copies
-    /// the disk (`S5b/t12c/fix3/root_list.out`). The pattern leaves nothing
+    /// the disk. The pattern leaves nothing
     /// for a walk, so that no disk is copied if this fails; it does not reach
     /// entries that are files.
     #[test]
@@ -1862,8 +1917,7 @@ mod tests {
     /// Below an entry with `..`, the files of a link to a directory land
     /// under the link's name, and nothing outside the output directory. A
     /// divergence: Sphinx leaves `latest/` empty and writes the files of
-    /// `link` to `site/other/` for `html_static_path`
-    /// (`S5b/t12c/review/r1.out`, `r2.out`).
+    /// `link` to `site/other/` for `html_static_path`.
     #[cfg(unix)]
     #[test]
     fn a_link_below_an_entry_with_dots_stays_in_the_output_directory() {
@@ -2020,7 +2074,7 @@ mod tests {
         text.starts_with("<!DOCTYPE html>")
     }
 
-    // oracle: `S5b/plan5b2/probes/p03_index_pages.out`, 2 and 3. Sphinx
+    // oracle: Sphinx 9.1.0. Sphinx
     // writes more pages under the last two options.
     #[test]
     fn finish_writes_the_pages_sphinx_writes() {
@@ -2075,7 +2129,7 @@ mod tests {
         }
     }
 
-    // oracle: `S5b/plan5b2/probes/p03_index_pages.out`, 6.
+    // oracle: Sphinx 9.1.0.
     #[test]
     fn index_pages_raise_their_records_in_page_order() {
         let layout = b"{% extends \"!layout.html\" %}\n\
@@ -2098,7 +2152,7 @@ mod tests {
         assert_eq!(messages, expected.concat());
     }
 
-    // oracle: `S5b/plan5b2/probes/p03_index_pages.out`, 4.
+    // oracle: Sphinx 9.1.0.
     #[test]
     fn index_pages_replace_copied_files() {
         const EXTRA: &[u8] = b"EXTRA\n";
@@ -2134,7 +2188,7 @@ mod tests {
         }
     }
 
-    // oracle: `S5b/plan5b2/probes/p03_write_failures.out`, 2.
+    // oracle: Sphinx 9.1.0.
     #[test]
     fn an_index_page_that_cannot_be_written_is_a_record() {
         let build = indexed("", &[], INDEXED);
@@ -2154,7 +2208,7 @@ mod tests {
         assert!(is_page(&out.join("py-modindex.html")));
     }
 
-    // oracle: `S5b/plan5b2/probes/p03_tag_errors.out`.
+    // oracle: Sphinx 9.1.0.
     #[test]
     fn a_failed_index_page_ends_finish() {
         let build = indexed("html_css_files = ['']\n", &[], INDEXED);

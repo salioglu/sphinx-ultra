@@ -5,12 +5,12 @@
 //! `SP/docutils/writers/html5_polyglot/__init__.py`, `SX`
 //! `SP/sphinx/writers/html5.py`.
 
-use super::escape::{cloak_mailto, encode, escape_code};
+use super::escape::{cloak_mailto, encode};
 use super::tag::{self, Atts};
-use super::{attrs, numbering, Close, Translator};
+use super::{attrs, code, numbering, Close, Translator};
 use crate::doctree::{is_text_element, kinds as node_kinds, AttrValue, Node};
 use crate::rst::SphinxCrash;
-use crate::utils::{py_isspace, py_split};
+use crate::utils::py_split;
 
 const LITERAL_CLASS: &str = "docutils literal notranslate";
 
@@ -48,12 +48,10 @@ pub(crate) fn visit_literal<'t>(
         tr.protect_literal_text += 1;
         return Ok(Close::Literal);
     };
-    // 5b-T38: highlight::highlight_inline
+    let code = code::inline(tr, node, language)?;
     let class = format!("docutils literal highlight highlight-{language}");
     tr.starttag(node, "code", "", Atts::new().class(&class));
-    let code = node.astext_docutils().replace("\r\n", "\n");
-    let code = escape_code(&code.replace('\r', "\n"));
-    tr.body.push_str(code.trim_matches(py_isspace));
+    tr.body.push_str(&code);
     tr.body.push_str("</code>");
     Ok(Close::Skip)
 }
@@ -545,8 +543,15 @@ mod tests {
         for (conf, rst, body) in ROWS {
             let translated = translate_source(rst, conf).unwrap();
             assert_eq!(translated.output.body, *body, "{rst}");
-            // Sphinx's record for the unknown language is 5b-T38's.
-            assert_eq!(translated.records, [], "{rst}");
+            // Sphinx logs one record, for the unknown language.
+            let records = translated.records.iter();
+            let records: Vec<_> = records.map(|record| record.render(true)).collect();
+            let expected: &[&str] = if rst.contains("nosuchlang") {
+                &["<SRCDIR>/index.rst:4: WARNING: Pygments lexer name 'nosuchlang' is not known [misc.highlighting_failure]"]
+            } else {
+                &[]
+            };
+            assert_eq!(records, expected, "{rst}");
         }
         check_meta_rows(META_ROWS);
 

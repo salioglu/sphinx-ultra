@@ -13,8 +13,14 @@
 //! unless the parse recorded it, [`DocumentState::loc_overrides`]) as
 //! Sphinx's `ApplySourceWorkaround` (010) completes it
 //! ([`apply_source_workaround`]).
+//!
+//! Neither the parse's records nor the arena outlive the read, and the
+//! writer locates its own warnings at nodes. So the read ends with
+//! [`stamp_locations`], which writes a node's location on the node when
+//! [`span_rule`], all the writer has, gives another.
 
-use crate::doctree::{is_text_element, kinds, Span};
+use crate::doctree::{is_text_element, kinds, Span, Stamped};
+use crate::rst::block::is_inline_kind;
 use crate::transforms::state::{DocLoc, DocumentState, SourceRef};
 use crate::transforms::tree::{TxId, TxTree};
 
@@ -52,6 +58,106 @@ pub(crate) const UNLOCATED: &[&str] = &[
     kinds::OPTION_GROUP,
     kinds::DESCRIPTION,
 ];
+
+/// The body elements docutils makes without a location of their own and
+/// locates only where their container is in the document, which the body of
+/// a field is not while it is filled.
+const UNLOCATED_IN_A_FIELD: &[&str] = &[
+    kinds::TABLE,
+    kinds::COMMENT,
+    kinds::FIELD_LIST,
+    "glossary",
+    "highlightlang",
+];
+
+/// Where docutils locates a node of kind `kind` at `span`, a child of
+/// `parent`, as far as those three tell: what the writer takes for a node
+/// without a stamp, and what [`stamp_locations`] compares the read's
+/// answer with, so that the two cannot drift. `None` when docutils gives
+/// the node no location of its own.
+///
+/// It is [`own_location`] for a node the parse recorded nothing about, but
+/// for a csv-table cell, whose lines only the read knows: a title has its
+/// section's, topic's or sidebar's location, and a field name and a
+/// classifier the source of theirs and no line. A description and its
+/// content have none, as in most containers.
+pub(crate) fn span_rule(kind: &str, span: Span, parent: Option<(&str, Span)>) -> Option<Stamped> {
+    let (at, line) = match (kind, parent) {
+        (kinds::TITLE, Some((kinds::SECTION | "topic" | "sidebar", parent))) => {
+            (parent, Some(parent.line))
+        }
+        (kinds::FIELD_NAME | kinds::CLASSIFIER, _) => (span, None),
+        ("desc" | "desc_content", _) => return None,
+        (kind, parent) if span_places(kind, parent.map(|(kind, _)| kind)) => {
+            (span, Some(span.line))
+        }
+        _ => return None,
+    };
+    (at.line != 0).then_some(Stamped {
+        source: Some(at.source),
+        line,
+    })
+}
+
+/// Whether a node of kind `kind` in a `parent` stands at its span: rules 1
+/// to 3 of [`parse_location`].
+fn span_places(kind: &str, parent: Option<&str>) -> bool {
+    if kind == kinds::IMAGE {
+        return true;
+    }
+    let inline_position = parent.is_some_and(|parent| match parent {
+        "versionmodified" => false,
+        kinds::PARAGRAPH => {
+            is_inline_kind(kind) || kind == kinds::TEXT || UNLOCATED_IN_A_FIELD.contains(&kind)
+        }
+        _ => is_text_element(parent),
+    });
+    !inline_position
+        && !matches!(kind, kinds::TEXT | kinds::FIELD_NAME | kinds::CLASSIFIER)
+        && !UNLOCATED.contains(&kind)
+        && !(kind == kinds::TITLE && matches!(parent, Some(kinds::SECTION | "topic" | "sidebar")))
+}
+
+/// Writes on each node of the document its docutils location
+/// ([`crate::doctree::NodeExt::stamped`]) where [`span_rule`] gives
+/// another. The last step of the read: the locations are those Sphinx
+/// pickles with the doctree, which its writer reads.
+pub(crate) fn stamp_locations(tree: &mut TxTree, state: &DocumentState) {
+    let stamps: Vec<(TxId, Stamped)> = tree
+        .findall(tree.root(), |_| true)
+        .into_iter()
+        .filter_map(|id| {
+            let node = tree.node(id);
+            let pickled = node.uid().and_then(|uid| state.pickled_locs.get(&uid));
+            let loc = match pickled {
+                Some(&loc) => through_remaps(loc, state),
+                // The content of a description has the description's
+                // location, or none as that has none: asking the parent
+                // gives either. The read's own records still take its span
+                // ([`parse_location`]), and so would the names of the
+                // fields Sphinx makes in it, which have no span.
+                None if node.kind == "desc_content" => DocLoc::default(),
+                None if node.kind == kinds::FIELD_NAME && node.span.line == 0 => DocLoc::default(),
+                None => own_location(tree, id, state),
+            };
+            let own = Stamped {
+                source: loc.source.map(|SourceRef::Table(source)| source),
+                line: loc.line.filter(|&line| line != 0),
+            };
+            let parent = tree.parent(id).map(|parent| tree.node(parent));
+            let parent = parent.map(|parent| (parent.kind, parent.span));
+            let ruled = span_rule(node.kind, node.span, parent).unwrap_or(Stamped {
+                source: None,
+                line: None,
+            });
+            (own != ruled).then_some((id, own))
+        })
+        .collect();
+    for (id, stamped) in stamps {
+        let ext = &mut tree.node_mut(id).ext;
+        ext.get_or_insert_with(Box::default).stamped = Some(stamped);
+    }
+}
 
 /// docutils' `(node.source, node.line)` of the node at `id` once Sphinx's
 /// ApplySourceWorkaround (010) has run: the location docutils' parse
@@ -116,10 +222,13 @@ pub fn freeze_workaround(tree: &mut TxTree, id: TxId, state: &mut DocumentState)
 ///    they need overrides before anything relies on their location, as
 ///    the `download` role records one for each `download_reference`, which
 ///    the `DownloadFileCollector`'s warnings are located at. The
-///    children of a `versionmodified` are not in inline position: it is
-///    the one `TextElement` that holds body elements, the content its
-///    directive parses (`SP/sphinx/domains/changeset.py:82`), and they
-///    stand where that parse puts them;
+///    children of a `versionmodified` are not in inline position: it
+///    holds body elements, the content its directive parses
+///    (`SP/sphinx/domains/changeset.py:82`), and they stand where that
+///    parse puts them. Nor are the body elements in the `paragraph` Sphinx
+///    makes of a Python field's body of more than one paragraph
+///    (`SP/sphinx/util/docfields.py`), but for those docutils leaves
+///    without a location there ([`UNLOCATED_IN_A_FIELD`]);
 /// 2. so has a node of a kind docutils never locates ([`UNLOCATED`]);
 /// 3. so has a node docutils makes without a location and puts in a
 ///    parent that is not yet in the document, where `setup_child` does
@@ -132,26 +241,28 @@ pub fn freeze_workaround(tree: &mut TxTree, id: TxId, state: &mut DocumentState)
 ///    as 010 gives an unstamped title its parent's location, it is counted
 ///    with them;
 /// 4. any other node has its span's source and line, and none when the
-///    line is unknown (0); in a csv-table cell, its line there
-///    ([`DocumentState::span_remaps`]).
+///    line is unknown (0).
+///
+/// Either is a line of the csv source in a csv-table cell
+/// ([`through_remaps`]).
 fn parse_location(tree: &TxTree, id: TxId, state: &DocumentState) -> DocLoc {
     let node = tree.node(id);
-    if let Some(loc) = node.uid().and_then(|uid| state.loc_overrides.get(&uid)) {
-        return *loc;
+    if let Some(&loc) = node.uid().and_then(|uid| state.loc_overrides.get(&uid)) {
+        // The line of these two is one the machine counted, which docutils
+        // reads back through the document's own input: in a csv-table cell
+        // too it is a line of the document.
+        let counted = matches!(node.kind, kinds::DOWNLOAD_REFERENCE | kinds::TARGET);
+        return if counted {
+            loc
+        } else {
+            through_remaps(loc, state)
+        };
     }
     let parent = tree.parent(id).map(|parent| tree.node(parent).kind);
-    let inline_position =
-        parent.is_some_and(|parent| is_text_element(parent) && parent != "versionmodified");
-    if inline_position && node.kind != kinds::IMAGE {
-        return DocLoc::default();
-    }
-    match node.kind {
-        kinds::TEXT | kinds::FIELD_NAME | kinds::CLASSIFIER => DocLoc::default(),
-        kind if UNLOCATED.contains(&kind) => DocLoc::default(),
-        kinds::TITLE if matches!(parent, Some(kinds::SECTION | "topic" | "sidebar")) => {
-            DocLoc::default()
-        }
-        _ => span_location(node.span, state),
+    if span_places(node.kind, parent) {
+        span_location(node.span, state)
+    } else {
+        DocLoc::default()
     }
 }
 
@@ -259,12 +370,27 @@ fn span_location(span: Span, state: &DocumentState) -> DocLoc {
     if span.line == 0 {
         return DocLoc::default();
     }
-    match state.span_remaps.get(&span.source) {
-        Some(&(source, first)) => DocLoc {
-            source: Some(source),
-            line: Some(span.line.saturating_sub(first) + 1),
-        },
-        None => DocLoc::at(span.source, span.line),
+    through_remaps(DocLoc::at(span.source, span.line), state)
+}
+
+/// `loc` where docutils has it: a line of a csv-table cell is the csv
+/// source's line `1 +` its index in the cell
+/// ([`DocumentState::span_remaps`]). The csv source of a table that is
+/// itself in a cell is that cell's.
+fn through_remaps(loc: DocLoc, state: &DocumentState) -> DocLoc {
+    let remap = |source: SourceRef| {
+        let SourceRef::Table(entry) = source;
+        state.span_remaps.get(&entry).copied()
+    };
+    let Some((mut source, first)) = loc.source.and_then(remap) else {
+        return loc;
+    };
+    while let Some((outer, _)) = remap(source) {
+        source = outer;
+    }
+    DocLoc {
+        source: Some(source),
+        line: loc.line.map(|line| line.saturating_sub(first) + 1),
     }
 }
 
@@ -273,10 +399,11 @@ mod tests {
     use serde_json::Value;
 
     use super::*;
-    use crate::doctree::{kinds, AttrValue};
-    use crate::read::ReadSettings;
+    use crate::doctree::{kinds, AttrValue, Doctree, Node};
+    use crate::read::{read_standalone, ReadSettings};
     use crate::rst::{parse_rst_full, ParseOptions, ParseOutput};
     use crate::transforms::state::SourceRef;
+    use crate::transforms::test_support::{harness_settings, index_rst, read_beside, srcdir_with};
     use crate::transforms::tree::TxNode;
     use crate::transforms::{TransformCx, TransformId, TransformKey};
 
@@ -746,5 +873,213 @@ mod tests {
             }
         }
         assert!(mismatches.is_empty(), "{}", mismatches.join("\n\n"));
+    }
+
+    /// Six lines that define a code role, before each source below.
+    const HEADER: &str = "I\n=\n\n.. role:: pyc(code)\n   :language: python\n\n";
+
+    /// The doctree of `rst` read by Sphinx in a directory with `files`.
+    fn read_document(rst: &str, files: &[(&str, &str)]) -> Doctree {
+        let srcdir = srcdir_with(files);
+        let parse = ParseOptions {
+            source_path: srcdir.path().join("index.rst").display().to_string(),
+            srcdir: Some(srcdir.path().to_path_buf()),
+            ..index_rst()
+        };
+        let read = read_standalone(rst, &parse, &harness_settings(false));
+        read.outcome.output.doctree
+    }
+
+    /// The nodes of kind `kind` below `node`, in pre-order.
+    fn of_kind<'t>(node: &'t Node, kind: &str) -> Vec<&'t Node> {
+        let below = node.children.iter().flat_map(|child| of_kind(child, kind));
+        let own = (node.kind == kind).then_some(node);
+        own.into_iter().chain(below).collect()
+    }
+
+    /// The first paragraph of a version change stands where the parser was
+    /// when Sphinx put it there: on the last line of the directive's block,
+    /// the blank ones included, or, after content, in the source and on no
+    /// line. The span has the directive's line.
+    //
+    // oracle (Sphinx 9.1.0): `get_source_line` of the first child of each
+    //   `versionmodified` of the pickled doctree.
+    #[test]
+    fn a_version_change_keeps_where_docutils_stamps_its_first_paragraph() {
+        let rows: [(&str, &[Option<u32>]); 10] = [
+            (".. versionadded:: 1.0\n   Arg.\n\nnext\n", &[Some(9)]),
+            (".. versionadded:: 1.0\n   Arg.\n\n\n\nnext\n", &[Some(11)]),
+            (".. versionadded:: 1.0\n   Arg.", &[Some(8)]),
+            (".. versionadded:: 1.0 Arg.\n\nnext\n", &[Some(8)]),
+            (".. versionadded:: 1.0\n   Arg.\nnext\n", &[Some(8)]),
+            (
+                "* item\n\n  .. versionadded:: 1.0\n     Arg.\n\n  more\n\nnext\n",
+                &[Some(11)],
+            ),
+            (
+                ".. note::\n\n   .. versionadded:: 1.0\n      Arg.\n\n   more\n\nnext\n",
+                &[Some(11)],
+            ),
+            (
+                ".. versionadded:: 1.0\n   Arg.\n\n   Content.\n\nnext\n",
+                &[None],
+            ),
+            (".. versionadded:: 1.0\n\n   Content.\n\nnext\n", &[None]),
+            (
+                ".. deprecated:: 1.0\n   Arg.\n\n.. versionchanged:: 2.0\n\n   Content.\n\nnext\n",
+                &[Some(9), None],
+            ),
+        ];
+        for (rst, lines) in rows {
+            let doctree = read_document(&format!("{HEADER}{rst}"), &[]);
+            let changes = of_kind(&doctree.root, "versionmodified");
+            let stamps: Vec<_> = changes.iter().map(|n| n.children[0].stamped()).collect();
+            let expected: Vec<_> = lines
+                .iter()
+                .map(|&line| {
+                    Some(Stamped {
+                        source: Some(0),
+                        line,
+                    })
+                })
+                .collect();
+            assert_eq!(stamps, expected, "{rst}");
+            // Only that paragraph: the others stand at their spans.
+            let stamped = of_kind(&doctree.root, kinds::PARAGRAPH)
+                .into_iter()
+                .filter(|paragraph| paragraph.stamped().is_some());
+            assert_eq!(stamped.count(), lines.len(), "{rst}");
+        }
+    }
+
+    /// A node of a csv-table cell stands on its line of the cell, in the
+    /// document or in the `:file:`.
+    //
+    // oracle (Sphinx 9.1.0): `get_source_line` of the nodes of the pickled
+    //   doctree.
+    #[test]
+    fn the_nodes_of_a_csv_cell_keep_the_cell_line() {
+        const DATA: &str = "\"a\", \"b\"\n\"c\", \"para\n\n.. code-block:: python\n\n   a = 1\n\nlast :pyc:`i`\nline\"\n";
+        let inline = DATA.replace('\n', "\n   ").replace("\n   \n", "\n\n");
+        let inline = format!(".. csv-table:: Cap\n\n   {}\n", inline.trim_end());
+        let file = ".. csv-table:: Cap\n   :file: data.csv\n".to_string();
+        for (rst, source) in [(inline, "index.rst"), (file, "data.csv")] {
+            let doctree = read_document(&format!("{HEADER}{rst}"), &[("data.csv", DATA)]);
+            let line_of = |node: &Node| {
+                let Stamped { source: at, line } = node.stamped().expect("a stamp");
+                let path = &doctree.sources[usize::from(at.expect("a source"))];
+                assert!(path.ends_with(source), "{path}\n{rst}");
+                line
+            };
+            let cells = of_kind(&doctree.root, kinds::ENTRY);
+            assert_eq!(cells.len(), 4, "{rst}");
+            assert_eq!(line_of(&cells[0].children[0]), Some(1), "{rst}");
+            let last: Vec<_> = cells[3]
+                .children
+                .iter()
+                .map(|node| (node.kind, line_of(node)))
+                .collect();
+            let expected = [
+                (kinds::PARAGRAPH, Some(1)),
+                (kinds::LITERAL_BLOCK, Some(3)),
+                (kinds::PARAGRAPH, Some(7)),
+            ];
+            assert_eq!(last, expected, "{rst}");
+        }
+    }
+
+    /// The location and the severity of each record.
+    fn located(records: &[String]) -> Vec<&str> {
+        let end = |record: &str| record.match_indices(": ").nth(1).map(|(end, _)| end);
+        records
+            .iter()
+            .map(|record| &record[..end(record).unwrap_or(record.len())])
+            .collect()
+    }
+
+    /// The location the parse records for a node of a csv-table cell counts
+    /// in the cell, as a span does, and the csv source of a table in a cell
+    /// is the outer one's. A download's line is one of the document.
+    //
+    // oracle (Sphinx 9.1.0): the `-w` stream of each source.
+    #[test]
+    fn a_recorded_location_in_a_csv_cell_is_on_the_cell_line() {
+        let cell = |body: &str| format!(".. csv-table:: Cap\n\n   \"a\", \"x\n\n{body}\"\n");
+        let nested = "\"a\", \"x\n\n.. csv-table:: In\n   :quote: '\n\n   'p', 'q\n\n   \
+                      bad_ ref'\n\ny worse_\"\n";
+        let rows: [(String, &[&str]); 4] = [
+            (
+                cell("   .. line-block::\n\n      a\n      b bad_"),
+                &["<SRCDIR>/index.rst:4: ERROR"],
+            ),
+            (
+                cell("   .. glossary::\n\n      te bad_\n         def worse_"),
+                &["<SRCDIR>/index.rst:4: ERROR", "<SRCDIR>/index.rst:6: ERROR"],
+            ),
+            (
+                ".. csv-table:: Cap\n   :file: d.csv\n".to_string(),
+                &["d.csv:3: ERROR", "d.csv:10: ERROR"],
+            ),
+            (
+                cell("   dl :download:`no.txt`"),
+                &["<SRCDIR>/index.rst:5: WARNING"],
+            ),
+        ];
+        for (rst, expected) in rows {
+            let records = read_beside(&rst, &[("d.csv", nested)]);
+            assert_eq!(located(&records), expected, "{rst}");
+        }
+    }
+
+    /// The read's own records at a section are on its underline, and those in
+    /// the blocks of a Python field on the lines of the blocks.
+    //
+    // oracle (Sphinx 9.1.0): the `-w` stream of each source.
+    #[test]
+    fn a_record_at_a_section_or_in_a_block_of_a_field_is_where_sphinx_has_it() {
+        const FIELD: &str = "T\n=\n\n.. py:function:: f()\n\n   :returns: t bad_\n\n";
+        for (rst, expected) in [
+            (
+                "=========\nUUUU bad_\n=========\n\nx\n".to_string(),
+                &["<SRCDIR>/index.rst:3: ERROR"][..],
+            ),
+            (
+                "UUUU bad_\n=========\n\nx\n".to_string(),
+                &["<SRCDIR>/index.rst:2: ERROR"],
+            ),
+            (
+                format!("{FIELD}      worse_\n"),
+                &["<SRCDIR>/index.rst:6: ERROR", "<SRCDIR>/index.rst:8: ERROR"],
+            ),
+            (
+                format!("{FIELD}      .. [#f] note\n"),
+                &[
+                    "<SRCDIR>/index.rst:8: WARNING",
+                    "<SRCDIR>/index.rst:6: ERROR",
+                ],
+            ),
+        ] {
+            assert_eq!(located(&read_beside(&rst, &[])), expected, "{rst}");
+        }
+    }
+
+    /// A stamp is the exception: the nodes the parser makes at their own
+    /// markup, a section's title and a field's name among them, have none.
+    #[test]
+    fn the_nodes_of_an_ordinary_document_have_no_stamp() {
+        fn stamped(node: &Node, out: &mut Vec<&'static str>) {
+            out.extend(node.stamped().map(|_| node.kind));
+            node.children.iter().for_each(|child| stamped(child, out));
+        }
+        let rst = "Title\n=====\n\nSub\n---\n\nPara *em* ``lit`` [1]_ `Sub`_ :ref:`x <sub>`.\n\n\
+                   - item\n\n  more\n\n1. one\n\nterm : classifier\n   def\n\n:field: body\n\n\
+                   .. _sub:\n\n.. note::\n\n   text\n\n.. code-block:: python\n\n   x = 1\n\n\
+                   Block::\n\n   lit\n\n>>> 1\n1\n\n.. math:: x\n\n+---+---+\n| a | b |\n+---+---+\n\n\
+                   .. [1] foot\n\n| line\n| line\n\n-o OPT  text\n\n.. only:: html\n\n   html\n\n\
+                   .. image:: https://example.org/i.png\n\n\
+                   .. py:function:: f(a)\n\n   :param int a: one\n   :returns: two\n\nLast.\n";
+        let mut kinds = Vec::new();
+        stamped(&read_document(rst, &[]).root, &mut kinds);
+        assert_eq!(kinds, [""; 0]);
     }
 }

@@ -414,32 +414,30 @@ pub(crate) struct BlockParser {
     /// flips its align validation, unicode's trim flags land here.
     substitution_ctx: Option<SubstCtx>,
     /// A [`SpliceRequest`] a directive just returned, waiting for the
-    /// enclosing block-parse loop to insert it at its cursor, and whether
-    /// the directive ran where an insertion reaches the top-level input
-    /// ([`Self::connected`]).
-    pending_splice: Option<(SpliceRequest, bool)>,
+    /// enclosing block-parse loop to insert it at its cursor.
+    pending_splice: Option<SpliceRequest>,
     /// docutils' top-level `input_lines` as the parse goes on: the
     /// document's lines, with each included file's lines and padding
     /// lines where docutils inserts them, whatever the include's depth
     /// ([`Self::insert_into_input`]). The parse leaves it behind as
     /// [`DocumentState::input_lines`].
     input: Vec<LineRec>,
-    /// Whether the lines the running block-parse loop reads are, in
-    /// docutils, a slice of the top-level input, which `ViewList.insert`
-    /// passes an insertion up to (`SP/docutils/statemachine.py:1228-1243`).
-    /// They are, except in a table cell, a glossary definition, a
-    /// substitution definition, a detached parse and the content of a
-    /// directive that takes options but no arguments when that content
-    /// starts on the directive line or right below it, which docutils
-    /// parses from a list it builds or disconnects. That content is
-    /// `arg_block + indented[i:]`
+    /// The list docutils slices the lines of the running block-parse loop
+    /// from, when that is not the top-level input ([`Self::input`]), with
+    /// what the includes read so far inserted: `ViewList.insert` passes an
+    /// insertion up to the list (`SP/docutils/statemachine.py:1228-1243`).
+    /// `None` when it is the input. docutils builds or disconnects a list
+    /// for a table cell, a glossary definition, a substitution definition,
+    /// a detached parse and the content of a directive that takes options
+    /// but no arguments when that content starts on the directive line or
+    /// right below it. That content is `arg_block + indented[i:]`
     /// (`SP/docutils/parsers/rst/states.py:2330-2332`), a list
     /// `ViewList.__add__` gives no parent (`statemachine.py:1179-1182`).
-    connected: bool,
+    own_lines: Option<Vec<LineRec>>,
     /// The last line of the running directive's content: docutils trims
     /// the content of its trailing blank lines (`parse_directive_block`),
-    /// so the lines of an include that ends the content go into the input
-    /// right after it ([`Self::insert_into_input`]).
+    /// so a block that ends the content ends there too
+    /// ([`Self::past_blank_lines`]).
     content_end: Option<(u16, u32)>,
     /// How the construct [`Self::parse_element`] parsed last ended; the
     /// document loop keeps the top-level one for [`final_position`].
@@ -775,7 +773,7 @@ impl BlockParser {
             substitution_ctx: None,
             pending_splice: None,
             input: Vec::new(),
-            connected: true,
+            own_lines: None,
             content_end: None,
             ending: Ending::PastEnd,
             detached_end: DocLoc::default(),
@@ -1050,9 +1048,9 @@ impl BlockParser {
             if let Some(start) = section {
                 self.open_section(start, &mut root, &mut stack);
             }
-            if let Some((request, connected)) = self.pending_splice.take() {
+            if let Some(request) = self.pending_splice.take() {
                 let mut stream = owned.take().unwrap_or_else(|| lines.to_vec());
-                self.apply_splice(&mut stream, pos, request, connected);
+                self.apply_splice(&mut stream, pos, request);
                 owned = Some(stream);
             }
         }
@@ -1105,9 +1103,7 @@ impl BlockParser {
         // lines whose source is `<generated text>`, which no table entry
         // names; that case is not modelled.)
         sub.attached = false;
-        // Its lines are a list of their own, whose insertions reach no
-        // other input.
-        sub.connected = false;
+        sub.own_lines = Some(sub.top.clone());
         sub.line_bias = self.line_bias;
         sub.depth = self.depth;
         // A nested state machine: the top-level one stays where it is.
@@ -1223,16 +1219,9 @@ impl BlockParser {
     /// it): each segment's text becomes a new source-table entry and their
     /// records join the running stream contiguously. On id-space
     /// exhaustion the remaining segments are dropped (same totality guard
-    /// as [`Self::push_source`]). A request made where docutils passes an
-    /// insertion up to the top-level input (`connected`) also goes into
-    /// that input ([`Self::insert_into_input`]).
-    fn apply_splice(
-        &mut self,
-        lines: &mut Vec<LineRec>,
-        at: usize,
-        request: SpliceRequest,
-        connected: bool,
-    ) {
+    /// as [`Self::push_source`]). The lines also go into the list docutils
+    /// slices the stream from ([`Self::insert_into_input`]).
+    fn apply_splice(&mut self, lines: &mut Vec<LineRec>, at: usize, request: SpliceRequest) {
         let mut recs: Vec<LineRec> = Vec::new();
         for segment in request.segments {
             let SpliceSegment {
@@ -1250,56 +1239,75 @@ impl BlockParser {
             recs.extend(segment_recs);
         }
         let at = at.min(lines.len());
-        if connected {
-            if let Some(&anchor) = at.checked_sub(1).and_then(|last| lines.get(last)) {
-                self.insert_into_input(anchor, &recs);
-            }
+        if let Some(&anchor) = at.checked_sub(1).and_then(|last| lines.get(last)) {
+            self.insert_into_input(anchor, &recs);
         }
         lines.splice(at..at, recs);
     }
 
     /// docutils' `insert_input` as it reaches the top-level input
-    /// ([`Self::input`]). The state machine that read the include inserts
-    /// the lines right after the include's block, and `ViewList.insert`
-    /// passes them up, through every list the machine's lines are a slice
-    /// of, to the same place in the top-level input
+    /// ([`Self::input`]), or the list the running loop's lines are a slice
+    /// of instead ([`Self::own_lines`]). The state machine that read the
+    /// include inserts the lines right after the include's block, and
+    /// `ViewList.insert` passes them up, through every list the machine's
+    /// lines are a slice of, to the same place in the first
     /// (`SP/docutils/statemachine.py:1228-1243`). `anchor` is the
     /// include's last line in the stream it was read from: its own line or
     /// its last option line. docutils' block goes on through the blank
-    /// lines after it, up to the next line that is not blank, unless the
-    /// anchor ends the running directive's content, which docutils trimmed
-    /// of its trailing blank lines ([`Self::content_end`]). This parser's
-    /// nested streams keep no trailing blank lines, so they are read off
-    /// the top-level input. An anchor the input does not hold inserts
-    /// nothing.
+    /// lines after it ([`Self::past_blank_lines`]). An anchor the list does
+    /// not hold inserts nothing.
     fn insert_into_input(&mut self, anchor: LineRec, recs: &[LineRec]) {
-        let key = (anchor.source, anchor.lineno);
-        let Some(last) = self
-            .input
-            .iter()
-            .position(|line| (line.source, line.lineno) == key)
-        else {
+        let Some(at) = self.past_blank_lines((anchor.source, anchor.lineno)) else {
             return;
         };
-        let at = if self.content_end == Some(key) {
-            last + 1
-        } else {
-            self.input[last + 1..]
-                .iter()
-                .position(|line| !line.is_blank())
-                .map_or(self.input.len(), |blanks| last + 1 + blanks)
-        };
-        self.input.splice(at..at, recs.iter().copied());
+        self.own_lines
+            .as_mut()
+            .unwrap_or(&mut self.input)
+            .splice(at..at, recs.iter().copied());
+    }
+
+    /// The list docutils slices the running loop's lines from.
+    fn block_input(&self) -> &[LineRec] {
+        self.own_lines.as_ref().unwrap_or(&self.input)
+    }
+
+    /// Where the block docutils read up to the line `end`, a `(source,
+    /// lineno)`, ends in the list it was read from ([`Self::block_input`]):
+    /// past the blank lines after it, up to the next line that is not
+    /// blank, unless `end` ends the running directive's content, which
+    /// docutils trimmed of its trailing blank lines
+    /// ([`Self::content_end`]). This parser's nested streams keep no
+    /// trailing blank lines, so they are read off that list. `None` for a
+    /// line the list does not hold.
+    fn past_blank_lines(&self, end: (u16, u32)) -> Option<usize> {
+        let lines = self.block_input();
+        let is_end = |line: &LineRec| (line.source, line.lineno) == end;
+        // A line stands at its number or after it, but in a list that does
+        // not start with its source's first line.
+        let from = (end.1 as usize).saturating_sub(1).min(lines.len());
+        let last = lines[from..]
+            .iter()
+            .position(is_end)
+            .map(|after| from + after)
+            .or_else(|| lines[..from].iter().position(is_end))?;
+        if self.content_end == Some(end) {
+            return Some(last + 1);
+        }
+        let blanks = lines[last + 1..].iter().take_while(|line| line.is_blank());
+        Some(last + 1 + blanks.count())
     }
 
     /// Runs `parse` over a block docutils parses from a list it builds
     /// anew or disconnects from the lines it was read from
-    /// (`StringList.disconnect`): an include in it reaches no other input
-    /// ([`Self::connected`]).
-    fn parse_disconnected<T>(&mut self, parse: impl FnOnce(&mut Self) -> T) -> T {
-        let saved = std::mem::replace(&mut self.connected, false);
+    /// (`StringList.disconnect`), `lines` ([`Self::own_lines`]).
+    fn parse_disconnected<T>(
+        &mut self,
+        lines: &[LineRec],
+        parse: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let saved = self.own_lines.replace(lines.to_vec());
         let out = parse(self);
-        self.connected = saved;
+        self.own_lines = saved;
         out
     }
 
@@ -1514,8 +1522,8 @@ impl BlockParser {
             }
             // A directive just asked for new lines at the cursor (the
             // `include` directive's insert mode).
-            if let Some((request, connected)) = self.pending_splice.take() {
-                self.apply_splice(&mut lines, pos, request, connected);
+            if let Some(request) = self.pending_splice.take() {
+                self.apply_splice(&mut lines, pos, request);
                 // The lines open with the padding line `insert_input` puts
                 // before the included ones. Whether the include is the
                 // explicit list's first construct or a later one, the
@@ -1637,12 +1645,10 @@ impl BlockParser {
         let mut title = Node::elem(kinds::TITLE, start.span);
         title.children = inline.nodes;
         // Section name from the title's TEXT content (markup stripped).
-        // The section's stamped line is one past its span's first line —
-        // docutils creates the section only once the state machine has
-        // consumed the underline, so it reports the underline line for the
-        // plain form and the title line for the overline form.
+        // docutils makes the section once the state machine has read the
+        // underline, with or without an overline, and stamps it there.
         let mut section_span = start.span;
-        section_span.line += 1;
+        section_span.line = start.underline_lineno;
         let mut section = Node::elem(kinds::SECTION, section_span);
         section
             .attrs
@@ -1705,9 +1711,9 @@ impl BlockParser {
             }
             let section = self.parse_element(cur, &mut pos, false, &mut out);
             debug_assert!(section.is_none(), "titles never match in nested contexts");
-            if let Some((request, connected)) = self.pending_splice.take() {
+            if let Some(request) = self.pending_splice.take() {
                 let mut stream = owned.take().unwrap_or_else(|| lines.to_vec());
-                self.apply_splice(&mut stream, pos, request, connected);
+                self.apply_splice(&mut stream, pos, request);
                 owned = Some(stream);
             }
         }
@@ -3742,7 +3748,8 @@ impl BlockParser {
             if dedented.iter().any(|l| !l.is_blank()) {
                 self.line_bias += 1;
                 // `GridTableParser.setup` disconnects the table's block.
-                entry.children = self.parse_disconnected(|me| me.parse_nested(&dedented, "entry"));
+                entry.children =
+                    self.parse_disconnected(&dedented, |me| me.parse_nested(&dedented, "entry"));
                 self.line_bias -= 1;
             }
             entries[rn][cn] = Some(entry);
@@ -4153,8 +4160,8 @@ impl BlockParser {
                     self.line_bias += 1;
                     // `SimpleTableParser.setup` disconnects the table's
                     // block.
-                    entry.children =
-                        self.parse_disconnected(|me| me.parse_nested(&dedented, "entry"));
+                    entry.children = self
+                        .parse_disconnected(&dedented, |me| me.parse_nested(&dedented, "entry"));
                     self.line_bias -= 1;
                 }
                 r.children.push(entry);
@@ -4296,9 +4303,8 @@ impl BlockParser {
 
     /// The name-lookup + parse_directive_block + run dispatch shared by
     /// body-level directives and substitution-embedded ones. `block_end`
-    /// is the line the machine reading the directive's block stops on: its
-    /// last line, trailing blank lines included
-    /// ([`DirectiveInput::current`]).
+    /// is the last line of the directive's block in the stream it was read
+    /// from.
     #[allow(clippy::too_many_arguments)]
     fn run_directive_core(
         &mut self,
@@ -4313,6 +4319,12 @@ impl BlockParser {
         out: &mut Vec<Node>,
     ) {
         self.capture_directive_record(name, &first_line, block, lineno);
+        // The machine that read the block stops on its last line, trailing
+        // blank lines included ([`DirectiveInput::current`]).
+        let block_end = match self.past_blank_lines((block_end.source, block_end.lineno)) {
+            Some(end) => self.block_input()[end - 1],
+            None => block_end,
+        };
         let lower = name.to_lowercase();
         let Some(spec) = self.lookup_directive(&lower) else {
             // Unknown: INFO (language-resolution narrative) + ERROR. The
@@ -4450,7 +4462,7 @@ impl BlockParser {
         // indented[i:]` is a list of its own: `ViewList.__add__` gives it
         // no parent (`SP/docutils/statemachine.py:1179-1182`), so an
         // include in the content reaches no other input
-        // ([`Self::connected`]).
+        // ([`Self::own_lines`]).
         let mut fresh_content = false;
         if !arg_block.is_empty() && spec.required_arguments == 0 && spec.optional_arguments == 0 {
             let mut rejoined = arg_block.clone();
@@ -4501,12 +4513,11 @@ impl BlockParser {
         // ([`Self::content_end`]).
         let content_end = input.content.last().map(|line| (line.source, line.lineno));
         let outer_content_end = std::mem::replace(&mut self.content_end, content_end);
-        // Re-joined content is parsed disconnected. The flag covers the
+        // Re-joined content is parsed disconnected. The list covers the
         // whole arm: an arm of a directive with no arguments block-parses
         // nothing but its content, and `include`, which takes an argument,
         // is never re-joined.
-        let outer_connected = self.connected;
-        self.connected &= !fresh_content;
+        let outer_lines = fresh_content.then(|| self.own_lines.replace(input.content.clone()));
         match spec.kind {
             DirectiveKind::Admonition(kind) => self.run_admonition(kind, input, out),
             DirectiveKind::GenericAdmonition => self.run_generic_admonition(input, out),
@@ -4585,7 +4596,9 @@ impl BlockParser {
             }
         }
         self.content_end = outer_content_end;
-        self.connected = outer_connected;
+        if let Some(outer_lines) = outer_lines {
+            self.own_lines = outer_lines;
+        }
     }
 
     /// Bank a directive's [`DirectiveOutcome`] for the enclosing
@@ -4594,7 +4607,7 @@ impl BlockParser {
     /// route their return value through here.
     fn finish_directive(&mut self, outcome: DirectiveOutcome) {
         if let DirectiveOutcome::Splice(request) = outcome {
-            self.pending_splice = Some((request, self.connected));
+            self.pending_splice = Some(request);
         }
     }
 
@@ -6353,8 +6366,8 @@ impl BlockParser {
         }
 
         // ---- `Glossary.run`'s second loop: entries -> definition list ----
-        for (term_lines, def_lines) in &entries {
-            let mut def_lines = def_lines.clone();
+        for (term_lines, own_lines) in &entries {
+            let mut def_lines = own_lines.clone();
             while def_lines.last().map(|l| l.is_blank()).unwrap_or(false) {
                 def_lines.pop();
             }
@@ -6455,8 +6468,9 @@ impl BlockParser {
             // (`SP/sphinx/domains/std/__init__.py:541`), not into the
             // `definition` it then wraps the nodes in.
             let saved_base = self.definition_bias_base.replace(self.line_bias);
-            definition.children =
-                self.parse_disconnected(|me| me.parse_nested_attached(&def_lines, "element"));
+            definition.children = self.parse_disconnected(own_lines, |me| {
+                me.parse_nested_attached(&def_lines, "element")
+            });
             self.definition_bias_base = saved_base;
             item.children.push(definition);
             dl.children.push(item);
@@ -7618,15 +7632,12 @@ impl BlockParser {
                 // rawsource that Sphinx's condition reads. The paragraph
                 // keeps its own location, the one that inline hands to the
                 // nodes it holds while the read transforms locate them.
-                // Sphinx's post-read pickle differs: the new paragraph
-                // stands at `('index.rst', None)`, which `setup_child`
-                // stamps in `replace_self` (`SP/sphinx/domains/changeset.py:84-95`),
-                // and RemoveTranslatableInline re-appends the inline's
-                // children with no location of their own
-                // (`SP/sphinx/transforms/i18n.py:692-706`), so
-                // `get_source_line` through any of them finds the source
-                // and no line, where this tree walks up to the kept line.
-                // No read or resolve record is located there today.
+                // In Sphinx's post-read pickle the inline is gone, and what
+                // it held has the new paragraph's location, the machine's
+                // position, which `setup_child` stamps in `replace_self`
+                // (`SP/sphinx/domains/changeset.py:84-95`,
+                // `SP/sphinx/transforms/i18n.py:692-706`): the writer's
+                // records are located there.
                 let Attrs {
                     ids,
                     names,
@@ -7643,6 +7654,8 @@ impl BlockParser {
                 };
                 first.set("translatable", AttrValue::Int(0));
                 first.children.insert(0, lead(": "));
+                let uid = self.state.identify(first);
+                self.state.pickled_locs.insert(uid, current);
             }
             first => {
                 let suffix = if first.is_some() { ": " } else { "." };
@@ -10787,8 +10800,9 @@ impl BlockParser {
             let quote_lines = dedent_by_min(&content_block[blanks..]);
             let quote_span = self.span_of(lines, start + 1 + used + blanks, start + consumed);
             // The quote's lines are a slice of the disconnected block.
-            let quotes =
-                self.parse_disconnected(|me| me.block_quote_elements(&quote_lines, quote_span));
+            let quotes = self.parse_disconnected(&quote_lines, |me| {
+                me.block_quote_elements(&quote_lines, quote_span)
+            });
             out.extend(quotes);
             let message = self.report(
                 messages::WARNING,
@@ -10863,7 +10877,7 @@ impl BlockParser {
             let saved_kind = self.nested_node_kind.replace("substitution_definition");
             let saved_attached = std::mem::replace(&mut self.attached, false);
             // `substitution_def` disconnects the definition's block.
-            self.parse_disconnected(|me| {
+            self.parse_disconnected(&content_block, |me| {
                 me.run_directive_core(
                     &dname,
                     dfirst,
@@ -14314,7 +14328,7 @@ fn saturating_i64(canonical: &str) -> i64 {
 
 /// Python `str.expandtabs(tabsize)`: the column resets at `\n`/`\r` and
 /// counts characters; `tabsize <= 0` removes tabs outright.
-fn py_expandtabs(text: &str, tabsize: i64) -> String {
+pub(crate) fn py_expandtabs(text: &str, tabsize: i64) -> String {
     // The caller must have run [`c_int_tabsize`] first: CPython refuses a
     // tabsize outside C-int range before it looks at the string, and an
     // unchecked i64 would push spaces here until the allocator gives up.
@@ -16612,7 +16626,7 @@ fn dedent_by_min(block: &[LineRec]) -> Vec<LineRec> {
 /// and `number_reference`, `literal_emphasis` and `literal_strong`, `index`,
 /// `manpage` and the `desc_*` signature parts). What `Body.substitution_def`
 /// keeps in a definition (`states.py:2184-2191`).
-fn is_inline_kind(kind: &str) -> bool {
+pub(crate) fn is_inline_kind(kind: &str) -> bool {
     matches!(
         kind,
         "abbreviation"
@@ -17153,7 +17167,7 @@ fn unescape_nulls(s: &str) -> String {
 }
 
 /// Python `str.strip()` — [`crate::utils::py_isspace`], not Rust's set.
-fn py_strip(s: &str) -> &str {
+pub(crate) fn py_strip(s: &str) -> &str {
     s.trim_matches(crate::utils::py_isspace)
 }
 
@@ -17497,7 +17511,6 @@ mod tests {
                 vec!["alpha".to_string(), "beta".to_string()],
                 "inc.rst".to_string(),
             ),
-            false,
         );
 
         assert_eq!(
@@ -22644,7 +22657,7 @@ mod include_tests {
             ],
         };
         let mut stream = std::mem::take(&mut p.top);
-        p.apply_splice(&mut stream, 4, request, false);
+        p.apply_splice(&mut stream, 4, request);
         let items: Vec<(String, u32)> = stream
             .iter()
             .map(|l| (p.sources.path(l.source).to_string(), l.lineno))

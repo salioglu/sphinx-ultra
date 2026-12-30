@@ -27,20 +27,6 @@ pub(crate) fn push_encoded(out: &mut String, text: &str) {
     });
 }
 
-/// `html.escape(text, quote=False)`.
-pub(crate) fn escape_code(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    push_escaped(&mut out, text, |c| {
-        Some(match c {
-            '&' => "&amp;",
-            '<' => "&lt;",
-            '>' => "&gt;",
-            _ => return None,
-        })
-    });
-    out
-}
-
 /// Appends `text` with each character `replacement` knows replaced.
 fn push_escaped(out: &mut String, text: &str, replacement: impl Fn(char) -> Option<&'static str>) {
     let mut kept = 0;
@@ -111,8 +97,7 @@ pub(crate) fn push_protected(out: &mut String, encoded: &str) {
 mod tests {
     use super::*;
 
-    // oracle: `S5b/plan5b2/probes/p02_starttag.out`, section 2; the row of
-    // `escape_code` is `html.escape(text, quote=False)`.
+    // oracle: `S5b/plan5b2/probes/p02_starttag.out`, section 2.
     #[test]
     fn encode_and_attval_rows() {
         for (text, expected) in [
@@ -160,10 +145,6 @@ mod tests {
         assert_eq!(
             cloak_email(&encode("a&b <x.y@z>")),
             "a&amp;b &lt;x<span>&#46;</span>y<span>&#64;</span>z&gt;"
-        );
-        assert_eq!(
-            escape_code("a <b> & \"c\" 'd' @e"),
-            "a &lt;b&gt; &amp; \"c\" 'd' @e"
         );
     }
 

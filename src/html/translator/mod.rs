@@ -4,6 +4,7 @@
 
 pub(crate) mod attrs;
 pub(crate) mod blocks;
+pub(crate) mod code;
 pub(crate) mod core;
 pub(crate) mod desc;
 pub(crate) mod escape;
@@ -50,11 +51,14 @@ pub(crate) struct WriteCx<'a> {
     pub(crate) dlpath: &'a str,
 }
 
-/// The docutils settings that differ between a page and a partial render.
+/// What differs between a page and a partial render: two docutils settings,
+/// and which of the two it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Settings {
     pub(crate) cloak_email_addresses: bool,
     pub(crate) compact_lists: bool,
+    /// Whether the translation is a partial render.
+    pub(crate) partial: bool,
 }
 
 impl Settings {
@@ -63,6 +67,7 @@ impl Settings {
         Settings {
             cloak_email_addresses: true,
             compact_lists: config.html_compact_lists,
+            partial: false,
         }
     }
 
@@ -71,6 +76,7 @@ impl Settings {
         Settings {
             cloak_email_addresses: false,
             compact_lists: true,
+            partial: true,
         }
     }
 }
@@ -86,6 +92,8 @@ pub(crate) struct Output {
     pub(crate) has_maths: bool,
     /// The NOTICE texts of the page, repeated ones too.
     pub(crate) notices: Vec<String>,
+    /// [`Translator::unvisited`]. The page is not to be written with one.
+    pub(crate) unvisited: Option<(String, &'static str)>,
 }
 
 /// The line docutils appends to `self.meta` after the charset and generator
@@ -105,7 +113,8 @@ pub(crate) fn translate(
         body: tr.body,
         metatags: format!("{VIEWPORT_META}{}", tr.meta),
         has_maths: tr.has_maths,
-        notices: tr.media.notices,
+        notices: tr.notices,
+        unvisited: tr.unvisited,
     })
 }
 
@@ -197,6 +206,11 @@ pub(crate) struct Translator<'t> {
     pub(crate) has_maths: bool,
     /// `section_level`: 0 outside any section.
     pub(crate) section_level: usize,
+    /// The NOTICE texts of the walk, repeated ones too.
+    notices: Vec<String>,
+    /// The first kind of the walk that has no visitor, and why it has none:
+    /// the reason of its row, or [`NO_ROW`].
+    unvisited: Option<(String, &'static str)>,
     /// `in_mailto`: inside a reference whose address is cloaked.
     pub(crate) in_mailto: bool,
     /// Sphinx's `protect_literal_text`, a counter.
@@ -204,7 +218,6 @@ pub(crate) struct Translator<'t> {
     pub(crate) lists: lists::State,
     pub(crate) desc: desc::State,
     pub(crate) tables: tables::State,
-    pub(crate) media: media::State,
     pub(crate) messages: messages::Queue,
     /// From the root to the node being visited, each node with its index
     /// among its parent's children.
@@ -226,14 +239,15 @@ impl<'t> Translator<'t> {
             title: String::new(),
             has_maths: false,
             section_level: 0,
+            notices: Vec::new(),
             in_mailto: false,
             protect_literal_text: 0,
             lists: lists::State::default(),
             desc: desc::State::default(),
             tables: tables::State::default(),
-            media: media::State::default(),
             messages: messages::Queue::default(),
             path: Vec::new(),
+            unvisited: None,
             sink,
         }
     }
@@ -254,13 +268,17 @@ impl<'t> Translator<'t> {
         Ok(())
     }
 
-    /// A kind that never reaches the writer, or has no row, renders its
-    /// children and prints nothing else.
+    /// A kind that never reaches the writer, or has no row, is noted in
+    /// [`Self::unvisited`] and skipped with its children.
     fn visit(&mut self, node: &'t Node) -> Result<Close, SphinxCrash> {
-        match kind_state(node.kind) {
-            Some(Ported(visit)) => visit(self, node),
-            Some(Never(_)) | None => Ok(Close::None),
-        }
+        let reason = match kind_state(node.kind) {
+            Some(Ported(visit)) => return visit(self, node),
+            Some(Never(reason)) => reason,
+            None => NO_ROW,
+        };
+        self.unvisited
+            .get_or_insert_with(|| (node.kind.to_string(), reason));
+        Ok(Close::Skip)
     }
 
     fn depart(&mut self, node: &'t Node, close: Close) -> Result<(), SphinxCrash> {
@@ -333,10 +351,23 @@ impl<'t> Translator<'t> {
     }
 
     /// `get_node_location(node)` of the node being visited
-    /// ([`messages::written_location`]).
+    /// ([`messages::written_location`]); in a partial render, that of its
+    /// document, whatever the node.
     pub(crate) fn node_location(&self) -> Location {
+        if self.settings.partial {
+            return partial_location();
+        }
         match self.path.last() {
             Some((node, _)) => messages::written_location(self, node).logger(self.cx),
+            None => Location::None,
+        }
+    }
+
+    /// Where a crash at the node being visited is reported
+    /// ([`messages::markup_location`]).
+    pub(crate) fn crash_location(&self) -> Location {
+        match self.path.last() {
+            Some((node, _)) => messages::markup_location(self, node).logger(self.cx),
             None => Location::None,
         }
     }
@@ -366,10 +397,31 @@ impl<'t> Translator<'t> {
         self.sink.push_next(record);
     }
 
+    /// Keeps a NOTICE for the page. A partial render keeps none: what it
+    /// renders is on a page too, which gives the same ones.
+    pub(crate) fn notice(&mut self, text: String) {
+        if !self.settings.partial {
+            self.notices.push(text);
+        }
+    }
+
     /// A Python exception raised at the node being visited.
     pub(crate) fn crash(&self, exception: &'static str, message: String) -> SphinxCrash {
-        SphinxCrash::python(exception, message, LogLocation::None).rendered_at(self.node_location())
+        SphinxCrash::python(exception, message, LogLocation::None)
+            .rendered_at(self.crash_location())
     }
+}
+
+/// Where Sphinx locates a record of a partial render: at the source of the
+/// document `render_partial` makes (`new_document('<partial node>')`), a
+/// relative path that the logger joins to the working directory, with no line.
+fn partial_location() -> Location {
+    let source = Path::new("<partial node>");
+    let source = match std::env::current_dir() {
+        Ok(dir) => dir.join(source),
+        Err(_) => source.to_path_buf(),
+    };
+    Location::Verbatim(format!("{}:", source.display()))
 }
 
 /// What the writer does with a kind.
@@ -377,10 +429,13 @@ impl<'t> Translator<'t> {
 pub(crate) enum KindState {
     /// Ported: its visit half.
     Ported(VisitFn),
-    /// Never reaches the writer: why.
-    #[allow(dead_code)] // for the reader of the table
+    /// Never reaches the writer: why. A page with such a node is refused
+    /// with this reason ([`Output::unvisited`]).
     Never(&'static str),
 }
+
+/// The reason of a kind that is not in [`KINDS`].
+const NO_ROW: &str = "no row in KINDS";
 
 const DOCINFO: &str = "docinfo and its children: the metadata collector pops the docinfo";
 const C_DOMAINS: &str = "no producer: the C and C++ domains are M5";
@@ -637,8 +692,7 @@ mod tests {
         }
     }
 
-    // oracle: `S5b/plan5b2/probes/p02_rows.out`, "empty document" and
-    // "comment only".
+    // oracle: Sphinx 9.1.0.
     #[test]
     fn an_empty_document_gives_the_viewport_meta_line() {
         for translated in [
@@ -653,32 +707,64 @@ mod tests {
         }
     }
 
+    /// The page names the first one of the walk; a partial render names none.
+    /// Neither prints the node or its children.
     #[test]
-    fn a_kind_without_a_visitor_prints_nothing() {
-        assert!(kind_state("no_such_kind").is_none());
-        for kind in ["only", "no_such_kind"] {
-            let child = at_line("pending_xref", 1, vec![]);
-            let root = at_line("document", 0, vec![at_line(kind, 1, vec![child])]);
+    fn a_kind_without_a_visitor_is_an_internal_error() {
+        let around = |kind, child| at_line(kind, 1, vec![child]);
+        let paragraph = || around("paragraph", text("x"));
+        let removed = "OnlyNodeTransform removes it (src/transforms/post.rs)";
+        let no_row = "no row in KINDS";
+        let rows = [
+            (vec![around("only", paragraph())], "only", removed),
+            (
+                vec![around("nosuchkind", paragraph())],
+                "nosuchkind",
+                no_row,
+            ),
+            (
+                vec![around("nosuchkind", paragraph()), around("only", text("x"))],
+                "nosuchkind",
+                no_row,
+            ),
+            (
+                vec![around("only", around("nosuchkind", paragraph()))],
+                "only",
+                removed,
+            ),
+        ];
+        for (children, kind, reason) in rows {
+            let root = at_line("document", 0, children);
+            let (html, records) = partial("", &root.children[0]).unwrap();
+            assert_eq!((html.as_str(), records), ("", vec![]), "{kind}");
             let translated = translate_tree(root).unwrap();
+            assert_eq!(
+                translated.output.unvisited,
+                Some((kind.to_string(), reason))
+            );
             assert_eq!(translated.output.body, "", "{kind}");
             assert_eq!(translated.output.metatags, VIEWPORT_META, "{kind}");
             assert_eq!(translated.records, [], "{kind}");
         }
     }
 
-    // oracle: `S5b/plan5b2/probes/p02_settings.out`, section 1.
+    // oracle: Sphinx 9.1.0.
     #[test]
     fn settings_of_a_page_and_of_a_partial() {
-        let settings = |cloak_email_addresses, compact_lists| Settings {
+        let settings = |cloak_email_addresses, compact_lists, partial| Settings {
             cloak_email_addresses,
             compact_lists,
+            partial,
         };
-        assert_eq!(Settings::page(&writer_config("")), settings(true, true));
+        assert_eq!(
+            Settings::page(&writer_config("")),
+            settings(true, true, false)
+        );
         assert_eq!(
             Settings::page(&writer_config("html_compact_lists = False\n")),
-            settings(true, false)
+            settings(true, false, false)
         );
-        assert_eq!(Settings::partial(), settings(false, true));
+        assert_eq!(Settings::partial(), settings(false, true, true));
 
         let doctree = index_tree(at_line("document", 0, vec![]));
         let records = with_translator(&doctree, |tr, root| {
@@ -687,6 +773,55 @@ mod tests {
             assert_eq!(sink.into_ordered(), []);
         });
         assert_eq!(records, []);
+    }
+
+    // oracle (Sphinx 9.1.0): the records of a title in the relation bars, the
+    // page title, the local toc and the sidebar toctree.
+    #[test]
+    fn a_partial_render_is_located_at_the_partial_node() {
+        let mut literal = at_line("literal", 7, vec![Node::text_node("z", Span::ZERO)]);
+        literal.attrs.classes = vec!["code".to_string()];
+        literal.set("language", AttrValue::Str("nosuch".to_string()));
+        let title = at_line("title", 7, vec![literal]);
+        let doctree = index_tree(at_line("document", 0, vec![]));
+        let page_records = with_translator(&doctree, |tr, _| {
+            let mut sink = DiagnosticSink::default();
+            let html = render_partial(tr.cx, &title, &mut sink).unwrap();
+            assert_eq!(
+                html,
+                "<code class=\"code docutils literal highlight highlight-nosuch\">z</code>"
+            );
+            let place = std::env::current_dir().unwrap().join("<partial node>");
+            assert_eq!(
+                sink.into_ordered(),
+                [Diagnostic {
+                    location: Location::Verbatim(format!("{}:", place.display())),
+                    severity: Severity::Warning,
+                    message: "Pygments lexer name 'nosuch' is not known".to_string(),
+                    category: Category::TypeSub(
+                        "misc".to_string(),
+                        "highlighting_failure".to_string()
+                    ),
+                }]
+            );
+        });
+        assert_eq!(page_records, []);
+    }
+
+    /// The page's own render gives each notice; a partial render of a part
+    /// of it gives none.
+    #[test]
+    fn a_partial_render_has_no_notices() {
+        let doctree = index_tree(at_line("document", 0, vec![]));
+        with_translator(&doctree, |tr, _| {
+            tr.notice("n".to_string());
+            tr.notice("n".to_string());
+            assert_eq!(tr.notices, ["n", "n"]);
+            let mut sink = DiagnosticSink::default();
+            let mut partial = Translator::new(tr.cx, Settings::partial(), &mut sink);
+            partial.notice("n".to_string());
+            assert!(partial.notices.is_empty());
+        });
     }
 
     #[test]
@@ -804,7 +939,10 @@ mod tests {
                 "<p><span class=\"caption-text\">x</span></p>\n",
             ),
             (at_line("emphasis", 1, vec![text("x")]), "<em>x</em>"),
-            (at_line("only", 1, vec![text("x")]), "x"),
+            (
+                at_line("compound", 1, vec![text("x")]),
+                "<div class=\"compound\">\nx</div>\n",
+            ),
         ];
         for (node, expected) in rows {
             let kind = node.kind;
@@ -829,7 +967,7 @@ mod tests {
         }
     }
 
-    // oracle: `S5b/t15a/probe_text.out`.
+    // oracle: Sphinx 9.1.0.
     #[test]
     fn the_state_protects_or_cloaks_text() {
         let doctree = index_tree(at_line("document", 0, vec![text("a  b.c@d")]));
@@ -870,7 +1008,7 @@ mod tests {
     /// The names of the element classes of `docutils.nodes` and
     /// `sphinx.addnodes` that name a node.
     //
-    // oracle: `S5b/plan5b2/probes/p02_kinds.out`, the line `NODE_CLASSES`.
+    // oracle: docutils 0.22.4 and Sphinx 9.1.0.
     const NODE_CLASSES: &str = "\
         abbreviation acks acronym address admonition attention attribution \
         author authors block_quote bullet_list caption caution centered \
@@ -1052,8 +1190,7 @@ mod tests {
         assert!(unfounded.is_empty(), "rows of no known kind: {unfounded:?}");
     }
 
-    // oracle: `S5b/plan5b2/probes/p02_partial.out`; the rows it does not hold,
-    // `S5b/t27/review/partial.out`.
+    // oracle: Sphinx 9.1.0.
     #[test]
     fn partial_renders_follow_sphinx() {
         let elem = |kind: &'static str, children: Vec<Node>| {

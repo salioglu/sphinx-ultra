@@ -1220,8 +1220,8 @@ Body.
         let top = &overlined.doctree.root.children[0];
         assert_eq!(
             overlined.doctree.source_and_line(top.span),
-            ("<b>", 2),
-            "overline form: span first line + 1 = the title line"
+            ("<b>", 3),
+            "with an overline too"
         );
     }
 }

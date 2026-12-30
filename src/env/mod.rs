@@ -88,7 +88,11 @@ use crate::utils::join_posix;
 ///
 /// Version 7: wave 5a's download collector — the environment gains
 /// `dlfiles` (`env.dlfiles`, [`collectors::downloads::DownloadFiles`]).
-pub const ENV_VERSION: u32 = 7;
+///
+/// Version 8: wave 5b's locations of write-time records — `NodeExt` gains
+/// `stamped`, and `env.bin` stores `Node` trees in `titles`, `longtitles`
+/// and `tocs`.
+pub const ENV_VERSION: u32 = 8;
 
 /// The `env.bin` filename inside a build's cache directory.
 pub(crate) const ENV_FILENAME: &str = "env.bin";

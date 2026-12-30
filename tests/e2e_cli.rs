@@ -10342,6 +10342,102 @@ fn a_non_string_language_crashes_while_translations_load() {
     );
 }
 
+/// An empty `language` ends Sphinx 9.1.0's build as docutils looks up the
+/// language of the first document it parses: after the records of the
+/// configuration, before any record of a document, with nothing written.
+/// What stops a build before that keeps its own error: a `config-inited`
+/// handler, the HTML builder's `init`, a project that has no document.
+#[test]
+fn an_empty_language_ends_the_build_before_the_read() {
+    const EMPTY: &str = "language = ''\n";
+    // Sphinx-ultra's own word on the language, outside the stream.
+    const NOTICE: &str = "NOTICE: language '' is not translated by sphinx-ultra: interface \
+                          strings, the search language and dates stay English\n";
+    let index = ("index.rst", "T\n=\n\ntext :undefined:`x`\n");
+    let crash = crash_report(None, "ValueError: Empty module name", None);
+    let stream = |row: &str, files: &[(&str, &str)], extra: &[&str]| {
+        let test = format!("t41-language-{row}");
+        let src = temp_source(&test, files);
+        let out = out_dir(&test);
+        let (result, written) = warning_stream(&src, &out, extra);
+        assert_eq!(result.status.code(), Some(2), "{row}: {written}");
+        assert_eq!(
+            srcdir_spelled(&result.stderr, &src),
+            format!("{NOTICE}{written}"),
+            "{row}"
+        );
+        if out.exists() {
+            let files: Vec<String> = output_files(&out).into_keys().collect();
+            assert!(files.is_empty(), "{row}: it wrote {files:?}");
+        }
+        written
+    };
+
+    let css = format!("{EMPTY}html_css_files = [5]\n");
+    assert_eq!(
+        stream("css", &[("conf.py", &css), index], &[]),
+        format!(
+            "{}{crash}",
+            "WARNING: invalid css_file: 5, ignored\n".repeat(2)
+        )
+    );
+    assert_eq!(
+        stream("d", &[("conf.py", ""), index], &["-D", "language="]),
+        crash
+    );
+    assert_eq!(
+        native_crash_stream("t41-language-native", &[("conf.py", EMPTY), index], &[]),
+        crash
+    );
+
+    let theme = format!("{EMPTY}html_theme = ''\n");
+    assert_eq!(
+        stream("theme", &[("conf.py", &theme), index], &[]),
+        "\nTheme error!\n\n    sphinx.errors.ThemeError: no theme named '' found (missing \
+         theme.toml?)\n"
+    );
+    let project = format!("{EMPTY}project = 5\n");
+    let written = stream("project", &[("conf.py", &project), index], &[]);
+    assert!(
+        written.contains("\n    sphinx.errors.ExtensionError: Handler <function "),
+        "{written}"
+    );
+    assert!(!written.contains("Empty module name"), "{written}");
+    assert_eq!(
+        stream("no-document", &[("conf.py", EMPTY)], &[]),
+        root_document_error(
+            "(<SRCDIR>/index.rst). The master document must be within the source directory or a \
+             subdirectory of it."
+        )
+    );
+}
+
+/// A build with an empty `language` after one without it reads every
+/// document again, as Sphinx 9.1.0's does for a changed `language`, so it
+/// ends the same way though no source changed, and leaves the pages of the
+/// first build; and so does the build after it. Without the value the next
+/// build succeeds.
+#[test]
+fn an_empty_language_ends_a_later_build_of_unchanged_sources() {
+    let test = "t41-language-later";
+    let src = temp_source(test, &[("conf.py", ""), ("index.rst", "T\n=\n\ntext\n")]);
+    let out = out_dir(test);
+    let pages = silent_build(&src, &out);
+    std::fs::write(src.join("conf.py"), "language = ''\n").unwrap();
+    for build in ["second", "third"] {
+        let (result, written) = warning_stream(&src, &out, &[]);
+        assert_eq!(result.status.code(), Some(2), "{build}: {written}");
+        assert_eq!(
+            written,
+            crash_report(None, "ValueError: Empty module name", None),
+            "{build}"
+        );
+        assert!(output_files(&out) == pages, "{build}: the output changed");
+    }
+    std::fs::write(src.join("conf.py"), "").unwrap();
+    assert!(silent_build(&src, &out).contains_key("index.html"));
+}
+
 /// A `project`, `version` or `release` that is no `str`: Sphinx 9.1.0
 /// reports its type, then crashes, on `project` in the type check itself,
 /// on `release` before it writes a page and on `version` after the pages.
@@ -10919,6 +11015,57 @@ fn html_define_values_read_through_int() {
         let out = quiet_build(test, "project = 'Fixture'\n", &extra);
         assert_eq!(buildinfo_config_hash(&out), hash, "{test}");
     }
+}
+
+/// The types a template sees in `html_context`: an `-A` value is an int
+/// where Python's `int()` reads it and a str otherwise, and a
+/// `-D html_context.name` value is a str whatever it holds. Probed.
+#[test]
+fn typed_context_values_reach_a_template() {
+    let template = "{% extends '!page.html' %}{% block body %}\
+                    [a={{ a }}|{{ a is number }}|{{ a is string }}]\
+                    [b={{ b }}|{{ b is number }}|{{ b is string }}]\
+                    [c={{ c }}]\
+                    [d={{ d }}|{{ d is string }}]\
+                    [e={{ e }}|{{ e is number }}]\
+                    [f={{ f }}|{{ f is number }}]\
+                    [g={{ g }}|{{ g is string }}]{% endblock %}";
+    let test = "t41-typed-context";
+    let src = temp_source(
+        test,
+        &[
+            (
+                "conf.py",
+                "templates_path = ['_t']\nhtml_context = {'e': 7}\nhtml_theme = 'basic'\n",
+            ),
+            ("index.rst", "T\n=\n\nx\n"),
+            ("_t/page.html", template),
+        ],
+    );
+    let out = out_dir(test);
+    let extra = [
+        "-A",
+        "a=1",
+        "-A",
+        "b=1.5",
+        "-A",
+        "c=abc",
+        "-D",
+        "html_context.d=2",
+        "-A",
+        "e=08",
+        "-A",
+        "f=-3",
+        "-A",
+        "g=",
+    ];
+    let (result, written) = warning_stream(&src, &out, &extra);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert_eq!(written, "");
+    let page = std::fs::read_to_string(out.join("index.html")).unwrap();
+    let expected = "[a=1|True|False][b=1.5|False|True][c=abc][d=2|True][e=8|True][f=-3|True]\
+                    [g=|True]";
+    assert!(page.contains(expected), "{page}");
 }
 
 /// A `conf.py` float literal whose exponent has a sign is Python's float:
@@ -19226,8 +19373,8 @@ fn a_labelled_equation_takes_its_id_from_its_target() {
 /// equation the same way.
 ///
 /// The last line of each report is this crate's own (Sphinx prints its
-/// traceback there); for the equation in a field it names the nearest
-/// ancestor the writer locates, the section.
+/// traceback there). It names the line docutils gives the equation, in a
+/// Python field too.
 #[test]
 fn a_numbered_equation_without_an_id_ends_a_numfig_build() {
     let substitution_records = "<SRCDIR>/index.rst:4: ERROR: Targets (names and identifiers) \
@@ -19247,7 +19394,7 @@ fn a_numbered_equation_without_an_id_ends_a_numfig_build() {
             "",
             "M\n=\n\n.. py:function:: f()\n\n   :returns: a\n\n             .. math:: x\n                :label: e\n",
             "",
-            2,
+            8,
         ),
         (
             "substitution",
@@ -19438,4 +19585,468 @@ fn a_directive_message_in_a_table_cell_is_one_line_down() {
         .collect();
     let expected = [8, 6, 12, 12, 17, 19].map(|line| format!("line {line})</p>"));
     assert_eq!(located, expected, "{page}");
+}
+
+/// The bytes of an image no reader knows, in a cell of a csv table: the two
+/// records of the writer and the message in the page are located on the
+/// line of the cell, as docutils counts it, not of the document.
+//
+// oracle (Sphinx 9.1.0): the `-w` stream and the page of the same project.
+#[test]
+fn an_image_in_a_csv_cell_is_located_in_the_cell() {
+    let test = "t25cr-csv-image";
+    let src = temp_source(
+        test,
+        &[
+            ("conf.py", "project = 'P'\n"),
+            (
+                "index.rst",
+                "T\n=\n\n.. csv-table:: Cap\n   :header: \"h1\", \"h2\"\n\n   \"e\", \".. image:: bad.png\n      :scale: 50\"\n",
+            ),
+            ("bad.png", "x"),
+        ],
+    );
+    let out = out_dir(test);
+    let (result, stream) = warning_stream(&src, &out, &[]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    assert_eq!(stream, CSV_IMAGE_RECORDS);
+    let page = std::fs::read_to_string(out.join("index.html")).unwrap();
+    let root = sphinx_ultra::utils::canonicalize_simplified(&src).unwrap();
+    let place = format!("{}</span>, line 1)</p>", root.join("index.rst").display());
+    assert!(page.contains(&place), "{place}\n{page}");
+}
+
+/// The writer's records of the image in a csv cell of `index.rst` in
+/// [`an_image_in_a_csv_cell_is_located_in_the_cell`] and
+/// [`a_page_written_from_the_cache_has_the_locations_of_the_first_build`].
+const CSV_IMAGE_RECORDS: &str = "\
+<SRCDIR>/index.rst:1: WARNING: Could not obtain image size. :scale: option is ignored.
+<SRCDIR>/index.rst:1: WARNING: Cannot scale image!
+  Could not get size from \"_images/bad.png\":
+  Requires Python Imaging Library. [docutils]
+";
+
+/// A page written again because another document changed is written from the
+/// doctree of the cache: `index` is not read again, as its read record is
+/// not printed, and the writer's records have the locations of the first
+/// build.
+#[test]
+fn a_page_written_from_the_cache_has_the_locations_of_the_first_build() {
+    let test = "t25cr-warm";
+    let src = temp_source(
+        test,
+        &[
+            ("conf.py", "project = 'P'\n"),
+            (
+                "index.rst",
+                "T\n=\n\nSee *this.\n\n.. csv-table:: Cap\n   :header: \"h1\", \"h2\"\n\n   \"e\", \".. image:: bad.png\n      :scale: 50\"\n\n.. toctree::\n\n   b\n",
+            ),
+            ("b.rst", "Before\n======\n\ntext\n"),
+            ("bad.png", "x"),
+        ],
+    );
+    let out = out_dir(test);
+    let read_record = "<SRCDIR>/index.rst:4: WARNING: Inline emphasis start-string without \
+                       end-string. [docutils]\n";
+    let (cold, stream) = warning_stream(&src, &out, &[]);
+    assert_eq!(cold.status.code(), Some(0), "{}", stderr_of(&cold));
+    assert_eq!(stream, format!("{read_record}{CSV_IMAGE_RECORDS}"));
+
+    std::fs::write(src.join("b.rst"), "After it\n========\n\ntext\n").unwrap();
+    let (warm, stream) = warning_stream(&src, &out, &[]);
+    assert_eq!(warm.status.code(), Some(0), "{}", stderr_of(&warm));
+    assert_eq!(stream, CSV_IMAGE_RECORDS);
+    let page = std::fs::read_to_string(out.join("index.html")).unwrap();
+    assert!(page.contains("After it"), "{page}");
+}
+
+// ---------------------------------------------------------------------------
+// Highlighted code: what the lexers log over a whole build, and the options
+// they refuse. Every pinned stream, exit code and page byte below is Sphinx
+// 9.1.0's own for the same project (`-q -w`, cwd = the source directory
+// unless the test names another). This crate's own are the NOTICE lines, the
+// last sentence of a crash report, and code without spans in a language it
+// has no lexer for.
+// ---------------------------------------------------------------------------
+
+/// Sphinx's record about a language Pygments has no lexer for.
+fn unknown_lexer(at: &str, language: &str) -> String {
+    format!(
+        "{at}: WARNING: Pygments lexer name '{language}' is not known [misc.highlighting_failure]\n"
+    )
+}
+
+/// Sphinx's record about code its lexer has no rule for at `token`.
+fn lexing_failure(at: &str, code: &str, language: &str, token: &str) -> String {
+    format!(
+        "{at}: WARNING: Lexing literal_block '{code}' as \"{language}\" resulted in an error at \
+         token: '{token}'. Retrying in relaxed mode. [misc.highlighting_failure]\n"
+    )
+}
+
+/// The highlighted blocks of a page: the language in the class of each, and
+/// what stands in its `<pre>` behind Pygments' empty first span.
+fn highlighted_blocks(page: &str) -> Vec<(&str, &str)> {
+    let start = " notranslate\"><div class=\"highlight\"><pre><span></span>";
+    page.split("<div class=\"highlight-")
+        .skip(1)
+        .map(|block| {
+            let (language, code) = block.split_once(start).expect(block);
+            let (code, _) = code.split_once("</pre></div>\n</div>\n").expect(block);
+            (language, code)
+        })
+        .collect()
+}
+
+/// Sphinx renders the title of a page more than once: in its body, for its
+/// head, for the relation links of its neighbours, for its local table of
+/// contents, and for the sidebar of every page, `genindex` and `search`
+/// included. Each render logs the records of the code in the title again. The
+/// body gives them the line of the title, a body toctree its own line; all
+/// other renders are located at `<partial node>`, without a line, in the
+/// directory the build runs in.
+#[test]
+fn lexer_records_of_a_title_follow_every_render() {
+    let titles = ".. role:: bad(code)\n   :language: nosuch\n\n\
+                  .. role:: pyc(code)\n   :language: python\n\n\
+                  B :bad:`z` and :pyc:`e = $`\n===========================\n\n\
+                  Sub :pyc:`s = $`\n----------------\n\ntext\n";
+    let title =
+        |at: &str| unknown_lexer(at, "nosuch") + &lexing_failure(at, "e = $", "python", "$");
+    let section = |at: &str| lexing_failure(at, "s = $", "python", "$");
+    let toc = |at: &str| title(at) + &section(at);
+    // A build of `src` that runs in `cwd`, a canonical path.
+    let stream = |test: &str, src: &Path, cwd: &Path| {
+        let out = out_dir(test);
+        let log = out.with_extension("w");
+        let _ = std::fs::remove_file(&log);
+        let result = bin()
+            .current_dir(cwd)
+            .arg(src)
+            .arg(&out)
+            .args(["-q", "-w"])
+            .arg(&log)
+            .output()
+            .expect("binary should run");
+        assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+        srcdir_spelled(&std::fs::read(&log).unwrap(), src)
+    };
+    let canonical = |path: &Path| sphinx_ultra::utils::canonicalize_simplified(path).unwrap();
+
+    let partial = "<SRCDIR>/<partial node>:";
+    let b_body = title("<SRCDIR>/b.rst:8") + &section("<SRCDIR>/b.rst:11");
+    let index_body = toc("<SRCDIR>/index.rst:7");
+    // `a`: its link to the next page. `b`: its body, its title and its local
+    // table of contents. `index`: its body.
+    let without_a_sidebar_toctree = [
+        title(partial),
+        b_body.clone(),
+        title(partial),
+        toc(partial),
+        index_body.clone(),
+    ]
+    .concat();
+    // The same with a sidebar after each page, which opens the entry of the
+    // page it stands on, then `genindex` and `search`.
+    let with_a_sidebar_toctree = [
+        title(partial),
+        title(partial),
+        b_body,
+        title(partial),
+        toc(partial),
+        toc(partial),
+        index_body,
+        title(partial),
+        title(partial),
+        title(partial),
+    ]
+    .concat();
+    for (test, conf, expected) in [
+        ("t38c-titles-alabaster", "", &with_a_sidebar_toctree),
+        (
+            "t38c-titles-basic",
+            "html_theme = 'basic'\n",
+            &without_a_sidebar_toctree,
+        ),
+        (
+            "t38c-titles-searchbox",
+            "html_sidebars = {'**': ['searchbox.html']}\n",
+            &without_a_sidebar_toctree,
+        ),
+    ] {
+        let files = [
+            ("conf.py", conf),
+            ("index.rst", "Root\n====\n\n.. toctree::\n\n   a\n   b\n"),
+            ("a.rst", "A\n=\n\ntext\n"),
+            ("b.rst", titles),
+        ];
+        let src = temp_source(test, &files);
+        assert_eq!(&stream(test, &src, &canonical(&src)), expected, "{test}");
+    }
+
+    // One document, built in its source directory and in another one.
+    let test = "t38c-titles-alone";
+    let src = temp_source(test, &[("conf.py", ""), ("index.rst", titles)]);
+    let elsewhere = out_dir("t38c-titles-elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let elsewhere = canonical(&elsewhere);
+    let there = format!("{}:", elsewhere.join("<partial node>").display());
+    for (cwd, partial) in [(canonical(&src), partial), (elsewhere, there.as_str())] {
+        let expected = [
+            title("<SRCDIR>/index.rst:8"),
+            section("<SRCDIR>/index.rst:11"),
+            title(partial),
+            toc(partial),
+        ]
+        .concat();
+        assert_eq!(stream(test, &src, &cwd), expected, "{}", cwd.display());
+    }
+}
+
+/// A value of `highlight_options` that Pygments refuses ends the build at the
+/// first block of its language, after the record about that block if Sphinx
+/// logs one. The page is not written and the environment is not saved: the
+/// next build reads every document again, as the read's records show. A dict
+/// that holds something else than dicts is the old form of the value, the
+/// options of the default language, and no reason to stop.
+#[test]
+fn a_refused_lexer_option_ends_the_build() {
+    let unclosed = |at: &str| {
+        format!(
+            "<SRCDIR>/{at}: WARNING: Inline emphasis start-string without end-string. [docutils]\n"
+        )
+    };
+    let read = unclosed("index.rst:12") + &unclosed("z.rst:4");
+    let python = "<SRCDIR>/index.rst:4";
+    let text = "<SRCDIR>/index.rst:8";
+    for (row, value, code, record, exception, at) in [
+        (
+            "stripnl",
+            "{'python': {'stripnl': 'maybe'}}",
+            "x = 1",
+            String::new(),
+            "pygments.util.OptionError: Invalid value 'maybe' for option stripnl; use 1/0, \
+             yes/no, true/false, on/off",
+            python,
+        ),
+        (
+            "tabsize",
+            "{'python': {'tabsize': 'x'}}",
+            "x = 1",
+            String::new(),
+            "pygments.util.OptionError: Invalid value 'x' for option tabsize; you must give an \
+             integer value",
+            python,
+        ),
+        (
+            "filter",
+            "{'python': {'filters': ['nosuch']}}",
+            "x = 1",
+            String::new(),
+            "pygments.util.ClassNotFound: filter 'nosuch' not found",
+            python,
+        ),
+        (
+            "text-filter",
+            "{'text': {'filters': ['nosuch']}}",
+            "x = 1",
+            unknown_lexer(text, "text"),
+            "pygments.util.ClassNotFound: filter 'nosuch' not found",
+            text,
+        ),
+        (
+            "raiseonerror",
+            "{'python': {'filters': ['raiseonerror']}}",
+            "x = $",
+            lexing_failure(python, "x = $", "python", "$"),
+            "pygments.filters.ErrorToken: $",
+            python,
+        ),
+    ] {
+        let test = format!("t38c-refused-{row}");
+        let conf = format!("highlight_options = {value}\n");
+        let index = format!(
+            "T\n=\n\n.. code-block:: python\n\n   {code}\n\n.. code-block:: text\n\n   t\n\n\
+             An *open one.\n\n.. toctree::\n\n   z\n"
+        );
+        let files = [
+            ("conf.py", conf.as_str()),
+            ("index.rst", &index),
+            ("z.rst", "Z\n=\n\nAn *open one.\n"),
+        ];
+        let expected = format!("{read}{record}{}", crash_report(None, exception, Some(at)));
+        let stream = resolve_crash_stream(&test, &files, &[], &[], &[]);
+        assert_eq!(stream, expected, "{row}");
+
+        // Again, over what the first build left.
+        let out = std::env::temp_dir().join(format!("sphinx-ultra-e2e-{test}"));
+        let src = std::env::temp_dir().join(format!("sphinx-ultra-e2e-{test}-src"));
+        let (again, stream) = warning_stream(&src, &out, &[]);
+        assert_eq!(again.status.code(), Some(2), "{row}");
+        assert_eq!(stream, expected, "{row}, again");
+        assert!(html_pages(&out).is_empty(), "{row}, again");
+    }
+
+    let stripped = "<span class=\"n\">x</span> <span class=\"o\">=</span> \
+                    <span class=\"mi\">1</span>\n<span class=\"n\">y</span>\n";
+    let kept = format!("  {stripped}");
+    let ignored = "NOTICE: highlighting: sphinx-ultra ignores the lexer option 'python' of \
+                   highlight_options['default']\n";
+    for (row, value, default, notice) in [
+        ("old-int", "{'python': 5}", kept.as_str(), ignored),
+        ("old-bool", "{'stripall': True}", stripped, ""),
+    ] {
+        let test = format!("t38c-options-{row}");
+        let conf = format!("highlight_options = {value}\n");
+        let index = "T\n=\n\n.. code-block:: python\n\n     x = 1\n   y\n\nDefault::\n\n     \
+                     x = 1\n   y\n";
+        let src = temp_source(&test, &[("conf.py", &conf), ("index.rst", index)]);
+        let out = out_dir(&test);
+        let (result, stream) = warning_stream(&src, &out, &[]);
+        assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+        assert_eq!(stream, "", "{row}");
+        assert_eq!(stderr_of(&result), notice, "{row}");
+        let page = std::fs::read_to_string(out.join("index.html")).unwrap();
+        let expected = [("python", kept.as_str()), ("default", default)];
+        assert_eq!(highlighted_blocks(&page), expected, "{row}");
+    }
+}
+
+/// A project whose code is in languages this crate has no lexer for builds as
+/// under Sphinx but for the colours: exit 0, under `-W` too, and an empty
+/// stream. Each block is Sphinx's without its spans, a file without the blank
+/// lines at its ends. stderr has one NOTICE per language, however many blocks
+/// and pages use it, and none about `highlight_options`, which are not read
+/// for these languages.
+#[test]
+fn a_project_of_unported_languages_builds_quietly() {
+    let index = "T\n=\n\n\
+                 .. code-block:: bash\n\n   echo \"$X\" <a> & 'b'\n\n\
+                 .. code-block:: console\n\n   $ ls -l\n\n\
+                 .. code-block:: json\n\n   {\"a\": 1}\n\n\
+                 .. code-block:: yaml\n\n   a:\n     - 1\n\n\
+                 .. code-block:: rst\n\n   *x*\n\n\
+                 .. code-block:: ruby\n\n   puts 1\n\n\
+                 .. literalinclude:: new.txt\n   :diff: old.txt\n\n\
+                 .. toctree::\n\n   z\n";
+    let z = "Z\n=\n\n\
+             .. code-block:: php\n\n   echo 1;\n\n\
+             .. literalinclude:: blank.sh\n   :language: bash\n\n\
+             .. code-block:: json\n\n   []\n";
+    let conf = "highlight_options = {'php': {'startinline': True}, 'bash': {'nosuchoption': 1}}\n";
+    let test = "t38c-unported";
+    let src = temp_source(
+        test,
+        &[
+            ("conf.py", conf),
+            ("index.rst", index),
+            ("z.rst", z),
+            ("new.txt", "n\n"),
+            ("old.txt", "o\n"),
+            ("blank.sh", "\n\nexit\n\n"),
+        ],
+    );
+    let notices: String = [
+        "bash", "console", "json", "yaml", "rst", "ruby", "udiff", "php",
+    ]
+    .map(|language| {
+        format!(
+            "NOTICE: highlighting: sphinx-ultra has no '{language}' lexer; code in that language \
+             is not highlighted\n"
+        )
+    })
+    .concat();
+    let index_blocks = [
+        ("bash", "echo \"$X\" &lt;a&gt; &amp; 'b'\n"),
+        ("console", "$ ls -l\n"),
+        ("json", "{\"a\": 1}\n"),
+        ("yaml", "a:\n  - 1\n"),
+        ("rst", "*x*\n"),
+        ("ruby", "puts 1\n"),
+        (
+            "udiff",
+            "--- <SRCDIR>/old.txt\n+++ <SRCDIR>/new.txt\n@@ -1 +1 @@\n-o\n+n\n",
+        ),
+    ];
+    let z_blocks = [("php", "echo 1;\n"), ("bash", "exit\n"), ("json", "[]\n")];
+    for (name, extra) in [(test, &[][..]), ("t38c-unported-w", &["-W"])] {
+        let out = out_dir(name);
+        let (result, stream) = warning_stream(&src, &out, extra);
+        assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+        assert_eq!(stream, "", "{extra:?}");
+        assert_eq!(stderr_of(&result), notices, "{extra:?}");
+        // The diff names its files by their absolute paths.
+        let page = |name: &str| srcdir_spelled(&std::fs::read(out.join(name)).unwrap(), &src);
+        let blocks = page("index.html");
+        assert_eq!(highlighted_blocks(&blocks), index_blocks, "{extra:?}");
+        let blocks = page("z.html");
+        assert_eq!(highlighted_blocks(&blocks), z_blocks, "{extra:?}");
+    }
+}
+
+/// Both lexer records count for `-W`, and `suppress_warnings` silences both
+/// by their type and by the type with its subtype; what it silences does not
+/// count.
+#[test]
+fn highlighting_failures_can_be_suppressed() {
+    let index = "T\n=\n\n.. code-block:: python\n\n   a = $\n\n.. code-block:: nosuch\n\n   b\n";
+    let records = lexing_failure("<SRCDIR>/index.rst:4", "a = $", "python", "$")
+        + &unknown_lexer("<SRCDIR>/index.rst:8", "nosuch");
+    for (row, conf, under_w, stream) in [
+        ("none", "", 1, records.as_str()),
+        (
+            "subtype",
+            "suppress_warnings = ['misc.highlighting_failure']\n",
+            0,
+            "",
+        ),
+        ("type", "suppress_warnings = ['misc']\n", 0, ""),
+    ] {
+        let test = format!("t38c-suppressed-{row}");
+        let src = temp_source(&test, &[("conf.py", conf), ("index.rst", index)]);
+        for (extra, status) in [(&[][..], 0), (&["-W"], under_w)] {
+            let (result, written) = warning_stream(&src, &out_dir(&test), extra);
+            assert_eq!(written, stream, "{row} {extra:?}");
+            assert_eq!(result.status.code(), Some(status), "{row} {extra:?}");
+        }
+    }
+}
+
+/// The lexer's records stand where the writer meets their blocks, among its
+/// records about images, page after page. The read's records come first.
+#[test]
+fn lexer_records_keep_the_order_of_the_page() {
+    let test = "t38c-order";
+    let src = temp_source(
+        test,
+        &[
+            ("conf.py", ""),
+            (
+                "index.rst",
+                "T\n=\n\n.. image:: bad.png\n   :scale: 50\n\n.. code-block:: python\n\n   a = $\n\n\
+                 .. code-block:: nosuch\n\n   b\n\n.. toctree::\n\n   z\n",
+            ),
+            (
+                "z.rst",
+                "Z\n=\n\n.. code-block:: c\n\n   int z = 3 @ 4;\n\n:undefined:`x`\n",
+            ),
+            ("bad.png", "x"),
+        ],
+    );
+    let (result, stream) = warning_stream(&src, &out_dir(test), &[]);
+    assert_eq!(result.status.code(), Some(0), "{}", stderr_of(&result));
+    let before = "\
+<SRCDIR>/z.rst:8: ERROR: Unknown interpreted text role \"undefined\". [docutils]
+<SRCDIR>/index.rst:4: WARNING: Could not obtain image size. :scale: option is ignored.
+<SRCDIR>/index.rst:4: WARNING: Cannot scale image!
+  Could not get size from \"_images/bad.png\":
+  Requires Python Imaging Library. [docutils]
+";
+    let expected = [
+        before.to_string(),
+        lexing_failure("<SRCDIR>/index.rst:7", "a = $", "python", "$"),
+        unknown_lexer("<SRCDIR>/index.rst:11", "nosuch"),
+        lexing_failure("<SRCDIR>/z.rst:4", "int z = 3 @ 4;", "c", "@"),
+    ];
+    assert_eq!(stream, expected.concat());
 }
