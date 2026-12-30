@@ -7,8 +7,6 @@
 //! the match (`pre`), a group that ends the match early (`rewind`) and further
 //! searches (`guards`).
 
-#![allow(dead_code)] // 5b-T33: the engine is the first to read a table
-
 use std::sync::OnceLock;
 
 use regex_automata::meta::Regex;
@@ -206,6 +204,34 @@ mod tests {
                     if let GuardAt::GroupStart(group) = guard.at {
                         assert!((1..=groups).contains(&usize::from(group)), "{context}");
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_rule_names_states_of_its_table() {
+        for table in TABLES {
+            for rule in rules(table) {
+                let steps = match rule.next {
+                    Next::Push(steps) => steps,
+                    _ => &[],
+                };
+                let pushed = steps.iter().filter_map(|step| match step {
+                    Step::State(state) => Some(*state),
+                    _ => None,
+                });
+                let groups = match rule.action {
+                    Action::ByGroups(groups) => groups,
+                    _ => &[],
+                };
+                let used = groups.iter().filter_map(|group| match group {
+                    Group::UsingThis(state) => *state,
+                    _ => None,
+                });
+                for state in pushed.chain(used) {
+                    let context = format!("rule {} of {}", rule.unique, table.name);
+                    assert!(usize::from(state) < table.states.len(), "{context}");
                 }
             }
         }

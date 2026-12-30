@@ -14,13 +14,13 @@ use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
 use super::format_html::{format_tokens, FormatOptions};
+use super::lexers::{tokens_recording, LexerOptions, Ported};
 use super::tokens::css_class;
 use super::LineNos;
 
 /// The groups of the fixture that are not ported yet, each with its owner. A
 /// task deletes its row.
 pub(crate) const PYGMENTS_GROUPS: &[(&str, &str)] = &[
-    ("token:text", "5b-T33"),
     ("token:python", "5b-T34"),
     ("token:pycon", "5b-T35"),
     ("token:pytb", "5b-T35"),
@@ -69,7 +69,6 @@ pub(crate) struct FormatCase {
 }
 
 /// `get_tokens` of a ported lexer.
-#[allow(dead_code)] // 5b-T33
 #[derive(Debug, Deserialize)]
 pub(crate) struct TokenCase {
     pub(crate) id: String,
@@ -158,8 +157,39 @@ fn run_format(case: &FormatCase) -> Option<String> {
 
 /// The groups `token:*`: the `(type name, value)` pairs and the unique rules
 /// that matched.
-fn run_tokens(_case: &TokenCase) -> Option<(Vec<(String, String)>, RuleHits)> {
-    None
+fn run_tokens(case: &TokenCase) -> Option<(Vec<(String, String)>, RuleHits)> {
+    let lexer = match case.lexer.as_str() {
+        "text" => Ported::Text,
+        _ => return None,
+    };
+    let mut hits = RuleHits::new();
+    let tokens = tokens_recording(lexer, &case.text, &lexer_options(&case.options), &mut hits);
+    let named = tokens
+        .into_iter()
+        .map(|(tok, value)| (tok.name().to_string(), value));
+    Some((named.collect(), hits))
+}
+
+/// The options of a case over Pygments' defaults.
+fn lexer_options(options: &BTreeMap<String, Value>) -> LexerOptions {
+    let mut read = LexerOptions::PYGMENTS;
+    for (name, value) in options {
+        let flag = || value.as_bool().expect("a flag is a JSON boolean");
+        match name.as_str() {
+            "stripnl" => read.stripnl = flag(),
+            "stripall" => read.stripall = flag(),
+            "ensurenl" => read.ensurenl = flag(),
+            "tabsize" => read.tabsize = value.as_i64().expect("tabsize is a JSON integer"),
+            "stdlibhighlighting" => read.c.stdlib = flag(),
+            "c99highlighting" => read.c.c99 = flag(),
+            "platformhighlighting" => read.c.platform = flag(),
+            "c11highlighting" => read.c.c11 = flag(),
+            // The port has the lexers of Python 3 only.
+            "python3" => assert!(flag(), "python3 is true in every case"),
+            _ => panic!("no such lexer option: {name}"),
+        }
+    }
+    read
 }
 
 /// The group `bridge`.

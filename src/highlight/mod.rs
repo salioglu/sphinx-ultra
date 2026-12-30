@@ -1,16 +1,19 @@
 //! Code highlighting: the calls Sphinx's HTML writer makes of
 //! `PygmentsBridge` (`SP/sphinx/highlighting.py`).
 //!
-//! No lexer is ported yet. Both functions give what Pygments gives for a
-//! lexer that emits its whole input as one `Text` token: exact for a `text`
-//! or `none` source without line numbers, emphasized lines and options,
-//! unhighlighted for every other language.
+//! Neither function runs a lexer of the port yet. Both give what Pygments
+//! gives for a lexer that emits its whole input as one `Text` token: exact for
+//! a `text` or `none` source without line numbers, emphasized lines and
+//! options, unhighlighted for every other language.
 
 #[cfg(test)]
 mod differential;
+mod engine;
 pub(crate) mod format_html;
 #[allow(dead_code)] // 5b-T36: the C lexer is the last to use its table
 mod generated;
+mod lexers;
+mod preprocess;
 mod table;
 #[allow(dead_code)] // 5b-T37: the bridge is the first to read a type's class
 pub(crate) mod tokens;

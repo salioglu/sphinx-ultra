@@ -14314,7 +14314,7 @@ fn saturating_i64(canonical: &str) -> i64 {
 
 /// Python `str.expandtabs(tabsize)`: the column resets at `\n`/`\r` and
 /// counts characters; `tabsize <= 0` removes tabs outright.
-fn py_expandtabs(text: &str, tabsize: i64) -> String {
+pub(crate) fn py_expandtabs(text: &str, tabsize: i64) -> String {
     // The caller must have run [`c_int_tabsize`] first: CPython refuses a
     // tabsize outside C-int range before it looks at the string, and an
     // unchecked i64 would push spaces here until the allocator gives up.
@@ -17153,7 +17153,7 @@ fn unescape_nulls(s: &str) -> String {
 }
 
 /// Python `str.strip()` — [`crate::utils::py_isspace`], not Rust's set.
-fn py_strip(s: &str) -> &str {
+pub(crate) fn py_strip(s: &str) -> &str {
     s.trim_matches(crate::utils::py_isspace)
 }
 
